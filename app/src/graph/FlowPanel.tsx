@@ -2,6 +2,7 @@
 // ファイル、題名、要約、ルート・状態・字数、出口と入口、読み書きする変数、AIの提案（分岐案。T3-10）。
 // まとまりを選んだときは、中のシーンの一覧。
 
+import type { ReactNode } from "react";
 import { BranchProposals } from "../ai/BranchProposals.tsx";
 import { QuickRun } from "../ai/QuickRun.tsx";
 import { prettyExpr } from "../core/expr.ts";
@@ -31,6 +32,8 @@ interface Props {
   readonly selected: string | null;
   readonly onOpen: (scene: SceneSummary) => void;
   readonly ai: FlowAi;
+  /** 欄の終わりに足すもの（プロット表示の AI。T4-37）。 */
+  readonly extra?: ReactNode;
   /** 何も選んでいないときの「フローの概要」（T4-18、U15）。 */
   readonly overview: {
     readonly checks: readonly IrDiagnostic[];
@@ -118,10 +121,11 @@ export function FlowPanel({
   selected,
   onOpen,
   ai,
+  extra,
   overview,
 }: Props) {
   if (selected === null) {
-    return <FlowOverview scenes={scenes} overview={overview} />;
+    return <FlowOverview scenes={scenes} overview={overview} extra={extra} />;
   }
   if (graph.level !== "scene") {
     const group: GraphGroup | undefined = graph.groups.find(
@@ -162,6 +166,7 @@ export function FlowPanel({
             <ExitItem key={key} edge={e} scenes={scenes} />
           ))}
         </ul>
+        {extra}
       </aside>
     );
   }
@@ -271,6 +276,7 @@ export function FlowPanel({
           />
         )}
       </section>
+      {extra}
     </aside>
   );
 }
@@ -279,9 +285,11 @@ export function FlowPanel({
 function FlowOverview({
   scenes,
   overview,
+  extra,
 }: {
   readonly scenes: readonly SceneSummary[];
   readonly overview: Props["overview"];
+  readonly extra: ReactNode;
 }) {
   const { counts, endingsKnown, checks, start, onSelect, onOpenConcept } =
     overview;
@@ -429,6 +437,7 @@ function FlowOverview({
           </dl>
         )}
       </section>
+      {extra}
     </aside>
   );
 }

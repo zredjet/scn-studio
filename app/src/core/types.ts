@@ -845,7 +845,8 @@ export interface AiTask {
     | "ideas"
     | "concept"
     | "entries"
-    | "idea_candidates";
+    | "idea_candidates"
+    | "plot";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -961,6 +962,8 @@ export interface AiRunOutcome {
   readonly concept: ConceptDraft | null;
   /** 設定の下書き（`output: entries`。T4-5）。書くのは別（`write_entries_draft`）。 */
   readonly entries: EntriesDraft | null;
+  /** あらすじ（`output: plot`。T4-37）。書くのは別（`write_plot_draft`）。 */
+  readonly plot: string | null;
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -1055,9 +1058,30 @@ export type PlotWriteResult =
       readonly provenance_problem: string | null;
       readonly summary: Summary;
       readonly checks: readonly IrDiagnostic[];
+      /** 今ある章に書いたときの前と後（プロット表示の取り消し。T4-37）。 */
+      readonly changes?: readonly FileChange[];
     }
   | { readonly kind: "conflict"; readonly deleted: boolean }
   | { readonly kind: "refused"; readonly reason: string };
+
+/** あらすじの下書き（コアの `workspace::PlotDraft`。T4-37）：空いていたので書いたか、案にしたか。 */
+export type PlotDraft =
+  | {
+      readonly kind: "written";
+      readonly file: string;
+      readonly before: string | null;
+      readonly text: string;
+    }
+  | {
+      readonly kind: "proposed";
+      /** 今のあらすじ（無ければ null。採用すると作る）。 */
+      readonly file: string | null;
+      readonly route: string | null;
+      readonly current: string;
+      readonly proposed: string;
+      /** 案を見せたときのあらすじの中身（採用のときに比べる）。 */
+      readonly seen: string | null;
+    };
 
 /** summary を書いた結果（T3-10）。 */
 export type SummaryWriteResult =

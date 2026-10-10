@@ -1573,9 +1573,17 @@ fn run_ai_context(
     let sources = ai::read_sources(dir);
     let task = &match route {
         Some(route) if ai::is_skeleton(task) => ai::with_route(task, route),
+        // あらすじのタスク（T4-37）は対象のルートのあらすじを書く。
+        Some(route) if task.output == ai::TaskOutput::Plot => ai::with_plot_request(
+            task,
+            &ai::PlotRequest {
+                route: Some(route.to_owned()),
+                direction: String::new(),
+            },
+        ),
         Some(_) => {
             eprintln!(
-                "{} はルートの骨格を作るタスクではないので、--route を使いません",
+                "{} はルートの骨格やあらすじのタスクではないので、--route を使いません",
                 task.id
             );
             task.clone()

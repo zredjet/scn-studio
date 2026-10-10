@@ -1,0 +1,9 @@
+name: あらすじの下書き
+level: generate
+model: cloud
+context: [concept, characters.want, characters.conflict, ideas, plot, route_summaries]
+output: plot
+prompt: |
+  企画書のエンディングの意図、キャラクターの欲求と葛藤、アイデアメモを踏まえて、対象のルートのあらすじ（散文の筋）を書いてください。
+  シーンにはまだ割らず、出来事の流れと人物の気持ちの動きを、時間の順に書きます。今のあらすじがあれば、それを直した全文にします。
+  今あるシーンの要約は参考です。食い違ってもかまいません。空いていれば書き込み、あらすじがあれば作者に案として見せます。

@@ -285,6 +285,8 @@ pub struct RunOutcome {
     pub concept: Option<ConceptDraft>,
     /// 設定の下書き（`output: entries`。T4-5）。書くのは別（`Workspace::write_entries_draft`）。
     pub entries: Option<EntriesDraft>,
+    /// あらすじ（`output: plot`。T4-37）。書くのは別（`Workspace::write_plot_draft`）。
+    pub plot: Option<String>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -314,7 +316,9 @@ pub enum RunError {
 pub fn runnable(task: &AiTask) -> Result<(), String> {
     match (task.level, task.output) {
         (TaskLevel::Review, _)
-        | (TaskLevel::Propose, TaskOutput::Diff | TaskOutput::IdeaCandidates) => Ok(()),
+        | (TaskLevel::Propose, TaskOutput::Diff | TaskOutput::IdeaCandidates | TaskOutput::Plot) => {
+            Ok(())
+        }
         // 提案ノードは、対象のシーンの後に足す選択肢の案（T3-10）。
         (TaskLevel::Propose, _) if task.context.contains(&ContextItem::Scene) => Ok(()),
         (TaskLevel::Propose, _) => Err(format!(
@@ -395,7 +399,9 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
         ),
         TaskOutput::Concept => return Some(concept_schema()),
         TaskOutput::Entries => return Some(entries_schema()),
-        TaskOutput::Summary | TaskOutput::Proposals | TaskOutput::Draft => return None,
+        TaskOutput::Summary | TaskOutput::Proposals | TaskOutput::Draft | TaskOutput::Plot => {
+            return None;
+        }
     };
     Some(OutputSchema {
         name: name.to_owned(),
@@ -488,6 +494,7 @@ pub fn run_task(
     let mut idea_candidates = Vec::new();
     let mut concept = None;
     let mut entries = None;
+    let mut plot = None;
     let unread_if = |empty: bool| {
         if empty && !text.trim().is_empty() {
             vec![text.trim().to_owned()]
@@ -547,6 +554,10 @@ pub fn run_task(
             entries = draft;
             (Vec::new(), None, unread)
         }
+        TaskOutput::Plot => {
+            plot = super::plot::parse_plot_text(&text);
+            (Vec::new(), None, unread_if(plot.is_none()))
+        }
         _ => {
             let (raw, unread) = parse_findings(&text);
             (resolve_findings(project, ir, raw, scene), None, unread)
@@ -567,6 +578,7 @@ pub fn run_task(
         idea_candidates,
         concept,
         entries,
+        plot,
         unread,
         text,
         completion,

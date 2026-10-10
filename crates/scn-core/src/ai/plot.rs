@@ -439,6 +439,92 @@ pub fn with_route(task: &AiTask, route: &str) -> AiTask {
     t
 }
 
+// ---- あらすじ（T4-37） ----
+
+/// あらすじの頼み（アプリはタスクの実行の `route` の引数に JSON で渡す）：対象のルート（`None` はルートの無い
+/// シーンの列）と方向性。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct PlotRequest {
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub direction: String,
+}
+
+/// あらすじの依頼に、対象のルートと方向性を書き足したタスク（文脈の `plot` もそのルートのあらすじにする）。
+pub fn with_plot_request(task: &AiTask, request: &PlotRequest) -> AiTask {
+    let mut t = task.clone();
+    let route = request
+        .route
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned);
+    t.target_route = Some(route.clone());
+    let mut prompt = t.prompt.unwrap_or_default().trim_end().to_owned();
+    prompt.push_str(&format!(
+        "\n\n対象のルート：{}（あらすじを書くルート）",
+        route.as_deref().unwrap_or("ルートの無いシーンの列")
+    ));
+    let direction = request.direction.trim();
+    if !direction.is_empty() {
+        prompt.push_str(&format!("\n今回の方向性：{direction}"));
+    }
+    t.prompt = Some(prompt);
+    t
+}
+
+/// あらすじの応答を読む：コードブロックがあれば最初のブロックの中、無ければ全体（前後の空白を除く）。空なら
+/// `None`。
+pub fn parse_plot_text(text: &str) -> Option<String> {
+    let body = match text.find("```") {
+        Some(open) => {
+            let after = text.get(open + 3..).unwrap_or_default();
+            // 開きの行の残り（言語名）を飛ばす。
+            let after = after.split_once('\n').map_or("", |(_, rest)| rest);
+            after.split("```").next().unwrap_or(after)
+        }
+        None => text,
+    };
+    let body = body.trim();
+    (!body.is_empty()).then(|| format!("{body}\n"))
+}
+
+/// プロット表示で採用した骨格の候補（T4-37）：流れの行のうち、行き先が `known`（今あるシーンと採用した候補）に
+/// 無いジャンプの行（`-> ID`）は除き、選択肢の行（`- 表示文 -> ID`）は行き先を除いて残す（採用しなかった候補へ
+/// 行かないように）。
+pub fn adopted_skeleton(
+    scenes: &[SkeletonScene],
+    known: &std::collections::BTreeSet<String>,
+) -> Vec<SkeletonScene> {
+    scenes
+        .iter()
+        .map(|scene| {
+            let lines = scene
+                .lines
+                .iter()
+                .filter_map(|line| {
+                    let t = line.trim_start();
+                    if let Some(to) = t.strip_prefix("->") {
+                        return known.contains(to.trim()).then(|| line.clone());
+                    }
+                    if (t.starts_with("- ") || t == "-")
+                        && let Some((head, to)) = line.rsplit_once("->")
+                        && !known.contains(to.trim())
+                    {
+                        return Some(head.trim_end().to_owned());
+                    }
+                    Some(line.clone())
+                })
+                .collect();
+            SkeletonScene {
+                lines,
+                ..scene.clone()
+            }
+        })
+        .collect()
+}
+
 // ---- レビュー：構造の検証の結果 ----
 
 /// 選択肢の結果（行き先と、変数の書き込み）。中に分岐や呼び出しのある選択肢は比べない（`None`）。

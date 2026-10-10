@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { RunResult } from "../src/ai/model.ts";
 import type {
   Idea,
   IrEdge,
@@ -16,8 +17,10 @@ import {
   neighborSlot,
   type Plot,
   type PlotCell,
+  plotResultOf,
   pushUndo,
   routeChangeFor,
+  skeletonResultOf,
   slotText,
   type UndoEntry,
   unplacedIdeas,
@@ -454,4 +457,50 @@ test("未配置（T4-36）：採用で、まだ昇格していないメモ。保
     unplacedIdeas(ideas, true).map((i) => i.file),
     ["ideas/a.md", "ideas/c.md"],
   );
+});
+
+test("AI の結果を列に結ぶ（T4-37）：頼んだルートの結果だけ。実行中と、頼んだルートの分からない結果は見せない", () => {
+  const ok = (extra: Record<string, unknown>) =>
+    ({
+      kind: "ok",
+      run: 1,
+      scene: null,
+      summary: null,
+      summaryProblem: null,
+      proposals: [],
+      model: "m",
+      written: null,
+      wroteOk: false,
+      skeleton: [],
+      branches: [],
+      ideas: [],
+      ideaCandidates: [],
+      fields: [],
+      created: [],
+      notes: [],
+      unread: [],
+      tokens: "",
+      ...extra,
+    }) as unknown as RunResult;
+  const draft = ok({ request: JSON.stringify({ route: "灯", direction: "" }) });
+  assert.equal(plotResultOf(draft, false, "灯"), draft);
+  assert.equal(plotResultOf(draft, false, "紬"), undefined);
+  assert.equal(plotResultOf(draft, true, "灯"), undefined);
+  assert.equal(plotResultOf(ok({}), false, null), undefined);
+  const none = ok({ request: JSON.stringify({ route: null, direction: "" }) });
+  assert.equal(plotResultOf(none, false, null), none);
+  const failed = {
+    kind: "failed",
+    run: 2,
+    scene: null,
+    message: "x",
+  } as RunResult;
+  assert.equal(plotResultOf(failed, false, "灯"), failed);
+
+  const skeleton = ok({ request: "灯", preview: true });
+  assert.equal(skeletonResultOf(skeleton, false, "灯"), skeleton);
+  assert.equal(skeletonResultOf(skeleton, false, "紬"), undefined);
+  assert.equal(skeletonResultOf(skeleton, false, null), undefined);
+  // AI実行の画面で書いた骨格（候補として持っていない）は重ねない。
+  assert.equal(skeletonResultOf(ok({ request: "灯" }), false, "灯"), undefined);
 });

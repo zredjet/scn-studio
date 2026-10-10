@@ -14,7 +14,7 @@ use std::time::Duration;
 use scn_core::ai::{self, CallOptions, Connection, Provider, RunOutcome};
 use scn_core::line_id::LineIdGenerator;
 use scn_core::provenance::read_provenance;
-use scn_core::workspace::Workspace;
+use scn_core::workspace::{PlotDraft, SynopsisWritten, Workspace};
 use scn_core::{Project, analyze, load_project};
 
 /// 1回だけ応答する模擬の OpenAI 互換サーバー。受け取った頼み（本文）を覚える。
@@ -918,5 +918,212 @@ fn add_ai_ideas_stops_at_failure() {
     );
     assert_eq!(added.len(), 1);
     assert!(failed.unwrap().starts_with("2件目のメモを足せませんでした"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// あらすじの下書き（T4-37）：対象のルートと方向性を依頼に書き足し、文脈のあらすじはそのルートのもの。応答（コード
+/// ブロックの中）をあらすじとして読む。空いていれば書いて出自を ai、あれば案にし、採用すると書いて ai。
+#[test]
+fn draft_plot_writes_empty_and_proposes_otherwise() {
+    let root = houkago_copy("draft-plot");
+    let project = load_project(&root).unwrap();
+    let definition = task(&project, "draft_plot");
+    assert_eq!(definition.output, ai::TaskOutput::Plot);
+    let task = ai::with_plot_request(
+        &definition,
+        &ai::PlotRequest {
+            route: Some("紬".to_owned()),
+            direction: "紬の嘘を軸に".to_owned(),
+        },
+    );
+    let (outcome, request) = run(
+        &root,
+        &project,
+        &task,
+        None,
+        "あらすじです。\n```markdown\n紬は灯の転校を先に知っていた。\n\n紬は主人公に嘘をつく。\n```\n",
+    );
+    assert!(
+        request.contains("対象のルート：紬（あらすじを書くルート）"),
+        "{request}"
+    );
+    assert!(request.contains("今回の方向性：紬の嘘を軸に"), "{request}");
+    // 文脈のあらすじは対象のルート（紬）のもの。サンプルのあらすじは灯だけなので入らない。
+    assert!(!request.contains("plot/akari.md"), "{request}");
+    let plot = outcome.plot.clone().unwrap();
+    assert_eq!(
+        plot,
+        "紬は灯の転校を先に知っていた。\n\n紬は主人公に嘘をつく。\n"
+    );
+
+    // 空いている（紬のあらすじが無い）ので書く。
+    let mut ws = Workspace::open(&root).unwrap();
+    let written = ws
+        .write_plot_draft(Some("紬"), &plot, false, "draft_plot", "test-model")
+        .unwrap();
+    let PlotDraft::Written { file, before, .. } = &written else {
+        panic!("{written:?}");
+    };
+    assert_eq!((file.as_str(), before.as_ref()), ("plot/紬.md", None));
+    let origin = |file: &str| {
+        read_provenance(&root).unwrap().latest_fields()[&(file, "#body")]
+            .origin
+            .clone()
+    };
+    assert_eq!(origin("plot/紬.md"), "ai");
+
+    // 本文がある（灯）ので案にする。提案の段階（箱からあらすじへ）はいつも案。
+    let proposed = ws
+        .write_plot_draft(
+            Some("灯"),
+            "新しい灯の筋。\n",
+            false,
+            "draft_plot",
+            "test-model",
+        )
+        .unwrap();
+    let PlotDraft::Proposed {
+        file,
+        current,
+        proposed,
+        seen,
+        ..
+    } = &proposed
+    else {
+        panic!("{proposed:?}");
+    };
+    assert_eq!(file.as_deref(), Some("plot/akari.md"));
+    assert!(current.contains("屋上で、灯は転校"));
+    assert_eq!(proposed, "新しい灯の筋。\n");
+    let akari = fs::read_to_string(root.join("plot/akari.md")).unwrap();
+    assert_eq!(seen.as_deref(), Some(akari.as_str()));
+    assert!(matches!(
+        ws.write_plot_draft(Some("湊"), "x\n", true, "plot_sync", "m")
+            .unwrap(),
+        PlotDraft::Proposed { file: None, .. }
+    ));
+
+    // 採用（人の操作）：本文を置き換え、出自を ai。見せた後に外で変わっていたら書かない。
+    let adopted = ws
+        .adopt_plot_draft(
+            Some("灯"),
+            Some("plot/akari.md"),
+            Some(&akari),
+            "新しい灯の筋。\n",
+            "draft_plot",
+            "test-model",
+        )
+        .unwrap();
+    assert!(
+        matches!(adopted, SynopsisWritten::Saved { .. }),
+        "{adopted:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("plot/akari.md")).unwrap(),
+        "---\nroute: 灯\n---\n新しい灯の筋。\n"
+    );
+    assert_eq!(origin("plot/akari.md"), "ai");
+    let stale = ws
+        .adopt_plot_draft(None, Some("plot/akari.md"), Some(&akari), "x", "t", "m")
+        .unwrap();
+    assert!(matches!(stale, SynopsisWritten::Conflict { .. }));
+    // 無いあらすじの案を採用すると作る。
+    ws.adopt_plot_draft(Some("湊"), None, None, "湊の筋。\n", "plot_sync", "m")
+        .unwrap();
+    assert_eq!(origin("plot/湊.md"), "ai");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 箱からあらすじへ（T4-37）：提案の段階で実行でき、応答をあらすじとして読む。空の応答は読めなかった文にする。
+#[test]
+fn plot_sync_reads_plot() {
+    let root = houkago_copy("plot-sync");
+    let project = load_project(&root).unwrap();
+    let definition = task(&project, "plot_sync");
+    assert_eq!(
+        (definition.level, definition.output),
+        (ai::TaskLevel::Propose, ai::TaskOutput::Plot)
+    );
+    let task = ai::with_plot_request(
+        &definition,
+        &ai::PlotRequest {
+            route: Some("灯".to_owned()),
+            direction: String::new(),
+        },
+    );
+    let (outcome, request) = run(&root, &project, &task, None, "  灯の筋を並べ直した。  \n");
+    assert!(request.contains("plot/akari.md"), "{request}");
+    assert!(request.contains("## ルートの要約"), "{request}");
+    assert!(!request.contains("今回の方向性"), "{request}");
+    assert_eq!(outcome.plot.as_deref(), Some("灯の筋を並べ直した。\n"));
+    let (outcome, _) = run(&root, &project, &task, None, "```\n\n```");
+    assert_eq!(outcome.plot, None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// あらすじから箱に割る（T4-37）：採用しなかった候補へのジャンプは除き、選択肢は行き先を除いて残す。
+#[test]
+fn adopted_skeleton_drops_jumps_to_unadopted() {
+    let scene = |id: &str, lines: &[&str]| ai::SkeletonScene {
+        id: id.to_owned(),
+        title: id.to_owned(),
+        summary: None,
+        route: None,
+        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+    };
+    let scenes = [
+        scene(
+            "a1",
+            &["@選択", "- 行く -> a2", "- 待つ if x == 1 -> a3", "@end"],
+        ),
+        scene("a2", &["-> s010"]),
+        scene("a3", &["-> a1"]),
+    ];
+    let known: std::collections::BTreeSet<String> = ["s010", "a1", "a2"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let adopted = ai::adopted_skeleton(&scenes[..2], &known);
+    assert_eq!(
+        adopted[0].lines,
+        ["@選択", "- 行く -> a2", "- 待つ if x == 1", "@end"]
+    );
+    assert_eq!(adopted[1].lines, ["-> s010"]);
+    let only_a3: std::collections::BTreeSet<String> =
+        ["a3"].iter().map(|s| (*s).to_owned()).collect();
+    assert!(
+        ai::adopted_skeleton(&scenes[2..], &only_a3)[0]
+            .lines
+            .is_empty()
+    );
+}
+
+/// あらすじのファイルはあるが本文が空（空白だけ）なら、空いているとみなして書く（フロントマターは残す）。
+#[test]
+fn draft_plot_fills_empty_synopsis_file() {
+    let root = houkago_copy("draft-plot-empty");
+    fs::write(
+        root.join("plot/minato.md"),
+        "---\nroute: 湊\nmemo: x\n---\n  \n",
+    )
+    .unwrap();
+    let mut ws = Workspace::open(&root).unwrap();
+    let written = ws
+        .write_plot_draft(Some("湊"), "湊の筋。\n", false, "draft_plot", "m")
+        .unwrap();
+    let PlotDraft::Written { file, before, text } = written else {
+        panic!("書くはず");
+    };
+    assert_eq!(file, "plot/minato.md");
+    assert_eq!(
+        before.as_deref(),
+        Some("---\nroute: 湊\nmemo: x\n---\n  \n")
+    );
+    assert_eq!(text, "---\nroute: 湊\nmemo: x\n---\n湊の筋。\n");
+    let provenance = read_provenance(&root).unwrap();
+    assert_eq!(
+        provenance.latest_fields()[&("plot/minato.md", "#body")].origin,
+        "ai"
+    );
     let _ = fs::remove_dir_all(&root);
 }

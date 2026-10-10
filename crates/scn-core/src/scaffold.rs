@@ -23,7 +23,7 @@ const GUIDE: &str = include_str!("../../../docs/guide/scn.md");
 pub const GENERATED_DOCS: [&str; 2] = ["FORMAT.md", "SCN.md"];
 
 /// 作品フォルダの中に置くファイル（パスと中身）。`{{title}}` は作品名にする。
-const TEMPLATES: [(&str, &str); 24] = [
+const TEMPLATES: [(&str, &str); 26] = [
     ("project.toml", include_str!("../templates/project.toml")),
     ("CLAUDE.md", include_str!("../templates/CLAUDE.md")),
     ("concept.md", include_str!("../templates/concept.md")),
@@ -59,6 +59,10 @@ const TEMPLATES: [(&str, &str); 24] = [
         include_str!("../templates/ai/draft_entries.yaml"),
     ),
     (
+        "ai/draft_plot.yaml",
+        include_str!("../templates/ai/draft_plot.yaml"),
+    ),
+    (
         "ai/draft_stub.yaml",
         include_str!("../templates/ai/draft_stub.yaml"),
     ),
@@ -69,6 +73,10 @@ const TEMPLATES: [(&str, &str); 24] = [
     (
         "ai/idea_sort.yaml",
         include_str!("../templates/ai/idea_sort.yaml"),
+    ),
+    (
+        "ai/plot_sync.yaml",
+        include_str!("../templates/ai/plot_sync.yaml"),
     ),
     (
         "ai/rephrase.yaml",

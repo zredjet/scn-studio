@@ -20,6 +20,7 @@ import type {
   FieldsWritten,
   IdeaCandidate,
   IdeaSuggestion,
+  PlotDraft,
   PlotWriteResult,
   SceneSummary,
   SkeletonScene,
@@ -272,6 +273,14 @@ export type RunResult =
       readonly created: readonly string[];
       /** 書かなかったもののわけ（設定の下書き。T4-5）。 */
       readonly notes: readonly string[];
+      /** あらすじの下書き（`output: plot`。書いたか案か。T4-37）。 */
+      readonly plotDraft?: PlotDraft | null;
+      /**
+       * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
+       * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
+       */
+      readonly request?: string | null;
+      readonly preview?: boolean;
       readonly unread: readonly string[];
       readonly tokens: string;
     }
@@ -324,6 +333,14 @@ export function historyStatus(
         return result.ideaCandidates.length === 0
           ? "候補なし"
           : `候補 ${result.ideaCandidates.length}件`;
+      if (output === "plot") {
+        // あらすじ（T4-37）：書いたか、案か、読めないか。
+        const draft = result.plotDraft ?? null;
+        if (draft === null) return "あらすじを読めません";
+        return draft.kind === "written"
+          ? "あらすじを書きました"
+          : "あらすじの案";
+      }
       if (output === "concept" || output === "entries") {
         // 企画書・設定の下書き（T4-4・T4-5）：作ったエントリ、書いた項目、案の数。
         if (result.fields.length === 0 && result.created.length === 0)
@@ -697,6 +714,8 @@ export interface SkeletonTarget {
   readonly route: string | null;
   readonly file: string | null;
   readonly newChapter: string | null;
+  /** 書かずに候補として見せる（プロット表示のあらすじから箱に割る。T4-37）。 */
+  readonly preview?: boolean;
 }
 
 /** 章の要約をまとめて作り直している回（T3-10）。 */
@@ -756,4 +775,26 @@ export function ideaCount(text: string): number {
 /** ネタ出しの頼みを、実行の引数（`route`）にする（T4-29）。 */
 export function ideaRequestArg(direction: string, count: number): string {
   return JSON.stringify({ direction: direction.trim(), count });
+}
+
+/**
+ * あらすじのタスク（T4-37）の頼み：対象のルート（null はルートの無いシーンの列）と方向性（実行の `route` の引数に
+ * JSON で渡す。コアの `ai::PlotRequest`）。
+ */
+export function plotRequestArg(
+  route: string | null,
+  direction: string,
+): string {
+  return JSON.stringify({ route, direction: direction.trim() });
+}
+
+/** あらすじの頼みのルート（`plotRequestArg` の逆。JSON でなければ、ルートの名前そのもの）。 */
+export function plotRequestRoute(arg: string | null): string | null {
+  if (arg === null) return null;
+  try {
+    const parsed = JSON.parse(arg) as { route?: unknown };
+    return typeof parsed.route === "string" ? parsed.route : null;
+  } catch {
+    return arg;
+  }
 }

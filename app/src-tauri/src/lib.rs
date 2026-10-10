@@ -2923,6 +2923,17 @@ fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::Ai
             .unwrap_or_default();
         return Ok(ai::with_idea_request(definition, &request));
     }
+    // あらすじ（T4-37）では、対象のルートと方向性（JSON。ルートの名前だけでもよい）。
+    if definition.output == ai::TaskOutput::Plot {
+        let request: ai::PlotRequest = match route {
+            Some(r) => serde_json::from_str(r).unwrap_or_else(|_| ai::PlotRequest {
+                route: Some(r.to_owned()),
+                direction: String::new(),
+            }),
+            None => ai::PlotRequest::default(),
+        };
+        return Ok(ai::with_plot_request(definition, &request));
+    }
     Ok(match route.map(str::trim).filter(|r| !r.is_empty()) {
         Some(route) if ai::is_skeleton(definition) => ai::with_route(definition, route),
         // 設定の下書きでは、対象のエントリのパス（T4-5）。
@@ -3227,6 +3238,15 @@ fn plot_response(
     workspace: &Workspace,
     written: &scn_core::workspace::PlotWritten,
 ) -> Result<Response, String> {
+    plot_response_with(workspace, written, &[])
+}
+
+/// [`plot_response`] に、書いた章の前と後（プロット表示の取り消し。T4-37）を添える。
+fn plot_response_with(
+    workspace: &Workspace,
+    written: &scn_core::workspace::PlotWritten,
+    changes: &[FileChange],
+) -> Result<Response, String> {
     if let Some(reason) = &written.written.refused {
         return json_response(&json!({ "kind": "refused", "reason": reason }));
     }
@@ -3248,6 +3268,7 @@ fn plot_response(
         "provenance_problem": saved.provenance_problem,
         "summary": summary,
         "checks": checks,
+        "changes": changes,
     }))
 }
 
@@ -3288,11 +3309,28 @@ fn write_ai_skeleton(
     route: Option<String>,
     task: String,
     model: String,
+    adopted: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), file.as_deref())?;
+    // プロット表示で選んだ候補だけを書く（T4-37）：採用しなかった候補へのジャンプは除く。
+    let scenes = if adopted == Some(true) {
+        let mut known: std::collections::BTreeSet<String> = analyze(workspace.project())
+            .scenes
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        known.extend(scenes.iter().map(|s| s.id.clone()));
+        ai::adopted_skeleton(&scenes, &known)
+    } else {
+        scenes
+    };
+    let before = file
+        .as_deref()
+        .and_then(|f| workspace.text(f))
+        .map(str::to_owned);
     let (file, created) = match (file, new_chapter) {
         (_, Some(name)) => (
             workspace.add_chapter(&name).map_err(|e| e.to_string())?,
@@ -3311,7 +3349,64 @@ fn write_ai_skeleton(
     if created && !written.as_ref().is_ok_and(|w| w.written.saved.is_some()) {
         let _ = workspace.delete_chapter(&file);
     }
-    plot_response(workspace, &written.map_err(|e| e.to_string())?)
+    let written = written.map_err(|e| e.to_string())?;
+    // 今ある章に書いたら、前と後（プロット表示の取り消し。T4-37）。
+    let changes = match (&written.written.saved, before) {
+        (Some(saved), Some(before)) if !created => vec![FileChange {
+            path: written.file.clone(),
+            before: Some(before),
+            after: Some(saved.text.clone()),
+        }],
+        _ => Vec::new(),
+    };
+    plot_response_with(workspace, &written, &changes)
+}
+
+/// あらすじの下書き（AI の応答。T4-37）：空いていれば書き（`propose_only` なら書かない）、あれば案を返す。
+#[tauri::command]
+fn write_plot_draft(
+    route: Option<String>,
+    body: String,
+    propose_only: bool,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let draft = workspace
+        .write_plot_draft(route.as_deref(), &body, propose_only, &task, &model)
+        .map_err(|e| e.to_string())?;
+    json_response(&json!({
+        "draft": draft,
+        "provenance_problem": workspace.take_field_provenance_problem(),
+    }))
+}
+
+/// あらすじの案を採用する（人の操作。T4-37）。
+#[tauri::command]
+fn adopt_plot_draft(
+    route: Option<String>,
+    file: Option<String>,
+    seen: Option<String>,
+    body: String,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let written = workspace
+        .adopt_plot_draft(
+            route.as_deref(),
+            file.as_deref(),
+            seen.as_deref(),
+            &body,
+            &task,
+            &model,
+        )
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&written, "あらすじ")?)
 }
 
 /// 要約のずれ（T3-10）：シーン要約（`.cache/summaries.json` の、本文の変わっていないもの）とメタ情報の summary が
@@ -4211,6 +4306,8 @@ pub fn run() {
             restore_files,
             read_synopses,
             write_synopsis,
+            write_plot_draft,
+            adopt_plot_draft,
             add_flow_edge,
             symbol_at,
             rename_preview,

@@ -30,6 +30,7 @@ import { bodyOfText } from "../bible/fields.ts";
 import {
   addFlowEdge,
   addStub,
+  adoptPlotDraft,
   confirm,
   deleteStub,
   editSceneCard,
@@ -40,6 +41,7 @@ import {
   readSynopses,
   restoreFiles,
   sceneGraph,
+  writeAiSkeleton,
   writeLayout,
   writeSynopsis,
 } from "../core/api.ts";
@@ -74,6 +76,7 @@ import {
   startSceneOf,
 } from "./model.ts";
 import { nodeTypes } from "./nodes.tsx";
+import { type PlotAi, PlotAiPanel, skeletonResultFor } from "./PlotAiPanel.tsx";
 import { DeleteDialog, MoveDialog, RouteDialog } from "./PlotDialogs.tsx";
 import { PlotView } from "./PlotView.tsx";
 import {
@@ -124,6 +127,8 @@ interface Props {
   readonly ideasVersion: number;
   readonly plotVersion: number;
   readonly shown: number;
+  /** プロットへの AI 支援（T4-37）。 */
+  readonly plotAi: PlotAi;
 }
 
 /** フロー図の AI の分岐案（T3-10）。 */
@@ -240,6 +245,7 @@ export function SceneGraph({
   ideasVersion,
   plotVersion,
   shown,
+  plotAi,
 }: Props) {
   /**
    * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
@@ -261,6 +267,11 @@ export function SceneGraph({
   const [withHold, setWithHold] = useState(false);
   /** 「＋ ルート」の欄（T4-36）。 */
   const [routeOpen, setRouteOpen] = useState(false);
+  /** 足した骨格の候補（回の番号と ID。残りを後で足せる。T4-37）。 */
+  const [adoptedCandidates, setAdoptedCandidates] = useState<{
+    readonly run: number;
+    readonly ids: ReadonlySet<string>;
+  } | null>(null);
   /** プロット表示の取り消し（そのセッションの中で複数段。T4-35、R229）。 */
   const [undo, setUndo] = useState<readonly UndoEntry[]>([]);
   /** 動かす・消す前の確かめの欄（T4-35）。 */
@@ -406,6 +417,27 @@ export function SceneGraph({
     setLayout((l) => ({ ...l, scene: apply(l.scene) }));
     setMoved((m) => ({ ...m, scene: apply(m.scene) }));
   };
+  /** 足した骨格の候補（その回の）。 */
+  const adoptedFor = (run: number | undefined): ReadonlySet<string> =>
+    adoptedCandidates !== null && adoptedCandidates.run === run
+      ? adoptedCandidates.ids
+      : new Set();
+  /** 列に重ねる骨格の候補（その列に頼んで書かずに持ったもの。足したものは除く。T4-37）。 */
+  const candidatesOf = (
+    columns: readonly { readonly key: string; readonly route: string | null }[],
+  ) => {
+    for (const c of columns) {
+      const result = skeletonResultFor(plotAi.skeleton, c.route);
+      if (result?.kind !== "ok") continue;
+      const adopted = adoptedFor(result.run);
+      return {
+        column: c.key,
+        scenes: result.skeleton.filter((s) => !adopted.has(s.id)),
+      };
+    }
+    return null;
+  };
+
   /** 未配置のメモを溝へ置く（スタブに昇格する。T4-36）。できなければ誤りの文。 */
   const placeMemo = async (
     memo: Idea,
@@ -927,6 +959,7 @@ export function SceneGraph({
                 })
               }
               notices={synopses?.problems ?? []}
+              candidates={candidatesOf(plot.columns)}
             />
           )}
           {view === "graph" && (
@@ -1170,6 +1203,96 @@ export function SceneGraph({
             selected={selected}
             onOpen={onOpen}
             ai={ai}
+            extra={
+              view === "plot" && plot !== null ? (
+                <PlotAiPanel
+                  ai={plotAi}
+                  columns={plotColumns}
+                  column={
+                    selectedScene === null
+                      ? null
+                      : (selectedScene.meta.route ?? "")
+                  }
+                  adopted={adoptedFor(plotAi.skeleton.result?.run)}
+                  chapters={chapters}
+                  chapterFor={(column) =>
+                    [...plot.bands]
+                      .reverse()
+                      .find((b) =>
+                        b.cells.some(
+                          (c) => c.column === column && c.cards.length > 0,
+                        ),
+                      )?.file ?? null
+                  }
+                  dirtyChapters={dirtyChapters}
+                  onAdoptPlot={async (draft, task, model) => {
+                    try {
+                      const written = await adoptPlotDraft(
+                        draft.route,
+                        draft.file,
+                        draft.seen,
+                        draft.proposed,
+                        task,
+                        model,
+                      );
+                      reloadSynopses();
+                      return written.kind === "saved"
+                        ? null
+                        : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+                    } catch (e) {
+                      return String(e);
+                    }
+                  }}
+                  onAdoptSkeleton={async (
+                    scenes,
+                    route,
+                    file,
+                    task,
+                    run,
+                    model,
+                  ) => {
+                    try {
+                      const result = await writeAiSkeleton(
+                        file,
+                        null,
+                        scenes,
+                        route,
+                        task,
+                        model,
+                        true,
+                      );
+                      if (result.kind === "refused") return result.reason;
+                      if (result.kind === "conflict")
+                        return "章が外で変わっていたので、書きませんでした";
+                      onStoryWritten({
+                        file: result.file,
+                        text: result.text,
+                        summary: result.summary,
+                        checks: result.checks,
+                      });
+                      record(
+                        `AIの箱（${scenes.length}）を足す`,
+                        result.changes,
+                      );
+                      // 足した候補を覚え、全部を足したら結果を閉じる。
+                      const ids = new Set([
+                        ...adoptedFor(run),
+                        ...scenes.map((s) => s.id),
+                      ]);
+                      setAdoptedCandidates({ run, ids });
+                      const all =
+                        plotAi.skeleton.result?.kind === "ok"
+                          ? plotAi.skeleton.result.skeleton
+                          : [];
+                      if (all.every((s) => ids.has(s.id))) plotAi.onHide(run);
+                      return null;
+                    } catch (e) {
+                      return String(e);
+                    }
+                  }}
+                />
+              ) : null
+            }
             overview={{
               checks,
               counts,

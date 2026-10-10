@@ -6038,3 +6038,45 @@ button.sb-btn:hover {
   flex-direction: column;
   gap: 6px;
 }
+
+/* プロットへの AI 支援（T4-37）：右の欄の AI の欄と、列に重ねる骨格の候補 */
+.plot-ai {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.plot-ai-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plot-ai-text {
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.plot-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plot-ai-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plot-candidates-head {
+  color: var(--ai);
+}
+
+.plot-candidate {
+  background: var(--ai-tint);
+}

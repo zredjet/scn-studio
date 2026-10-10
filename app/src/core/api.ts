@@ -61,6 +61,7 @@ import type {
   MovePreview,
   OpenedProject,
   Playthrough,
+  PlotDraft,
   PlotEditedResult,
   PlotWriteResult,
   PluginItem,
@@ -896,12 +897,48 @@ export function writeAiSkeleton(
   route: string | null,
   task: string,
   model: string,
+  adopted = false,
 ): Promise<PlotWriteResult> {
   return invoke<PlotWriteResult>("write_ai_skeleton", {
     file,
     newChapter,
     scenes,
     route,
+    task,
+    model,
+    // プロット表示で選んだ候補だけを書く（採用しなかった候補へのジャンプは除く。T4-37）。
+    adopted,
+  });
+}
+
+/** あらすじの下書き（AI の応答）を書く：空いていれば書き（`proposeOnly` なら書かない）、あれば案（T4-37）。 */
+export function writePlotDraft(
+  route: string | null,
+  body: string,
+  proposeOnly: boolean,
+  task: string,
+  model: string,
+): Promise<{
+  readonly draft: PlotDraft;
+  readonly provenance_problem: string | null;
+}> {
+  return invoke("write_plot_draft", { route, body, proposeOnly, task, model });
+}
+
+/** あらすじの案を採用する（人の操作。無ければ作る。T4-37）。 */
+export function adoptPlotDraft(
+  route: string | null,
+  file: string | null,
+  seen: string | null,
+  body: string,
+  task: string,
+  model: string,
+): Promise<SynopsisWritten> {
+  return invoke<SynopsisWritten>("adopt_plot_draft", {
+    route,
+    file,
+    seen,
+    body,
     task,
     model,
   });

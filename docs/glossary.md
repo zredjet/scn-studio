@@ -15,6 +15,7 @@
 | 昇格 | promote | メモから設定エントリ・スタブシーン・伏線を作ること |
 | 昇格先 | promoted_to / target | メモの `promoted_to`（`scene/<ID>` か `<型>/<ID>`）。解いたものは `IdeaTarget` |
 | あらすじ | synopsis | `plot/<名前>.md`。ルートごとの散文の筋（スタブより上の下書きの層。T4-36） |
+| あらすじの下書き | plot draft | AI のあらすじの下書き（`draft_plot`。空いていれば書き、あれば案。`PlotDraft`。T4-37） |
 | 未配置 | unplaced | 採用で、まだ昇格していないアイデアメモ（プロット表示の欄。T4-36） |
 
 ## 設定DB

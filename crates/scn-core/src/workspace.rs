@@ -304,6 +304,26 @@ pub struct FileChange {
     pub after: Option<String>,
 }
 
+/// あらすじの下書き（T4-37）：空いていたので書いたか、本文があるので案にしたか。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlotDraft {
+    Written {
+        file: String,
+        before: Option<String>,
+        text: String,
+    },
+    Proposed {
+        /// 今のあらすじ（無ければ `None`。採用すると作る）。
+        file: Option<String>,
+        route: Option<String>,
+        current: String,
+        proposed: String,
+        /// 案を見せたときのあらすじの中身（採用のときに比べる）。
+        seen: Option<String>,
+    },
+}
+
 /// あらすじを書いた結果（T4-36）：書いた（ファイルと中身）か、画面が読んだ後に外で変わっていたか（今の中身。
 /// 無ければ `None`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3163,6 +3183,19 @@ impl Workspace {
         seen: Option<&str>,
         body: &str,
     ) -> Result<SynopsisWritten, ProjectError> {
+        self.write_synopsis_as(file, route, seen, body, None)
+    }
+
+    /// あらすじの本文を書く。`ai` が `Some((タスク, モデル))` なら AI が書いたものとして本文の出自を `ai` と記録し、
+    /// `None` なら人が書いたものとして、今の出自が `ai` の本文を直したら `ai-edited` と記録する。
+    fn write_synopsis_as(
+        &mut self,
+        file: Option<&str>,
+        route: Option<&str>,
+        seen: Option<&str>,
+        body: &str,
+        ai: Option<(&str, &str)>,
+    ) -> Result<SynopsisWritten, ProjectError> {
         let refused = |message: String| ProjectError::Refused(message);
         let body = body.replace("\r\n", "\n");
         let Some(file) = file else {
@@ -3185,6 +3218,7 @@ impl Workspace {
             self.write_settings_file(&file, &text)?;
             // 前に同じ名前のあらすじが AI のものだった記録が残っていれば打ち消す。
             self.reset_stale_fields(&file);
+            self.record_synopsis_origin(&file, ai);
             return Ok(SynopsisWritten::Saved {
                 file,
                 before: None,
@@ -3221,12 +3255,83 @@ impl Workspace {
             set_body(&current, &body)
         };
         self.write_settings_file(file, &text)?;
-        self.record_edited_ai_fields(file, &current, &text);
+        if ai.is_some() {
+            self.record_synopsis_origin(file, ai);
+        } else {
+            self.record_edited_ai_fields(file, &current, &text);
+        }
         Ok(SynopsisWritten::Saved {
             file: file.to_owned(),
             before: Some(current),
             text,
         })
+    }
+
+    /// AI が書いたあらすじの本文の出自を `ai` と記録する（書けなければ、わけを残す）。
+    fn record_synopsis_origin(&mut self, file: &str, ai: Option<(&str, &str)>) {
+        if let Some((task, model)) = ai {
+            self.field_provenance_problem = self
+                .record_ai_fields(file, &[crate::provenance::BODY_KEY.to_owned()], task, model)
+                .err();
+        }
+    }
+
+    /// あらすじの下書き（AI の応答。T4-37）：そのルートのあらすじが無いか本文が空なら書き（`propose_only` なら
+    /// 書かない）、出自を `ai` と記録する。本文があれば書かずに、今の本文と案を返す（人が採用する）。
+    pub fn write_plot_draft(
+        &mut self,
+        route: Option<&str>,
+        body: &str,
+        propose_only: bool,
+        task: &str,
+        model: &str,
+    ) -> Result<PlotDraft, ProjectError> {
+        let existing = self.synopses().for_route(route).cloned();
+        let empty = existing.as_ref().is_none_or(|s| s.body.trim().is_empty());
+        if propose_only || !empty {
+            return Ok(PlotDraft::Proposed {
+                file: existing.as_ref().map(|s| s.file.clone()),
+                route: route.map(str::to_owned),
+                current: existing
+                    .as_ref()
+                    .map(|s| s.body.clone())
+                    .unwrap_or_default(),
+                proposed: body.to_owned(),
+                seen: existing.map(|s| s.text),
+            });
+        }
+        let written = match &existing {
+            Some(s) => self.write_synopsis_as(
+                Some(&s.file),
+                None,
+                Some(&s.text),
+                body,
+                Some((task, model)),
+            )?,
+            None => self.write_synopsis_as(None, route, None, body, Some((task, model)))?,
+        };
+        match written {
+            SynopsisWritten::Saved { file, before, text } => {
+                Ok(PlotDraft::Written { file, before, text })
+            }
+            SynopsisWritten::Conflict { file, .. } => Err(ProjectError::Refused(format!(
+                "{file} が外で変わったので、書きませんでした。もう一度実行してください"
+            ))),
+        }
+    }
+
+    /// あらすじの案を採用する（人の操作。T4-37）：あらすじの本文を案で置き換え（無ければ作り）、出自を `ai` と
+    /// 記録する。`seen` は案を見せたときの中身で、今のディスクの中身と違えば書かずに今の中身を返す。
+    pub fn adopt_plot_draft(
+        &mut self,
+        route: Option<&str>,
+        file: Option<&str>,
+        seen: Option<&str>,
+        body: &str,
+        task: &str,
+        model: &str,
+    ) -> Result<SynopsisWritten, ProjectError> {
+        self.write_synopsis_as(file, route, seen, body, Some((task, model)))
     }
 
     // ---- 動かす・消す・取り消す（プロット表示。T4-35、D092） ----

@@ -21,7 +21,7 @@ import {
 } from "react";
 import { isComposingKey } from "../bible/fields.ts";
 import { defaultTitle, firstLine } from "../concept/ideas.ts";
-import type { Idea } from "../core/types.ts";
+import type { Idea, SkeletonScene } from "../core/types.ts";
 import { SceneMarkView } from "../scenes/SceneMark.tsx";
 import {
   cardValueProblem,
@@ -81,6 +81,11 @@ interface Props {
   readonly onPlaceMemo: (idea: Idea, slot: PlotSlot) => void;
   /** あらすじを読み飛ばした知らせ（同じルートが2つなど）。 */
   readonly notices: readonly string[];
+  /** AI の骨格の候補（あらすじから箱に割る。列に点線のカードで重ねる。T4-37）。 */
+  readonly candidates: {
+    readonly column: string;
+    readonly scenes: readonly SkeletonScene[];
+  } | null;
 }
 
 /** 動かす・置くもの：カードか、未配置のメモ。 */
@@ -121,6 +126,7 @@ export function PlotView({
   onWithHold,
   onPlaceMemo,
   notices,
+  candidates,
 }: Props) {
   /** 「動かす」「置く」を押して、置き場所の溝を選んでいるもの。 */
   const [moving, setMoving] = useState<Payload | null>(null);
@@ -382,6 +388,37 @@ export function PlotView({
               )),
             ];
           })}
+          {candidates !== null &&
+            candidates.scenes.length > 0 && [
+              <div
+                key="band:candidates"
+                className="plot-band-head plot-candidates-head"
+              >
+                <b>AIの候補</b>
+                <span>未採用。右の欄で選んで、書く章を決めて足します</span>
+              </div>,
+              ...plot.columns.map((c) => (
+                <div key={`candidates:${c.key}`} className="plot-cell">
+                  {c.key === candidates.column &&
+                    candidates.scenes.map((s) => (
+                      <article
+                        key={s.id}
+                        className="card card-proposal plot-card plot-candidate"
+                        aria-label={`AIの候補 ${s.id} ${s.title}`}
+                      >
+                        <span className="plot-card-head">
+                          <span className="tag tag-ai">AI案</span>
+                          <span className="plot-card-id">{s.id}</span>
+                        </span>
+                        <b className="plot-card-title">{s.title}</b>
+                        {s.summary !== null && (
+                          <p className="plot-card-summary">{s.summary}</p>
+                        )}
+                      </article>
+                    ))}
+                </div>
+              )),
+            ]}
         </div>
       </div>
       {drag !== null && (

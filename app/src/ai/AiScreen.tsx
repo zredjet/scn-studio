@@ -472,6 +472,11 @@ export function AiScreen({
               {taskBlocked !== null && (
                 <p className="notice notice-warn">{taskBlocked}</p>
               )}
+              {task.output === "plot" && (
+                <p className="notice">
+                  あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。
+                </p>
+              )}
               {task.level === "auto" ? (
                 <AutoPanel
                   key={task.id}
@@ -602,6 +607,7 @@ export function AiScreen({
                           confirming ||
                           (sceneNeeded && scene === null) ||
                           skeletonMissing ||
+                          task.output === "plot" ||
                           shown?.assembled.problem != null
                         }
                         title={blocked ?? undefined}

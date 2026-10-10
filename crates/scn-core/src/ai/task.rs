@@ -63,6 +63,8 @@ pub enum TaskOutput {
     /// アイデアの候補（提案の段階。人が選んだものだけをアイデアメモとして足す。T4-29）。
     #[serde(rename = "idea_candidates")]
     IdeaCandidates,
+    /// あらすじ（生成の段階は空いていれば書き、あれば案。提案の段階はいつも案。T4-37）。
+    Plot,
 }
 
 impl TaskOutput {
@@ -77,6 +79,7 @@ impl TaskOutput {
             "concept" => Some(Self::Concept),
             "entries" => Some(Self::Entries),
             "idea_candidates" => Some(Self::IdeaCandidates),
+            "plot" => Some(Self::Plot),
             _ => None,
         }
     }
@@ -85,9 +88,17 @@ impl TaskOutput {
         match level {
             TaskLevel::Review => matches!(self, Self::Findings | Self::Summary | Self::Ideas),
             TaskLevel::Propose => {
-                matches!(self, Self::Diff | Self::Proposals | Self::IdeaCandidates)
+                matches!(
+                    self,
+                    Self::Diff | Self::Proposals | Self::IdeaCandidates | Self::Plot
+                )
             }
-            TaskLevel::Generate => matches!(self, Self::Draft | Self::Concept | Self::Entries),
+            TaskLevel::Generate => {
+                matches!(
+                    self,
+                    Self::Draft | Self::Concept | Self::Entries | Self::Plot
+                )
+            }
             TaskLevel::Auto => self == Self::Draft,
         }
     }

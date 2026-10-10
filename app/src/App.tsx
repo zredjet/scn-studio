@@ -26,6 +26,7 @@ import {
   isSkeleton,
   mergeFindings,
   type ProposalSet,
+  plotRequestRoute,
   plotWrittenText,
   proposalsByFile,
   type RunResult,
@@ -131,6 +132,7 @@ import {
   writeAiSkeleton,
   writeConceptDraft,
   writeEntriesDraft,
+  writePlotDraft,
 } from "./core/api.ts";
 import type { PreviewData } from "./core/ir.ts";
 import { PositionMap } from "./core/position.ts";
@@ -201,6 +203,7 @@ import type { Definition } from "./editor/navigate.ts";
 import { type FindSpec, findAll } from "./editor/projectSearch.ts";
 import { hasMixedLineBreaks, lineBreakOf } from "./editor/state.ts";
 import { ExportScreen } from "./export/ExportScreen.tsx";
+import type { PlotAi } from "./graph/PlotAiPanel.tsx";
 import { type FlowView, SceneGraph } from "./graph/SceneGraph.tsx";
 import {
   aiStatus,
@@ -2691,8 +2694,12 @@ export function App() {
       aiRun.current += 1;
       const run = aiRun.current;
       const task = info.task;
-      // ルートの骨格は、書く先を送る前に確かめる（書けないのに送らない）。
-      const blocked = isSkeleton(task) ? skeletonProblem(target) : null;
+      // ルートの骨格は、書く先を送る前に確かめる（書けないのに送らない）。プロット表示の候補（書かずに見せる）は
+      // 書く章を後で選ぶので確かめない（T4-37）。
+      const blocked =
+        isSkeleton(task) && target?.preview !== true
+          ? skeletonProblem(target)
+          : null;
       if (blocked !== null) {
         setAiResults((m) =>
           new Map(m).set(task.id, {
@@ -2740,7 +2747,7 @@ export function App() {
                     outcome.model,
                     target?.route ?? null,
                   )
-                : isSkeleton(task)
+                : isSkeleton(task) && target?.preview !== true
                   ? await writeSkeleton(
                       outcome.skeleton,
                       outcome.model,
@@ -2755,6 +2762,28 @@ export function App() {
                         outcome.model,
                       )
                     : null;
+          // あらすじ（T4-37）：空いていれば書き（提案の段階は書かない）、あれば案にする。書いたらプロット表示が
+          // 読み直す（自分の書き込みは知らせが来ない）。書けなかったら、そのわけを結果に残す。
+          let plotProblem: string | null = null;
+          const plotDraft =
+            task.output === "plot" && outcome.plot !== null
+              ? await writePlotDraft(
+                  plotRequestRoute(target?.route ?? null),
+                  outcome.plot,
+                  task.level === "propose",
+                  task.id,
+                  outcome.model,
+                )
+                  .then((r) => {
+                    if (r.draft.kind === "written")
+                      setPlotVersion((n) => n + 1);
+                    return r.draft;
+                  })
+                  .catch((e: unknown) => {
+                    plotProblem = `あらすじを書けませんでした：${String(e)}`;
+                    return null;
+                  })
+              : null;
           if (taskRun.current !== run) return;
           taskRun.current = null;
           setAiRunState(null);
@@ -2789,9 +2818,15 @@ export function App() {
               skeleton: outcome.skeleton,
               ideas: outcome.ideas,
               ideaCandidates: outcome.idea_candidates,
+              plotDraft,
+              request: target?.route ?? null,
+              preview: target?.preview === true,
               fields: written?.fields ?? [],
               created: written?.created ?? [],
-              notes: written?.notes ?? [],
+              notes: [
+                ...(written?.notes ?? []),
+                ...(plotProblem === null ? [] : [plotProblem]),
+              ],
               unread: outcome.unread,
               tokens: tokensText(outcome.completion.usage),
             },
@@ -3485,6 +3520,64 @@ export function App() {
       }),
     onCancel: cancelTaskRun,
   });
+  /**
+   * プロットへの AI 支援（T4-37）：あらすじの下書き、箱からあらすじへ（頼みは対象のルートと方向性の JSON）、
+   * あらすじから箱に割る（ルートの骨格。頼みはルートの名前。書かずに候補として見せる）。
+   */
+  const plotDraftTask = findTask(
+    aiTasks,
+    "draft_plot",
+    (t) => t.output === "plot" && t.level === "generate",
+  );
+  const plotSyncTask = findTask(
+    aiTasks,
+    "plot_sync",
+    (t) => t.output === "plot" && t.level === "propose",
+  );
+  const plotTaskOf = (
+    info: AiTaskInfo | null,
+    preview: boolean,
+  ): PlotAi["draft"] => {
+    const result = info === null ? undefined : aiResults.get(info.task.id);
+    return {
+      id: info?.task.id ?? null,
+      runner: (request) => ({
+        info,
+        running: aiRunState,
+        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+        onRun: (i, scene, digest) =>
+          runTask(i, scene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview,
+          }),
+        onCancel: cancelTaskRun,
+      }),
+      result: resultShown(result?.run, hiddenResults) ? result : undefined,
+      running: info !== null && aiRunState?.task === info.task.id,
+    };
+  };
+  const plotAi: PlotAi = {
+    draft: plotTaskOf(plotDraftTask, false),
+    sync: plotTaskOf(plotSyncTask, false),
+    skeleton: plotTaskOf(skeletonTask, true),
+    onHide: (run) => setHiddenResults((h) => new Set(h).add(run)),
+    // 前に作った作品には、あらすじのタスクの定義が無い（ひな形から足せる。T4-37）。
+    onAddTasks:
+      aiTasks !== null && (plotDraftTask === null || plotSyncTask === null)
+        ? async () => {
+            try {
+              if (plotDraftTask === null) await addTaskTemplate("draft_plot");
+              if (plotSyncTask === null) await addTaskTemplate("plot_sync");
+              setSettingsVersion((n) => n + 1);
+              return null;
+            } catch (e) {
+              return String(e);
+            }
+          }
+        : null,
+  };
   const entriesAll =
     entriesTask === null ? undefined : aiResults.get(entriesTask.task.id);
   const entriesResult = resultShown(entriesAll?.run, hiddenResults)
@@ -3940,6 +4033,7 @@ export function App() {
                           ideasVersion={ideasVersion}
                           plotVersion={plotVersion}
                           shown={shownCount}
+                          plotAi={plotAi}
                           onOpen={selectScene}
                           chapters={project.files}
                           dirtyChapters={dirty}

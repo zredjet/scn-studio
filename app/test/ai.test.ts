@@ -40,6 +40,8 @@ import {
   mergeFindings,
   needsScene,
   placeText,
+  plotRequestArg,
+  plotRequestRoute,
   plotWrittenText,
   preparedFor,
   progressText,
@@ -965,4 +967,13 @@ test("ネタ出しの数と頼み（T4-29）", () => {
     direction: "紬の展開",
     count: 3,
   });
+});
+
+test("あらすじの頼み（T4-37）：対象のルートと方向性の JSON。ルートの名前だけでも読む", () => {
+  const arg = plotRequestArg("灯", "  紬の嘘を軸に ");
+  assert.deepEqual(JSON.parse(arg), { route: "灯", direction: "紬の嘘を軸に" });
+  assert.equal(plotRequestRoute(arg), "灯");
+  assert.equal(plotRequestRoute(plotRequestArg(null, "")), null);
+  assert.equal(plotRequestRoute("灯"), "灯");
+  assert.equal(plotRequestRoute(null), null);
 });

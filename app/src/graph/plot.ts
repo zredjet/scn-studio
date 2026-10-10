@@ -8,6 +8,7 @@
 // - 溝（スタブを書く位置）：セルの先頭は先頭のカードの直前、カードの後ろはそのカードの直後、空のセルは章の
 //   末尾。新しいスタブのルートは列の値（R230）。
 
+import { plotRequestRoute, type RunResult } from "../ai/model.ts";
 import type {
   FileChange,
   Idea,
@@ -345,4 +346,34 @@ export function unplacedIdeas(
       i.promoted_to === null &&
       (i.status === "採用" || (withHold && i.status === "保留")),
   );
+}
+
+/**
+ * あらすじの AI の結果のうち、その列（ルート）に頼んだもの（T4-37）。実行中は見せない（前の回の結果を新しく頼んだ
+ * 列に出さない）。頼んだルートの分からない結果（AI実行の画面など）は見せない。
+ */
+export function plotResultOf(
+  result: RunResult | undefined,
+  running: boolean,
+  route: string | null,
+): RunResult | undefined {
+  if (running || result === undefined) return undefined;
+  if (result.kind !== "ok") return result;
+  return typeof result.request === "string" &&
+    plotRequestRoute(result.request) === route
+    ? result
+    : undefined;
+}
+
+/** 骨格の候補のうち、その列（ルート）に頼んで書かずに持ったもの（T4-37。ルートの無い列には無い）。 */
+export function skeletonResultOf(
+  result: RunResult | undefined,
+  running: boolean,
+  route: string | null,
+): RunResult | undefined {
+  if (running || result === undefined || route === null) return undefined;
+  if (result.kind !== "ok") return result;
+  return result.preview === true && result.request === route
+    ? result
+    : undefined;
 }
