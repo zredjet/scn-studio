@@ -115,6 +115,7 @@ export function StubDialog({
   at = null,
   fixedId = null,
   memo = null,
+  candidate = null,
   onSubmit,
   onClose,
 }: {
@@ -128,6 +129,11 @@ export function StubDialog({
   readonly fixedId?: string | null;
   /** 未配置のメモから置くとき（題名の初めの値と、要約はメモの最初の行。T4-36）。 */
   readonly memo?: { readonly file: string; readonly body: string } | null;
+  /** AI の箱の案から足すとき（題名と要約の初めの値。`status: ai-draft` で書く。T4-38）。 */
+  readonly candidate?: {
+    readonly title: string;
+    readonly summary: string;
+  } | null;
   /** 足す。できなければ誤りの文を返す（できれば null）。 */
   readonly onSubmit: (
     file: string,
@@ -148,10 +154,14 @@ export function StubDialog({
   const place: StubPlace = at?.place ?? { kind: "end" };
   const [id, setId] = useState(fixedId ?? suggestSceneId(sceneIds));
   const [title, setTitle] = useState(
-    memo === null ? "" : defaultTitle(memo.body),
+    memo !== null
+      ? defaultTitle(memo.body)
+      : candidate !== null
+        ? candidate.title
+        : "",
   );
   // メモから置くときの要約は、メモの最初の行（コアの昇格と同じ。欄では直さない）。
-  const [typed, setSummary] = useState("");
+  const [typed, setSummary] = useState(candidate?.summary ?? "");
   const summary = memo === null ? typed : (memoSummary(memo.body) ?? "");
   /** 足すときに断られたわけ（そのときの欄の中身。打ち直したら出さない）。 */
   const [failed, setFailed] = useState<{
@@ -176,6 +186,7 @@ export function StubDialog({
       trimHalf(summary) === "" ? null : trimHalf(summary),
       route,
       place,
+      candidate !== null,
     ),
   );
   // 書き込む行を見せてから足す（見本 12 の 3）。
@@ -194,9 +205,11 @@ export function StubDialog({
       title={
         memo !== null
           ? `メモを置く（${at?.label ?? "章の末尾"}）`
-          : at === null
-            ? "スタブを足す"
-            : `スタブを足す（${at.label}）`
+          : candidate !== null
+            ? `AIの箱の案を足す（${at?.label ?? "章の末尾"}）`
+            : at === null
+              ? "スタブを足す"
+              : `スタブを足す（${at.label}）`
       }
       onClose={onClose}
       foot={

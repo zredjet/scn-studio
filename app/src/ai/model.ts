@@ -20,6 +20,8 @@ import type {
   FieldsWritten,
   IdeaCandidate,
   IdeaSuggestion,
+  PlotAt,
+  PlotCandidate,
   PlotDraft,
   PlotWriteResult,
   SceneSummary,
@@ -275,6 +277,8 @@ export type RunResult =
       readonly notes: readonly string[];
       /** あらすじの下書き（`output: plot`。書いたか案か。T4-37）。 */
       readonly plotDraft?: PlotDraft | null;
+      /** 箱の案（`output: plot_candidates`。T4-38）。 */
+      readonly plotCandidates?: readonly PlotCandidate[];
       /**
        * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
        * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
@@ -289,6 +293,8 @@ export type RunResult =
       readonly run: number;
       readonly scene: string | null;
       readonly message: string;
+      /** 頼んだ対象（`ok` と同じ。ネタ出しの結果をどちらの画面に見せるかに使う。T4-38）。 */
+      readonly request?: string | null;
     }
   | {
       readonly kind: "cancelled";
@@ -333,6 +339,10 @@ export function historyStatus(
         return result.ideaCandidates.length === 0
           ? "候補なし"
           : `候補 ${result.ideaCandidates.length}件`;
+      if (output === "plot_candidates") {
+        const n = result.plotCandidates?.length ?? 0;
+        return n === 0 ? "箱の案なし" : `箱の案 ${n}件`;
+      }
       if (output === "plot") {
         // あらすじ（T4-37）：書いたか、案か、読めないか。
         const draft = result.plotDraft ?? null;
@@ -772,9 +782,37 @@ export function ideaCount(text: string): number {
   return Math.min(n, 10);
 }
 
-/** ネタ出しの頼みを、実行の引数（`route`）にする（T4-29）。 */
-export function ideaRequestArg(direction: string, count: number): string {
-  return JSON.stringify({ direction: direction.trim(), count });
+/**
+ * ネタ出しの頼みを、実行の引数（`route`）にする（T4-29）。プロット表示から頼むときは対象のルート（T4-38。
+ * ルートの無い列は空の文字で、ルートを限らない）も入れる（結果をどちらの画面に見せるかの印にもなる）。
+ */
+export function ideaRequestArg(
+  direction: string,
+  count: number,
+  route?: string | null,
+): string {
+  return JSON.stringify(
+    route === undefined
+      ? { direction: direction.trim(), count }
+      : { direction: direction.trim(), count, route: route ?? "" },
+  );
+}
+
+/**
+ * ネタ出しの頼みの対象のルート（`ideaRequestArg` の逆。T4-38）：プロット表示から頼んだものは列のルート（ルートの
+ * 無い列は null）、企画の画面から頼んだもの（ルートを書いていない）は undefined。
+ */
+export function ideaRequestRoute(
+  arg: string | null | undefined,
+): string | null | undefined {
+  if (arg === null || arg === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(arg) as { route?: unknown };
+    if (typeof parsed.route !== "string") return undefined;
+    return parsed.route === "" ? null : parsed.route;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -786,6 +824,38 @@ export function plotRequestArg(
   direction: string,
 ): string {
   return JSON.stringify({ route, direction: direction.trim() });
+}
+
+/**
+ * 箱の案（T4-38）の頼み：対象のルート、案を出す位置（その箱の差し替え・直前・直後）、数、方向性（コアの
+ * `ai::PlotRequest`）。
+ */
+export function plotCandidatesArg(
+  route: string | null,
+  at: PlotAt,
+  count: number,
+  direction: string,
+): string {
+  return JSON.stringify({ route, direction: direction.trim(), at, count });
+}
+
+/** 箱の案の頼みの位置（`plotCandidatesArg` の逆。無ければ null）。 */
+export function plotRequestAt(arg: string | null | undefined): PlotAt | null {
+  if (arg === null || arg === undefined) return null;
+  try {
+    const parsed = JSON.parse(arg) as { at?: unknown };
+    const at = parsed.at as { kind?: unknown; scene?: unknown } | undefined;
+    if (
+      at === undefined ||
+      at === null ||
+      typeof at.scene !== "string" ||
+      (at.kind !== "replace" && at.kind !== "before" && at.kind !== "after")
+    )
+      return null;
+    return { kind: at.kind, scene: at.scene };
+  } catch {
+    return null;
+  }
 }
 
 /** あらすじの頼みのルート（`plotRequestArg` の逆。JSON でなければ、ルートの名前そのもの）。 */

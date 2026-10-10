@@ -261,7 +261,7 @@ pub fn summary_line(body: &str) -> Option<String> {
 /// 章の末尾に足すスタブのシーン（見出しと、要約だけのメタ情報）。前の行と空行で分ける。`text` は今の章の
 /// 中身で、改行は章の改行にそろえる。
 pub fn stub_scene(text: &str, title: &str, id: &str, summary: Option<&str>) -> String {
-    crate::flowedit::stub_text(text, text.len(), title, id, summary, None)
+    crate::flowedit::stub_text(text, text.len(), title, id, summary, None, None)
 }
 
 /// 新しいメモのファイル名：`ideas/idea-NNN.md`（使われていない最初の番号）。

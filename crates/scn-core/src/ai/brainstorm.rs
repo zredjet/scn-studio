@@ -47,6 +47,10 @@ pub struct IdeaRequest {
     /// 候補の数（1〜[`MAX_IDEA_CANDIDATES`]。0 や書かなければ [`DEFAULT_IDEA_CANDIDATES`]）。
     #[serde(default)]
     pub count: u32,
+    /// 対象のルート（プロット表示から頼むとき。そのルートの筋に入るネタを頼み、文脈のあらすじもそのルートの
+    /// ものにする。T4-38）。
+    #[serde(default)]
+    pub route: Option<String>,
 }
 
 impl IdeaRequest {
@@ -59,10 +63,22 @@ impl IdeaRequest {
     }
 }
 
-/// ネタ出しの依頼に、今回の方向性と数を書き足したタスク。
+/// ネタ出しの依頼に、今回の方向性と数（と対象のルート）を書き足したタスク。
 pub fn with_idea_request(task: &AiTask, request: &IdeaRequest) -> AiTask {
     let mut t = task.clone();
-    let prompt = t.prompt.unwrap_or_default();
+    let mut prompt = t.prompt.take().unwrap_or_default();
+    if let Some(route) = request
+        .route
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        t.target_route = Some(Some(route.to_owned()));
+        prompt = format!(
+            "{}\n\n対象のルート：{route}（このルートの筋に入るネタにしてください）",
+            prompt.trim_end()
+        );
+    }
     let direction = request.direction.trim();
     let direction = if direction.is_empty() {
         "（指定なし。企画書とメモから、足りなそうな方向を選んでください）"

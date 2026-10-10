@@ -351,6 +351,12 @@ fn before(scene: &str) -> StubPlace {
 fn add_stub_at_places() {
     let story = "# 第1章\n## a #s1\n---\nroute: 灯\n---\n　a。 ^aaaa\n\n## b #s2\n　b。 ^bbbb\n";
     let root = temp_project("place", story);
+    // 開始シーンを書いておく（書いていなければ、最初のシーンの前には足さない。下の stub_keeps_start_scene）。
+    fs::write(
+        root.join("project.toml"),
+        "format_version = 0\nstart_scene = \"s1\"\n",
+    )
+    .unwrap();
     let mut ws = Workspace::open(&root).unwrap();
 
     // カード s1 の後ろ：s1 の塊（次の見出しの手前の空行まで）の後ろに、次の見出しと空行で分けて書く。
@@ -997,6 +1003,31 @@ fn delete_stub_failure_leaves_no_memo() {
     assert!(
         !root.join("ideas").exists() || fs::read_dir(root.join("ideas")).unwrap().next().is_none(),
         "メモが残っている"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `start_scene` を書いていない作品では、最初のシーンが開始シーンなので、その前（と、前の章の末尾）には足さない
+/// （動かすのと同じ。R241。T4-38）。後ろには足せる。
+#[test]
+fn stub_keeps_start_scene() {
+    let root = temp_project("start", "## a #s1\n　a。 ^aaaa\n");
+    fs::write(root.join("story/0.scn"), "# 序章\n").unwrap();
+    let mut ws = Workspace::open(&root).unwrap();
+    for (file, place) in [
+        ("story/a.scn", before("s1")),
+        ("story/0.scn", StubPlace::End),
+    ] {
+        let refused = ws
+            .stub_preview(file, "s2", "題", None, None, &place)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("開始シーン"), "{refused}");
+        assert!(ws.add_stub(file, "s2", "題", None, None, &place).is_err());
+    }
+    assert!(
+        ws.add_stub("story/a.scn", "s2", "題", None, None, &after("s1"))
+            .is_ok()
     );
     let _ = fs::remove_dir_all(&root);
 }

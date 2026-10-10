@@ -441,17 +441,73 @@ pub fn with_route(task: &AiTask, route: &str) -> AiTask {
 
 // ---- あらすじ（T4-37） ----
 
-/// あらすじの頼み（アプリはタスクの実行の `route` の引数に JSON で渡す）：対象のルート（`None` はルートの無い
-/// シーンの列）と方向性。
+/// あらすじと箱の案の頼み（アプリはタスクの実行の `route` の引数に JSON で渡す）：対象のルート（`None` はルートの
+/// 無いシーンの列）と方向性。箱の案（T4-38）では、案を出す位置と数も。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct PlotRequest {
     #[serde(default)]
     pub route: Option<String>,
     #[serde(default)]
     pub direction: String,
+    /// 案を出す位置（箱の案だけ）。
+    #[serde(default)]
+    pub at: Option<PlotAt>,
+    /// 案の数（箱の案だけ。1〜[`MAX_PLOT_CANDIDATES`]。0 や書かなければ [`DEFAULT_PLOT_CANDIDATES`]）。
+    #[serde(default)]
+    pub count: u32,
 }
 
-/// あらすじの依頼に、対象のルートと方向性を書き足したタスク（文脈の `plot` もそのルートのあらすじにする）。
+/// 1回に頼める箱の案の数の上限（T4-38）。
+pub const MAX_PLOT_CANDIDATES: u32 = 5;
+/// 箱の案の数を書かなかったときの数。
+pub const DEFAULT_PLOT_CANDIDATES: u32 = 3;
+
+impl PlotRequest {
+    /// 頼む案の数（1〜上限に収める）。
+    pub fn count(&self) -> u32 {
+        match self.count {
+            0 => DEFAULT_PLOT_CANDIDATES,
+            n => n.min(MAX_PLOT_CANDIDATES),
+        }
+    }
+}
+
+/// 箱の案を出す位置（プロット表示で選んだカードと、その前後。T4-38）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlotAt {
+    /// この箱の代わりに入る筋（要約の案）。
+    Replace { scene: String },
+    /// この箱の直前に入る筋。
+    Before { scene: String },
+    /// この箱の直後に入る筋。
+    After { scene: String },
+}
+
+impl PlotAt {
+    /// 位置のシーン。
+    pub fn scene(&self) -> &str {
+        match self {
+            Self::Replace { scene } | Self::Before { scene } | Self::After { scene } => scene,
+        }
+    }
+
+    /// 依頼に書く位置の文。
+    fn describe(&self) -> String {
+        match self {
+            Self::Replace { scene } => {
+                format!("{scene} の箱の差し替え（この箱の代わりに入る筋。プロットの並びの ★）")
+            }
+            Self::Before { scene } => {
+                format!("{scene} の箱の直前に入る筋（プロットの並びの ★）")
+            }
+            Self::After { scene } => format!("{scene} の箱の直後に入る筋（プロットの並びの ★）"),
+        }
+    }
+}
+
+/// あらすじと箱の案の依頼に、対象のルートと方向性（箱の案では位置と数）を書き足したタスク（文脈の `plot` と
+/// `plot_order` もそのルートのものにする）。
 pub fn with_plot_request(task: &AiTask, request: &PlotRequest) -> AiTask {
     let mut t = task.clone();
     let route = request
@@ -461,11 +517,24 @@ pub fn with_plot_request(task: &AiTask, request: &PlotRequest) -> AiTask {
         .filter(|r| !r.is_empty())
         .map(str::to_owned);
     t.target_route = Some(route.clone());
+    let candidates = t.output == super::task::TaskOutput::PlotCandidates;
     let mut prompt = t.prompt.unwrap_or_default().trim_end().to_owned();
     prompt.push_str(&format!(
-        "\n\n対象のルート：{}（あらすじを書くルート）",
-        route.as_deref().unwrap_or("ルートの無いシーンの列")
+        "\n\n対象のルート：{}（{}）",
+        route.as_deref().unwrap_or("ルートの無いシーンの列"),
+        if candidates {
+            "案を出すルート"
+        } else {
+            "あらすじを書くルート"
+        }
     ));
+    if candidates {
+        if let Some(at) = &request.at {
+            prompt.push_str(&format!("\n案を出す位置：{}", at.describe()));
+        }
+        prompt.push_str(&format!("\n案の数：{}", request.count()));
+        t.target_at = request.at.clone();
+    }
     let direction = request.direction.trim();
     if !direction.is_empty() {
         prompt.push_str(&format!("\n今回の方向性：{direction}"));
@@ -523,6 +592,301 @@ pub fn adopted_skeleton(
             }
         })
         .collect()
+}
+
+// ---- 箱の案とプロットの並び（T4-38） ----
+
+/// 箱の案（題名と要約）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlotCandidate {
+    pub title: String,
+    /// 1行の要約（メタ情報の `summary` に書く。複数行で返されたら1行につなぐ）。
+    pub summary: String,
+    /// 前後とのつながり（無ければ空）。
+    #[serde(default)]
+    pub reason: String,
+}
+
+fn plot_candidate_of(value: &Value) -> Option<PlotCandidate> {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(one_line)
+            .unwrap_or_default()
+    };
+    let title = text("title");
+    let summary = text("summary");
+    if title.is_empty() || summary.is_empty() {
+        return None;
+    }
+    Some(PlotCandidate {
+        title,
+        summary,
+        reason: text("reason"),
+    })
+}
+
+/// 箱の案の応答を読む（`{"candidates": [...]}`、配列、1行に1つの JSON のどれでも）。読めなかった行も返す。
+pub fn parse_plot_candidates(text: &str) -> (Vec<PlotCandidate>, Vec<String>) {
+    parse_json_items(text, "candidates", &plot_candidate_of)
+}
+
+/// プロット表示の列の名前（`route` の値。無ければ、開始シーンの列なら「共通」、ほかは「ルート未設定」）。
+fn column_label(route: Option<&str>, start_route: Option<Option<&str>>) -> String {
+    match route {
+        Some(r) => r.to_owned(),
+        None if start_route.is_none() || start_route == Some(None) => "共通".to_owned(),
+        None => "ルート未設定".to_owned(),
+    }
+}
+
+/// カードの状態の印（プロット表示と同じ。`ai-draft`、本文の無いシーン、`writing`、`done`、ほかは下書き）。
+fn mark_label(scene: &crate::ir::IrScene) -> &'static str {
+    match scene.meta.status.as_deref() {
+        Some("ai-draft") => "AI下書き",
+        _ if scene.is_stub => "スタブ",
+        Some("writing") => "執筆中",
+        Some("done") => "完成",
+        _ => "下書き",
+    }
+}
+
+/// 伏線の項目のシーンID（文字列か、文字列の並び）。
+fn foreshadow_scenes(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(id)) if !id.trim().is_empty() => vec![id.trim().to_owned()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// プロットの並び（文脈の `plot_order`。T4-38）：プロット表示の列（ルート）ごとに、箱（シーン）の並び（章の順、
+/// その中はファイルの順）と、状態・字数・要約・出口、箱の数と分量。伏線の仕込みと回収の、並びでの位置。どれも
+/// コアが計算したもの。`target` があればその列だけ（`Some(None)` はルートの無いシーンの列）、`at` があれば案を
+/// 出す位置に印（★）を付ける。
+pub fn plot_order_text(
+    project: &Project,
+    ir: &Ir,
+    target: Option<Option<&str>>,
+    at: Option<&PlotAt>,
+) -> String {
+    let start = ir
+        .start_scene
+        .as_deref()
+        .and_then(|id| ir.scenes.iter().find(|s| s.id == id))
+        .or_else(|| ir.scenes.first());
+    let start_route = start.map(|s| s.meta.route.as_deref());
+    let mut routes: Vec<Option<&str>> = Vec::new();
+    if let Some(r) = start_route {
+        routes.push(r);
+    }
+    for s in &ir.scenes {
+        if !routes.contains(&s.meta.route.as_deref()) {
+            routes.push(s.meta.route.as_deref());
+        }
+    }
+    if let Some(t) = target
+        && !routes.contains(&t)
+    {
+        routes.push(t);
+    }
+    let shown: Vec<Option<&str>> = match target {
+        Some(t) => vec![t],
+        None => routes.clone(),
+    };
+    let ids: BTreeSet<&str> = ir.scenes.iter().map(|s| s.id.as_str()).collect();
+    // シーンの列と、列の中の番号（1から）。
+    let place = |id: &str| -> Option<(Option<&str>, usize)> {
+        let scene = ir.scenes.iter().find(|s| s.id == id)?;
+        let route = scene.meta.route.as_deref();
+        let n = ir
+            .scenes
+            .iter()
+            .filter(|s| s.meta.route.as_deref() == route)
+            .position(|s| s.id == id)?;
+        Some((route, n + 1))
+    };
+    let mut out = String::from(
+        "## プロットの並び（ツールが計算したもの。列はルート、上から章の順、章の中はファイルの順。箱の数・順番・字数はこれを正とします）\n",
+    );
+    for route in &shown {
+        let label = column_label(*route, start_route);
+        let common = start_route == Some(*route);
+        let scenes: Vec<&crate::ir::IrScene> = ir
+            .scenes
+            .iter()
+            .filter(|s| s.meta.route.as_deref() == *route)
+            .collect();
+        out.push_str(&format!(
+            "\n### {label}{}\n",
+            if common {
+                "（開始シーンの列）"
+            } else {
+                ""
+            }
+        ));
+        if scenes.is_empty() {
+            out.push_str("（まだ箱がありません）\n");
+            continue;
+        }
+        // 内訳は行の札と同じ決め方で数える（本文の無い AI下書きは「AI下書き」に数え、スタブに数えない）。
+        let stubs = scenes.iter().filter(|s| mark_label(s) == "スタブ").count();
+        let drafts = scenes
+            .iter()
+            .filter(|s| s.meta.status.as_deref() == Some("ai-draft"))
+            .count();
+        let chars: usize = scenes
+            .iter()
+            .map(|s| crate::assist::scene_chars(&s.ops))
+            .sum();
+        out.push_str(&format!(
+            "箱 {}（スタブ {stubs}・AI下書き {drafts}）、本文 {chars}字\n",
+            scenes.len()
+        ));
+        for (i, scene) in scenes.iter().enumerate() {
+            let marked =
+                |want: fn(&PlotAt) -> bool| at.is_some_and(|a| a.scene() == scene.id && want(a));
+            if marked(|a| matches!(a, PlotAt::Before { .. })) {
+                out.push_str(&format!(
+                    "   ★ ここに入る筋の案を出す（{} の直前）\n",
+                    scene.id
+                ));
+            }
+            let chars = crate::assist::scene_chars(&scene.ops);
+            let state = if scene.is_stub {
+                mark_label(scene).to_owned()
+            } else {
+                format!("{}・{chars}字", mark_label(scene))
+            };
+            let summary = scene
+                .meta
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("（要約なし）");
+            let mut targets: Vec<String> = Vec::new();
+            for e in ir.edges.iter().filter(|e| e.from == scene.id) {
+                let to = if ids.contains(e.to.as_str()) {
+                    e.to.clone()
+                } else {
+                    format!("{}（無いシーン）", e.to)
+                };
+                if !targets.contains(&to) {
+                    targets.push(to);
+                }
+            }
+            let mut endings: Vec<String> = Vec::new();
+            visit(&scene.ops, &mut |op| {
+                if let Op::Ending { id: Some(id), .. } = op
+                    && !endings.contains(id)
+                {
+                    endings.push(id.clone());
+                }
+            });
+            let options = crate::assist::scene_options(&scene.ops);
+            let mut exits: Vec<String> = Vec::new();
+            if options > 0 {
+                exits.push(format!("選択肢 {options}"));
+            }
+            if !targets.is_empty() {
+                exits.push(format!("→ {}", targets.join("・")));
+            }
+            if !endings.is_empty() {
+                exits.push(format!("エンディング {}", endings.join("・")));
+            }
+            let exits = if exits.is_empty() {
+                "なし".to_owned()
+            } else {
+                exits.join("、")
+            };
+            out.push_str(&format!(
+                "{}. {}「{}」［{state}］{summary}（出口：{exits}）\n",
+                i + 1,
+                scene.id,
+                scene.title
+            ));
+            if marked(|a| matches!(a, PlotAt::Replace { .. })) {
+                out.push_str("   ★ 差し替える箱（この箱の代わりに入る筋の案を出す）\n");
+            }
+            if marked(|a| matches!(a, PlotAt::After { .. })) {
+                out.push_str(&format!(
+                    "   ★ ここに入る筋の案を出す（{} の直後）\n",
+                    scene.id
+                ));
+            }
+        }
+    }
+    // 伏線：仕込みと回収の、並びでの位置（列を絞ったときは、その列に仕込みか回収のあるものだけ）。
+    let at_text = |id: &str| match place(id) {
+        Some((route, n)) => format!("{id}（{}の{n}番目）", column_label(route, start_route)),
+        None => format!("{id}（無いシーン）"),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for entry in project
+        .bible
+        .entries
+        .iter()
+        .filter(|e| e.type_id == crate::bible::FORESHADOW_TYPE)
+    {
+        let setups = foreshadow_scenes(entry.fields.get("setup"));
+        let payoffs = foreshadow_scenes(entry.fields.get("payoff"));
+        if let Some(t) = target {
+            let touches = setups
+                .iter()
+                .chain(&payoffs)
+                .any(|id| place(id).is_some_and(|(r, _)| r == t));
+            if !touches {
+                continue;
+            }
+        }
+        let name = entry
+            .fields
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&entry.id);
+        let list = |ids: &[String]| {
+            if ids.is_empty() {
+                "なし".to_owned()
+            } else {
+                ids.iter()
+                    .map(|id| at_text(id))
+                    .collect::<Vec<_>>()
+                    .join("・")
+            }
+        };
+        let mut line = format!(
+            "- {name}（{}）：仕込み {}、回収 {}",
+            entry.id,
+            list(&setups),
+            list(&payoffs)
+        );
+        // 同じ列で、回収が仕込みのどれより前にあるか。
+        let early = payoffs.iter().any(|p| {
+            place(p).is_some_and(|(pr, pn)| {
+                setups
+                    .iter()
+                    .any(|s| place(s).is_some_and(|(sr, sn)| sr == pr && pn < sn))
+            })
+        });
+        if early {
+            line.push_str("。同じ列で、回収が仕込みより前にある");
+        }
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        out.push_str("\n### 伏線（仕込みと回収の、並びでの位置）\n");
+        out.push_str(&lines.join("\n"));
+        out.push('\n');
+    }
+    out.trim_end().to_owned()
 }
 
 // ---- レビュー：構造の検証の結果 ----

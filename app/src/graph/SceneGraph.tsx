@@ -53,6 +53,7 @@ import type {
   IrDiagnostic,
   Layout,
   LayoutPoint,
+  PlotCandidate,
   PlotEditedResult,
   SceneGraphData,
   SceneSummary,
@@ -257,6 +258,8 @@ export function SceneGraph({
         readonly id?: string;
         /** 未配置のメモから置く（T4-36）。 */
         readonly memo?: Idea;
+        /** AI の箱の案から足す（題名と要約の初めの値。`status: ai-draft`。T4-38）。 */
+        readonly candidate?: PlotCandidate;
       }
     | false
   >(false);
@@ -1063,6 +1066,7 @@ export function SceneGraph({
             at={stubOpen.at}
             fixedId={stubOpen.id ?? null}
             memo={stubOpen.memo ?? null}
+            candidate={stubOpen.candidate ?? null}
             onSubmit={async (file, id, title, text) => {
               const at = stubOpen.at;
               const memo = stubOpen.memo;
@@ -1076,6 +1080,7 @@ export function SceneGraph({
                   text === "" ? null : text,
                   at?.route ?? null,
                   at?.place ?? { kind: "end" },
+                  stubOpen.candidate !== undefined,
                 );
                 // フロー図に新しいノードの位置を置く（プロット表示から足したものは自動の配置に任せる）。
                 if (view === "graph") {
@@ -1213,6 +1218,50 @@ export function SceneGraph({
                       ? null
                       : (selectedScene.meta.route ?? "")
                   }
+                  selected={selectedScene}
+                  sceneOf={(id) => scenesById.get(id)}
+                  onAddCandidate={(candidate, at, route) => {
+                    const scene = scenesById.get(at.scene);
+                    if (scene === undefined || at.kind === "replace") return;
+                    const slot = {
+                      key: "",
+                      file: scene.file,
+                      route,
+                      place: at,
+                    };
+                    setStubOpen({
+                      at: {
+                        file: scene.file,
+                        place: at,
+                        route,
+                        label: slotText(slot),
+                      },
+                      candidate,
+                    });
+                  }}
+                  onAdoptSummary={async (id, text, shown) => {
+                    const scene = scenesById.get(id);
+                    if (scene === undefined) return `シーン ${id} がありません`;
+                    // 見せた「今」から変わっていたら書かない（案を見直してもらう）。
+                    if ((scene.meta.summary ?? null) !== shown)
+                      return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
+                    if (dirtyChapters.has(scene.file))
+                      return `${scene.file} に保存していない変更があります。保存してから採用します`;
+                    try {
+                      const result = await editSceneCard(
+                        scene.file,
+                        id,
+                        null,
+                        text,
+                      );
+                      onStoryWritten(result);
+                      record(`${id} の要約をAIの案にする`, result.changes);
+                      return null;
+                    } catch (e) {
+                      return String(e);
+                    }
+                  }}
+                  onSelectScene={(id) => setSelected(id)}
                   adopted={adoptedFor(plotAi.skeleton.result?.run)}
                   chapters={chapters}
                   chapterFor={(column) =>

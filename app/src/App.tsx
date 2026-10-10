@@ -23,6 +23,7 @@ import {
   findTask,
   type HistoryEntry,
   historyStatus,
+  ideaRequestRoute,
   isSkeleton,
   mergeFindings,
   type ProposalSet,
@@ -43,7 +44,10 @@ import { type FieldOrigin, fieldOrigins } from "./bible/origin.ts";
 import { CheckScreen } from "./check/CheckScreen.tsx";
 import { countBySeverity } from "./check/group.ts";
 import { ConceptScreen } from "./concept/ConceptScreen.tsx";
-import { brainstormKey } from "./concept/IdeaBrainstorm.tsx";
+import {
+  brainstormKey,
+  type IdeaBrainstormAi,
+} from "./concept/IdeaBrainstorm.tsx";
 import {
   addAiIdeas,
   addChapter,
@@ -2819,6 +2823,7 @@ export function App() {
               ideas: outcome.ideas,
               ideaCandidates: outcome.idea_candidates,
               plotDraft,
+              plotCandidates: outcome.plot_candidates,
               request: target?.route ?? null,
               preview: target?.preview === true,
               fields: written?.fields ?? [],
@@ -2837,7 +2842,16 @@ export function App() {
           if (taskRun.current !== run) return;
           taskRun.current = null;
           setAiRunState(null);
-          finish({ kind: "failed", run, scene, message: String(e) }, 0);
+          finish(
+            {
+              kind: "failed",
+              run,
+              scene,
+              message: String(e),
+              request: target?.route ?? null,
+            },
+            0,
+          );
         });
     },
     [
@@ -3521,6 +3535,88 @@ export function App() {
     onCancel: cancelTaskRun,
   });
   /**
+   * ネタ出し（T4-29）の、画面ごとの持ち方：企画の画面はルートを添えずに頼んだ結果（足したメモは未整理）、
+   * プロット表示はルートを添えて頼んだ結果（列ごとに見分ける。足したメモは採用で、列のルートをタグに足す。T4-38）。
+   */
+  const brainstormAiFor = (plot: boolean): IdeaBrainstormAi => {
+    const request =
+      brainstormResult === undefined || brainstormResult.kind === "cancelled"
+        ? null
+        : (brainstormResult.request ?? null);
+    const mine =
+      brainstormResult !== undefined &&
+      (ideaRequestRoute(request) !== undefined) === plot;
+    return {
+      available: brainstormTask !== null,
+      runner: brainstormRunner,
+      result: !mine
+        ? null
+        : brainstormResult?.kind === "ok"
+          ? {
+              run: brainstormResult.run,
+              ok: true,
+              candidates: brainstormResult.ideaCandidates,
+              request,
+            }
+          : brainstormResult?.kind === "failed"
+            ? {
+                run: brainstormResult.run,
+                ok: false,
+                message: brainstormResult.message,
+                request,
+              }
+            : null,
+      added: brainstormAdded,
+      onAdd: async (run, indexes) => {
+        if (
+          brainstormTask === null ||
+          brainstormResult?.kind !== "ok" ||
+          brainstormResult.run !== run
+        )
+          return {
+            count: 0,
+            problem: "結果が古くなりました。もう一度頼みます",
+          };
+        const route = plot ? ideaRequestRoute(request) : undefined;
+        const candidates = indexes.flatMap((i) => {
+          const c = brainstormResult.ideaCandidates[i];
+          if (c === undefined) return [];
+          // 列のルートをタグに足す（もうあれば足さない）。
+          return [
+            typeof route === "string" && !c.tags.includes(route)
+              ? { ...c, tags: [...c.tags, route] }
+              : c,
+          ];
+        });
+        const r = await addAiIdeas(
+          candidates,
+          brainstormTask.task.id,
+          brainstormResult.model,
+          plot,
+        );
+        // 足した分（前から順）に印を付ける。途中で失敗しても、足した分は一覧に出す。
+        const done = indexes
+          .slice(0, r.added.length)
+          .map((i) => brainstormKey(run, i));
+        setBrainstormAdded((s) => new Set([...s, ...done]));
+        setIdeasVersion((n) => n + 1);
+        setAiFieldMap(fieldOrigins(r.ai_fields));
+        return {
+          count: r.added.length,
+          problem: r.provenance_problem,
+        };
+      },
+      onDismiss: hideResult,
+      onAddTask: async () => {
+        await addTaskTemplate("idea_brainstorm");
+        setSettingsVersion((n) => n + 1);
+        return null;
+      },
+      otherRunning:
+        aiRunState !== null && aiRunState.task !== brainstormTask?.task.id,
+    };
+  };
+  /**
    * プロットへの AI 支援（T4-37）：あらすじの下書き、箱からあらすじへ（頼みは対象のルートと方向性の JSON）、
    * あらすじから箱に割る（ルートの骨格。頼みはルートの名前。書かずに候補として見せる）。
    */
@@ -3558,18 +3654,55 @@ export function App() {
       running: info !== null && aiRunState?.task === info.task.id,
     };
   };
+  /** 箱の案とプロットの点検（T4-38）。 */
+  const plotAlternativesTask = findTask(
+    aiTasks,
+    "plot_alternatives",
+    (t) => t.output === "plot_candidates",
+  );
+  const plotReviewTask = findTask(
+    aiTasks,
+    "plot_review",
+    (t) =>
+      t.output === "findings" && t.context.some((c) => c.kind === "plot_order"),
+  );
+  const plotReview = plotTaskOf(plotReviewTask, false);
+  /** 前に作った作品に無い、プロットのタスクの定義（ひな形から足せる。T4-37・T4-38）。 */
+  const missingPlotTasks = (
+    [
+      ["draft_plot", plotDraftTask],
+      ["plot_sync", plotSyncTask],
+      ["plot_alternatives", plotAlternativesTask],
+      ["plot_review", plotReviewTask],
+    ] as const
+  )
+    .filter(([, info]) => info === null)
+    .map(([id]) => id);
   const plotAi: PlotAi = {
     draft: plotTaskOf(plotDraftTask, false),
     sync: plotTaskOf(plotSyncTask, false),
     skeleton: plotTaskOf(skeletonTask, true),
+    alternatives: plotTaskOf(plotAlternativesTask, false),
+    review: {
+      ...plotReview,
+      findings:
+        plotReview.result?.kind === "ok" && plotReviewTask !== null
+          ? aiFindings
+              .filter(
+                (r) =>
+                  r.task === plotReviewTask.task.id &&
+                  r.run === plotReview.result?.run,
+              )
+              .map((r) => r.finding)
+          : [],
+    },
+    brainstorm: brainstormAiFor(true),
     onHide: (run) => setHiddenResults((h) => new Set(h).add(run)),
-    // 前に作った作品には、あらすじのタスクの定義が無い（ひな形から足せる。T4-37）。
     onAddTasks:
-      aiTasks !== null && (plotDraftTask === null || plotSyncTask === null)
+      aiTasks !== null && missingPlotTasks.length > 0
         ? async () => {
             try {
-              if (plotDraftTask === null) await addTaskTemplate("draft_plot");
-              if (plotSyncTask === null) await addTaskTemplate("plot_sync");
+              for (const id of missingPlotTasks) await addTaskTemplate(id);
               setSettingsVersion((n) => n + 1);
               return null;
             } catch (e) {
@@ -4138,69 +4271,7 @@ export function App() {
                               onReject: rejectField,
                               onDismiss: hideResult,
                             },
-                            brainstorm: {
-                              available: brainstormTask !== null,
-                              runner: brainstormRunner,
-                              result:
-                                brainstormResult?.kind === "ok"
-                                  ? {
-                                      run: brainstormResult.run,
-                                      ok: true,
-                                      candidates:
-                                        brainstormResult.ideaCandidates,
-                                    }
-                                  : brainstormResult?.kind === "failed"
-                                    ? {
-                                        run: brainstormResult.run,
-                                        ok: false,
-                                        message: brainstormResult.message,
-                                      }
-                                    : null,
-                              added: brainstormAdded,
-                              onAdd: async (run, indexes) => {
-                                if (
-                                  brainstormTask === null ||
-                                  brainstormResult?.kind !== "ok" ||
-                                  brainstormResult.run !== run
-                                )
-                                  return {
-                                    count: 0,
-                                    problem:
-                                      "結果が古くなりました。もう一度頼みます",
-                                  };
-                                const candidates = indexes.flatMap((i) => {
-                                  const c = brainstormResult.ideaCandidates[i];
-                                  return c === undefined ? [] : [c];
-                                });
-                                const r = await addAiIdeas(
-                                  candidates,
-                                  brainstormTask.task.id,
-                                  brainstormResult.model,
-                                );
-                                // 足した分（前から順）に印を付ける。途中で失敗しても、足した分は一覧に出す。
-                                const done = indexes
-                                  .slice(0, r.added.length)
-                                  .map((i) => brainstormKey(run, i));
-                                setBrainstormAdded(
-                                  (s) => new Set([...s, ...done]),
-                                );
-                                setIdeasVersion((n) => n + 1);
-                                setAiFieldMap(fieldOrigins(r.ai_fields));
-                                return {
-                                  count: r.added.length,
-                                  problem: r.provenance_problem,
-                                };
-                              },
-                              onDismiss: hideResult,
-                              onAddTask: async () => {
-                                await addTaskTemplate("idea_brainstorm");
-                                setSettingsVersion((n) => n + 1);
-                                return null;
-                              },
-                              otherRunning:
-                                aiRunState !== null &&
-                                aiRunState.task !== brainstormTask?.task.id,
-                            },
+                            brainstorm: brainstormAiFor(false),
                           }}
                         />
                       </KeepAlive>

@@ -287,6 +287,8 @@ pub struct RunOutcome {
     pub entries: Option<EntriesDraft>,
     /// あらすじ（`output: plot`。T4-37）。書くのは別（`Workspace::write_plot_draft`）。
     pub plot: Option<String>,
+    /// 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作（`add_stub`・`edit_scene_card`）。
+    pub plot_candidates: Vec<super::plot::PlotCandidate>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -316,9 +318,13 @@ pub enum RunError {
 pub fn runnable(task: &AiTask) -> Result<(), String> {
     match (task.level, task.output) {
         (TaskLevel::Review, _)
-        | (TaskLevel::Propose, TaskOutput::Diff | TaskOutput::IdeaCandidates | TaskOutput::Plot) => {
-            Ok(())
-        }
+        | (
+            TaskLevel::Propose,
+            TaskOutput::Diff
+            | TaskOutput::IdeaCandidates
+            | TaskOutput::Plot
+            | TaskOutput::PlotCandidates,
+        ) => Ok(()),
         // 提案ノードは、対象のシーンの後に足す選択肢の案（T3-10）。
         (TaskLevel::Propose, _) if task.context.contains(&ContextItem::Scene) => Ok(()),
         (TaskLevel::Propose, _) => Err(format!(
@@ -395,6 +401,18 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
                     "tags": {"type": "array", "items": text()},
                 },
                 "required": ["body"],
+            }),
+        ),
+        TaskOutput::PlotCandidates => (
+            "candidates",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": text(),
+                    "summary": text(),
+                    "reason": text(),
+                },
+                "required": ["title", "summary"],
             }),
         ),
         TaskOutput::Concept => return Some(concept_schema()),
@@ -495,6 +513,7 @@ pub fn run_task(
     let mut concept = None;
     let mut entries = None;
     let mut plot = None;
+    let mut plot_candidates = Vec::new();
     let unread_if = |empty: bool| {
         if empty && !text.trim().is_empty() {
             vec![text.trim().to_owned()]
@@ -558,6 +577,12 @@ pub fn run_task(
             plot = super::plot::parse_plot_text(&text);
             (Vec::new(), None, unread_if(plot.is_none()))
         }
+        TaskOutput::PlotCandidates => {
+            let (found, mut unread) = super::plot::parse_plot_candidates(&text);
+            unread.extend(unread_if(found.is_empty()));
+            plot_candidates = found;
+            (Vec::new(), None, unread)
+        }
         _ => {
             let (raw, unread) = parse_findings(&text);
             (resolve_findings(project, ir, raw, scene), None, unread)
@@ -579,6 +604,7 @@ pub fn run_task(
         concept,
         entries,
         plot,
+        plot_candidates,
         unread,
         text,
         completion,

@@ -5,8 +5,8 @@ Claude Codeは、作業を始めるときにこのファイルを読み、タス
 ## 現在の状態
 
 - フェーズ：4（ローカルのLLMと、企画・設定の生成）を、人の確認を除いて終えた（T4-7、2026-10-09、D081）。人の相談と判断（D080）で足したフェーズ。計画は `docs/plan/phase4.md`、残りは `docs/review-for-human.md` の3節（Y1〜Y9 と、画面の点検の Z1〜Z5）で人の判断を待っている。フェーズ3（支援と拡張）は、人の確認を除いて終えた（T3-17、2026-10-09）。設計検討書の範囲はそこまで。範囲の外の残り（X1〜X16）は推奨案のまま（D079）。フェーズ3の計画は `docs/plan/phase3.md`、設計検討書との突き合わせは `docs/plan/design-check.md`。フェーズ2のゲートは、条件1（書き出したRen'Pyを最後まで遊べる）を自動の範囲で満たし、人の確認（H9、2OSのIMEテスト、H1〜H17）は待ちのまま、人の指示に沿って先へ進めた（T2-11、D062）。フェーズ1のゲートも人の確認待ち（T1-13、D052）。フェーズ0のゲートは条件付きで通過した（T0-9、D040）
-- 作業中のタスク：T4-38（プロットへの AI 支援2）。人の頼み（2026-10-10、D092）で、プロットの工程（T4-34〜T4-38）を足した。人の判断で T4-38 まで止まらずに続ける。T4-34〜T4-37 は済（人の確かめ H57〜H60 は待ち）。T4-32・T4-33 は済（v0.1.0 は人が公開した。人の確かめ H55・H56 は待ち）
-- 次のタスク：T4-38（プロットへの AI 支援2）。計画は `docs/plan/phase4.md` の「プロットの工程」。T4-27〜T4-33 は済。人の判断（D087）で足した T4-21〜T4-26 は済（N7・N10・N11 は保留。N10 の「選んだシーンの後ろにスタブを差し込む」は T4-34 の溝で作る）。人の確認（`docs/review-for-human.md` の2節）は、届いたら T3-1 で取り込む
+- 作業中のタスク：なし。人の頼み（2026-10-10、D092）で足したプロットの工程（T4-34〜T4-38）は済（人の確かめ H57〜H61 は待ち）。T4-32・T4-33 は済（v0.1.0 は人が公開した。人の確かめ H55・H56 は待ち）
+- 次のタスク：なし（`docs/review-for-human.md` の3節の Y1〜Y9・Z1〜Z5 で人の判断を待つ。人の判断が届くまで新しい作業を始めない）。T4-27〜T4-38 は済。人の判断（D087）で足した T4-21〜T4-26 は済（N7・N10・N11 は保留。N10 の「選んだシーンの後ろにスタブを差し込む」は T4-34 の溝で作る）。人の確認（`docs/review-for-human.md` の2節）は、届いたら T3-1 で取り込む
 - 2026-10-08 から、人の指示で、人に聞かずに設計検討書の範囲（フェーズ1の残り、フェーズ2、フェーズ3）を進めている。人に確認する判断は推奨案で決め、人の環境でしか確かめられないことと一緒に `docs/review-for-human.md` にまとめている
 - T1-1（Windowsでの確認）は、Windowsの環境を用意できたときに行う（`docs/review-for-human.md` の H1。フェーズ3の T3-1 で取り込む）。中身は、フェーズ0で別途対応にした3件（`scripts/check-all.ps1`、アプリの起動、IMEテストのW1）
 
@@ -43,6 +43,18 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 - エディタのテーマの `&.cm-focused .cm-selectionBackground` は、CodeMirrorの基本テーマより詳細度が低く、フォーカス中の選択は基本テーマの色（`#d7d4f0`）になっている。`--accent-tint` を効かせるように直すときは、今の行の上で選択が見えにくくならないか確かめる（今の行の背景は60%に薄めている）。T0-8のレビューで気づいた（T1-7で直した。D046）
 
 ## 記録
+
+### 2026-10-10 T4-38 プロットへの AI 支援2（人の頼み。D092）
+
+- 仕様：9節に出力の形 `plot_candidates`（箱の案）、文脈の項目 `plot_order`（プロットの並び。あらすじのすぐ後、削るのはあらすじの1つ前）、組み込みのタスク19（`plot_alternatives`・`plot_review`。`idea_brainstorm` の文脈に `plot`）、箱の案・プロットの点検・ルートを添えたネタ出しの書き方。8節のネタ出しに、プロット表示からは採用で足すこと
+- コア：`TaskOutput::PlotCandidates`、`ContextItem::PlotOrder`、`AiTask.target_at`、`ai::PlotAt`・`PlotRequest` の `at` と `count`（1〜5、既定3）・`PlotCandidate`・`parse_plot_candidates`（複数行の要約は1行に）・`plot_order_text`（列ごとの箱の並び・数・字数・出口、伏線の位置と、同じ列で回収が先かどうか、案を出す位置の ★）、`RunOutcome.plot_candidates`、構造化出力の形。`IdeaRequest.route`（依頼に対象のルート、文脈のあらすじもそのルート）。`flowedit::StubMeta` と `Workspace::add_stub_with`・`stub_preview_with`（`status: ai-draft` で足す）。`Workspace::add_ai_ideas` の `adopted`（採用のメモ）。ひな形 `plot_alternatives.yaml`・`plot_review.yaml` と両サンプルの写し。CLI の `scn ai context --route` が箱の案（`--scene` を差し替える箱に）とネタ出しにも効く
+- スナップショット：`ai_context__houkago_plot_alternatives`・`plot_review` を足し（プロットの並びの列・字数・出口・伏線を読んで確かめた）、`idea_brainstorm` にあらすじの節が入ったのを確かめて受け入れた
+- Tauri：`task_for` が箱の案の頼み（JSON）を読む、`add_stub`・`stub_preview` の `ai_draft`、`add_ai_ideas` の `adopted`
+- フロント：`graph/PlotAiPanel.tsx` を、あらすじ・箱・点検・ネタ出しのまとまりに分けた。箱の案（選んだカードの後ろ・前・差し替えと数。前後の案は `StubDialog` の `candidate` で書く行を見せてから `aiDraft` で足す。差し替えは今／案と「この要約にする」）、点検の指摘（シーンを押すとカードを選ぶ）、ネタ出し（`IdeaBrainstorm` の `route`。採用のメモにし、列のルートをタグに）。`ai/model.ts` の `plotCandidatesArg`・`plotRequestAt`・`ideaRequestArg` の `route`・`ideaRequestRoute`、`graph/plot.ts` の `plotAtText`。AI実行の画面では箱の案のタスクを案内して実行させない。企画の画面のネタ出しは、ルートを添えずに頼んだ結果だけを見せる
+- 確認用のページ（実行を模擬）で確かめたこと：s021 を選んで「後ろに入る箱」の案 → 「ここに足す…」で題名と要約の入った欄（「AIの箱の案を足す（s021 の後ろ）」、書き込む行に `status: ai-draft`）→ 足すと s021 の後ろに入り取り消しに積まれる。s014 の差し替えの案（今と案、「この要約にする」でカードの要約が変わる）。点検の指摘（s030 を押すとカードを選ぶ、無いシーンは押せない）。紬の列のネタ出し（頼みに `route: 紬`、選んだ候補が `#紬` の採用のメモとして未配置に出る）。結果は頼んだ列にだけ出る
+- plan-reviewer の指摘で直したこと：E802 の項目の一覧に `plot_order` が入ったスナップショット（`analyze__settings__ai_task_items`）を確かめて受け入れた。プロットの並びの内訳で、本文の無い AI下書きをスタブにも数えていた（行の札と同じ決め方で数える。テストを足した）。`plot_order` を文脈から削らない（入らなければ実行しない。R245 を直した。テスト `plot_order_is_not_trimmed`）。`start_scene` の無い作品で最初のシーンより前にスタブを足すと開始シーンが黙って変わる（動かすときと同じく断る。R249。溝・箱の案・未配置のメモに効く。T4-34 のテストは開始シーンを書いた作品にし、`stub_keeps_start_scene` を足した）
+- 確かめたこと：`cargo test -p scn-core --test ai_plot`（21件）・`--test ai_context`（14件）・`--test flowedit`（21件）、`pnpm -C app test`（308件）、`scripts/check-all`（成功。Rust のテスト519件、app 308件、lezer 43件、VS Code 拡張 26件、警告0）
+- 人の確かめ：H61
 
 ### 2026-10-10 T4-37 プロットへの AI 支援1（人の頼み。D092）
 

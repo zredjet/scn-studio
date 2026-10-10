@@ -196,7 +196,7 @@ export function createEntry(
 
 /**
  * スタブのシーンを足す（フロー図は章の末尾。T2-9。プロット表示の溝は、前のカードの直後か先頭のカードの直前で、
- * ルートは列の値。T4-34）。
+ * ルートは列の値。T4-34）。`aiDraft` は AI の箱の案から足すとき（`status: ai-draft`。T4-38）。
  */
 export function addStub(
   file: string,
@@ -205,6 +205,7 @@ export function addStub(
   summary: string | null,
   route: string | null = null,
   place: StubPlace = { kind: "end" },
+  aiDraft = false,
 ): Promise<StoryWrittenResult> {
   return invoke<StoryWrittenResult>("add_stub", {
     file,
@@ -213,6 +214,7 @@ export function addStub(
     summary,
     route,
     place,
+    aiDraft,
   });
 }
 
@@ -307,6 +309,7 @@ export function stubPreview(
   summary: string | null,
   route: string | null = null,
   place: StubPlace = { kind: "end" },
+  aiDraft = false,
 ): Promise<WritePreview> {
   return invoke<WritePreview>("stub_preview", {
     file,
@@ -315,6 +318,7 @@ export function stubPreview(
     summary,
     route,
     place,
+    aiDraft,
   });
 }
 
@@ -823,13 +827,22 @@ export function aiCliCheck(cli: string | null): Promise<AiCliCheck> {
   return invoke<AiCliCheck>("ai_cli_check", { cli });
 }
 
-/** ネタ出しの候補のうち選んだものを、アイデアメモ（未整理）として足す（本文の出自は ai。T4-29）。 */
+/**
+ * ネタ出しの候補のうち選んだものを、アイデアメモ（未整理。プロット表示からは `adopted` で採用にして未配置に出す。
+ * T4-38）として足す（本文の出自は ai。T4-29）。
+ */
 export function addAiIdeas(
   candidates: readonly IdeaCandidate[],
   task: string,
   model: string,
+  adopted = false,
 ): Promise<AiIdeasAdded> {
-  return invoke<AiIdeasAdded>("add_ai_ideas", { candidates, task, model });
+  return invoke<AiIdeasAdded>("add_ai_ideas", {
+    candidates,
+    task,
+    model,
+    adopted,
+  });
 }
 
 /** 組み込みのタスクの定義を、ひな形から作品フォルダに足す（T4-29）。足したパス。 */

@@ -312,6 +312,8 @@ pub fn context_limit(context_tokens: u64) -> u64 {
 }
 
 /// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`style` は指摘と提案のタスクだけ。
+/// `plot_order`（プロットの並び。T4-38）は入れない：箱の数と順番はコアが計算したものだけを渡すので削らない（入らなけ
+/// れば実行しない）。
 pub const TRIM_ORDER: [&str; 16] = [
     "previous_summaries",
     "scene_summaries",
@@ -333,9 +335,10 @@ pub const TRIM_ORDER: [&str; 16] = [
 ];
 
 /// 節を並べる順（上から下へ）。
-const SECTION_ORDER: [&str; 15] = [
+const SECTION_ORDER: [&str; 16] = [
     "concept",
     "plot",
+    "plot_order",
     "ideas",
     "style",
     "structure",
@@ -409,6 +412,10 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         TaskOutput::Plot => {
             "対象のルートのあらすじ（散文の筋）の本文だけを、Markdown で返してください。見出しや前置き、説明は付けないでください。
 シーンの割り方（見出しやシーンID）は書かず、出来事の流れと人物の気持ちの動きを、時間の順に書きます。今のあらすじがあれば、それを直した全文を返します。"
+        }
+        TaskOutput::PlotCandidates => {
+            "箱の案を、1つの JSON で返してください：{\"candidates\": [{\"title\": \"箱（シーン）の題名\", \"summary\": \"筋を1行で（メタ情報の summary に書く）\", \"reason\": \"前後の箱とのつながり\"}]}。
+頼まれた数だけ、互いに違う筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。案は作者に見せ、作者が選んだものだけを使います。"
         }
         TaskOutput::Ideas => {
             "メモごとの分類案を、1行に1つの JSON で返してください：{\"file\": \"ideas/…（メモのファイル）\", \"status\": \"未整理か採用か保留か没\", \"tags\": [\"タグ\"], \"reason\": \"理由\"}。
@@ -814,6 +821,19 @@ impl Builder<'_> {
                         .push("あらすじ（plot/*.md）がありません".to_owned());
                 }
                 Some(section("plot", "あらすじ", text?))
+            }
+            "plot_order" => {
+                let target = self.task.target_route.as_ref().map(|r| r.as_deref());
+                Some(section(
+                    "plot_order",
+                    "プロットの並び",
+                    super::plot::plot_order_text(
+                        self.project,
+                        self.ir,
+                        target,
+                        self.task.target_at.as_ref(),
+                    ),
+                ))
             }
             "style" => {
                 let text = self.sources.style.as_deref().map(str::trim);

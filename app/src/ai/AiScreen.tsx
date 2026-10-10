@@ -472,9 +472,12 @@ export function AiScreen({
               {taskBlocked !== null && (
                 <p className="notice notice-warn">{taskBlocked}</p>
               )}
-              {task.output === "plot" && (
+              {(task.output === "plot" ||
+                task.output === "plot_candidates") && (
                 <p className="notice">
-                  あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。
+                  {task.output === "plot"
+                    ? "あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。"
+                    : "箱の案のタスクは、フローの画面のプロット表示でカードを選び、右の欄（プロットのAI）で頼みます。"}
                 </p>
               )}
               {task.level === "auto" ? (
@@ -608,6 +611,7 @@ export function AiScreen({
                           (sceneNeeded && scene === null) ||
                           skeletonMissing ||
                           task.output === "plot" ||
+                          task.output === "plot_candidates" ||
                           shown?.assembled.problem != null
                         }
                         title={blocked ?? undefined}

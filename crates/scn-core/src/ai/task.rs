@@ -65,6 +65,9 @@ pub enum TaskOutput {
     IdeaCandidates,
     /// あらすじ（生成の段階は空いていれば書き、あれば案。提案の段階はいつも案。T4-37）。
     Plot,
+    /// プロットの箱の案（題名と要約。提案の段階。溝ならスタブとして足し、カードなら要約の案。T4-38）。
+    #[serde(rename = "plot_candidates")]
+    PlotCandidates,
 }
 
 impl TaskOutput {
@@ -80,6 +83,7 @@ impl TaskOutput {
             "entries" => Some(Self::Entries),
             "idea_candidates" => Some(Self::IdeaCandidates),
             "plot" => Some(Self::Plot),
+            "plot_candidates" => Some(Self::PlotCandidates),
             _ => None,
         }
     }
@@ -90,7 +94,11 @@ impl TaskOutput {
             TaskLevel::Propose => {
                 matches!(
                     self,
-                    Self::Diff | Self::Proposals | Self::IdeaCandidates | Self::Plot
+                    Self::Diff
+                        | Self::Proposals
+                        | Self::IdeaCandidates
+                        | Self::Plot
+                        | Self::PlotCandidates
                 )
             }
             TaskLevel::Generate => {
@@ -122,6 +130,9 @@ pub enum ContextItem {
     Concept,
     /// あらすじ（`plot/*.md`）：対象のルート（無ければ今のシーンのルート）のもの。どちらも無ければすべて（T4-36）。
     Plot,
+    /// プロットの並び（コアが計算する。ルートの列ごとの箱の並び・状態・字数・出口と数、伏線の仕込みと回収の位置、
+    /// 案を出す位置の印。対象のルートがあればその列だけ。T4-38）。
+    PlotOrder,
     /// 文体（`style.md`）。
     Style,
     /// ルートごとの要約。
@@ -152,6 +163,7 @@ impl ContextItem {
             Self::PreviousSummaries => "previous_summaries",
             Self::Concept => "concept",
             Self::Plot => "plot",
+            Self::PlotOrder => "plot_order",
             Self::Style => "style",
             Self::RouteSummaries => "route_summaries",
             Self::ChapterSummaries => "chapter_summaries",
@@ -172,6 +184,7 @@ impl ContextItem {
             "previous_summaries" => Self::PreviousSummaries,
             "concept" => Self::Concept,
             "plot" => Self::Plot,
+            "plot_order" => Self::PlotOrder,
             "style" => Self::Style,
             "route_summaries" => Self::RouteSummaries,
             "chapter_summaries" => Self::ChapterSummaries,
@@ -218,6 +231,9 @@ pub struct AiTask {
     /// `Some(None)` は `route` の無いシーンの列。
     #[serde(skip)]
     pub target_route: Option<Option<String>>,
+    /// 案を出す位置（プロットの箱の案。定義のファイルには書かない。文脈の `plot_order` が印を付ける。T4-38）。
+    #[serde(skip)]
+    pub target_at: Option<super::plot::PlotAt>,
 }
 
 /// 読んだ定義と、誤り（キーの名前と、知らせる文）。
@@ -388,6 +404,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             budget_tokens,
             prompt,
             target_route: None,
+            target_at: None,
         },
         problems,
     )
@@ -418,7 +435,7 @@ fn context_items(
             problems.push((
                 "context",
                 format!(
-                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries）。読み飛ばします"
+                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・plot_order・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries）。読み飛ばします"
                 ),
             ));
             continue;

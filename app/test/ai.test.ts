@@ -35,12 +35,15 @@ import {
   historyStatus,
   ideaCount,
   ideaRequestArg,
+  ideaRequestRoute,
   isSkeleton,
   mergedTags,
   mergeFindings,
   needsScene,
   placeText,
+  plotCandidatesArg,
   plotRequestArg,
+  plotRequestAt,
   plotRequestRoute,
   plotWrittenText,
   preparedFor,
@@ -976,4 +979,80 @@ test("あらすじの頼み（T4-37）：対象のルートと方向性の JSON�
   assert.equal(plotRequestRoute(plotRequestArg(null, "")), null);
   assert.equal(plotRequestRoute("灯"), "灯");
   assert.equal(plotRequestRoute(null), null);
+});
+
+test("ルートを添えたネタ出し（T4-38）：プロット表示の頼みは route を持ち、企画の画面の頼みは持たない", () => {
+  assert.deepEqual(JSON.parse(ideaRequestArg("鍵", 2, "灯")), {
+    direction: "鍵",
+    count: 2,
+    route: "灯",
+  });
+  // ルートの無い列は空の文字（コアはルートを限らない）。
+  assert.equal(JSON.parse(ideaRequestArg("", 5, null)).route, "");
+  assert.equal(ideaRequestRoute(ideaRequestArg("鍵", 2, "灯")), "灯");
+  assert.equal(ideaRequestRoute(ideaRequestArg("", 5, null)), null);
+  assert.equal(ideaRequestRoute(ideaRequestArg("鍵", 2)), undefined);
+  assert.equal(ideaRequestRoute(null), undefined);
+  assert.equal(ideaRequestRoute("壊れた"), undefined);
+});
+
+test("箱の案の頼み（T4-38）：ルート・位置・数・方向性の JSON と、位置の読み戻し", () => {
+  const arg = plotCandidatesArg(
+    "灯",
+    { kind: "after", scene: "s021" },
+    2,
+    " 雨の場面 ",
+  );
+  assert.deepEqual(JSON.parse(arg), {
+    route: "灯",
+    direction: "雨の場面",
+    at: { kind: "after", scene: "s021" },
+    count: 2,
+  });
+  assert.equal(plotRequestRoute(arg), "灯");
+  assert.deepEqual(plotRequestAt(arg), { kind: "after", scene: "s021" });
+  assert.deepEqual(
+    plotRequestAt(
+      plotCandidatesArg(null, { kind: "replace", scene: "s1" }, 3, ""),
+    ),
+    { kind: "replace", scene: "s1" },
+  );
+  assert.equal(plotRequestAt(plotRequestArg("灯", "")), null);
+  assert.equal(
+    plotRequestAt(JSON.stringify({ at: { kind: "x", scene: "s1" } })),
+    null,
+  );
+  assert.equal(plotRequestAt("灯"), null);
+  assert.equal(plotRequestAt(null), null);
+});
+
+test("箱の案の履歴の文（T4-38）", () => {
+  const ok = (n: number) =>
+    ({
+      kind: "ok",
+      run: 1,
+      scene: null,
+      summary: null,
+      summaryProblem: null,
+      proposals: [],
+      model: "m",
+      written: null,
+      wroteOk: false,
+      skeleton: [],
+      branches: [],
+      ideas: [],
+      ideaCandidates: [],
+      fields: [],
+      created: [],
+      notes: [],
+      plotCandidates: Array.from({ length: n }, (_, i) => ({
+        title: `t${i}`,
+        summary: "s",
+        reason: "",
+      })),
+      unread: [],
+      tokens: "",
+    }) as const;
+  assert.equal(historyStatus(ok(2), 0, "plot_candidates"), "箱の案 2件");
+  assert.equal(historyStatus(ok(0), 0, "plot_candidates"), "箱の案なし");
 });

@@ -313,10 +313,11 @@ pub fn stub_text(
     id: &str,
     summary: Option<&str>,
     route: Option<&str>,
+    status: Option<&str>,
 ) -> String {
     let nl = chapter_newline(text);
     let mut block = format!("## {title} #{id}{nl}");
-    if summary.is_some() || route.is_some() {
+    if summary.is_some() || route.is_some() || status.is_some() {
         block.push_str(&format!("---{nl}"));
         if let Some(summary) = summary {
             block.push_str(&format!("summary: {summary}{nl}"));
@@ -324,9 +325,21 @@ pub fn stub_text(
         if let Some(route) = route {
             block.push_str(&format!("route: {route}{nl}"));
         }
+        if let Some(status) = status {
+            block.push_str(&format!("status: {status}{nl}"));
+        }
         block.push_str(&format!("---{nl}"));
     }
     placed_block(text, at, &block)
+}
+
+/// 足すスタブのメタ情報（要約・ルート・AI の案から足すか。T4-38）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StubMeta<'a> {
+    pub summary: Option<&'a str>,
+    pub route: Option<&'a str>,
+    /// AI の箱の案から足す（`status: ai-draft` を書く）。
+    pub ai_draft: bool,
 }
 
 /// 章の改行（`\r\n` があればそれ）。

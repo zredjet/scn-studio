@@ -1,7 +1,7 @@
 // 企画の画面の「ネタ出し」（T4-29、D088）：方向性と数を書いて、アイデアの候補を出してもらい（タスク
 // `idea_brainstorm`。出力 `idea_candidates`）、選んだものだけをアイデアメモ（未整理）として足す（本文の出自は ai。
 // 書くのはコア `add_ai_ideas`）。足さなかった候補は残さない。前に作った作品にタスクの定義が無ければ、ひな形から
-// 足せる。
+// 足せる。プロット表示の AI の欄（T4-38）では、列のルート（`route`）を添えて頼み、足したメモは採用（未配置に出る）。
 
 import { type KeyboardEvent, useState } from "react";
 import { ideaCount, ideaRequestArg, type TaskRunner } from "../ai/model.ts";
@@ -26,8 +26,15 @@ export interface IdeaBrainstormAi {
         readonly run: number;
         readonly ok: true;
         readonly candidates: readonly IdeaCandidate[];
+        /** 頼み（`ideaRequestArg` の文字。どの画面から頼んだかを見分ける。T4-38）。 */
+        readonly request?: string | null;
       }
-    | { readonly run: number; readonly ok: false; readonly message: string }
+    | {
+        readonly run: number;
+        readonly ok: false;
+        readonly message: string;
+        readonly request?: string | null;
+      }
     | null;
   /** メモにした候補（回と順番の `keyOf`。App が持つので、画面を作り直しても二重に足さない）。 */
   readonly added: ReadonlySet<string>;
@@ -43,7 +50,15 @@ export interface IdeaBrainstormAi {
   readonly otherRunning: boolean;
 }
 
-export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
+export function IdeaBrainstorm({
+  ai,
+  route,
+}: {
+  readonly ai: IdeaBrainstormAi;
+  /** プロット表示の列のルート（ルートの無い列は null）。企画の画面では省く（T4-38）。 */
+  readonly route?: string | null;
+}) {
+  const plot = route !== undefined;
   const [direction, setDirection] = useState("");
   const [count, setCount] = useState("5");
   /** 選んだ候補（回と順番）。 */
@@ -103,7 +118,9 @@ export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
       .then(({ count, problem }) =>
         setMessage(
           problem === null
-            ? `${count}件をアイデアメモ（未整理）にしました`
+            ? plot
+              ? `${count}件を採用のメモにしました（未配置に出ます）`
+              : `${count}件をアイデアメモ（未整理）にしました`
             : count > 0
               ? `${count}件をメモにしました。${problem}`
               : problem,
@@ -116,7 +133,9 @@ export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
     <section className="concept-ai-task" aria-label="ネタ出し">
       <h3 className="concept-ai-title">ネタ出し</h3>
       <p className="t-small t-2">
-        方向性を伝えて、アイデアの候補を出してもらいます。選んだものだけをメモにします
+        {plot
+          ? `${route ?? "この列"}の筋に入るネタの候補を出してもらいます。選んだものだけを採用のメモにし、未配置に出します`
+          : "方向性を伝えて、アイデアの候補を出してもらいます。選んだものだけをメモにします"}
       </p>
       <label className="idea-brainstorm-field">
         <span className="t-small t-2">方向性</span>
@@ -146,8 +165,8 @@ export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
       </label>
       <QuickRun
         // 方向性や数を変えたら、送る中身の確かめをやり直す（古い確かめで送らない）。
-        key={ideaRequestArg(direction, ideaCount(count))}
-        runner={ai.runner(ideaRequestArg(direction, ideaCount(count)))}
+        key={ideaRequestArg(direction, ideaCount(count), route)}
+        runner={ai.runner(ideaRequestArg(direction, ideaCount(count), route))}
         scene={null}
         label="AIでネタ出し"
         disabledReason={ai.otherRunning ? "ほかのタスクを実行しています" : null}
@@ -158,7 +177,7 @@ export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
             {result.ok
               ? result.candidates.length === 0
                 ? "候補を読めませんでした"
-                : `候補 ${result.candidates.length}件。メモにするものを選びます`
+                : `候補 ${result.candidates.length}件。${plot ? "採用のメモ" : "メモ"}にするものを選びます`
               : result.message}
           </p>
           <button
@@ -214,7 +233,8 @@ export function IdeaBrainstorm({ ai }: { readonly ai: IdeaBrainstormAi }) {
             disabled={busy || picked.length === 0}
             onClick={addPicked}
           >
-            選んだものをメモにする（{picked.length}）
+            {plot ? "選んだものを採用のメモにする" : "選んだものをメモにする"}（
+            {picked.length}）
           </button>
         </div>
       )}

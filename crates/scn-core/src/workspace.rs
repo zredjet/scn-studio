@@ -15,11 +15,11 @@ use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, 
 use crate::bible::{FORESHADOW_TYPE, body_of, front_fields, set_body, set_field, yaml_scalar};
 use crate::concept::CONCEPT_FILE;
 use crate::flowedit::{
-    FlowEdge, StubPlace, chapter_newline, insert_edge, meta_value, moved_block, placed_block,
-    remove_meta_line, set_heading_title, stub_text, without_block,
+    FlowEdge, StubMeta, StubPlace, chapter_newline, insert_edge, meta_value, moved_block,
+    placed_block, remove_meta_line, set_heading_title, stub_text, without_block,
 };
 use crate::ideas::{
-    ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, is_idea_path, new_idea_file,
+    ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, UNSORTED, is_idea_path, new_idea_file,
     new_idea_text, summary_line,
 };
 use crate::layout::{
@@ -2425,7 +2425,24 @@ impl Workspace {
         route: Option<&str>,
         place: &StubPlace,
     ) -> Result<StoryWritten, ProjectError> {
-        let (at, added) = self.checked_stub(file, id, title, summary, route, place)?;
+        let meta = StubMeta {
+            summary,
+            route,
+            ai_draft: false,
+        };
+        self.add_stub_with(file, id, title, &meta, place)
+    }
+
+    /// [`Self::add_stub`] の、メタ情報をまとめて渡す形（AI の箱の案から足すときは `status: ai-draft` も。T4-38）。
+    pub fn add_stub_with(
+        &mut self,
+        file: &str,
+        id: &str,
+        title: &str,
+        meta: &StubMeta<'_>,
+        place: &StubPlace,
+    ) -> Result<StoryWritten, ProjectError> {
+        let (at, added) = self.checked_stub(file, id, title, meta, place)?;
         let text = self.insert_scene(file, at, &added)?;
         Ok(StoryWritten {
             file: file.to_owned(),
@@ -2443,7 +2460,24 @@ impl Workspace {
         route: Option<&str>,
         place: &StubPlace,
     ) -> Result<WritePreview, ProjectError> {
-        let (at, added) = self.checked_stub(file, id, title, summary, route, place)?;
+        let meta = StubMeta {
+            summary,
+            route,
+            ai_draft: false,
+        };
+        self.stub_preview_with(file, id, title, &meta, place)
+    }
+
+    /// [`Self::stub_preview`] の、メタ情報をまとめて渡す形（T4-38）。
+    pub fn stub_preview_with(
+        &self,
+        file: &str,
+        id: &str,
+        title: &str,
+        meta: &StubMeta<'_>,
+        place: &StubPlace,
+    ) -> Result<WritePreview, ProjectError> {
+        let (at, added) = self.checked_stub(file, id, title, meta, place)?;
         let current = self.text(file).unwrap_or_default();
         Ok(write_preview(file, current, at, &added))
     }
@@ -2454,10 +2488,14 @@ impl Workspace {
         file: &str,
         id: &str,
         title: &str,
-        summary: Option<&str>,
-        route: Option<&str>,
+        meta: &StubMeta<'_>,
         place: &StubPlace,
     ) -> Result<(usize, String), ProjectError> {
+        let StubMeta {
+            summary,
+            route,
+            ai_draft,
+        } = *meta;
         let title = self.check_new_scene(file, id, title)?;
         let summary = summary.and_then(summary_line);
         let refused =
@@ -2466,10 +2504,10 @@ impl Workspace {
             .map(|r| meta_value(r).map_err(|e| refused(format!("ルート：{e}"))))
             .transpose()?;
         let current = self.text(file).unwrap_or_default();
+        let ir = crate::analyze(&self.project);
         let at = match place {
             StubPlace::End => current.len(),
             StubPlace::Before { scene } | StubPlace::After { scene } => {
-                let ir = crate::analyze(&self.project);
                 let Some((at_file, start, end)) = crate::ai::scene_range(&self.project, &ir, scene)
                 else {
                     return Err(refused(format!("シーン {scene} がありません")));
@@ -2486,6 +2524,25 @@ impl Workspace {
                 }
             }
         };
+        // 開始シーンが変わるなら足さない（動かすのと同じ。R241）：`start_scene` が無い（か、無いシーンを指す）作品では、
+        // 本文の最初のシーンが開始シーンなので、それより前に足すと変わる。
+        let configured = ir
+            .start_scene
+            .as_ref()
+            .is_some_and(|s| ir.scenes.iter().any(|x| &x.id == s));
+        if !configured && let Some(first) = ir.scenes.first() {
+            let index = |path: &str| self.project.files.iter().position(|f| f.path == path);
+            let earlier = match (index(file), index(&first.file)) {
+                (Some(a), Some(b)) => a < b || (a == b && at <= first.span.start),
+                _ => false,
+            };
+            if earlier {
+                return Err(refused(format!(
+                    "ここに足すと開始シーン（project.toml に start_scene が無いので、最初のシーン {}）が変わるので、足しません。start_scene を書いてから足してください",
+                    first.id
+                )));
+            }
+        }
         let added = stub_text(
             current,
             at,
@@ -2493,6 +2550,7 @@ impl Workspace {
             id,
             summary.as_deref(),
             route.as_deref(),
+            ai_draft.then_some("ai-draft"),
         );
         Ok((at, added))
     }
@@ -2939,6 +2997,16 @@ impl Workspace {
         body: &str,
         tags: &[String],
     ) -> Result<(String, String), ProjectError> {
+        self.create_idea_as(body, tags, UNSORTED)
+    }
+
+    /// [`Self::create_idea`] の、状態を決めて作る形（プロット表示のネタ出しは採用。T4-38）。
+    fn create_idea_as(
+        &mut self,
+        body: &str,
+        tags: &[String],
+        status: &str,
+    ) -> Result<(String, String), ProjectError> {
         let dir = self.root.join(IDEAS_DIR);
         if body.trim().is_empty() {
             return Err(error(
@@ -2953,6 +3021,13 @@ impl Workspace {
             .filter(|t| !t.is_empty())
             .collect();
         let text = new_idea_text(body, &tags)
+            .and_then(|t| {
+                if status == UNSORTED {
+                    Ok(t)
+                } else {
+                    set_field(&t, "status", &serde_json::Value::String(status.to_owned()))
+                }
+            })
             .map_err(|e| error(&dir, io::ErrorKind::InvalidInput, &e.to_string()))?;
         fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
             path: dir.clone(),
@@ -2992,8 +3067,8 @@ impl Workspace {
         Ok(file)
     }
 
-    /// ネタ出しの候補のうち人が選んだものを、順にアイデアメモ（未整理）として足し、本文の出自を `ai` と記録する
-    /// （T4-29、D088）。足したメモのパスと中身と、途中で足せなかったわけ（足せなかったところで止める。足した分は
+    /// ネタ出しの候補のうち人が選んだものを、順にアイデアメモ（未整理。プロット表示から足すときは `adopted` で
+    /// 採用にし、未配置に出す。T4-38）として足し、本文の出自を `ai` と記録する（T4-29、D088）。足したメモのパスと中身と、途中で足せなかったわけ（足せなかったところで止める。足した分は
     /// 残すので、画面に出して二重に足さないようにする）。出自を書けなかったわけは
     /// [`Self::take_field_provenance_problem`] で受け取れる。
     pub fn add_ai_ideas(
@@ -3001,11 +3076,14 @@ impl Workspace {
         candidates: &[crate::ai::IdeaCandidate],
         task: &str,
         model: &str,
+        adopted: bool,
     ) -> (Vec<(String, String)>, Option<String>) {
+        let status = if adopted { ADOPTED } else { UNSORTED };
         let mut added = Vec::new();
         let mut problem = None;
         for candidate in candidates {
-            let (file, text) = match self.create_idea(&candidate.memo_body(), &candidate.tags) {
+            let made = self.create_idea_as(&candidate.memo_body(), &candidate.tags, status);
+            let (file, text) = match made {
                 Ok(made) => made,
                 Err(e) => {
                     let failed = Some(format!(
@@ -3117,8 +3195,12 @@ impl Workspace {
                 route,
             } => {
                 // 書く位置とルート（プロット表示の未配置から溝へ置いたとき。T4-36）。要約はメモの最初の行。
-                let (at, added) =
-                    self.checked_stub(chapter, id, title, Some(&body), route.as_deref(), place)?;
+                let meta = StubMeta {
+                    summary: Some(&body),
+                    route: route.as_deref(),
+                    ai_draft: false,
+                };
+                let (at, added) = self.checked_stub(chapter, id, title, &meta, place)?;
                 let text = self.insert_scene(chapter, at, &added)?;
                 Some(StoryWritten {
                     file: chapter.clone(),

@@ -759,6 +759,7 @@ fn idea_brainstorm_candidates_become_memos() {
         &ai::IdeaRequest {
             direction: "紬が主人公を試す展開".to_owned(),
             count: 3,
+            ..Default::default()
         },
     );
     let (outcome, request) = run(
@@ -794,6 +795,7 @@ fn idea_brainstorm_candidates_become_memos() {
         &outcome.idea_candidates[..1],
         "idea_brainstorm",
         "test-model",
+        false,
     );
     assert_eq!(failed, None);
     assert_eq!(added.len(), 1);
@@ -855,6 +857,7 @@ fn idea_request_defaults() {
             &ai::IdeaRequest {
                 direction: direction.to_owned(),
                 count,
+                ..Default::default()
             },
         )
         .prompt
@@ -915,6 +918,7 @@ fn add_ai_ideas_stops_at_failure() {
         &[candidate("一つ目"), candidate("  "), candidate("三つ目")],
         "idea_brainstorm",
         "m",
+        false,
     );
     assert_eq!(added.len(), 1);
     assert!(failed.unwrap().starts_with("2件目のメモを足せませんでした"));
@@ -934,6 +938,7 @@ fn draft_plot_writes_empty_and_proposes_otherwise() {
         &ai::PlotRequest {
             route: Some("紬".to_owned()),
             direction: "紬の嘘を軸に".to_owned(),
+            ..Default::default()
         },
     );
     let (outcome, request) = run(
@@ -1049,6 +1054,7 @@ fn plot_sync_reads_plot() {
         &ai::PlotRequest {
             route: Some("灯".to_owned()),
             direction: String::new(),
+            ..Default::default()
         },
     );
     let (outcome, request) = run(&root, &project, &task, None, "  灯の筋を並べ直した。  \n");
@@ -1125,5 +1131,308 @@ fn draft_plot_fills_empty_synopsis_file() {
         provenance.latest_fields()[&("plot/minato.md", "#body")].origin,
         "ai"
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 箱の案（T4-38）：対象のルートの列だけをプロットの並びに入れ、案を出す位置に印を付け、位置と数を依頼に書く。
+/// 応答から題名と要約を読む（複数行の要約は1行に、題名か要約の無い案は読まない）。
+#[test]
+fn plot_alternatives_mark_position_and_read_candidates() {
+    let root = houkago_copy("plot-alternatives");
+    let project = load_project(&root).unwrap();
+    let definition = task(&project, "plot_alternatives");
+    assert_eq!(
+        (definition.level, definition.output),
+        (ai::TaskLevel::Propose, ai::TaskOutput::PlotCandidates)
+    );
+    let task = ai::with_plot_request(
+        &definition,
+        &ai::PlotRequest {
+            route: Some("灯".to_owned()),
+            direction: "雨の場面を増やす".to_owned(),
+            at: Some(ai::PlotAt::After {
+                scene: "s021".to_owned(),
+            }),
+            count: 2,
+        },
+    );
+    let (outcome, request) = run(
+        &root,
+        &project,
+        &task,
+        None,
+        "```json\n{\"candidates\": [{\"title\": \"鍵を預ける\", \"summary\": \"灯が屋上の鍵を\\n主人公に預ける\", \"reason\": \"あらすじの残りの筋\"}, {\"title\": \"\", \"summary\": \"題名が無い\"}, {\"title\": \"夕立\", \"summary\": \"夕立の屋上で、二人が黙って雨宿りする\"}]}\n```",
+    );
+    assert!(
+        request.contains("案を出す位置：s021 の箱の直後"),
+        "{request}"
+    );
+    assert!(request.contains("案の数：2"), "{request}");
+    assert!(
+        request.contains("今回の方向性：雨の場面を増やす"),
+        "{request}"
+    );
+    assert!(request.contains("## プロットの並び"), "{request}");
+    assert!(request.contains("### 灯"), "{request}");
+    assert!(!request.contains("### 紬\\n"), "{request}");
+    assert!(
+        request.contains(
+            "4. s021「屋上の約束」［AI下書き・36字］夏休みまで、屋上で毎日会う約束をする（出口：→ s022）\\n   ★ ここに入る筋の案を出す（s021 の直後）\\n5. s022"
+        ),
+        "{request}"
+    );
+    assert!(
+        request.contains("髪留め（hairpin）：仕込み s021（灯の4番目）、回収 s040（灯の6番目）"),
+        "{request}"
+    );
+    assert!(request.contains("plot/akari.md"), "{request}");
+    assert_eq!(
+        outcome
+            .plot_candidates
+            .iter()
+            .map(|c| (c.title.as_str(), c.summary.as_str(), c.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "鍵を預ける",
+                "灯が屋上の鍵を主人公に預ける",
+                "あらすじの残りの筋"
+            ),
+            ("夕立", "夕立の屋上で、二人が黙って雨宿りする", ""),
+        ]
+    );
+    // 数は1〜5に収め、書かなければ3。
+    let count = |n| ai::PlotRequest {
+        count: n,
+        ..Default::default()
+    };
+    assert_eq!(
+        (count(0).count(), count(1).count(), count(99).count()),
+        (3, 1, 5)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// プロットの並び（T4-38）：差し替える箱と直前の印、ルートの無いシーンの列、まだ箱の無いルート、同じ列で回収が
+/// 仕込みより前の伏線。
+#[test]
+fn plot_order_marks_and_facts() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago");
+    let mut project = load_project(&root).unwrap();
+    let ir = analyze(&project);
+    let replace = ai::plot_order_text(
+        &project,
+        &ir,
+        Some(Some("灯")),
+        Some(&ai::PlotAt::Replace {
+            scene: "s014".to_owned(),
+        }),
+    );
+    assert!(
+        replace.contains(
+            "（出口：なし）\n   ★ 差し替える箱（この箱の代わりに入る筋の案を出す）\n3. s020"
+        ),
+        "{replace}"
+    );
+    assert!(
+        replace.contains("箱 6（スタブ 2・AI下書き 1）、本文 109字"),
+        "{replace}"
+    );
+    let before = ai::plot_order_text(
+        &project,
+        &ir,
+        Some(Some("灯")),
+        Some(&ai::PlotAt::Before {
+            scene: "s013a".to_owned(),
+        }),
+    );
+    assert!(
+        before.contains("### 灯\n箱 6（スタブ 2・AI下書き 1）、本文 109字\n   ★ ここに入る筋の案を出す（s013a の直前）\n1. s013a"),
+        "{before}"
+    );
+    // 開始シーンのルート（共通）の列。伏線はこの列に無い。
+    let common = ai::plot_order_text(&project, &ir, Some(Some("共通")), None);
+    assert!(
+        common.contains("### 共通（開始シーンの列）\n箱 4"),
+        "{common}"
+    );
+    assert!(!common.contains("### 灯"), "{common}");
+    assert!(!common.contains("伏線"), "{common}");
+    // 開始シーンにルートがあるので、ルートの無いシーンの列は「ルート未設定」（houkago には無い）。
+    let none = ai::plot_order_text(&project, &ir, Some(None), None);
+    assert!(
+        none.contains("### ルート未設定\n（まだ箱がありません）"),
+        "{none}"
+    );
+    let empty = ai::plot_order_text(&project, &ir, Some(Some("湊")), None);
+    assert!(empty.contains("### 湊\n（まだ箱がありません）"), "{empty}");
+    // 全部の列（開始シーンの列が先、ほかは本文に初めて現れた順）。
+    let all = ai::plot_order_text(&project, &ir, None, None);
+    let at = |s: &str| all.find(s).unwrap();
+    assert!(
+        at("### 共通") < at("### 灯") && at("### 灯") < at("### 紬"),
+        "{all}"
+    );
+    assert!(
+        all.contains("3. s012「放課後の屋上」［下書き・161字］灯が転校を打ち明けかける（出口：選択肢 2、→ s014・s013a・s013b）"),
+        "{all}"
+    );
+    assert!(all.contains("（出口：エンディング tsumugi_end）"), "{all}");
+    // 回収が仕込みより前（同じ列）。
+    let hairpin = project
+        .bible
+        .entries
+        .iter_mut()
+        .find(|e| e.id == "hairpin")
+        .unwrap();
+    hairpin
+        .fields
+        .insert("setup".to_owned(), serde_json::json!(["s040"]));
+    hairpin
+        .fields
+        .insert("payoff".to_owned(), serde_json::json!("s021"));
+    let early = ai::plot_order_text(&project, &ir, Some(Some("灯")), None);
+    assert!(
+        early.contains(
+            "仕込み s040（灯の6番目）、回収 s021（灯の4番目）。同じ列で、回収が仕込みより前にある"
+        ),
+        "{early}"
+    );
+}
+
+/// 箱の案を溝へ足す（T4-38）：位置とルートつきのスタブを `status: ai-draft` で書く。書く前に見せる行も同じ。
+#[test]
+fn candidate_becomes_ai_draft_stub() {
+    let root = houkago_copy("candidate-stub");
+    let mut ws = Workspace::open(&root).unwrap();
+    let meta = scn_core::flowedit::StubMeta {
+        summary: Some("灯が屋上の鍵を主人公に預ける"),
+        route: Some("灯"),
+        ai_draft: true,
+    };
+    let place = scn_core::flowedit::StubPlace::After {
+        scene: "s021".to_owned(),
+    };
+    let preview = ws
+        .stub_preview_with("story/chapter02.scn", "s021b", "鍵を預ける", &meta, &place)
+        .unwrap();
+    assert_eq!(
+        preview.lines,
+        [
+            "## 鍵を預ける #s021b",
+            "---",
+            "summary: 灯が屋上の鍵を主人公に預ける",
+            "route: 灯",
+            "status: ai-draft",
+            "---",
+        ]
+        .map(str::to_owned)
+    );
+    let written = ws
+        .add_stub_with("story/chapter02.scn", "s021b", "鍵を預ける", &meta, &place)
+        .unwrap();
+    assert!(
+        written.text.contains(
+            "-> s022\n\n## 鍵を預ける #s021b\n---\nsummary: 灯が屋上の鍵を主人公に預ける\nroute: 灯\nstatus: ai-draft\n---\n\n## 雨の図書室 #s022"
+        ),
+        "{}",
+        written.text
+    );
+    let ir = analyze(ws.project());
+    let added = ir.scenes.iter().find(|s| s.id == "s021b").unwrap();
+    assert!(added.is_stub);
+    assert_eq!(added.meta.status.as_deref(), Some("ai-draft"));
+    // プロットの並びでは、本文の無い AI下書きを「AI下書き」に数え、スタブに数えない（内訳と行の札がそろう）。
+    let order = ai::plot_order_text(ws.project(), &ir, Some(Some("灯")), None);
+    assert!(order.contains("箱 7（スタブ 2・AI下書き 2）"), "{order}");
+    assert!(
+        order.contains("5. s021b「鍵を預ける」［AI下書き］灯が屋上の鍵を主人公に預ける"),
+        "{order}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// プロットの点検（T4-38）：文脈にすべての列のプロットの並びが入り、指摘はシーンIDから位置を引く。
+#[test]
+fn plot_review_findings_point_to_scenes() {
+    let root = houkago_copy("plot-review");
+    let project = load_project(&root).unwrap();
+    let task = task(&project, "plot_review");
+    assert_eq!(
+        (task.level, task.output),
+        (ai::TaskLevel::Review, ai::TaskOutput::Findings)
+    );
+    let (outcome, request) = run(
+        &root,
+        &project,
+        &task,
+        None,
+        "{\"scene\": \"s030\", \"severity\": \"warning\", \"message\": \"紬の列は箱が3つで、灯の半分しかない\"}\n{\"scene\": \"s999\", \"severity\": \"info\", \"message\": \"無い箱\"}",
+    );
+    assert!(request.contains("### 共通（開始シーンの列）"), "{request}");
+    assert!(request.contains("### 灯"), "{request}");
+    assert!(request.contains("### 紬\\n箱"), "{request}");
+    assert!(
+        request.contains("### 伏線（仕込みと回収の、並びでの位置）"),
+        "{request}"
+    );
+    assert_eq!(outcome.findings.len(), 2);
+    let first = &outcome.findings[0];
+    assert_eq!(
+        (
+            first.scene.as_deref(),
+            first.file.as_deref(),
+            first.unresolved
+        ),
+        (Some("s030"), Some("story/chapter03.scn"), false)
+    );
+    assert!(outcome.findings[1].unresolved);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ルートを指定したネタ出し（T4-38）：依頼に対象のルートを書き、文脈のあらすじはそのルートのものだけ。プロット表示
+/// から足すメモは採用（未配置に出る）。
+#[test]
+fn brainstorm_by_route_adds_adopted_memos() {
+    let root = houkago_copy("brainstorm-route");
+    fs::write(
+        root.join("plot/tsumugi.md"),
+        "---\nroute: 紬\n---\n紬のあらすじ。\n",
+    )
+    .unwrap();
+    let project = load_project(&root).unwrap();
+    let task = ai::with_idea_request(
+        &task(&project, "idea_brainstorm"),
+        &ai::IdeaRequest {
+            route: Some("灯".to_owned()),
+            ..Default::default()
+        },
+    );
+    let (outcome, request) = run(
+        &root,
+        &project,
+        &task,
+        None,
+        "{\"ideas\": [{\"title\": \"鍵\", \"body\": \"灯が屋上の鍵を預ける。\", \"tags\": [\"灯\"]}]}",
+    );
+    assert!(request.contains("対象のルート：灯"), "{request}");
+    assert!(request.contains("plot/akari.md"), "{request}");
+    assert!(!request.contains("紬のあらすじ"), "{request}");
+    let mut ws = Workspace::open(&root).unwrap();
+    let (added, failed) = ws.add_ai_ideas(
+        &outcome.idea_candidates,
+        "idea_brainstorm",
+        "test-model",
+        true,
+    );
+    assert_eq!(failed, None);
+    let (file, text) = &added[0];
+    assert!(text.contains("status: 採用"), "{text}");
+    let ir = analyze(ws.project());
+    let idea = scn_core::ideas::ideas(&root, ws.project(), &ir)
+        .into_iter()
+        .find(|i| &i.file == file)
+        .unwrap();
+    assert_eq!((idea.status.as_str(), idea.promoted_to), ("採用", None));
     let _ = fs::remove_dir_all(&root);
 }

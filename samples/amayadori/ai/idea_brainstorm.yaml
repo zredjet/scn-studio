@@ -1,7 +1,7 @@
 name: アイデアのネタ出し
 level: propose
 model: cloud
-context: [concept, ideas, characters]
+context: [concept, plot, ideas, characters]
 output: idea_candidates
 prompt: |
   企画書とアイデアメモ、キャラクターの設定を読み、作者が頼む方向性に沿ったアイデアの候補を出してください。

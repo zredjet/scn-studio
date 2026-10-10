@@ -1578,12 +1578,31 @@ fn run_ai_context(
             task,
             &ai::PlotRequest {
                 route: Some(route.to_owned()),
-                direction: String::new(),
+                ..Default::default()
+            },
+        ),
+        // 箱の案（T4-38）は、そのルートの列で、--scene の箱の差し替えの案。
+        Some(route) if task.output == ai::TaskOutput::PlotCandidates => ai::with_plot_request(
+            task,
+            &ai::PlotRequest {
+                route: Some(route.to_owned()),
+                at: scene.map(|s| ai::PlotAt::Replace {
+                    scene: s.to_owned(),
+                }),
+                ..Default::default()
+            },
+        ),
+        // ネタ出し（T4-38）は、そのルートの筋に入るネタ。
+        Some(route) if task.output == ai::TaskOutput::IdeaCandidates => ai::with_idea_request(
+            task,
+            &ai::IdeaRequest {
+                route: Some(route.to_owned()),
+                ..Default::default()
             },
         ),
         Some(_) => {
             eprintln!(
-                "{} はルートの骨格やあらすじのタスクではないので、--route を使いません",
+                "{} はルートの骨格・あらすじ・箱の案・ネタ出しのタスクではないので、--route を使いません",
                 task.id
             );
             task.clone()

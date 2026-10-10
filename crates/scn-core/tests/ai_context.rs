@@ -545,7 +545,7 @@ fn builtin_tasks_match_templates() {
         .map(|e| e.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 19);
     for name in names {
         let template = fs::read_to_string(templates.join(&name)).unwrap();
         for sample_name in ["houkago", "amayadori"] {
@@ -681,4 +681,35 @@ fn generation_always_has_style() {
         .unwrap();
     let a = ai::assemble(&project, &ir, &no_style, check, Some("s012"), 200_000);
     assert_eq!(a.problem, None);
+}
+
+/// プロットの並び（T4-38）は削らない：文脈の上限を下げていっても、ほかの節を削り、入らなくなったら実行しない。
+#[test]
+fn plot_order_is_not_trimmed() {
+    let (project, sources) = houkago();
+    let ir = analyze(&project);
+    let task = project
+        .ai_tasks
+        .iter()
+        .find(|t| t.id == "plot_review")
+        .unwrap();
+    let full = ai::assemble(&project, &ir, &sources, task, None, 200_000);
+    assert!(full.trimmed.is_empty());
+    let mut trimmed_any = false;
+    let mut tokens = full.tokens + 4096;
+    loop {
+        let a = ai::assemble(&project, &ir, &sources, task, None, tokens);
+        assert!(
+            a.trimmed.iter().all(|t| t.item != "plot_order"),
+            "{:?}",
+            a.trimmed
+        );
+        trimmed_any |= !a.trimmed.is_empty();
+        if a.problem.is_some() {
+            break;
+        }
+        assert!(a.sections.iter().any(|s| s.item == "plot_order"));
+        tokens -= 50;
+    }
+    assert!(trimmed_any);
 }

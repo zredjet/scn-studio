@@ -93,7 +93,7 @@ cd my-novel
 scn check
 ```
 
-作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク17個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
+作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク19個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
 
 アプリの「新しい作品」も同じものを作る。
 
@@ -184,7 +184,7 @@ story/chapter01.scn:63:1 ^k3fa ai-edited draft_stub [モデル名] 2026-10-06T21
 AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に渡す中身（指示と依頼）を出す。LLM は呼ばない（呼ぶのはアプリの「AI」の画面）。タスクの定義を直したときや、ローカルの LLM の文脈の長さに入るかを確かめるときに使う。入れた節・削った節・知らせは標準エラーに出る。
 
 - `--scene`：今のシーン（文脈に今のシーンや前のシーンの要約を入れるタスクで要る）。
-- `--route`：対象のルート（ルートの骨格と、あらすじのタスク（`draft_plot`・`plot_sync`）で。あらすじのタスクでは、文脈のあらすじもそのルートのものになる）。
+- `--route`：対象のルート（ルートの骨格、あらすじのタスク（`draft_plot`・`plot_sync`）、箱の案（`plot_alternatives`）、ネタ出し（`idea_brainstorm`）で。文脈のあらすじとプロットの並びもそのルートのものになる。箱の案では、`--scene` の箱の差し替えの案の文脈になる）。
 - `--tokens`：文脈の長さ（省くとタスクの接続先の `context_tokens`）。返す分（答えの分）を取っておき、残りに入らない節を決まった順で削る。
 - `--output-tokens`：返す分の上限（省くとタスクの接続先の `output_tokens`。それも無ければ文脈の長さの4分の1、多くて4096。`--tokens` だけを渡しても、接続先に `output_tokens` があればそれを使う）。考えるモデルは考える分も返す分に数えるので、大きく取る（16384 など）。
 - 標準エラーの1行目に、文脈の長さ、返す分、文脈の上限（文脈の長さ − 返す分）、見積もりが出る。

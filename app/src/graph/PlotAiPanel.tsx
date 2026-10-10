@@ -1,22 +1,46 @@
-// プロット表示の AI の欄（右の欄。T4-37、D092）：列（ルート）を選び、あらすじの下書きと書き直し（`draft_plot`）、
-// 箱からあらすじへ（`plot_sync`）、あらすじから箱に割る（ルートの骨格。書かずに候補として見せる）を頼む。
+// プロット表示の AI の欄（右の欄。T4-37・T4-38、D092）：列（ルート）を選び、次を頼む。
 //
-// - クラウドの接続先では、送る中身を見せてから送る（`QuickRun`）。
-// - あらすじの下書きは、空いていればコアが書き、あれば「今／案」を見せる。採用（人の操作）でコアが書く
-//   （`adopt_plot_draft`。出自は ai）。箱からあらすじへは、いつも案。
-// - 骨格の候補は、プロット表示の列に点線のカードで重ね、ここで選んで、書く章を決めて足す（`status: ai-draft`。
-//   採用しなかった候補へのジャンプはコアが除く）。
+// - あらすじ：下書きと書き直し（`draft_plot`）、箱からあらすじへ（`plot_sync`）。空いていればコアが書き、あれば
+//   「今／案」を見せる。採用（人の操作）でコアが書く（`adopt_plot_draft`。出自は ai）。
+// - 箱：あらすじから箱に割る（ルートの骨格。書かずに候補として、列に点線のカードで重ね、選んで書く章を決めて足す。
+//   `status: ai-draft`。採用しなかった候補へのジャンプはコアが除く）。選んだカードの差し替えか前後に入る箱の案
+//   （`plot_alternatives`。T4-38）：前後なら StubDialog で書く行を見せてから `status: ai-draft` のスタブとして足し、
+//   差し替えなら要約の「今／案」を見せて採用で書く（`edit_scene_card`）。
+// - 点検（`plot_review`。T4-38）：指摘を並べ、シーンを選ぶとカードへ移る。
+// - ネタ出し（`idea_brainstorm` にルートを添える。T4-38）：選んだ候補を採用のメモにし、未配置に出す。
+//
+// クラウドの接続先では、送る中身を見せてから送る（`QuickRun`）。結果は頼んだ列にだけ見せる。
 
 import { useState } from "react";
 import {
+  ideaRequestRoute,
+  plotCandidatesArg,
   plotRequestArg,
+  plotRequestAt,
   type RunResult,
+  SEVERITY_LABEL,
   type TaskRunner,
 } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
-import type { PlotDraft, SkeletonScene } from "../core/types.ts";
+import {
+  IdeaBrainstorm,
+  type IdeaBrainstormAi,
+} from "../concept/IdeaBrainstorm.tsx";
+import type {
+  AiFinding,
+  PlotAt,
+  PlotCandidate,
+  PlotDraft,
+  SceneSummary,
+  SkeletonScene,
+} from "../core/types.ts";
 import { AiMark } from "../shell/AiMark.tsx";
-import { type PlotColumn, plotResultOf, skeletonResultOf } from "./plot.ts";
+import {
+  type PlotColumn,
+  plotAtText,
+  plotResultOf,
+  skeletonResultOf,
+} from "./plot.ts";
 
 /** プロット表示の AI（App から）：タスクごとに、頼みの文字から作る実行と、最後の結果。 */
 export interface PlotAiTask {
@@ -32,13 +56,19 @@ export interface PlotAi {
   readonly draft: PlotAiTask;
   readonly sync: PlotAiTask;
   readonly skeleton: PlotAiTask;
+  /** 箱の案（T4-38）。 */
+  readonly alternatives: PlotAiTask;
+  /** プロットの点検（T4-38）と、最後の回の指摘（閉じた回は空）。 */
+  readonly review: PlotAiTask & { readonly findings: readonly AiFinding[] };
+  /** ルートを添えたネタ出し（T4-38。結果の `request` で頼んだ列を見分ける）。 */
+  readonly brainstorm: IdeaBrainstormAi;
   /** 結果を閉じる（回の番号）。 */
   readonly onHide: (run: number) => void;
-  /** 前に作った作品に、あらすじのタスクの定義（ひな形）を足す。足すものが無ければ null。 */
+  /** 前に作った作品に、プロットのタスクの定義（ひな形）を足す。足すものが無ければ null。 */
   readonly onAddTasks: (() => Promise<string | null>) | null;
 }
 
-/** あらすじの結果のうち、その列（ルート）に頼んだもの（実行中は見せない）。 */
+/** あらすじ・箱の案の結果のうち、その列（ルート）に頼んだもの（実行中は見せない）。 */
 export function plotResultFor(
   task: PlotAiTask,
   route: string | null,
@@ -59,6 +89,10 @@ interface Props {
   readonly columns: readonly PlotColumn[];
   /** 初めに選ぶ列（選んだカードの列）。 */
   readonly column: string | null;
+  /** 選んだシーン（箱の案の位置。その列のカードのときだけ使う）。 */
+  readonly selected: SceneSummary | null;
+  /** シーンを引く（差し替えの案の「今」）。 */
+  readonly sceneOf: (id: string) => SceneSummary | undefined;
   /** 足した骨格の候補（今の回の。残りを後で足せる）。 */
   readonly adopted: ReadonlySet<string>;
   /** 書く章の候補（骨格の候補を足す先）と、保存していない変更のある章。 */
@@ -81,28 +115,68 @@ interface Props {
     run: number,
     model: string,
   ) => Promise<string | null>;
+  /** 箱の案を、その位置にスタブとして足す欄を開く（前後の案）。 */
+  readonly onAddCandidate: (
+    candidate: PlotCandidate,
+    at: PlotAt,
+    route: string | null,
+  ) => void;
+  /** 差し替えの案の要約を採用する（見せた今の要約と違えば書かない）。できなければ誤りの文。 */
+  readonly onAdoptSummary: (
+    scene: string,
+    summary: string,
+    shown: string | null,
+  ) => Promise<string | null>;
+  /** 指摘のシーンを選ぶ（カードへ移る）。 */
+  readonly onSelectScene: (id: string) => void;
 }
 
 export function PlotAiPanel({
   ai,
   columns,
   column: initial,
+  selected,
+  sceneOf,
   adopted,
   chapters,
   chapterFor,
   dirtyChapters,
   onAdoptPlot,
   onAdoptSkeleton,
+  onAddCandidate,
+  onAdoptSummary,
+  onSelectScene,
 }: Props) {
   const [picked, setPicked] = useState<string | null>(null);
   const key = picked ?? initial ?? columns[0]?.key ?? "";
   const column = columns.find((c) => c.key === key) ?? columns[0];
   const [direction, setDirection] = useState("");
+  const [mode, setMode] = useState<PlotAt["kind"]>("after");
+  const [count, setCount] = useState(3);
   if (column === undefined) return null;
   const request = plotRequestArg(column.route, direction);
   const draftResult = plotResultFor(ai.draft, column.route);
   const syncResult = plotResultFor(ai.sync, column.route);
   const skeletonResult = skeletonResultFor(ai.skeleton, column.route);
+  const candidatesResult = plotResultFor(ai.alternatives, column.route);
+  // 選んだカードがこの列のものなら、箱の案の位置にする。
+  const card =
+    selected !== null && (selected.meta.route ?? "") === column.key
+      ? selected
+      : null;
+  const at: PlotAt | null =
+    card === null ? null : { kind: mode, scene: card.id };
+  const candidatesRequest =
+    at === null ? null : plotCandidatesArg(column.route, at, count, direction);
+  const brainstormResult = ai.brainstorm.result;
+  const brainstorm: IdeaBrainstormAi = {
+    ...ai.brainstorm,
+    result:
+      brainstormResult !== null &&
+      ideaRequestRoute(brainstormResult.request) === column.route
+        ? brainstormResult
+        : null,
+  };
   return (
     <section className="section plot-ai" aria-label="プロットのAI">
       <h3 className="h-label">
@@ -126,7 +200,9 @@ export function PlotAiPanel({
       <label className="field">
         <span className="lbl">
           方向性
-          <span className="hint">あらすじの下書きで使う（省いてよい）</span>
+          <span className="hint">
+            あらすじの下書きと箱の案で使う（省いてよい）
+          </span>
         </span>
         <textarea
           className="input"
@@ -136,61 +212,135 @@ export function PlotAiPanel({
         />
       </label>
       {ai.onAddTasks !== null && <AddTasks onAdd={ai.onAddTasks} />}
-      <QuickRun
-        key={`draft:${request}`}
-        runner={ai.draft.runner(request)}
-        scene={null}
-        label="あらすじをAIで下書き"
-      />
-      {draftResult !== undefined && (
-        <PlotDraftResult
-          key={draftResult.run}
-          task={ai.draft.id ?? "draft_plot"}
-          result={draftResult}
-          onHide={ai.onHide}
-          onAdopt={onAdoptPlot}
+      <div className="plot-ai-group">
+        <h4 className="plot-ai-sub">あらすじ</h4>
+        <QuickRun
+          key={`draft:${request}`}
+          runner={ai.draft.runner(request)}
+          scene={null}
+          label="あらすじをAIで下書き"
         />
-      )}
-      <QuickRun
-        key={`sync:${column.key}`}
-        runner={ai.sync.runner(plotRequestArg(column.route, ""))}
-        scene={null}
-        label="箱からあらすじへ"
-      />
-      {syncResult !== undefined && (
-        <PlotDraftResult
-          key={syncResult.run}
-          task={ai.sync.id ?? "plot_sync"}
-          result={syncResult}
-          onHide={ai.onHide}
-          onAdopt={onAdoptPlot}
+        {draftResult !== undefined && (
+          <PlotDraftResult
+            key={draftResult.run}
+            task={ai.draft.id ?? "draft_plot"}
+            result={draftResult}
+            onHide={ai.onHide}
+            onAdopt={onAdoptPlot}
+          />
+        )}
+        <QuickRun
+          key={`sync:${column.key}`}
+          runner={ai.sync.runner(plotRequestArg(column.route, ""))}
+          scene={null}
+          label="箱からあらすじへ"
         />
-      )}
-      <QuickRun
-        key={`skeleton:${column.key}`}
-        runner={ai.skeleton.runner(column.route ?? "")}
-        scene={null}
-        label="あらすじから箱に割る"
-        disabledReason={
-          column.route === null
-            ? "ルートの無い列では、ルートの骨格を作れません（ルートの名前が要ります）"
-            : null
-        }
-      />
-      {skeletonResult !== undefined && (
-        <SkeletonResult
-          key={skeletonResult.run}
-          task={ai.skeleton.id ?? "route_skeleton"}
-          result={skeletonResult}
-          route={column.route}
-          adopted={adopted}
-          defaultChapter={chapterFor(column.key)}
-          chapters={chapters}
-          dirtyChapters={dirtyChapters}
-          onHide={ai.onHide}
-          onAdopt={onAdoptSkeleton}
+        {syncResult !== undefined && (
+          <PlotDraftResult
+            key={syncResult.run}
+            task={ai.sync.id ?? "plot_sync"}
+            result={syncResult}
+            onHide={ai.onHide}
+            onAdopt={onAdoptPlot}
+          />
+        )}
+      </div>
+      <div className="plot-ai-group">
+        <h4 className="plot-ai-sub">箱</h4>
+        <QuickRun
+          key={`skeleton:${column.key}`}
+          runner={ai.skeleton.runner(column.route ?? "")}
+          scene={null}
+          label="あらすじから箱に割る"
+          disabledReason={
+            column.route === null
+              ? "ルートの無い列では、ルートの骨格を作れません（ルートの名前が要ります）"
+              : null
+          }
         />
-      )}
+        {skeletonResult !== undefined && (
+          <SkeletonResult
+            key={skeletonResult.run}
+            task={ai.skeleton.id ?? "route_skeleton"}
+            result={skeletonResult}
+            route={column.route}
+            adopted={adopted}
+            defaultChapter={chapterFor(column.key)}
+            chapters={chapters}
+            dirtyChapters={dirtyChapters}
+            onHide={ai.onHide}
+            onAdopt={onAdoptSkeleton}
+          />
+        )}
+        {card === null ? (
+          <p className="hint">
+            この列のカードを選ぶと、その箱の差し替えか、前後に入る箱の案を頼めます。
+          </p>
+        ) : (
+          <span className="plot-ai-row">
+            <select
+              className="select"
+              aria-label="案を出す位置"
+              value={mode}
+              onChange={(event) =>
+                setMode(event.target.value as PlotAt["kind"])
+              }
+            >
+              <option value="after">{card.id} の後ろに入る箱</option>
+              <option value="before">{card.id} の前に入る箱</option>
+              <option value="replace">{card.id} の差し替え（要約の案）</option>
+            </select>
+            <select
+              className="select plot-ai-count"
+              aria-label="案の数"
+              value={count}
+              onChange={(event) => setCount(Number(event.target.value))}
+            >
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n}案
+                </option>
+              ))}
+            </select>
+          </span>
+        )}
+        {candidatesRequest !== null && (
+          <QuickRun
+            key={`alternatives:${candidatesRequest}`}
+            runner={ai.alternatives.runner(candidatesRequest)}
+            scene={null}
+            label="箱の案を出す"
+          />
+        )}
+        {candidatesResult !== undefined && (
+          <CandidatesResult
+            key={candidatesResult.run}
+            result={candidatesResult}
+            route={column.route}
+            sceneOf={sceneOf}
+            onHide={ai.onHide}
+            onAdd={onAddCandidate}
+            onAdoptSummary={onAdoptSummary}
+          />
+        )}
+      </div>
+      <div className="plot-ai-group">
+        <h4 className="plot-ai-sub">点検</h4>
+        <QuickRun
+          key="review"
+          runner={ai.review.runner("")}
+          scene={null}
+          label="プロットを点検"
+        />
+        <ReviewResult
+          task={ai.review}
+          onHide={ai.onHide}
+          onSelect={onSelectScene}
+        />
+      </div>
+      <div className="plot-ai-group">
+        <IdeaBrainstorm ai={brainstorm} route={column.route} />
+      </div>
     </section>
   );
 }
@@ -429,7 +579,7 @@ function AddTasks({ onAdd }: { readonly onAdd: () => Promise<string | null> }) {
   return (
     <div className="plot-ai-result">
       <span className="hint">
-        この作品には、あらすじのタスクの定義（ai/draft_plot.yaml・plot_sync.yaml）がありません。
+        この作品には、プロットのタスクの定義（ai/draft_plot.yaml・plot_sync.yaml・plot_alternatives.yaml・plot_review.yaml）の一部がありません。
       </span>
       <button
         type="button"
@@ -450,6 +600,191 @@ function AddTasks({ onAdd }: { readonly onAdd: () => Promise<string | null> }) {
           {problem}
         </p>
       )}
+    </div>
+  );
+}
+
+/** 箱の案の結果：前後の案は「ここに足す」（書く行を見せる欄を開く）、差し替えの案は要約の今／案と採用。 */
+function CandidatesResult({
+  result,
+  route,
+  sceneOf,
+  onHide,
+  onAdd,
+  onAdoptSummary,
+}: {
+  readonly result: RunResult;
+  readonly route: string | null;
+  readonly sceneOf: Props["sceneOf"];
+  readonly onHide: (run: number) => void;
+  readonly onAdd: Props["onAddCandidate"];
+  readonly onAdoptSummary: Props["onAdoptSummary"];
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  if (result.kind === "failed") {
+    return (
+      <p className="notice notice-danger" role="alert">
+        {result.message}
+      </p>
+    );
+  }
+  if (result.kind !== "ok") return null;
+  const at = plotRequestAt(result.request);
+  const candidates = result.plotCandidates ?? [];
+  const close = (
+    <button
+      type="button"
+      className="btn btn-sm"
+      onClick={() => onHide(result.run)}
+    >
+      結果を閉じる
+    </button>
+  );
+  if (at === null || candidates.length === 0) {
+    return (
+      <div className="plot-ai-result">
+        <p className="hint">
+          箱の案を読めませんでした
+          {result.unread.length > 0
+            ? `（${result.unread[0]?.slice(0, 80)}）`
+            : ""}
+        </p>
+        {close}
+      </div>
+    );
+  }
+  const scene = sceneOf(at.scene);
+  const current = scene?.meta.summary ?? null;
+  return (
+    <div className="plot-ai-result">
+      <span className="lbl">{plotAtText(at)}の案</span>
+      {at.kind === "replace" && (
+        <>
+          <span className="lbl">今</span>
+          <p className="code-box plot-ai-text">
+            {scene === undefined
+              ? `（${at.scene} がありません）`
+              : (current ?? "（要約なし）")}
+          </p>
+        </>
+      )}
+      <ul className="plot-ai-candidates">
+        {candidates.map((c, i) => (
+          <li
+            // 案は回ごとに作り直すので、順番で見分ける。
+            // biome-ignore lint/suspicious/noArrayIndexKey: 案の並びは変わらない
+            key={i}
+            className="plot-ai-candidate"
+          >
+            <strong>{c.title}</strong>
+            <span className="card-proposal">{c.summary}</span>
+            {c.reason !== "" && <span className="hint">{c.reason}</span>}
+            {at.kind === "replace" ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busy || scene === undefined || done.has(i)}
+                onClick={() => {
+                  setBusy(true);
+                  setProblem(null);
+                  void onAdoptSummary(at.scene, c.summary, current).then(
+                    (e) => {
+                      setBusy(false);
+                      setProblem(e);
+                      if (e === null) setDone((d) => new Set(d).add(i));
+                    },
+                  );
+                }}
+              >
+                {done.has(i) ? "採用しました" : "この要約にする"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={scene === undefined}
+                onClick={() => onAdd(c, at, route)}
+              >
+                ここに足す…
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {problem !== null && (
+        <p className="notice notice-danger" role="alert">
+          {problem}
+        </p>
+      )}
+      {close}
+    </div>
+  );
+}
+
+/** プロットの点検の結果：指摘と、シーンを選ぶとカードへ移る。 */
+function ReviewResult({
+  task,
+  onHide,
+  onSelect,
+}: {
+  readonly task: PlotAi["review"];
+  readonly onHide: (run: number) => void;
+  readonly onSelect: (id: string) => void;
+}) {
+  const result = task.running ? undefined : task.result;
+  if (result === undefined) return null;
+  if (result.kind === "failed") {
+    return (
+      <p className="notice notice-danger" role="alert">
+        {result.message}
+      </p>
+    );
+  }
+  if (result.kind !== "ok") return null;
+  return (
+    <div className="plot-ai-result">
+      {task.findings.length === 0 ? (
+        <p className="hint">指摘はありません（閉じた指摘は出しません）。</p>
+      ) : (
+        <ul className="plot-ai-findings">
+          {task.findings.map((f, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 指摘の並びは回ごとに決まる
+            <li key={i}>
+              <span className={`ai-severity ${f.severity}`}>
+                {SEVERITY_LABEL[f.severity]}
+              </span>
+              {f.scene !== null && !f.unresolved ? (
+                <button
+                  type="button"
+                  className="btn-link mono plot-ai-finding-scene"
+                  title="カードへ移る"
+                  onClick={() => {
+                    if (f.scene !== null) onSelect(f.scene);
+                  }}
+                >
+                  {f.scene}
+                </button>
+              ) : (
+                f.scene !== null && (
+                  <span className="mono context-faint plot-ai-finding-scene">
+                    {f.scene}
+                  </span>
+                )
+              )}
+              <span>{f.message}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={() => onHide(result.run)}
+      >
+        結果を閉じる
+      </button>
     </div>
   );
 }

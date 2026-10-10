@@ -21,7 +21,7 @@ use scn_core::assist::{self, completion_data, scene_chars, scene_options};
 use scn_core::bible;
 use scn_core::check::{check, overflow};
 use scn_core::concept::concept_data;
-use scn_core::flowedit::{FlowEdge, StubPlace};
+use scn_core::flowedit::{FlowEdge, StubMeta, StubPlace};
 use scn_core::graph::{Level, build_graph};
 use scn_core::ideas::{self, Promotion};
 use scn_core::index::build_index;
@@ -798,18 +798,20 @@ fn add_task_template(task: String, state: State<'_, AppState>) -> Result<String,
         .map_err(|e| e.to_string())
 }
 
-/// ネタ出しの候補のうち選んだものを、アイデアメモ（未整理）として足す（本文の出自は ai。T4-29）。足したメモと、
-/// 出自を書けなかったわけ。
+/// ネタ出しの候補のうち選んだものを、アイデアメモ（未整理。プロット表示からは `adopted` で採用。T4-38）として
+/// 足す（本文の出自は ai。T4-29）。足したメモと、出自を書けなかったわけ。
 #[tauri::command]
 fn add_ai_ideas(
     candidates: Vec<ai::IdeaCandidate>,
     task: String,
     model: String,
+    adopted: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
-    let (added, failed) = workspace.add_ai_ideas(&candidates, &task, &model);
+    let (added, failed) =
+        workspace.add_ai_ideas(&candidates, &task, &model, adopted.unwrap_or(false));
     // 途中で足せなかったら、足した分と一緒に、わけを返す（足した分を画面に出し、二重に足さないため）。
     // 出自の記録の誤りはいつも受け取る（後の別の操作の知らせにしない）。
     let provenance = workspace.take_field_provenance_problem();
@@ -2119,8 +2121,9 @@ fn story_written(
 }
 
 /// スタブのシーンを足す（フロー図の「＋ スタブ」は章の末尾、プロット表示の溝は前のカードの直後か先頭のカード
-/// の直前。T4-34）。
+/// の直前。T4-34）。`ai_draft` は AI の箱の案から足すとき（`status: ai-draft`。T4-38）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn add_stub(
     file: String,
     id: String,
@@ -2128,21 +2131,20 @@ fn add_stub(
     summary: Option<String>,
     route: Option<String>,
     place: Option<StubPlace>,
+    ai_draft: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
     let before = workspace.text(&file).map(str::to_owned);
+    let meta = StubMeta {
+        summary: summary.as_deref(),
+        route: route.as_deref(),
+        ai_draft: ai_draft.unwrap_or(false),
+    };
     let written = workspace
-        .add_stub(
-            &file,
-            &id,
-            &title,
-            summary.as_deref(),
-            route.as_deref(),
-            &place.unwrap_or_default(),
-        )
+        .add_stub_with(&file, &id, &title, &meta, &place.unwrap_or_default())
         .map_err(|e| e.to_string())?;
     story_changed(workspace, &written, before)
 }
@@ -2328,6 +2330,7 @@ fn story_search_ranges(state: State<'_, AppState>) -> Result<Response, String> {
 
 /// スタブを足すときに書き込む行（書かない。足せなければ誤りの文。T4-20）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn stub_preview(
     file: String,
     id: String,
@@ -2335,19 +2338,18 @@ fn stub_preview(
     summary: Option<String>,
     route: Option<String>,
     place: Option<StubPlace>,
+    ai_draft: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
+    let meta = StubMeta {
+        summary: summary.as_deref(),
+        route: route.as_deref(),
+        ai_draft: ai_draft.unwrap_or(false),
+    };
     let preview = workspace
-        .stub_preview(
-            &file,
-            &id,
-            &title,
-            summary.as_deref(),
-            route.as_deref(),
-            &place.unwrap_or_default(),
-        )
+        .stub_preview_with(&file, &id, &title, &meta, &place.unwrap_or_default())
         .map_err(|e| e.to_string())?;
     json_response(&to_json(&preview, "書き込む行")?)
 }
@@ -2923,12 +2925,16 @@ fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::Ai
             .unwrap_or_default();
         return Ok(ai::with_idea_request(definition, &request));
     }
-    // あらすじ（T4-37）では、対象のルートと方向性（JSON。ルートの名前だけでもよい）。
-    if definition.output == ai::TaskOutput::Plot {
+    // あらすじ（T4-37）と箱の案（T4-38）では、対象のルートと方向性（箱の案では位置と数も。JSON。ルートの名前
+    // だけでもよい）。
+    if matches!(
+        definition.output,
+        ai::TaskOutput::Plot | ai::TaskOutput::PlotCandidates
+    ) {
         let request: ai::PlotRequest = match route {
             Some(r) => serde_json::from_str(r).unwrap_or_else(|_| ai::PlotRequest {
                 route: Some(r.to_owned()),
-                direction: String::new(),
+                ..Default::default()
             }),
             None => ai::PlotRequest::default(),
         };

@@ -17,6 +17,7 @@ import {
   neighborSlot,
   type Plot,
   type PlotCell,
+  plotAtText,
   plotResultOf,
   pushUndo,
   routeChangeFor,
@@ -503,4 +504,31 @@ test("AI の結果を列に結ぶ（T4-37）：頼んだルートの結果だけ
   assert.equal(skeletonResultOf(skeleton, false, null), undefined);
   // AI実行の画面で書いた骨格（候補として持っていない）は重ねない。
   assert.equal(skeletonResultOf(ok({ request: "灯" }), false, "灯"), undefined);
+
+  // 箱の案（T4-38）も、頼んだ列にだけ見せる。
+  const candidates = ok({
+    request: JSON.stringify({
+      route: "灯",
+      direction: "",
+      at: { kind: "after", scene: "s021" },
+      count: 3,
+    }),
+  });
+  assert.equal(plotResultOf(candidates, false, "灯"), candidates);
+  assert.equal(plotResultOf(candidates, false, null), undefined);
+});
+
+test("箱の案を出す位置の文（T4-38）", () => {
+  assert.equal(
+    plotAtText({ kind: "replace", scene: "s014" }),
+    "s014 の差し替え",
+  );
+  assert.equal(
+    plotAtText({ kind: "before", scene: "s013a" }),
+    "s013a の前に入る箱",
+  );
+  assert.equal(
+    plotAtText({ kind: "after", scene: "s021" }),
+    "s021 の後ろに入る箱",
+  );
 });

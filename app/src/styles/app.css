@@ -6073,6 +6073,67 @@ button.sb-btn:hover {
   list-style: none;
 }
 
+/* 右の欄の AI のまとまり（あらすじ・箱・点検・ネタ出し。T4-38） */
+.plot-ai-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border-soft);
+}
+
+.plot-ai-sub {
+  margin: 0;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.plot-ai-row {
+  display: flex;
+  gap: 6px;
+}
+
+.plot-ai-row .select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.plot-ai-row .plot-ai-count {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.plot-ai-candidate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px var(--sp-2);
+  border: 1px dashed var(--ai-border);
+  border-radius: var(--r-sm);
+  background: var(--ai-tint);
+  font-size: var(--fs-small);
+}
+
+.plot-ai-candidates:has(.plot-ai-candidate) {
+  gap: 6px;
+}
+
+.plot-ai-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+
+.plot-ai-finding-scene {
+  margin-right: 6px;
+}
+
 .plot-candidates-head {
   color: var(--ai);
 }

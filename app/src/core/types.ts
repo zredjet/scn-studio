@@ -846,7 +846,8 @@ export interface AiTask {
     | "concept"
     | "entries"
     | "idea_candidates"
-    | "plot";
+    | "plot"
+    | "plot_candidates";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -964,6 +965,8 @@ export interface AiRunOutcome {
   readonly entries: EntriesDraft | null;
   /** あらすじ（`output: plot`。T4-37）。書くのは別（`write_plot_draft`）。 */
   readonly plot: string | null;
+  /** 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作。 */
+  readonly plot_candidates: readonly PlotCandidate[];
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -1010,6 +1013,20 @@ export interface IdeaCandidate {
   readonly body: string;
   readonly tags: readonly string[];
 }
+
+/** 箱の案（コアの `ai::PlotCandidate`。T4-38）。 */
+export interface PlotCandidate {
+  readonly title: string;
+  /** 1行の要約。 */
+  readonly summary: string;
+  readonly reason: string;
+}
+
+/** 箱の案を出す位置（コアの `ai::PlotAt`。T4-38）：その箱の差し替え・直前・直後。 */
+export type PlotAt =
+  | { readonly kind: "replace"; readonly scene: string }
+  | { readonly kind: "before"; readonly scene: string }
+  | { readonly kind: "after"; readonly scene: string };
 
 /** ネタ出しの頼み（コアの `ai::IdeaRequest`。T4-29）。 */
 export interface IdeaRequest {

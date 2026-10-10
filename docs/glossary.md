@@ -17,6 +17,9 @@
 | あらすじ | synopsis | `plot/<名前>.md`。ルートごとの散文の筋（スタブより上の下書きの層。T4-36） |
 | あらすじの下書き | plot draft | AI のあらすじの下書き（`draft_plot`。空いていれば書き、あれば案。`PlotDraft`。T4-37） |
 | 未配置 | unplaced | 採用で、まだ昇格していないアイデアメモ（プロット表示の欄。T4-36） |
+| 箱の案 | plot candidates | 選んだ箱の差し替えか、前後に入る箱の、題名と要約の案（`plot_alternatives`。出力 `plot_candidates`、`PlotCandidate`。位置は `PlotAt`：`Replace`・`Before`・`After`。T4-38） |
+| プロットの並び | plot order | 文脈の項目 `plot_order`。コアが計算した、列ごとの箱の並び・数・字数・出口と、伏線の位置（`plot_order_text`。T4-38） |
+| プロットの点検 | plot review | プロットの問題の指摘（`plot_review`。T4-38） |
 
 ## 設定DB
 

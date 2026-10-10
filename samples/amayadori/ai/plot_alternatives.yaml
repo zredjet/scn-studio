@@ -1,0 +1,9 @@
+name: 箱の案を出す
+level: propose
+model: cloud
+context: [concept, characters.want, characters.conflict, plot, plot_order]
+output: plot_candidates
+prompt: |
+  プロットの並びの ★ の位置に入る箱（シーン）の案を、題名と1行の要約で出してください。
+  前後の箱の要約とつながり、そのルートのあらすじと企画書のエンディングの意図に沿うものにします。
+  一本道の筋の案で、分岐（選択肢）は作りません。案は作者に見せ、作者が選んだものだけを使います。

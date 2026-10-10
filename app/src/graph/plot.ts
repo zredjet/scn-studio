@@ -13,6 +13,7 @@ import type {
   FileChange,
   Idea,
   LayoutPoint,
+  PlotAt,
   StubPlace,
   Summary,
   Synopsis,
@@ -376,4 +377,16 @@ export function skeletonResultOf(
   return result.preview === true && result.request === route
     ? result
     : undefined;
+}
+
+/** 箱の案を出す位置の文。 */
+export function plotAtText(at: PlotAt): string {
+  switch (at.kind) {
+    case "replace":
+      return `${at.scene} の差し替え`;
+    case "before":
+      return `${at.scene} の前に入る箱`;
+    case "after":
+      return `${at.scene} の後ろに入る箱`;
+  }
 }
