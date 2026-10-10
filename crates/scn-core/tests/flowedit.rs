@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scn_core::analyze;
-use scn_core::flowedit::FlowEdge;
+use scn_core::flowedit::{FlowEdge, StubPlace, set_heading_title};
 use scn_core::ir::Op;
 use scn_core::workspace::Workspace;
 
@@ -182,6 +182,8 @@ fn add_stub_and_dirty() {
             "s2",
             "雨の日",
             Some("  二人が図書室で会う  "),
+            None,
+            &StubPlace::End,
         )
         .unwrap();
     assert_eq!(
@@ -192,7 +194,10 @@ fn add_stub_and_dirty() {
     assert!(ir.scenes.iter().any(|s| s.id == "s2" && s.is_stub));
     // 終わりの改行の無い章、要約なし。
     assert!(ws.set_buffer("story/a.scn", &format!("{}x", written.text)));
-    assert!(ws.add_stub("story/a.scn", "s3", "題", None).is_err());
+    assert!(
+        ws.add_stub("story/a.scn", "s3", "題", None, None, &StubPlace::End)
+            .is_err()
+    );
     assert!(
         ws.add_edge(&FlowEdge::Jump {
             from: "s1".to_owned(),
@@ -210,7 +215,14 @@ fn write_previews() {
     let root = temp_project("preview", story);
     let mut ws = Workspace::open(&root).unwrap();
     let stub = ws
-        .stub_preview("story/a.scn", "s3", "雨の日", Some("二人が会う"))
+        .stub_preview(
+            "story/a.scn",
+            "s3",
+            "雨の日",
+            Some("二人が会う"),
+            None,
+            &StubPlace::End,
+        )
         .unwrap();
     assert_eq!(stub.file, "story/a.scn");
     // 区切りの空行（5行目）を除き、6行目から。
@@ -233,9 +245,15 @@ fn write_previews() {
     let written = ws.add_edge(&edge).unwrap();
     assert_eq!(written.text.lines().nth(jump.line - 1), Some("-> s2"));
     // 足せないもの（使われているID、保存していない変更のある章）は、足すときと同じに断る。
-    assert!(ws.stub_preview("story/a.scn", "s1", "題", None).is_err());
+    assert!(
+        ws.stub_preview("story/a.scn", "s1", "題", None, None, &StubPlace::End)
+            .is_err()
+    );
     assert!(ws.set_buffer("story/a.scn", &format!("{}x", written.text)));
-    assert!(ws.stub_preview("story/a.scn", "s9", "題", None).is_err());
+    assert!(
+        ws.stub_preview("story/a.scn", "s9", "題", None, None, &StubPlace::End)
+            .is_err()
+    );
     assert!(ws.edge_preview(&edge).is_err());
     let _ = fs::remove_dir_all(&root);
 }
@@ -311,5 +329,318 @@ fn edge_refusals_and_comments() {
         written.text
     );
     assert_eq!(added_lines(story, &written.text), ["-> s1\n"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn after(scene: &str) -> StubPlace {
+    StubPlace::After {
+        scene: scene.to_owned(),
+    }
+}
+
+fn before(scene: &str) -> StubPlace {
+    StubPlace::Before {
+        scene: scene.to_owned(),
+    }
+}
+
+/// プロット表示の溝（T4-34）：前のカードの直後・先頭のカードの直前・章の末尾に、見出しとメタ情報（要約と
+/// ルート）を書く。ほかの行は1バイトも変えず、見せた行が見せた場所に入る。
+#[test]
+fn add_stub_at_places() {
+    let story = "# 第1章\n## a #s1\n---\nroute: 灯\n---\n　a。 ^aaaa\n\n## b #s2\n　b。 ^bbbb\n";
+    let root = temp_project("place", story);
+    let mut ws = Workspace::open(&root).unwrap();
+
+    // カード s1 の後ろ：s1 の塊（次の見出しの手前の空行まで）の後ろに、次の見出しと空行で分けて書く。
+    let place = after("s1");
+    let preview = ws
+        .stub_preview(
+            "story/a.scn",
+            "s3",
+            "雨の日",
+            Some("二人が会う"),
+            Some("灯"),
+            &place,
+        )
+        .unwrap();
+    assert_eq!(preview.line, 8);
+    assert_eq!(
+        preview.lines,
+        [
+            "## 雨の日 #s3",
+            "---",
+            "summary: 二人が会う",
+            "route: 灯",
+            "---"
+        ]
+    );
+    let written = ws
+        .add_stub(
+            "story/a.scn",
+            "s3",
+            "雨の日",
+            Some("二人が会う"),
+            Some("灯"),
+            &place,
+        )
+        .unwrap();
+    assert_eq!(
+        written.text,
+        "# 第1章\n## a #s1\n---\nroute: 灯\n---\n　a。 ^aaaa\n\n## 雨の日 #s3\n---\nsummary: 二人が会う\nroute: 灯\n---\n\n## b #s2\n　b。 ^bbbb\n"
+    );
+    let lines: Vec<&str> = written.text.lines().collect();
+    assert_eq!(
+        lines[preview.line - 1..preview.line - 1 + preview.lines.len()],
+        preview.lines[..]
+    );
+    added_lines(story, &written.text);
+
+    // 先頭のカード s1 の前：章見出しの後ろ。要約もルートも無ければメタ情報を書かない。
+    let current = written.text.clone();
+    let place = before("s1");
+    let preview = ws
+        .stub_preview("story/a.scn", "s4", "朝", None, None, &place)
+        .unwrap();
+    assert_eq!(
+        (preview.line, preview.lines.clone()),
+        (3, vec!["## 朝 #s4".to_owned()])
+    );
+    let written = ws
+        .add_stub("story/a.scn", "s4", "朝", None, None, &place)
+        .unwrap();
+    assert!(
+        written
+            .text
+            .starts_with("# 第1章\n\n## 朝 #s4\n\n## a #s1\n")
+    );
+    added_lines(&current, &written.text);
+
+    // 最後のカードの後ろは、章の末尾と同じ。
+    let current = written.text.clone();
+    let written = ws
+        .add_stub("story/a.scn", "s5", "夜", None, None, &after("s2"))
+        .unwrap();
+    assert_eq!(written.text, format!("{current}\n## 夜 #s5\n"));
+
+    // 足したスタブは、ルートの値を持つスタブとして読める。
+    let ir = analyze(ws.project());
+    let s3 = ir.scenes.iter().find(|s| s.id == "s3").unwrap();
+    assert!(s3.is_stub);
+    assert_eq!(s3.meta.route.as_deref(), Some("灯"));
+    let order: Vec<&str> = ir.scenes.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(order, ["s4", "s1", "s3", "s2", "s5"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 溝から書けないとき：位置のシーンが無い・別の章にある、ルートが1行の値でない。改行は章にそろえる。
+#[test]
+fn stub_place_refusals_and_crlf() {
+    let story = "## a #s1\r\n　a。 ^aaaa\r\n## b #s2\r\n　b。 ^bbbb\r\n";
+    let root = temp_project("place-crlf", story);
+    fs::write(root.join("story/b.scn"), "## c #s9\n　c。 ^cccc\n").unwrap();
+    let mut ws = Workspace::open(&root).unwrap();
+    assert!(
+        ws.stub_preview("story/a.scn", "s3", "題", None, None, &after("s8"))
+            .is_err()
+    );
+    assert!(
+        ws.add_stub("story/a.scn", "s3", "題", None, None, &before("s9"))
+            .is_err()
+    );
+    assert!(
+        ws.add_stub(
+            "story/a.scn",
+            "s3",
+            "題",
+            None,
+            Some("[灯, 紬]"),
+            &after("s1")
+        )
+        .is_err()
+    );
+    assert!(
+        ws.add_stub(
+            "story/a.scn",
+            "s3",
+            "題",
+            None,
+            Some("灯\n紬"),
+            &after("s1")
+        )
+        .is_err()
+    );
+    assert_eq!(
+        ws.project()
+            .files
+            .iter()
+            .find(|f| f.path == "story/a.scn")
+            .unwrap()
+            .text,
+        story
+    );
+    let written = ws
+        .add_stub(
+            "story/a.scn",
+            "s3",
+            "題",
+            Some("要約"),
+            Some("紬"),
+            &before("s2"),
+        )
+        .unwrap();
+    assert_eq!(
+        written.text,
+        "## a #s1\r\n　a。 ^aaaa\r\n\r\n## 題 #s3\r\n---\r\nsummary: 要約\r\nroute: 紬\r\n---\r\n\r\n## b #s2\r\n　b。 ^bbbb\r\n"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// カードの題名と要約を直す（T4-34）：見出しの題名と `summary` の行だけを差し替え、ほかの行は1バイトも
+/// 変えない。メタ情報が無ければ作り、要約を空にすると行を消す（メタ情報が空になれば `---` も）。
+#[test]
+fn edit_scene_card_lines() {
+    let story = "## a #s1\n---\nsummary: 前の要約\nstatus: draft\n---\n　a。 ^aaaa\n\n## b #s2\n　b。 ^bbbb\n\n## c #s3\n---\nsummary: 消す\n---\n-> s1\n";
+    let root = temp_project("card", story);
+    let mut ws = Workspace::open(&root).unwrap();
+
+    let written = ws
+        .edit_scene_card("story/a.scn", "s1", Some(" 屋上で "), Some("新しい要約"))
+        .unwrap();
+    assert_eq!(
+        written.text,
+        story
+            .replace("## a #s1", "## 屋上で #s1")
+            .replace("summary: 前の要約", "summary: 新しい要約")
+    );
+    // 要約だけ（メタ情報の無いシーンには作る）。
+    let current = written.text.clone();
+    let written = ws
+        .edit_scene_card("story/a.scn", "s2", None, Some("会う"))
+        .unwrap();
+    assert_eq!(
+        written.text,
+        current.replace("## b #s2\n", "## b #s2\n---\nsummary: 会う\n---\n")
+    );
+    // 要約を空にすると消える。ほかのキーが残れば `---` は残す。
+    let current = written.text.clone();
+    let written = ws
+        .edit_scene_card("story/a.scn", "s3", None, Some(""))
+        .unwrap();
+    assert_eq!(
+        written.text,
+        current.replace("## c #s3\n---\nsummary: 消す\n---\n", "## c #s3\n")
+    );
+    let current = written.text.clone();
+    let written = ws
+        .edit_scene_card("story/a.scn", "s1", None, Some("  "))
+        .unwrap();
+    assert_eq!(written.text, current.replace("summary: 新しい要約\n", ""));
+    let ir = analyze(ws.project());
+    let s1 = ir.scenes.iter().find(|s| s.id == "s1").unwrap();
+    assert_eq!(
+        (s1.title.as_str(), s1.meta.summary.as_deref()),
+        ("屋上で", None)
+    );
+    assert_eq!(s1.meta.status.as_deref(), Some("draft"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// カードを直せないとき：空の題名、改行、メタ情報の値として読み違えるもの、閉じていないメタ情報（E102）、
+/// 無いシーン、別の章、保存していない変更のある章。どれも書かない。
+#[test]
+fn edit_scene_card_refusals() {
+    let story = "## a #s1\n　a。 ^aaaa\n## b #s2\n---\nsummary: x\n　b。 ^bbbb\n";
+    let root = temp_project("card-refuse", story);
+    fs::write(root.join("story/b.scn"), "## c #s9\n　c。 ^cccc\n").unwrap();
+    let mut ws = Workspace::open(&root).unwrap();
+    let refusals: [(&str, Option<&str>, Option<&str>); 7] = [
+        ("s1", Some("  "), None),
+        ("s1", Some("一\n二"), None),
+        ("s1", None, Some("一\n二")),
+        ("s1", None, Some("[一, 二]")),
+        ("s1", None, Some("要約 ^abcd")),
+        ("s2", None, Some("y")),
+        ("s8", Some("題"), None),
+    ];
+    for (id, title, summary) in refusals {
+        assert!(
+            ws.edit_scene_card("story/a.scn", id, title, summary)
+                .is_err(),
+            "{id} {title:?} {summary:?}"
+        );
+    }
+    assert!(
+        ws.edit_scene_card("story/a.scn", "s9", Some("題"), None)
+            .is_err()
+    );
+    assert!(ws.set_buffer("story/a.scn", &format!("{story}x")));
+    assert!(
+        ws.edit_scene_card("story/a.scn", "s1", Some("題"), None)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.join("story/a.scn")).unwrap(), story);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// サンプルの写しで、題名と要約を直しても、その2行のほかは章も作品のほかのファイルも変わらない。
+#[test]
+fn edit_scene_card_keeps_sample() {
+    let root = copy_sample("houkago", "card-sample");
+    let mut ws = Workspace::open(&root).unwrap();
+    let file = "story/chapter01.scn";
+    let before_text = fs::read_to_string(root.join(file)).unwrap();
+    let written = ws
+        .edit_scene_card(
+            file,
+            "s012",
+            Some("放課後の屋上（直し）"),
+            Some("灯が転校を打ち明ける"),
+        )
+        .unwrap();
+    let old: Vec<&str> = before_text.split_inclusive('\n').collect();
+    let new: Vec<&str> = written.text.split_inclusive('\n').collect();
+    assert_eq!(old.len(), new.len());
+    let changed: Vec<(&str, &str)> = old
+        .iter()
+        .zip(&new)
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| (*a, *b))
+        .collect();
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert!(changed[0].1.starts_with("## 放課後の屋上（直し） #s012"));
+    assert!(changed[1].1.starts_with("summary: 灯が転校を打ち明ける"));
+    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), written.text);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 見出しの題名の書き換え（仕様書5節の読み方）：IDと字下げと `##` の後ろの空白は残す。題名が空の見出しにも
+/// 書ける（`## #s01`）。` #` の無い見出し（W107）は行の終わりまでが題名。
+#[test]
+fn heading_title_keeps_id_and_spacing() {
+    let cases = [
+        ("## a #s1\n本文\n", "## 題 #s1\n本文\n"),
+        ("## #s01\n本文\n", "## 題 #s01\n本文\n"),
+        ("##   a #s1\r\n", "##   題 #s1\r\n"),
+        ("  ## a #b #s1\n", "  ## 題 #s1\n"),
+        ("## 題なし  \n", "## 題  \n"),
+        ("## a #s-1\n", "## 題 #s-1\n"),
+    ];
+    for (before, after) in cases {
+        assert_eq!(
+            set_heading_title(before, "題").unwrap(),
+            after,
+            "{before:?}"
+        );
+    }
+    assert!(set_heading_title("本文\n", "題").is_err());
+    assert!(set_heading_title("##a #s1\n", "題").is_err());
+    // 題名が空の見出しのカードも直せる。
+    let root = temp_project("card-empty", "## #s1\n　a。 ^aaaa\n");
+    let mut ws = Workspace::open(&root).unwrap();
+    let written = ws
+        .edit_scene_card("story/a.scn", "s1", Some("雨"), None)
+        .unwrap();
+    assert_eq!(written.text, "## 雨 #s1\n　a。 ^aaaa\n");
     let _ = fs::remove_dir_all(&root);
 }

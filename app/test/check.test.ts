@@ -141,6 +141,7 @@ function sceneAt(id: string, file: string, start: number): SceneSummary {
     meta: { summary: null, status: null, route: null, tags: [], extra: {} },
     is_stub: false,
     chars: 0,
+    choices: 0,
   };
 }
 

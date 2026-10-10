@@ -29,6 +29,7 @@ function scene(
     meta: { summary: null, status, route, tags: [], extra: {} },
     is_stub: false,
     chars: 10,
+    choices: 0,
   };
 }
 

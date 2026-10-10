@@ -37,6 +37,8 @@ export interface SceneSummary {
   readonly is_stub: boolean;
   /** 表示する文字の数（D047）。 */
   readonly chars: number;
+  /** 選択肢の数（`@選択` の中の選択肢。入れ子も数える。プロット表示のカード。T4-34）。 */
+  readonly choices: number;
 }
 
 export interface IrEdge {
@@ -48,6 +50,12 @@ export interface IrEdge {
   readonly cond_text: string | null;
   readonly span: ByteSpan;
 }
+
+/** スタブのシーンを書く位置（コアの `flowedit::StubPlace`。プロット表示の溝。T4-34）。 */
+export type StubPlace =
+  | { readonly kind: "end" }
+  | { readonly kind: "before"; readonly scene: string }
+  | { readonly kind: "after"; readonly scene: string };
 
 /** 構造グラフの粒度（D048）。 */
 export type GraphLevel = "scene" | "chapter" | "route";

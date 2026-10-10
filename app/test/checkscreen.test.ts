@@ -34,6 +34,7 @@ function scene(id: string, file: string, at: number): SceneSummary {
     meta: { summary: null, status: null, route: null, tags: [], extra: {} },
     is_stub: false,
     chars: 0,
+    choices: 0,
   };
 }
 

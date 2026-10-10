@@ -1,5 +1,7 @@
 //! フロー図からの編集（T2-9、D060）：辺を引いたときに、本文にジャンプか選択肢を書き足す中身を作る。スタブの
-//! シーンを足すのは `ideas::stub_scene` と同じ（`workspace::Workspace::add_stub`）。
+//! シーンを足すのは `ideas::stub_scene` と同じ（`workspace::Workspace::add_stub`）。プロット表示（T4-34、D092）の
+//! 溝からは、前のカードの直後か先頭のカードの直前にも足す（[`StubPlace`]、[`stub_text`]）。カードの題名と要約を
+//! 直すのは、見出しの題名（[`set_heading_title`]）と `summary` の行（`ai::set_meta_line`・[`remove_meta_line`]）だけ。
 //!
 //! - どれも書き足しだけで、人が書いた行は1バイトも変えない（設計の原則6の考え）。
 //! - ジャンプ：シーンの最後の中身の行（空行とコメントの行を除く）の後ろに `-> 行き先` を足す。シーンに行き先の
@@ -11,7 +13,7 @@
 //!   の決まった終わり方なら断る）。
 //! - 改行は、そのファイルの改行にそろえる。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ast::{DirectiveKind, Scene, Stmt};
 use crate::project::Project;
@@ -286,4 +288,143 @@ fn insert_edge_with(
         text: new_text,
         inserted,
     })
+}
+
+/// スタブのシーンを書く位置（プロット表示の溝。T4-34）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StubPlace {
+    /// 章の末尾（フロー図の「＋ スタブを足す」と、空のセルの溝）。
+    #[default]
+    End,
+    /// このシーンの見出しの直前（セルの先頭の溝）。
+    Before { scene: String },
+    /// このシーンの塊（見出しから次の見出しの手前まで）の直後（カードの後ろの溝）。
+    After { scene: String },
+}
+
+/// 章の `at`（行の始まりのバイト位置。次のシーンの見出しの始まりか、章の終わり）に書き込むスタブのシーン：見出し
+/// と、要約とルートがあればメタ情報。前の行とは空行で分け（もう空行で終わっていれば足さない）、後ろに見出しが
+/// 続くなら空行で分ける。改行は章の改行にそろえる。
+pub fn stub_text(
+    text: &str,
+    at: usize,
+    title: &str,
+    id: &str,
+    summary: Option<&str>,
+    route: Option<&str>,
+) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let head = text.get(..at).unwrap_or(text);
+    let mut out = String::new();
+    if !head.is_empty() && !head.ends_with('\n') {
+        out.push_str(nl);
+    }
+    // 前が無いか、もう空行で終わっていれば、空行を足さない。
+    let blank_end =
+        head.trim_end_matches(['\r', '\n']).is_empty() || head.ends_with(&format!("{nl}{nl}"));
+    if !blank_end {
+        out.push_str(nl);
+    }
+    out.push_str(&format!("## {title} #{id}{nl}"));
+    if summary.is_some() || route.is_some() {
+        out.push_str(&format!("---{nl}"));
+        if let Some(summary) = summary {
+            out.push_str(&format!("summary: {summary}{nl}"));
+        }
+        if let Some(route) = route {
+            out.push_str(&format!("route: {route}{nl}"));
+        }
+        out.push_str(&format!("---{nl}"));
+    }
+    if at < text.len() {
+        out.push_str(nl);
+    }
+    out
+}
+
+/// メタ情報の1行の値を確かめる：前後の半角空白とタブを除き（全角空白は値の一部として残す）、空でなく、改行を
+/// 含まず、リスト（`[…]`）や `---` と読み違えないもの。
+pub fn meta_value(value: &str) -> Result<String, String> {
+    let value = value.trim_matches([' ', '\t']);
+    if value.trim_matches('\u{3000}').is_empty() {
+        return Err("値が空です".to_owned());
+    }
+    if value.contains(['\n', '\r']) {
+        return Err("値は1行で書きます（改行を含められません）".to_owned());
+    }
+    if (value.starts_with('[') && value.ends_with(']')) || value == "---" {
+        return Err(format!(
+            "「{value}」はメタ情報のリストか区切りと読み違えるので、書きません"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+/// シーンの本文（見出しから）の、見出しの題名（`##` の後ろの空白の後から、最後の ` #` の手前まで。` #` が無ければ
+/// 行の終わりの空白の手前まで。仕様書5節）を `title` にする。シーンIDとほかの行は1バイトも変えない。題名が空の
+/// 見出し（`## #s01`）は `## 題名 #s01` にする。
+pub fn set_heading_title(scene_text: &str, title: &str) -> Result<String, String> {
+    let line_end = scene_text.find('\n').unwrap_or(scene_text.len());
+    let line = scene_text.get(..line_end).unwrap_or_default();
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let not_heading = || "シーンの見出しの行ではありません".to_owned();
+    // `##` の後ろ（空白から。仕様書の読み方と同じく、ここから最後の ` #` を探す）。
+    let after = line
+        .get(indent..)
+        .and_then(|l| l.strip_prefix("##"))
+        .filter(|a| a.starts_with(' '))
+        .ok_or_else(not_heading)?;
+    let base = indent + 2;
+    let lead = after.len() - after.trim_start_matches([' ', '\t']).len();
+    let (start, end, title) = match after.rfind(" #") {
+        // 題名が空（` #` が `##` の直後の空白から始まる）：`## ` の後ろに題名と空白を入れる。
+        Some(at) if at < lead => (base + at, base + at, format!(" {title}")),
+        Some(at) => (base + lead, base + at, title.to_owned()),
+        None => (
+            base + lead,
+            line.trim_end_matches([' ', '\t']).len().max(base + lead),
+            title.to_owned(),
+        ),
+    };
+    let head = scene_text.get(..start).ok_or_else(not_heading)?;
+    let tail = scene_text.get(end..).ok_or_else(not_heading)?;
+    Ok(format!("{head}{title}{tail}"))
+}
+
+/// シーンの本文（見出しから）のメタ情報から、`key` の行をすべて消す。メタ情報の中が空行だけになれば、`---` の
+/// 行も消す。メタ情報が無ければそのまま。閉じていない（E102）なら、そのわけ。
+pub fn remove_meta_line(scene_text: &str, key: &str) -> Result<String, String> {
+    let lines: Vec<&str> = scene_text.split_inclusive('\n').collect();
+    let is_fence = |l: &str| l.trim_end_matches(['\r', '\n']).trim() == "---";
+    if !lines.get(1).is_some_and(|l| is_fence(l)) {
+        return Ok(scene_text.to_owned());
+    }
+    let Some(close) = lines
+        .iter()
+        .enumerate()
+        .skip(2)
+        .find(|(_, l)| is_fence(l))
+        .map(|(i, _)| i)
+    else {
+        return Err("メタ情報が閉じていない（E102）ので、書きません".to_owned());
+    };
+    let inner: Vec<&str> = lines
+        .get(2..close)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|l| l.split(':').next().is_none_or(|k| k.trim() != key))
+        .collect();
+    let mut out = String::from(lines.first().copied().unwrap_or_default());
+    if inner.iter().any(|l| !l.trim().is_empty()) {
+        out.push_str(lines.get(1).copied().unwrap_or_default());
+        out.extend(inner);
+        out.push_str(lines.get(close).copied().unwrap_or_default());
+    }
+    for line in lines.get(close + 1..).unwrap_or_default() {
+        out.push_str(line);
+    }
+    Ok(out)
 }

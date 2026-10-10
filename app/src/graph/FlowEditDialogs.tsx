@@ -1,12 +1,13 @@
 // フロー図からの編集の欄（T2-9、D060）：スタブのシーンを足す、引いた辺をジャンプか選択肢として書き足す。
 // 書き足しはコアが行う（人が書いた行は変えない）。書き込む行は、足す前にコア（`stub_preview`・
 // `flow_edge_preview`。足すときと同じ中身）に聞いてダイアログの中で見せる（見本 12-overlays.html の 3、T4-20）。
-// 変換を確定する Enter では足さない。フォームの暗黙の送信に頼らない。
+// 変換を確定する Enter では足さない。フォームの暗黙の送信に頼らない。プロット表示の溝（T4-34）からは、章・位置・
+// ルートを決めて開く（`at`）。
 
 import { type KeyboardEvent, useEffect, useState } from "react";
 import { isValidId, suggestSceneId } from "../concept/ideas.ts";
 import { flowEdgePreview, stubPreview } from "../core/api.ts";
-import type { WritePreview } from "../core/types.ts";
+import type { StubPlace, WritePreview } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
 import { Dialog } from "../shell/Overlay.tsx";
 import { writtenAt } from "../shell/writes.ts";
@@ -91,12 +92,22 @@ function WriteLines({
   );
 }
 
+/** プロット表示の溝から足すときの、決まった章・位置・ルート（T4-34）。 */
+export interface StubAt {
+  readonly file: string;
+  readonly place: StubPlace;
+  readonly route: string | null;
+  /** 位置の文（「s012 の後ろ」など）。 */
+  readonly label: string;
+}
+
 /** スタブを足す欄。 */
 export function StubDialog({
   chapters,
   dirtyChapters,
   defaultChapter,
   sceneIds,
+  at = null,
   onSubmit,
   onClose,
 }: {
@@ -104,6 +115,8 @@ export function StubDialog({
   readonly dirtyChapters: ReadonlySet<string>;
   readonly defaultChapter: string | null;
   readonly sceneIds: readonly string[];
+  /** 溝から開いたとき（章を選ばせず、その位置とルートで足す）。 */
+  readonly at?: StubAt | null;
   /** 足す。できなければ誤りの文を返す（できれば null）。 */
   readonly onSubmit: (
     file: string,
@@ -114,11 +127,14 @@ export function StubDialog({
   readonly onClose: () => void;
 }) {
   const clean = chapters.filter((c) => !dirtyChapters.has(c));
-  const [chapter, setChapter] = useState(
+  const [picked, setChapter] = useState(
     defaultChapter !== null && clean.includes(defaultChapter)
       ? defaultChapter
       : (clean[clean.length - 1] ?? ""),
   );
+  const chapter = at?.file ?? picked;
+  const route = at?.route ?? null;
+  const place: StubPlace = at?.place ?? { kind: "end" };
   const [id, setId] = useState(suggestSceneId(sceneIds));
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -143,6 +159,8 @@ export function StubDialog({
       id,
       trimHalf(title),
       trimHalf(summary) === "" ? null : trimHalf(summary),
+      route,
+      place,
     ),
   );
   // 書き込む行を見せてから足す（見本 12 の 3）。
@@ -158,7 +176,7 @@ export function StubDialog({
   };
   return (
     <Dialog
-      title="スタブを足す"
+      title={at === null ? "スタブを足す" : `スタブを足す（${at.label}）`}
       onClose={onClose}
       foot={
         <>
@@ -203,6 +221,7 @@ export function StubDialog({
           <select
             className="select"
             value={chapter}
+            disabled={at !== null}
             onChange={(event) => setChapter(event.target.value)}
           >
             {chapters.map((c) => (
@@ -213,9 +232,17 @@ export function StubDialog({
             ))}
           </select>
         </label>
+        {at !== null && (
+          <span className="field span-2">
+            <span className="lbl">ルート</span>
+            <span className="hint">
+              {route === null ? "書かない（ルートの無い列）" : route}
+            </span>
+          </span>
+        )}
         <label className="field span-2">
           <span className="lbl">
-            あらすじ<span className="hint">省いてよい（summary に書く）</span>
+            要約<span className="hint">省いてよい（summary に書く）</span>
           </span>
           <input
             className="input"
@@ -236,7 +263,9 @@ export function StubDialog({
         waiting={
           filled
             ? "書き込む行を求めています…"
-            : "名前を打つと、章の末尾に書き込む行が出ます。保存していない変更のある章には足せません。"
+            : at !== null
+              ? `名前を打つと、${at.label}に書き込む行が出ます。`
+              : "名前を打つと、章の末尾に書き込む行が出ます。保存していない変更のある章には足せません。"
         }
       />
       {failed !== null && failed.key === key && (

@@ -256,22 +256,7 @@ pub fn summary_line(body: &str) -> Option<String> {
 /// 章の末尾に足すスタブのシーン（見出しと、要約だけのメタ情報）。前の行と空行で分ける。`text` は今の章の
 /// 中身で、改行は章の改行にそろえる。
 pub fn stub_scene(text: &str, title: &str, id: &str, summary: Option<&str>) -> String {
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out = String::new();
-    if !text.is_empty() && !text.ends_with('\n') {
-        out.push_str(nl);
-    }
-    // 中身が無いか、もう空行で終わっていれば、空行を足さない。
-    let blank_end =
-        text.trim_end_matches(['\r', '\n']).is_empty() || text.ends_with(&format!("{nl}{nl}"));
-    if !blank_end {
-        out.push_str(nl);
-    }
-    out.push_str(&format!("## {title} #{id}{nl}"));
-    if let Some(summary) = summary {
-        out.push_str(&format!("---{nl}summary: {summary}{nl}---{nl}"));
-    }
-    out
+    crate::flowedit::stub_text(text, text.len(), title, id, summary, None)
 }
 
 /// 新しいメモのファイル名：`ideas/idea-NNN.md`（使われていない最初の番号）。

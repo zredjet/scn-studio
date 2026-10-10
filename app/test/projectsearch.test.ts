@@ -144,6 +144,7 @@ test("一致のシーン：同じ章で、一致より前に見出しのある�
     meta: { summary: null, status: null, route: null, tags: [], extra: {} },
     is_stub: false,
     chars: 0,
+    choices: 0,
   });
   const scenes = [
     scene("s1", "story/a.scn", 10),

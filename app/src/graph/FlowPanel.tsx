@@ -41,6 +41,8 @@ interface Props {
     /** ノードを選ぶ（シーンID）。 */
     readonly onSelect: (id: string) => void;
     readonly onOpenConcept: () => void;
+    /** プロット表示か（操作の説明を替える。T4-34）。 */
+    readonly plot?: boolean;
   };
 }
 
@@ -407,14 +409,25 @@ function FlowOverview({
       </section>
       <section className="section" aria-label="操作">
         <h3 className="h-label">操作</h3>
-        <dl className="kv flow-ops">
-          <dt>ダブルクリック</dt>
-          <dd>本文を開く</dd>
-          <dt>ドラッグ</dt>
-          <dd>並べ替え（layout.json に保存）</dd>
-          <dt>右の点から引く</dt>
-          <dd>辺を足す</dd>
-        </dl>
+        {overview.plot === true ? (
+          <dl className="kv flow-ops">
+            <dt>ダブルクリック</dt>
+            <dd>本文を開く</dd>
+            <dt>選んで題名・要約を押す</dt>
+            <dd>その場で直す（Enter で書く、Esc でやめる）</dd>
+            <dt>カードの間の「＋」</dt>
+            <dd>その位置にスタブを足す</dd>
+          </dl>
+        ) : (
+          <dl className="kv flow-ops">
+            <dt>ダブルクリック</dt>
+            <dd>本文を開く</dd>
+            <dt>ドラッグ</dt>
+            <dd>並べ替え（layout.json に保存）</dd>
+            <dt>右の点から引く</dt>
+            <dd>辺を足す</dd>
+          </dl>
+        )}
       </section>
     </aside>
   );

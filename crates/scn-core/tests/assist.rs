@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use scn_core::assist::{completion_data, scene_chars, scene_info, scene_outline};
+use scn_core::assist::{completion_data, scene_chars, scene_info, scene_options, scene_outline};
 use scn_core::check::{check, overflow};
 use scn_core::index::build_index;
 use scn_core::project::{Character, Project, SourceFile};
@@ -42,6 +42,27 @@ fn scene_chars_counts_displayed_characters() {
     };
     // やあ、湊元気（6）＋地の文abc（6）＋問い（2）＋行く（2）＋うん（2）
     assert_eq!(scene_chars(&scene.ops), 18);
+}
+
+/// 選択肢の数（プロット表示のカード。T4-34）：ジャンプの無い選択肢も、条件分岐と選択肢の中の入れ子も数える。
+#[test]
+fn scene_options_counts_nested_choices() {
+    let text = "## a #s1\n@選択\n- 行く -> s1\n- 待つ\n  @選択\n  - はい\n  @end\n@end\n@if x == 1\n  @選択\n  - 一\n  - 二\n  @end\n@else\n  @選択\n  - 三\n  @end\n@end\n";
+    let project = Project {
+        files: vec![SourceFile {
+            path: "story/a.scn".into(),
+            text: text.into(),
+        }],
+        ..Project::default()
+    };
+    let ir = analyze(&project);
+    let [scene] = ir.scenes.as_slice() else {
+        panic!("シーンは1つ");
+    };
+    assert_eq!(scene_options(&scene.ops), 6);
+    let houkago = analyze(&sample());
+    let s012 = houkago.scenes.iter().find(|s| s.id == "s012").unwrap();
+    assert_eq!(scene_options(&s012.ops), 2);
 }
 
 /// 今のシーンの情報：登場キャラ（口調メモと一人称、台詞の数）、読み書きした変数、使った素材。

@@ -1580,6 +1580,14 @@ body {
   cursor: pointer;
 }
 
+/* 切り替えの中の区切り（フローの粒度とプロット表示。T4-34） */
+.mode-switch .mode-sep {
+  flex: none;
+  width: 1px;
+  margin: 6px 2px;
+  background: var(--border-control);
+}
+
 .mode-switch button[aria-pressed="true"] {
   border-color: var(--border-control);
   background: var(--paper);
@@ -1695,6 +1703,13 @@ body {
 
 .flow-toolbar {
   gap: var(--sp-3);
+  /* 狭い窓で入りきらなければ、折り返さずに横へ送る（グラフ／プロットの切り替えを足した。T4-34） */
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.flow-toolbar > :not(.flow-spacer) {
+  flex: none;
 }
 
 /* 拡大率（見出しの帯。T4-18） */
@@ -1731,6 +1746,7 @@ body {
   gap: 6px;
   align-items: center;
   color: var(--text-2);
+  white-space: nowrap;
 }
 
 .flow-filter select {
@@ -5621,4 +5637,191 @@ button.sb-btn:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* プロット表示（フロー画面の切り替え。T4-34、D092）：ルートの列、章の帯、カード、溝 */
+.plot-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--sp-4) var(--sp-5);
+  background: var(--panel-bg-2);
+}
+
+.plot-grid {
+  display: grid;
+  align-items: start;
+  column-gap: var(--sp-4);
+  width: max-content;
+}
+
+.plot-col-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg-2);
+  font-size: var(--fs-base);
+}
+
+.plot-col-count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.plot-band-head {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
+.plot-band-head .mono {
+  color: var(--text-3);
+}
+
+.plot-locked {
+  color: var(--warn);
+}
+
+.plot-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: var(--sp-1);
+}
+
+/* 溝：カードの間は押せる帯だけを置き、セルの上に来たときに文字を見せる（空のセルはいつも見せる） */
+.plot-slot {
+  height: 20px;
+  padding: 0;
+  border: 1px dashed transparent;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fs-caption);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.plot-cell:hover .plot-slot,
+.plot-slot:focus-visible {
+  opacity: 1;
+}
+
+.plot-slot:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--accent-strong);
+}
+
+.plot-slot.is-empty {
+  height: 40px;
+  border-color: var(--border);
+  opacity: 1;
+}
+
+.plot-slot:disabled,
+.plot-cell:hover .plot-slot:disabled {
+  color: var(--text-3);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.plot-card {
+  gap: 4px;
+  padding: 10px 12px;
+  cursor: default;
+}
+
+.plot-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.plot-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.plot-card-id {
+  font-family: var(--font-mono);
+}
+
+.plot-card-title {
+  font-size: var(--fs-h2);
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.plot-card-summary {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base);
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.plot-card-summary.is-empty {
+  color: var(--text-3);
+}
+
+.plot-card .is-editable {
+  border-radius: var(--r-sm);
+  cursor: text;
+}
+
+.plot-card .is-editable:hover {
+  background: var(--hover);
+}
+
+.plot-edit {
+  width: 100%;
+  min-width: 0;
+}
+
+.plot-edit-title {
+  font-weight: 600;
+}
+
+.plot-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.plot-exits {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.plot-exit {
+  font-family: var(--font-mono);
+}
+
+.plot-exit.is-missing {
+  color: var(--danger);
+  text-decoration: underline dashed;
+}
+
+.plot-empty {
+  padding: var(--sp-5) 0;
 }

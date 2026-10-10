@@ -17,11 +17,11 @@ use std::time::Duration;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
 use scn_core::assets;
-use scn_core::assist::{self, completion_data, scene_chars};
+use scn_core::assist::{self, completion_data, scene_chars, scene_options};
 use scn_core::bible;
 use scn_core::check::{check, overflow};
 use scn_core::concept::concept_data;
-use scn_core::flowedit::FlowEdge;
+use scn_core::flowedit::{FlowEdge, StubPlace};
 use scn_core::graph::{Level, build_graph};
 use scn_core::ideas::{self, Promotion};
 use scn_core::index::build_index;
@@ -65,6 +65,8 @@ struct SceneSummary<'a> {
     is_stub: bool,
     /// 表示する文字の数（D047）。
     chars: usize,
+    /// 選択肢の数（プロット表示のカード。T4-34）。
+    choices: usize,
 }
 
 /// 表示に要る分（D042）。フロントの型は `app/src/core/types.ts` の `Summary`。
@@ -124,6 +126,7 @@ fn analyze_summary(
                                 meta: &s.meta,
                                 is_stub: s.is_stub,
                                 chars: scene_chars(&s.ops),
+                                choices: scene_options(&s.ops),
                             })
                             .collect(),
                         edges: &ir.edges,
@@ -2063,12 +2066,40 @@ fn story_written(
     }))
 }
 
-/// 章の末尾にスタブのシーンを足す（フロー図の「＋ スタブ」）。
+/// スタブのシーンを足す（フロー図の「＋ スタブ」は章の末尾、プロット表示の溝は前のカードの直後か先頭のカード
+/// の直前。T4-34）。
 #[tauri::command]
 fn add_stub(
     file: String,
     id: String,
     title: String,
+    summary: Option<String>,
+    route: Option<String>,
+    place: Option<StubPlace>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    let written = workspace
+        .add_stub(
+            &file,
+            &id,
+            &title,
+            summary.as_deref(),
+            route.as_deref(),
+            &place.unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?;
+    story_written(workspace, &written)
+}
+
+/// シーンのカードの題名と要約を直す（プロット表示。見出しの題名と summary の行だけ。T4-34）。
+#[tauri::command]
+fn edit_scene_card(
+    file: String,
+    scene: String,
+    title: Option<String>,
     summary: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
@@ -2076,7 +2107,7 @@ fn add_stub(
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
     let written = workspace
-        .add_stub(&file, &id, &title, summary.as_deref())
+        .edit_scene_card(&file, &scene, title.as_deref(), summary.as_deref())
         .map_err(|e| e.to_string())?;
     story_written(workspace, &written)
 }
@@ -2099,12 +2130,21 @@ fn stub_preview(
     id: String,
     title: String,
     summary: Option<String>,
+    route: Option<String>,
+    place: Option<StubPlace>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     let preview = workspace
-        .stub_preview(&file, &id, &title, summary.as_deref())
+        .stub_preview(
+            &file,
+            &id,
+            &title,
+            summary.as_deref(),
+            route.as_deref(),
+            &place.unwrap_or_default(),
+        )
         .map_err(|e| e.to_string())?;
     json_response(&to_json(&preview, "書き込む行")?)
 }
@@ -3960,6 +4000,7 @@ pub fn run() {
             merge_source,
             add_chapter,
             add_stub,
+            edit_scene_card,
             add_flow_edge,
             symbol_at,
             rename_preview,

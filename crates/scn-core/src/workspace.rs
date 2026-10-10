@@ -14,7 +14,9 @@ use serde::Serialize;
 use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, set_file};
 use crate::bible::{FORESHADOW_TYPE, body_of, front_fields, set_body, set_field, yaml_scalar};
 use crate::concept::CONCEPT_FILE;
-use crate::flowedit::{FlowEdge, insert_edge};
+use crate::flowedit::{
+    FlowEdge, StubPlace, insert_edge, meta_value, remove_meta_line, set_heading_title, stub_text,
+};
 use crate::ideas::{
     ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, is_idea_path, new_idea_file,
     new_idea_text, stub_scene, summary_line,
@@ -2294,37 +2296,174 @@ impl Workspace {
 
     // ---- フロー図からの編集（T2-9、D060） ----
 
-    /// 章の末尾にスタブのシーン（見出しと要約）を足す。保存していない変更のある章、まだ取り込んでいない外部の
-    /// 変更のある章には足さない。要約はメタ情報の値として読み違えない1行だけ（`ideas::summary_line`）。
+    /// スタブのシーン（見出しと、要約とルートのメタ情報）を、章の `place`（章の末尾・あるシーンの直前・直後。
+    /// プロット表示の溝。T4-34）に足す。保存していない変更のある章、まだ取り込んでいない外部の変更のある章には
+    /// 足さない。要約はメタ情報の値として読み違えない1行だけ（`ideas::summary_line`）。ルートは1行の値
+    /// （`flowedit::meta_value`）で、そうでなければ断る。前後の中身は1バイトも変えない。
     pub fn add_stub(
         &mut self,
         file: &str,
         id: &str,
         title: &str,
         summary: Option<&str>,
+        route: Option<&str>,
+        place: &StubPlace,
     ) -> Result<StoryWritten, ProjectError> {
-        let title = self.check_new_scene(file, id, title)?;
-        let summary = summary.and_then(summary_line);
-        let text = self.append_scene(file, id, &title, summary.as_deref())?;
+        let (at, added) = self.checked_stub(file, id, title, summary, route, place)?;
+        let text = self.insert_scene(file, at, &added)?;
         Ok(StoryWritten {
             file: file.to_owned(),
             text,
         })
     }
 
-    /// スタブを足すときに書き込む行（書かない。足せなければ、足すときと同じ誤り。T4-20）。
+    /// スタブを足すときに書き込む行（書かない。足せなければ、足すときと同じ誤り。T4-20、T4-34）。
     pub fn stub_preview(
         &self,
         file: &str,
         id: &str,
         title: &str,
         summary: Option<&str>,
+        route: Option<&str>,
+        place: &StubPlace,
     ) -> Result<WritePreview, ProjectError> {
+        let (at, added) = self.checked_stub(file, id, title, summary, route, place)?;
+        let current = self.text(file).unwrap_or_default();
+        Ok(write_preview(file, current, at, &added))
+    }
+
+    /// スタブを足せるかを確かめ、書き込む位置（バイト位置）と書き込む中身を返す。
+    fn checked_stub(
+        &self,
+        file: &str,
+        id: &str,
+        title: &str,
+        summary: Option<&str>,
+        route: Option<&str>,
+        place: &StubPlace,
+    ) -> Result<(usize, String), ProjectError> {
         let title = self.check_new_scene(file, id, title)?;
         let summary = summary.and_then(summary_line);
+        let refused =
+            |message: String| error(&self.root.join(file), io::ErrorKind::InvalidInput, &message);
+        let route = route
+            .map(|r| meta_value(r).map_err(|e| refused(format!("ルート：{e}"))))
+            .transpose()?;
         let current = self.text(file).unwrap_or_default();
-        let added = stub_scene(current, &title, id, summary.as_deref());
-        Ok(write_preview(file, current, current.len(), &added))
+        let at = match place {
+            StubPlace::End => current.len(),
+            StubPlace::Before { scene } | StubPlace::After { scene } => {
+                let ir = crate::analyze(&self.project);
+                let Some((at_file, start, end)) = crate::ai::scene_range(&self.project, &ir, scene)
+                else {
+                    return Err(refused(format!("シーン {scene} がありません")));
+                };
+                if at_file != file {
+                    return Err(refused(format!(
+                        "シーン {scene} は別の章（{at_file}）にあります"
+                    )));
+                }
+                if matches!(place, StubPlace::Before { .. }) {
+                    start
+                } else {
+                    end
+                }
+            }
+        };
+        let added = stub_text(
+            current,
+            at,
+            &title,
+            id,
+            summary.as_deref(),
+            route.as_deref(),
+        );
+        Ok((at, added))
+    }
+
+    /// シーンのカードの題名と要約を直す（プロット表示。T4-34）。見出しの題名（最後の ` #` の手前まで）と
+    /// メタ情報の `summary` の行だけを差し替え、ほかの行は1バイトも変えない。要約が空なら `summary` の行を消す
+    /// （メタ情報が空になれば `---` も）。保存していない変更のある章、まだ取り込んでいない外部の変更のある章、
+    /// 閉じていないメタ情報（E102）、書いた後に読み直して題名か要約が書いたとおりに読めない（行IDと読み違える
+    /// など）か、章の誤り（E）が増えるときは書かない。
+    pub fn edit_scene_card(
+        &mut self,
+        file: &str,
+        id: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<StoryWritten, ProjectError> {
+        let path = self.root.join(file);
+        let refused = |message: &str| error(&path, io::ErrorKind::InvalidInput, message);
+        self.check_clean_chapter(file)?;
+        let current = self.text(file).unwrap_or_default().to_owned();
+        let ir = crate::analyze(&self.project);
+        let Some((at_file, start, end)) = crate::ai::scene_range(&self.project, &ir, id) else {
+            return Err(refused(&format!("シーン {id} がありません")));
+        };
+        if at_file != file {
+            return Err(refused(&format!(
+                "シーン {id} は別の章（{at_file}）にあります"
+            )));
+        }
+        let mut scene = current.get(start..end).unwrap_or_default().to_owned();
+        let title = title
+            .map(|t| {
+                let t = t.trim_matches([' ', '\t']);
+                if t.trim_matches('\u{3000}').is_empty() || t.contains(['\n', '\r']) {
+                    Err(refused("題名が空か、改行を含んでいます"))
+                } else {
+                    Ok(t.to_owned())
+                }
+            })
+            .transpose()?;
+        if let Some(title) = &title {
+            scene = set_heading_title(&scene, title).map_err(|e| refused(&e))?;
+        }
+        let summary = match summary {
+            Some(s) if s.trim_matches([' ', '\t']).is_empty() => {
+                scene = remove_meta_line(&scene, "summary").map_err(|e| refused(&e))?;
+                Some(None)
+            }
+            Some(s) => {
+                let value = meta_value(s).map_err(|e| refused(&format!("要約：{e}")))?;
+                scene =
+                    crate::ai::set_meta_line(&scene, "summary", &value).map_err(|e| refused(&e))?;
+                Some(Some(value))
+            }
+            None => None,
+        };
+        let text = format!(
+            "{}{scene}{}",
+            current.get(..start).unwrap_or_default(),
+            current.get(end..).unwrap_or_default()
+        );
+        // 読み直して、書いたとおりに読めることを確かめる。
+        let mut trial = self.project.clone();
+        if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
+            f.text.clone_from(&text);
+        }
+        let trial_ir = crate::analyze(&trial);
+        let read = trial_ir.scenes.iter().find(|s| s.id == id);
+        let same_title = title
+            .as_ref()
+            .is_none_or(|t| read.is_some_and(|s| &s.title == t));
+        let same_summary = summary
+            .as_ref()
+            .is_none_or(|v| read.is_some_and(|s| s.meta.summary.as_ref() == v.as_ref()));
+        if !same_title || !same_summary {
+            return Err(refused(
+                "書いたとおりに読めない（行IDやメタ情報の書き方と読み違える）ので、書きません",
+            ));
+        }
+        if let Some(reason) = more_errors(&self.project, file, &text) {
+            return Err(refused(&reason));
+        }
+        self.write_chapter(file, &text)?;
+        Ok(StoryWritten {
+            file: file.to_owned(),
+            text,
+        })
     }
 
     /// 辺を足すときに書き込む行（書かない。足せなければ、足すときと同じ誤り。T4-20）。
@@ -2889,14 +3028,7 @@ impl Workspace {
     fn check_new_scene(&self, file: &str, id: &str, title: &str) -> Result<String, ProjectError> {
         let path = self.root.join(file);
         let invalid = |message: &str| error(&path, io::ErrorKind::InvalidInput, message);
-        if self.file(file).is_none() {
-            return Err(not_open(&path));
-        }
-        if self.is_dirty(file) || self.pending.contains_key(file) {
-            return Err(invalid(
-                "この章には保存していない変更があります。保存してから書き足してください",
-            ));
-        }
+        self.check_clean_chapter(file)?;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(invalid("シーンIDは英数字と _ で書きます"));
         }
@@ -2914,6 +3046,22 @@ impl Workspace {
         Ok(title.to_owned())
     }
 
+    /// 章が開いている本文のファイルで、保存していない変更も、まだ取り込んでいない外部の変更も無いこと。
+    fn check_clean_chapter(&self, file: &str) -> Result<(), ProjectError> {
+        let path = self.root.join(file);
+        if self.file(file).is_none() {
+            return Err(not_open(&path));
+        }
+        if self.is_dirty(file) || self.pending.contains_key(file) {
+            return Err(error(
+                &path,
+                io::ErrorKind::InvalidInput,
+                "この章には保存していない変更があります。保存してから書き足してください",
+            ));
+        }
+        Ok(())
+    }
+
     /// 章の末尾にスタブのシーンを足して書く（前の中身は1バイトも変えない）。ディスクの中身が知っている中身と
     /// 違えば（まだ取り込んでいない外部の変更）、書かない。書いた中身を返す。
     fn append_scene(
@@ -2923,10 +3071,33 @@ impl Workspace {
         title: &str,
         summary: Option<&str>,
     ) -> Result<String, ProjectError> {
-        let path = self.root.join(file);
+        let current = self.text(file).unwrap_or_default();
+        let at = current.len();
+        let added = stub_scene(current, title, id, summary);
+        self.insert_scene(file, at, &added)
+    }
+
+    /// 章の `at`（バイト位置）に `added` を入れて書く（前後の中身は1バイトも変えない）。書いた中身を返す。
+    fn insert_scene(&mut self, file: &str, at: usize, added: &str) -> Result<String, ProjectError> {
         let Some(current) = self.text(file).map(str::to_owned) else {
-            return Err(not_open(&path));
+            return Err(not_open(&self.root.join(file)));
         };
+        let (Some(head), Some(tail)) = (current.get(..at), current.get(at..)) else {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "書き込む位置が章の中にありません",
+            ));
+        };
+        let text = format!("{head}{added}{tail}");
+        self.write_chapter(file, &text)?;
+        Ok(text)
+    }
+
+    /// 章をまるごと `text` にして書く。ディスクの中身が知っている中身と違えば（まだ取り込んでいない外部の変更）、
+    /// 書かない。
+    fn write_chapter(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
+        let path = self.root.join(file);
         match read_disk(&path) {
             Disk::Text(on_disk) if self.disk_text(file) == Some(on_disk.as_str()) => {}
             _ => {
@@ -2937,11 +3108,10 @@ impl Workspace {
                 ));
             }
         }
-        let text = format!("{current}{}", stub_scene(&current, title, id, summary));
-        write_source(&self.root, file, &text)?;
-        self.set_buffer(file, &text);
-        self.synced(file, &text);
-        Ok(text)
+        write_source(&self.root, file, text)?;
+        self.set_buffer(file, text);
+        self.synced(file, text);
+        Ok(())
     }
 }
 

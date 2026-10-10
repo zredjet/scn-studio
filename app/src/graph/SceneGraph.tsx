@@ -7,6 +7,8 @@
 // - ノードを選ぶと文脈パネルに出口・入口・変数を出し、ダブルクリックか「本文を開く」で本文へ移る。
 // - フロー図からの編集（スタブの追加、辺を引く）はフェーズ2、AIの提案ノードはフェーズ3（T3-10）。提案ノードは、
 //   選んだシーンの分岐案（AI の結果）を、元のシーンの次の列に点線の仮ノードとして重ねる（位置は保存しない）。
+// - 「グラフ／プロット」で、同じデータを縦に見るプロット表示（`PlotView`。T4-34、D092）に切り替える。プロット表示は
+//   シーンの粒度の構造グラフを使い、右の欄は共通。選んだシーンは App と共有する（本文の画面のカーソルとも合わせる）。
 
 import {
   Background,
@@ -28,6 +30,7 @@ import {
   addFlowEdge,
   addStub,
   confirm,
+  editSceneCard,
   readLayout,
   sceneGraph,
   writeLayout,
@@ -46,7 +49,7 @@ import type {
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { flowStatus } from "../shell/status.ts";
 import { LabeledEdge } from "./edges.tsx";
-import { EdgeDialog, StubDialog } from "./FlowEditDialogs.tsx";
+import { EdgeDialog, type StubAt, StubDialog } from "./FlowEditDialogs.tsx";
 import { FlowPanel } from "./FlowPanel.tsx";
 import {
   buildFlow,
@@ -59,6 +62,11 @@ import {
   startSceneOf,
 } from "./model.ts";
 import { nodeTypes } from "./nodes.tsx";
+import { PlotView } from "./PlotView.tsx";
+import { buildPlot, slotText } from "./plot.ts";
+
+/** フローの画面の表示：構造グラフか、プロット表示（T4-34）。 */
+export type FlowView = "graph" | "plot";
 
 /** 辺の種類（札を行き先の手前に置く辺。T3-1、H3）。 */
 const edgeTypes = { labeled: LabeledEdge };
@@ -68,6 +76,11 @@ interface Props {
   readonly checks: readonly IrDiagnostic[];
   readonly level: GraphLevel;
   readonly onLevel: (level: GraphLevel) => void;
+  /** グラフかプロット表示か（T4-34）。 */
+  readonly view: FlowView;
+  readonly onView: (view: FlowView) => void;
+  /** ほか（本文の画面のカーソル）で選んだシーン（T4-34）。 */
+  readonly selectedScene: string | null;
   /** `layout.json` が外で変わった回数（読み直す）。 */
   readonly layoutVersion: number;
   /** 本文を開く。 */
@@ -184,6 +197,9 @@ export function SceneGraph({
   checks,
   level,
   onLevel,
+  view,
+  onView,
+  selectedScene: outerScene,
   layoutVersion,
   onOpen,
   chapters,
@@ -193,8 +209,10 @@ export function SceneGraph({
   onSelectScene,
   onOpenConcept,
 }: Props) {
-  /** スタブを足す欄を開いているか、書き足す辺（T2-9）。 */
-  const [stubOpen, setStubOpen] = useState(false);
+  /** スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34）、書き足す辺（T2-9）。 */
+  const [stubOpen, setStubOpen] = useState<
+    { readonly at: StubAt | null } | false
+  >(false);
   const [edgeDraft, setEdgeDraft] = useState<{
     readonly from: string;
     readonly to: string;
@@ -210,7 +228,8 @@ export function SceneGraph({
     chapter: {},
     route: {},
   });
-  const [selected, setSelected] = useState<string | null>(null);
+  /** 章・ルートの粒度で選んでいるまとまり（シーンの選択は App と共有する `outerScene`。T4-34）。 */
+  const [groupSelected, setGroupSelected] = useState<string | null>(null);
   const [route, setRoute] = useState<string | null>(null);
   const [showConditions, setShowConditions] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -220,13 +239,15 @@ export function SceneGraph({
     positions: Record<string, [number, number]>;
   }>({ level, positions: {} });
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 取る構造グラフの粒度（プロット表示はシーンの粒度）。 */
+  const graphLevel: GraphLevel = view === "plot" ? "scene" : level;
 
   // 構造グラフを取る（粒度が変わったとき、本文が変わったとき）。
   useEffect(() => {
     // 本文が変わったら（summary が新しくなったら）取り直す。
     void summary;
     const timer = setTimeout(() => {
-      sceneGraph(level)
+      sceneGraph(graphLevel)
         .then((g) => {
           setGraph(g);
           setError(null);
@@ -234,7 +255,7 @@ export function SceneGraph({
         .catch((e: unknown) => setError(String(e)));
     }, REFRESH_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [level, summary]);
+  }, [graphLevel, summary]);
 
   // 配置を読む（開いたとき、外で変わったとき）。まだ書いていない位置は残す（読み直しで戻さない）。
   useEffect(() => {
@@ -261,14 +282,38 @@ export function SceneGraph({
       .catch((e: unknown) => setError(String(e)));
   }, [layoutVersion]);
 
-  /** 粒度を変えた後に選ぶシーン（概要の欄で、章・ルートの粒度から「選ぶ」を押したとき。T4-18）。 */
-  const selectAfterLevel = useRef<string | null>(null);
-  // 粒度を変えたら、選択を外す（ルートの絞り込みは、シーンの粒度に戻ったときのために残す）。
-  useEffect(() => {
-    void level;
-    setSelected(selectAfterLevel.current);
-    selectAfterLevel.current = null;
-  }, [level]);
+  const scenesById = useMemo(
+    () => new Map(summary.scenes.map((s) => [s.id, s])),
+    [summary.scenes],
+  );
+  /**
+   * 選んでいるもの：シーンを見ているとき（シーンの粒度とプロット表示）は App と共有するシーン（本文の画面の
+   * カーソルのシーンとも合う。T4-34、R233）、章・ルートの粒度ではこの画面の中のまとまり。
+   */
+  const selected =
+    graphLevel === "scene"
+      ? outerScene !== null && scenesById.has(outerScene)
+        ? outerScene
+        : null
+      : groupSelected;
+  /** 人が選んだ（押した・キーで移った・足した）。シーンなら App に知らせる（本文の画面のカーソルも合わせる）。 */
+  const setSelected = useCallback(
+    (id: string | null) => {
+      if (graphLevel === "scene") onSelectScene(id);
+      else setGroupSelected(id);
+    },
+    [graphLevel, onSelectScene],
+  );
+  /**
+   * 粒度・表示を切り替える。選択を外す（まとまりの粒度へ移るときはシーンの選択も外す。ルートの絞り込みは、
+   * シーンの粒度に戻ったときのために残す）。プロット表示とシーンの粒度の間では、選んだシーンを残す。
+   */
+  const switchTo = (nextView: FlowView, nextLevel: GraphLevel) => {
+    setGroupSelected(null);
+    if (nextView === "graph" && nextLevel !== "scene") onSelectScene(null);
+    onView(nextView);
+    onLevel(nextLevel);
+  };
 
   const routes = useMemo(() => {
     const list: string[] = [];
@@ -278,6 +323,31 @@ export function SceneGraph({
     }
     return list;
   }, [summary.scenes]);
+
+  // プロット表示（T4-34）。エンディングはシーンの粒度の構造グラフから。
+  const plotAll = useMemo(() => {
+    if (view !== "plot") return null;
+    const endings = new Map<string, readonly string[]>();
+    if (graph?.level === "scene") {
+      for (const g of graph.groups) {
+        if (g.id !== null && g.endings.length > 0) endings.set(g.id, g.endings);
+      }
+    }
+    return { summary, endings };
+  }, [view, graph, summary]);
+  /** プロット表示の列（ルートの絞り込みの選択肢）。 */
+  const plotColumns = useMemo(
+    () => (plotAll === null ? [] : buildPlot(plotAll.summary, plotAll).columns),
+    [plotAll],
+  );
+  const [plotRoute, setPlotRoute] = useState<string | null>(null);
+  const plot = useMemo(
+    () =>
+      plotAll === null
+        ? null
+        : buildPlot(plotAll.summary, { ...plotAll, route: plotRoute }),
+    [plotAll, plotRoute],
+  );
 
   const flow = useMemo(() => {
     if (graph === null || graph.level !== level) return null;
@@ -424,23 +494,14 @@ export function SceneGraph({
     checks,
     level === "scene" ? graph : null,
   );
-  const scenesById = useMemo(
-    () => new Map(summary.scenes.map((s) => [s.id, s])),
-    [summary.scenes],
-  );
   const selectedScene =
-    level === "scene" && selected !== null
+    graphLevel === "scene" && selected !== null
       ? (scenesById.get(selected) ?? null)
       : null;
-  const selectedSceneId = selectedScene?.id ?? null;
-  useEffect(
-    () => onSelectScene(selectedSceneId),
-    [onSelectScene, selectedSceneId],
-  );
   useScreenStatus(
     "flow",
     flowStatus({
-      level,
+      level: view === "plot" ? "plot" : level,
       scenes: summary.scenes.length,
       stubs: counts.stubs,
       aiDrafts: counts.aiDrafts,
@@ -456,19 +517,51 @@ export function SceneGraph({
       <div className="flow-screen-body">
         <div className="flow-main">
           <div className="work-head flow-toolbar">
-            <fieldset className="mode-switch" aria-label="表示の粒度">
+            {/* グラフの粒度（ルート・章・シーン）と、プロット表示（T4-34）。道具の帯に収めるため1つに並べる。 */}
+            <fieldset className="mode-switch" aria-label="表示">
               {LEVELS.map((l) => (
                 <button
                   key={l}
                   type="button"
-                  aria-pressed={level === l}
-                  onClick={() => onLevel(l)}
+                  aria-pressed={view === "graph" && level === l}
+                  onClick={() => switchTo("graph", l)}
                 >
                   {LEVEL_LABELS[l]}
                 </button>
               ))}
+              <span className="mode-sep" aria-hidden="true" />
+              <button
+                type="button"
+                aria-pressed={view === "plot"}
+                title="ルートごとの列に、シーンを時間の順に並べる"
+                onClick={() => switchTo("plot", level)}
+              >
+                プロット
+              </button>
             </fieldset>
-            {level === "scene" && (
+            {view === "plot" && (
+              <label className="flow-filter">
+                ルート
+                <select
+                  value={plotRoute ?? "\u0000"}
+                  onChange={(event) =>
+                    setPlotRoute(
+                      event.target.value === "\u0000"
+                        ? null
+                        : event.target.value,
+                    )
+                  }
+                >
+                  <option value={"\u0000"}>すべて</option>
+                  {plotColumns.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {view === "graph" && level === "scene" && (
               <label className="flow-filter">
                 ルート
                 <select
@@ -488,14 +581,16 @@ export function SceneGraph({
                 </select>
               </label>
             )}
-            <label className="flow-filter">
-              <input
-                type="checkbox"
-                checked={showConditions}
-                onChange={(event) => setShowConditions(event.target.checked)}
-              />
-              条件を表示
-            </label>
+            {view === "graph" && (
+              <label className="flow-filter">
+                <input
+                  type="checkbox"
+                  checked={showConditions}
+                  onChange={(event) => setShowConditions(event.target.checked)}
+                />
+                条件を表示
+              </label>
+            )}
             <span className="flow-spacer" />
             {problem !== null && (
               <span className="flow-problem" role="status">
@@ -507,126 +602,166 @@ export function SceneGraph({
                 {error}
               </span>
             )}
-            {level === "scene" && (
+            {graphLevel === "scene" && (
               <button
                 type="button"
                 className="btn"
-                onClick={() => setStubOpen(true)}
+                onClick={() => setStubOpen({ at: null })}
               >
                 ＋ スタブを足す
               </button>
             )}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                // 人が動かした位置があれば、捨ててよいかを聞く（T4-12、U4）。
-                const manual =
-                  Object.keys(layout[level]).length > 0 ||
-                  Object.keys(moved[level]).length > 0;
-                if (!manual) {
-                  arrange();
-                  return;
-                }
-                void confirm(
-                  "この粒度で動かした位置を捨てて、自動で並べ直しますか？",
-                  "自動整列",
-                ).then((ok) => {
-                  if (ok) arrange();
-                });
-              }}
-            >
-              自動整列
-            </button>
-            <ZoomControl />
+            {view === "graph" && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  // 人が動かした位置があれば、捨ててよいかを聞く（T4-12、U4）。
+                  const manual =
+                    Object.keys(layout[level]).length > 0 ||
+                    Object.keys(moved[level]).length > 0;
+                  if (!manual) {
+                    arrange();
+                    return;
+                  }
+                  void confirm(
+                    "この粒度で動かした位置を捨てて、自動で並べ直しますか？",
+                    "自動整列",
+                  ).then((ok) => {
+                    if (ok) arrange();
+                  });
+                }}
+              >
+                自動整列
+              </button>
+            )}
+            {view === "graph" && <ZoomControl />}
           </div>
-          <div className="scene-graph">
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              onNodesChange={onNodesChange}
-              // 初めの表示は FitOnLoad が決める（収めると読めないときは読める縮尺にするため。T4-13）。
-              minZoom={0.2}
-              // シーンの粒度では、ノードの右の点から別のノードへ引くと、辺を書き足す（T2-9）。
-              nodesConnectable={level === "scene"}
-              // 無いシーンの仮のノードと、IDの無いシーン（`_anon_…`）にはつながない（IDで書けないため）。
-              isValidConnection={(c) =>
-                [c.source, c.target].every(
-                  (id) =>
-                    id !== null &&
-                    !id.startsWith("missing:") &&
-                    !id.startsWith("proposal:") &&
-                    !id.startsWith("_anon_"),
-                )
-              }
-              onConnect={(c) => {
-                if (c.source !== null && c.target !== null)
-                  setEdgeDraft({ from: c.source, to: c.target });
-              }}
-              // ノードを消すキー、範囲選択、複数選択は使わない（本文を消さないため）。
-              deleteKeyCode={null}
-              selectionKeyCode={null}
-              multiSelectionKeyCode={null}
-              onNodeClick={(_, node) => {
-                // 帯（キーが無い）の中を押したら、何も選ばない。
-                setSelected((node.data as { key: string | null }).key);
-              }}
-              onNodeDoubleClick={(_, node) => {
-                if (level !== "scene") return;
-                const scene = scenesById.get(node.id);
+          {view === "plot" && plot !== null && (
+            <PlotView
+              plot={plot}
+              selected={selected}
+              dirtyChapters={dirtyChapters}
+              onSelect={setSelected}
+              onOpen={(id) => {
+                const scene = scenesById.get(id);
                 if (scene !== undefined) onOpen(scene);
               }}
-              onNodeDragStop={(_, _node, dragged) => {
-                const moves: { key: string; x: number; y: number }[] = [];
-                for (const n of dragged) {
-                  const key = (n.data as { key: string | null }).key;
-                  if (key !== null) {
-                    moves.push({ key, x: n.position.x, y: n.position.y });
-                  }
+              onAddAt={(slot) =>
+                setStubOpen({
+                  at: {
+                    file: slot.file,
+                    place: slot.place,
+                    route: slot.route,
+                    label: slotText(slot),
+                  },
+                })
+              }
+              onEdit={async (card, field, value) => {
+                try {
+                  const result = await editSceneCard(
+                    card.file,
+                    card.id,
+                    field === "title" ? value : null,
+                    field === "summary" ? value : null,
+                  );
+                  onStoryWritten(result);
+                  return null;
+                } catch (e) {
+                  return String(e);
                 }
-                save(moves);
               }}
-              onPaneClick={() => setSelected(null)}
-            >
-              <Background />
-              <FitOnLoad
-                level={level}
-                start={level === "scene" ? startSceneOf(summary) : null}
-                ids={builtIds}
-              />
-            </ReactFlow>
-            <div className="flow-legend">
-              <span className="legend-item">
-                <span className="legend-line" />辺
-              </span>
-              <span className="legend-item">
-                <span className="legend-line out" />
-                選択中の出口
-              </span>
-              <span className="legend-item">
-                <span className="legend-line call" />
-                呼び出し
-              </span>
-              <span className="legend-item">
-                <span className="legend-box ai" />
-                AI下書き
-              </span>
-              <span className="legend-item">
-                <span className="legend-box stub" />
-                スタブ（本文なし）
-              </span>
-              {overlay !== null && (
+            />
+          )}
+          {view === "graph" && (
+            <div className="scene-graph">
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                onNodesChange={onNodesChange}
+                // 初めの表示は FitOnLoad が決める（収めると読めないときは読める縮尺にするため。T4-13）。
+                minZoom={0.2}
+                // シーンの粒度では、ノードの右の点から別のノードへ引くと、辺を書き足す（T2-9）。
+                nodesConnectable={level === "scene"}
+                // 無いシーンの仮のノードと、IDの無いシーン（`_anon_…`）にはつながない（IDで書けないため）。
+                isValidConnection={(c) =>
+                  [c.source, c.target].every(
+                    (id) =>
+                      id !== null &&
+                      !id.startsWith("missing:") &&
+                      !id.startsWith("proposal:") &&
+                      !id.startsWith("_anon_"),
+                  )
+                }
+                onConnect={(c) => {
+                  if (c.source !== null && c.target !== null)
+                    setEdgeDraft({ from: c.source, to: c.target });
+                }}
+                // ノードを消すキー、範囲選択、複数選択は使わない（本文を消さないため）。
+                deleteKeyCode={null}
+                selectionKeyCode={null}
+                multiSelectionKeyCode={null}
+                onNodeClick={(_, node) => {
+                  // 帯（キーが無い）の中を押したら、何も選ばない。
+                  setSelected((node.data as { key: string | null }).key);
+                }}
+                onNodeDoubleClick={(_, node) => {
+                  if (level !== "scene") return;
+                  const scene = scenesById.get(node.id);
+                  if (scene !== undefined) onOpen(scene);
+                }}
+                onNodeDragStop={(_, _node, dragged) => {
+                  const moves: { key: string; x: number; y: number }[] = [];
+                  for (const n of dragged) {
+                    const key = (n.data as { key: string | null }).key;
+                    if (key !== null) {
+                      moves.push({ key, x: n.position.x, y: n.position.y });
+                    }
+                  }
+                  save(moves);
+                }}
+                onPaneClick={() => setSelected(null)}
+              >
+                <Background />
+                <FitOnLoad
+                  level={level}
+                  start={level === "scene" ? startSceneOf(summary) : null}
+                  ids={builtIds}
+                />
+              </ReactFlow>
+              <div className="flow-legend">
                 <span className="legend-item">
-                  <span className="legend-box proposal" />
-                  AI提案（未採用）
+                  <span className="legend-line" />辺
                 </span>
-              )}
+                <span className="legend-item">
+                  <span className="legend-line out" />
+                  選択中の出口
+                </span>
+                <span className="legend-item">
+                  <span className="legend-line call" />
+                  呼び出し
+                </span>
+                <span className="legend-item">
+                  <span className="legend-box ai" />
+                  AI下書き
+                </span>
+                <span className="legend-item">
+                  <span className="legend-box stub" />
+                  スタブ（本文なし）
+                </span>
+                {overlay !== null && (
+                  <span className="legend-item">
+                    <span className="legend-box proposal" />
+                    AI提案（未採用）
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </div>
-        {stubOpen && (
+        {stubOpen !== false && (
           <StubDialog
             chapters={chapters}
             dirtyChapters={dirtyChapters}
@@ -636,25 +771,33 @@ export function SceneGraph({
                 : (scenesById.get(selected)?.file ?? null)
             }
             sceneIds={summary.scenes.map((s) => s.id)}
+            at={stubOpen.at}
             onSubmit={async (file, id, title, text) => {
+              const at = stubOpen.at;
               try {
                 const result = await addStub(
                   file,
                   id,
                   title,
                   text === "" ? null : text,
+                  at?.route ?? null,
+                  at?.place ?? { kind: "end" },
                 );
-                const from =
-                  selected === null
-                    ? null
-                    : (nodes.find((n) => n.id === selected)?.position ?? null);
-                const at = newStubPosition(
-                  nodes
-                    .filter((n) => n.type === "scene")
-                    .map((n) => n.position),
-                  from,
-                );
-                save([{ key: id, x: at.x, y: at.y }]);
+                // フロー図に新しいノードの位置を置く（プロット表示から足したものは自動の配置に任せる）。
+                if (view === "graph") {
+                  const from =
+                    selected === null
+                      ? null
+                      : (nodes.find((n) => n.id === selected)?.position ??
+                        null);
+                  const pos = newStubPosition(
+                    nodes
+                      .filter((n) => n.type === "scene")
+                      .map((n) => n.position),
+                    from,
+                  );
+                  save([{ key: id, x: pos.x, y: pos.y }]);
+                }
                 onStoryWritten(result);
                 setSelected(id);
                 return null;
@@ -686,7 +829,7 @@ export function SceneGraph({
             onClose={() => setEdgeDraft(null)}
           />
         )}
-        {graph !== null && graph.level === level && (
+        {graph !== null && graph.level === graphLevel && (
           <FlowPanel
             graph={graph}
             scenes={summary.scenes}
@@ -696,17 +839,15 @@ export function SceneGraph({
             overview={{
               checks,
               counts,
-              endingsKnown: level === "scene",
+              endingsKnown: graphLevel === "scene",
               start: startSceneOf(summary),
               onSelect: (id) => {
-                if (level === "scene") {
-                  setSelected(id);
-                  return;
-                }
-                selectAfterLevel.current = id;
-                onLevel("scene");
+                // 章・ルートの粒度からは、シーンの粒度へ移って選ぶ（T4-18）。
+                onSelectScene(id);
+                if (graphLevel !== "scene") switchTo("graph", "scene");
               },
               onOpenConcept,
+              plot: view === "plot",
             }}
           />
         )}

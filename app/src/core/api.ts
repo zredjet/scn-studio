@@ -86,6 +86,7 @@ import type {
   SettingEdit,
   SkeletonScene,
   StoryWrittenResult,
+  StubPlace,
   SummarizeResult,
   Summary,
   SummaryDrift,
@@ -186,14 +187,44 @@ export function createEntry(
   return invoke<BibleWritten>("create_entry", { typeId, id, name });
 }
 
-/** 章の末尾にスタブのシーンを足す（フロー図。T2-9）。 */
+/**
+ * スタブのシーンを足す（フロー図は章の末尾。T2-9。プロット表示の溝は、前のカードの直後か先頭のカードの直前で、
+ * ルートは列の値。T4-34）。
+ */
 export function addStub(
   file: string,
   id: string,
   title: string,
   summary: string | null,
+  route: string | null = null,
+  place: StubPlace = { kind: "end" },
 ): Promise<StoryWrittenResult> {
-  return invoke<StoryWrittenResult>("add_stub", { file, id, title, summary });
+  return invoke<StoryWrittenResult>("add_stub", {
+    file,
+    id,
+    title,
+    summary,
+    route,
+    place,
+  });
+}
+
+/**
+ * シーンのカードの題名と要約を直す（プロット表示。見出しの題名と summary の行だけ。要約を空にすると行を消す。
+ * 直さないほうは null。T4-34）。
+ */
+export function editSceneCard(
+  file: string,
+  scene: string,
+  title: string | null,
+  summary: string | null,
+): Promise<StoryWrittenResult> {
+  return invoke<StoryWrittenResult>("edit_scene_card", {
+    file,
+    scene,
+    title,
+    summary,
+  });
 }
 
 /** 章ごとの検索の範囲（本文と行ID。バイト位置。保存していない本文も。作品全体の検索。T4-22）。 */
@@ -207,8 +238,17 @@ export function stubPreview(
   id: string,
   title: string,
   summary: string | null,
+  route: string | null = null,
+  place: StubPlace = { kind: "end" },
 ): Promise<WritePreview> {
-  return invoke<WritePreview>("stub_preview", { file, id, title, summary });
+  return invoke<WritePreview>("stub_preview", {
+    file,
+    id,
+    title,
+    summary,
+    route,
+    place,
+  });
 }
 
 /** 辺を足すときに書き込む行（書かない。足せなければ誤りの文で失敗する。T4-20）。 */

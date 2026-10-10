@@ -201,7 +201,7 @@ import type { Definition } from "./editor/navigate.ts";
 import { type FindSpec, findAll } from "./editor/projectSearch.ts";
 import { hasMixedLineBreaks, lineBreakOf } from "./editor/state.ts";
 import { ExportScreen } from "./export/ExportScreen.tsx";
-import { SceneGraph } from "./graph/SceneGraph.tsx";
+import { type FlowView, SceneGraph } from "./graph/SceneGraph.tsx";
 import {
   aiStatus,
   type TestRecord,
@@ -521,6 +521,8 @@ export function App() {
   }, [viewPrefs.zoom]);
   /** フローの画面の粒度と、`layout.json` が外で変わった回数（D048）。 */
   const [flowLevel, setFlowLevel] = useState<GraphLevel>("scene");
+  /** フローの画面の表示（グラフかプロット表示か。T4-34）。 */
+  const [flowView, setFlowView] = useState<FlowView>("graph");
   /** 本文の検索と置換の欄を開く頼み（見出しの帯の検索。T4-18）。 */
   const [openSearch, setOpenSearch] = useState(0);
   /** フローで選んでいるシーン（タイトルバーの再生。T4-17）。 */
@@ -1656,12 +1658,15 @@ export function App() {
     [closeFile, showSummary, whenIdle],
   );
 
-  /** 本文の画面で、あるファイルのある位置へ移る。 */
+  /**
+   * 本文の画面で、あるファイルのある位置へ移る。`stay` なら画面は移らず、本文の画面の開くファイルとカーソルだけを
+   * 合わせる（フローの画面で選んだシーン。T4-34）。
+   */
   const goTo = useCallback(
-    (file: string, byteOffset: number | null) => {
+    (file: string, byteOffset: number | null, stay = false) => {
       const text = buffers.current.get(file);
       if (text === undefined || project === null) return;
-      setScreen("text");
+      if (!stay) setScreen("text");
       setCurrentFile(file);
       if (file !== currentFile)
         setAnalysis(analysisFor(project.summary, file, text));
@@ -1669,6 +1674,7 @@ export function App() {
         setFocus((f) => ({
           offset: new PositionMap(text).byteToUtf16(byteOffset),
           seq: (f?.seq ?? 0) + 1,
+          quiet: stay,
         }));
       }
     },
@@ -1842,6 +1848,25 @@ export function App() {
     (scene: SceneSummary) => goTo(scene.file, scene.span[0]),
     [goTo],
   );
+
+  /**
+   * フローの画面（グラフ・プロット表示）で選んだシーン：タイトルバーの再生に使い、本文の画面の開くファイルと
+   * カーソルもそのシーンの見出しに合わせる（画面は移らない。カーソルがもうそのシーンにあれば動かさない。T4-34、R233）。
+   */
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+  // 同一性を変えない（フローの画面が、選んだときだけ呼ぶ。本文が変わるたびに作り直さない）。
+  const selectFlowScene = useCallback((id: string | null) => {
+    setFlowScene(id);
+    const { project: p, screen: now, currentScene: here } = latest.current;
+    if (id === null || p === null || now !== "flow" || id === here) return;
+    const scene = p.summary.scenes.find((s) => s.id === id);
+    if (scene !== undefined) goToRef.current(scene.file, scene.span[0], true);
+  }, []);
+  // 本文の画面でカーソルのシーンが変わったら、フローの画面でもそのシーンを選ぶ（T4-34、R233）。
+  useEffect(() => {
+    if (screen === "text" && currentScene !== null) setFlowScene(currentScene);
+  }, [screen, currentScene]);
 
   /** 定義へ移る：シーンIDはそのシーンへ、話者名は設定DBの画面のそのキャラクターへ（D047、D049）。 */
   const onDefinition = useCallback(
@@ -3899,8 +3924,11 @@ export function App() {
                           checks={project.checks}
                           level={flowLevel}
                           onLevel={setFlowLevel}
+                          view={flowView}
+                          onView={setFlowView}
+                          selectedScene={flowScene}
                           layoutVersion={layoutVersion}
-                          onSelectScene={setFlowScene}
+                          onSelectScene={selectFlowScene}
                           onOpenConcept={() => selectScreen("concept")}
                           onOpen={selectScene}
                           chapters={project.files}

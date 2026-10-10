@@ -91,6 +91,8 @@ export interface Focus {
   readonly offset: number;
   /** 同じ位置へもう一度移るときのための通し番号。 */
   readonly seq: number;
+  /** カーソルだけを動かし、エディタにフォーカスを入れない（ほかの画面で選んだシーン。T4-34）。 */
+  readonly quiet?: boolean;
 }
 
 /** 本文の置き換え（外部の変更の読み込み直し）。 */
@@ -892,7 +894,7 @@ export function Editor({
       selection: { anchor: offset },
       effects: EditorView.scrollIntoView(offset, { y: "start", yMargin: 24 }),
     });
-    v.focus();
+    if (focus.quiet !== true) v.focus();
   }, [focus]);
 
   // 検索と置換の欄を開く（⌘F と同じ）。作り直したとき（作品を開き直したときなど）は、前の頼みでは開かない。

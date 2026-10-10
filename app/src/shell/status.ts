@@ -179,6 +179,7 @@ const LEVEL_LABEL = {
   route: "ルート表示",
   chapter: "章表示",
   scene: "シーン表示",
+  plot: "プロット表示",
 } as const;
 
 /** フロー：粒度・シーンの数（スタブ・AI下書き）・選んでいるもの。 */

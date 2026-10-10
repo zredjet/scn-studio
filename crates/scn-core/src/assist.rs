@@ -58,6 +58,30 @@ pub fn scene_chars(ops: &[Op]) -> usize {
         .sum()
 }
 
+/// シーンの選択肢の数（`@選択` の中の選択肢。条件分岐と選択肢の中の入れ子も数える。プロット表示のカード。T4-34）。
+pub fn scene_options(ops: &[Op]) -> usize {
+    ops.iter()
+        .map(|op| match op {
+            Op::Choice { options, .. } => options
+                .iter()
+                .map(|o| 1 + scene_options(&o.body))
+                .sum::<usize>(),
+            Op::If {
+                branches,
+                else_body,
+                ..
+            } => {
+                branches
+                    .iter()
+                    .map(|b| scene_options(&b.body))
+                    .sum::<usize>()
+                    + else_body.as_deref().map_or(0, scene_options)
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
 /// 今のシーンの情報（文脈パネル。docs/ui/mockups/02-editor.html）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SceneInfo {
