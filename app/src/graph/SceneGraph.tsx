@@ -30,17 +30,22 @@ import {
   addFlowEdge,
   addStub,
   confirm,
+  deleteStub,
   editSceneCard,
+  moveScene,
   readLayout,
+  restoreFiles,
   sceneGraph,
   writeLayout,
 } from "../core/api.ts";
 import type {
   BranchProposal,
+  FileChange,
   GraphLevel,
   IrDiagnostic,
   Layout,
   LayoutPoint,
+  PlotEditedResult,
   SceneGraphData,
   SceneSummary,
   StoryWrittenResult,
@@ -62,8 +67,17 @@ import {
   startSceneOf,
 } from "./model.ts";
 import { nodeTypes } from "./nodes.tsx";
+import { DeleteDialog, MoveDialog } from "./PlotDialogs.tsx";
 import { PlotView } from "./PlotView.tsx";
-import { buildPlot, slotText } from "./plot.ts";
+import {
+  buildPlot,
+  type PlotCard,
+  type PlotSlot,
+  pushUndo,
+  routeChangeFor,
+  slotText,
+  type UndoEntry,
+} from "./plot.ts";
 
 /** フローの画面の表示：構造グラフか、プロット表示（T4-34）。 */
 export type FlowView = "graph" | "plot";
@@ -96,6 +110,8 @@ interface Props {
   readonly onSelectScene: (id: string | null) => void;
   /** 企画の画面を開く（企画書とのずれの問題から。T4-18）。 */
   readonly onOpenConcept: () => void;
+  /** アイデアメモを書いた（消したスタブを残した・取り消した。企画の画面が読み直す。T4-35）。 */
+  readonly onIdeasWritten: () => void;
 }
 
 /** フロー図の AI の分岐案（T3-10）。 */
@@ -208,11 +224,23 @@ export function SceneGraph({
   ai,
   onSelectScene,
   onOpenConcept,
+  onIdeasWritten,
 }: Props) {
-  /** スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34）、書き足す辺（T2-9）。 */
+  /**
+   * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
+   * T4-35）、書き足す辺（T2-9）。
+   */
   const [stubOpen, setStubOpen] = useState<
-    { readonly at: StubAt | null } | false
+    { readonly at: StubAt | null; readonly id?: string } | false
   >(false);
+  /** プロット表示の取り消し（そのセッションの中で複数段。T4-35、R229）。 */
+  const [undo, setUndo] = useState<readonly UndoEntry[]>([]);
+  /** 動かす・消す前の確かめの欄（T4-35）。 */
+  const [moveTarget, setMoveTarget] = useState<{
+    readonly card: PlotCard;
+    readonly slot: PlotSlot;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PlotCard | null>(null);
   const [edgeDraft, setEdgeDraft] = useState<{
     readonly from: string;
     readonly to: string;
@@ -313,6 +341,62 @@ export function SceneGraph({
     if (nextView === "graph" && nextLevel !== "scene") onSelectScene(null);
     onView(nextView);
     onLevel(nextLevel);
+  };
+
+  /** プロット表示の書き込みを取り消しに積む（T4-35）。 */
+  const record = (
+    label: string,
+    changes: readonly FileChange[] | undefined,
+    layout: UndoEntry["layout"] = null,
+  ) => {
+    if (changes === undefined) return;
+    setUndo((u) => pushUndo(u, { label, changes, layout }));
+  };
+  /** 動かした・消した・戻した章をエディタと表示に入れる。メモを書いたら企画の画面に知らせる。 */
+  const applyEdited = (
+    result: PlotEditedResult,
+    changes: readonly FileChange[],
+  ) => {
+    for (const w of result.written) {
+      onStoryWritten({
+        file: w.file,
+        text: w.text,
+        summary: result.summary,
+        checks: result.checks,
+      });
+    }
+    if (changes.some((c) => c.path.startsWith("ideas/"))) onIdeasWritten();
+  };
+  /** フロー図の位置を、画面の中でも除く・戻す（コアが layout.json を書いた後。自分の書き込みは知らされない）。 */
+  const setScenePosition = (id: string, point: LayoutPoint | null) => {
+    const apply = (points: Readonly<Record<string, LayoutPoint>>) => {
+      const rest = Object.fromEntries(
+        Object.entries(points).filter(([key]) => key !== id),
+      );
+      return point === null ? rest : { ...rest, [id]: point };
+    };
+    setLayout((l) => ({ ...l, scene: apply(l.scene) }));
+    setMoved((m) => ({ ...m, scene: apply(m.scene) }));
+  };
+  /** いちばん新しい操作を取り消す（後で変わっていれば戻さず、その段は捨てる）。 */
+  const undoLast = () => {
+    const entry = undo.at(-1);
+    if (entry === undefined) return;
+    setUndo((u) => u.slice(0, -1));
+    restoreFiles(entry.changes)
+      .then((result) => {
+        applyEdited(result, entry.changes);
+        if (entry.layout !== null) {
+          const { id, point } = entry.layout;
+          setScenePosition(id, point);
+          return writeLayout("scene", { [id]: [point.x, point.y] }, false);
+        }
+        return undefined;
+      })
+      .then(() => setError(null))
+      .catch((e: unknown) =>
+        setError(`取り消せません（${entry.label}）：${String(e)}`),
+      );
   };
 
   const routes = useMemo(() => {
@@ -602,6 +686,21 @@ export function SceneGraph({
                 {error}
               </span>
             )}
+            {view === "plot" && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={undo.length === 0}
+                title={
+                  undo.length === 0
+                    ? "取り消す操作はありません"
+                    : `取り消す：${undo.at(-1)?.label ?? ""}（⌘Z）`
+                }
+                onClick={undoLast}
+              >
+                取り消す
+              </button>
+            )}
             {graphLevel === "scene" && (
               <button
                 type="button"
@@ -666,11 +765,29 @@ export function SceneGraph({
                     field === "summary" ? value : null,
                   );
                   onStoryWritten(result);
+                  record(
+                    `${card.id} の${field === "title" ? "題名" : "要約"}を直す`,
+                    result.changes,
+                  );
                   return null;
                 } catch (e) {
                   return String(e);
                 }
               }}
+              onMove={(card, slot) => setMoveTarget({ card, slot })}
+              onDelete={setDeleteTarget}
+              onGhost={(ghost) =>
+                setStubOpen({
+                  at: {
+                    file: ghost.slot.file,
+                    place: ghost.slot.place,
+                    route: ghost.slot.route,
+                    label: slotText(ghost.slot),
+                  },
+                  id: ghost.id,
+                })
+              }
+              onUndo={undo.length > 0 ? undoLast : null}
             />
           )}
           {view === "graph" && (
@@ -772,6 +889,7 @@ export function SceneGraph({
             }
             sceneIds={summary.scenes.map((s) => s.id)}
             at={stubOpen.at}
+            fixedId={stubOpen.id ?? null}
             onSubmit={async (file, id, title, text) => {
               const at = stubOpen.at;
               try {
@@ -799,6 +917,7 @@ export function SceneGraph({
                   save([{ key: id, x: pos.x, y: pos.y }]);
                 }
                 onStoryWritten(result);
+                if (view === "plot") record(`${id} を足す`, result.changes);
                 setSelected(id);
                 return null;
               } catch (e) {
@@ -806,6 +925,61 @@ export function SceneGraph({
               }
             }}
             onClose={() => setStubOpen(false)}
+          />
+        )}
+        {moveTarget !== null && (
+          <MoveDialog
+            card={moveTarget.card}
+            slot={moveTarget.slot}
+            onSubmit={async () => {
+              const { card, slot } = moveTarget;
+              const route = routeChangeFor(card, slot);
+              try {
+                const result = await moveScene(
+                  card.id,
+                  slot.file,
+                  slot.place,
+                  route.set,
+                  route.route,
+                );
+                applyEdited(result, result.changes);
+                const point = result.layout_removed;
+                if (point !== null) setScenePosition(card.id, null);
+                record(
+                  `${card.id} を動かす`,
+                  result.changes,
+                  point === null ? null : { id: card.id, point },
+                );
+                return null;
+              } catch (e) {
+                return String(e);
+              }
+            }}
+            onClose={() => setMoveTarget(null)}
+          />
+        )}
+        {deleteTarget !== null && (
+          <DeleteDialog
+            card={deleteTarget}
+            onSubmit={async (keepMemo) => {
+              const card = deleteTarget;
+              try {
+                const result = await deleteStub(card.id, keepMemo);
+                applyEdited(result, result.changes);
+                const point = result.layout_removed;
+                if (point !== null) setScenePosition(card.id, null);
+                record(
+                  `${card.id} を消す`,
+                  result.changes,
+                  point === null ? null : { id: card.id, point },
+                );
+                setSelected(null);
+                return null;
+              } catch (e) {
+                return String(e);
+              }
+            }}
+            onClose={() => setDeleteTarget(null)}
           />
         )}
         {edgeDraft !== null && (

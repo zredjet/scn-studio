@@ -58,3 +58,12 @@ export function writtenAt(preview: WritePreview): string {
     ? `${file} ${preview.line}行目から`
     : `${file} ${preview.line}行目`;
 }
+
+/** 抜き出す行の場所（`chapter01.scn 113〜118行目`。プロット表示で動かす・消す。T4-35）。 */
+export function removedAt(preview: WritePreview): string {
+  const file = storyFile(preview.file);
+  const last = preview.line + preview.lines.length - 1;
+  return last > preview.line
+    ? `${file} ${preview.line}〜${last}行目`
+    : `${file} ${preview.line}行目`;
+}

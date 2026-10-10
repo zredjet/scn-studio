@@ -5,21 +5,34 @@
 // - 選んだカードの題名か要約を押すと、その場で直す欄になる。Enter（変換中でない）か欄を離れたときに書き、Esc で
 //   やめる（R232）。書くのはコア（`edit_scene_card`。見出しの題名と summary の行だけ）。
 // - 溝（「＋ ここにスタブ」）は、その位置とルートでスタブを足す欄を開く（書く前に、書き込む行を見せる）。
-// - 保存していない変更のある章のカードは直せず、溝も使えない（コアも断る）。
+// - 動かす（T4-35）：カードをドラッグして溝に落とす・選んだカードで Alt+↑↓・「動かす」の後に溝を選ぶ。どれも
+//   置き場所を決めたら、変わる行を見せてから書く（`MoveDialog`）。消す（スタブだけ）も見せてから。⌘Z で取り消す。
+// - 無いシーンへのジャンプの行き先は、仮のカード（赤の点線）で見せ、同じIDのスタブを作ってつなぎ直せる。
+// - 保存していない変更のある章のカードは直せず、動かせず、溝も使えない（コアも断る）。
 
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { isComposingKey } from "../bible/fields.ts";
 import { SceneMarkView } from "../scenes/SceneMark.tsx";
 import {
   cardValueProblem,
+  neighborSlot,
   type Plot,
   type PlotCard,
+  type PlotGhost,
   type PlotSlot,
   slotText,
 } from "./plot.ts";
 
 /** 出口の行き先を、いくつまでカードに書くか。 */
 const MAX_EXITS = 3;
+/** ドラッグを始めるまでに動かす距離（ピクセル。押しただけで動かさない）。 */
+const DRAG_START = 6;
 
 /** 前後の半角空白とタブを除く（全角空白は本文の一部なので残す）。 */
 function trimHalf(text: string): string {
@@ -41,6 +54,22 @@ interface Props {
     field: CardField,
     value: string,
   ) => Promise<string | null>;
+  /** カードを溝へ動かす（確かめの欄を開く。T4-35）。 */
+  readonly onMove: (card: PlotCard, slot: PlotSlot) => void;
+  /** スタブを消す（確かめの欄を開く。T4-35）。 */
+  readonly onDelete: (card: PlotCard) => void;
+  /** 仮のカードの行き先に、同じIDのスタブを作る（T4-35）。 */
+  readonly onGhost: (ghost: PlotGhost) => void;
+  /** いちばん新しい操作を取り消す（⌘Z。無ければ null。T4-35）。 */
+  readonly onUndo: (() => void) | null;
+}
+
+/** ドラッグしているカードと、指している溝。 */
+interface Drag {
+  readonly card: PlotCard;
+  readonly x: number;
+  readonly y: number;
+  readonly over: string | null;
 }
 
 export function PlotView({
@@ -51,7 +80,86 @@ export function PlotView({
   onOpen,
   onAddAt,
   onEdit,
+  onMove,
+  onDelete,
+  onGhost,
+  onUndo,
 }: Props) {
+  /** 「動かす」を押して、置き場所の溝を選んでいるカード。 */
+  const [moving, setMoving] = useState<PlotCard | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  /** ドラッグを落とした直後のクリックを、カードを選ぶ操作にしない。 */
+  const dropped = useRef(false);
+  const slots = new Map<string, PlotSlot>();
+  for (const band of plot.bands) {
+    for (const cell of band.cells) {
+      for (const slot of cell.slots) slots.set(slot.key, slot);
+    }
+  }
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+
+  /** カードを押した：少し動かしたらドラッグにする（入力欄とボタンからは始めない）。 */
+  const startDrag = (card: PlotCard, event: PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest("input, button") !== null) return;
+    const from = { x: event.clientX, y: event.clientY };
+    let active = false;
+    let over: string | null = null;
+    const finish = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", esc, true);
+      setDrag(null);
+    };
+    /** ポインタが取り消された（OS が奪ったなど）：落とさずにやめる。 */
+    const cancel = () => {
+      active = false;
+      finish();
+    };
+    const move = (e: globalThis.PointerEvent) => {
+      if (
+        !active &&
+        Math.hypot(e.clientX - from.x, e.clientY - from.y) < DRAG_START
+      )
+        return;
+      active = true;
+      const hit = document
+        .elementFromPoint(e.clientX, e.clientY)
+        ?.closest<HTMLElement>("[data-slot]");
+      over =
+        hit !== null &&
+        hit !== undefined &&
+        !(hit as HTMLButtonElement).disabled
+          ? (hit.dataset.slot ?? null)
+          : null;
+      setDrag({ card, x: e.clientX, y: e.clientY, over });
+    };
+    const up = () => {
+      finish();
+      if (!active) return;
+      dropped.current = true;
+      setTimeout(() => {
+        dropped.current = false;
+      }, 0);
+      const slot = over === null ? undefined : slotsRef.current.get(over);
+      if (slot !== undefined) onMoveRef.current(card, slot);
+    };
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      active = false;
+      finish();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", esc, true);
+  };
+
   const columns = plot.columns.length;
   if (columns === 0) {
     return (
@@ -69,11 +177,45 @@ export function PlotView({
       0,
     ),
   );
+  const targeting = moving !== null || drag !== null;
+  const classes = ["plot-view"];
+  if (targeting) classes.push("is-moving");
+  if (drag !== null) classes.push("is-dragging");
   return (
     // 帯の何も無いところを押すと、選択を外す（フロー図の背景と同じ）。
-    // biome-ignore lint/a11y/useKeyWithClickEvents: キーでは各カードと溝を選ぶ
-    // biome-ignore lint/a11y/noStaticElementInteractions: 背景を押したときだけ
-    <div className="plot-view" onClick={() => onSelect(null)}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: 背景を押したときと、画面の中のキー（Esc・⌘Z）だけ
+    <div
+      className={classes.join(" ")}
+      onClick={() => {
+        // ドラッグを落とした直後のクリック（押した場所と離した場所の共通の親に届く）は無視する。
+        if (dropped.current) return;
+        if (moving !== null) setMoving(null);
+        else onSelect(null);
+      }}
+      onKeyDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (isComposingKey(event) || target.closest("input, textarea") !== null)
+          return;
+        if (event.key === "Escape" && moving !== null) {
+          event.preventDefault();
+          setMoving(null);
+        }
+        if (
+          (event.metaKey || event.ctrlKey) &&
+          !event.shiftKey &&
+          event.key.toLowerCase() === "z" &&
+          onUndo !== null
+        ) {
+          event.preventDefault();
+          onUndo();
+        }
+      }}
+    >
+      {moving !== null && (
+        <p className="notice plot-moving-notice" role="status">
+          {moving.id} を置く場所の「ここへ動かす」を押します（Esc でやめる）。
+        </p>
+      )}
       <div
         className="plot-grid"
         style={{
@@ -112,7 +254,17 @@ export function PlotView({
                       slot={slot}
                       empty={cell.cards.length === 0}
                       locked={locked}
-                      onAdd={onAddAt}
+                      target={targeting}
+                      over={drag?.over === slot.key}
+                      onAdd={(s) => {
+                        if (moving === null) {
+                          onAddAt(s);
+                          return;
+                        }
+                        const card = moving;
+                        setMoving(null);
+                        onMove(card, s);
+                      }}
                     />,
                     card !== undefined && (
                       <Card
@@ -120,18 +272,51 @@ export function PlotView({
                         card={card}
                         selected={card.id === selected}
                         locked={locked}
-                        onSelect={onSelect}
+                        dragging={drag?.card.key === card.key}
+                        onSelect={(id) => {
+                          if (!dropped.current) onSelect(id);
+                        }}
                         onOpen={onOpen}
                         onEdit={onEdit}
+                        onPointerDown={(event) => {
+                          if (!locked) startDrag(card, event);
+                        }}
+                        onStartMove={() => setMoving(card)}
+                        onNeighbor={(dir) => {
+                          const target = neighborSlot(plot, card.key, dir);
+                          if (
+                            target !== null &&
+                            !dirtyChapters.has(target.file)
+                          )
+                            onMove(card, target);
+                        }}
+                        onDelete={() => onDelete(card)}
                       />
                     ),
                   ];
                 })}
+                {cell.ghosts.map((ghost) => (
+                  <Ghost
+                    key={`ghost:${ghost.id}`}
+                    ghost={ghost}
+                    locked={locked}
+                    onCreate={() => onGhost(ghost)}
+                  />
+                ))}
               </div>
             )),
           ];
         })}
       </div>
+      {drag !== null && (
+        <div
+          className="plot-drag-label"
+          style={{ left: drag.x + 14, top: drag.y + 14 }}
+          aria-hidden="true"
+        >
+          {drag.card.id} を動かす
+        </div>
+      )}
     </div>
   );
 }
@@ -140,30 +325,79 @@ function Slot({
   slot,
   empty,
   locked,
+  target,
+  over,
   onAdd,
 }: {
   readonly slot: PlotSlot;
   readonly empty: boolean;
   readonly locked: boolean;
+  /** 動かす先を選んでいる（「ここへ動かす」と見せる）。 */
+  readonly target: boolean;
+  /** ドラッグで指している。 */
+  readonly over: boolean;
   readonly onAdd: (slot: PlotSlot) => void;
 }) {
+  const classes = ["plot-slot"];
+  if (empty) classes.push("is-empty");
+  if (target) classes.push("is-target");
+  if (over) classes.push("is-over");
   return (
     <button
       type="button"
-      className={`plot-slot${empty ? " is-empty" : ""}`}
+      className={classes.join(" ")}
+      data-slot={slot.key}
       disabled={locked}
       title={
         locked
-          ? "この章には保存していない変更があります。保存してから足してください"
-          : `${slotText(slot)}にスタブを足す`
+          ? "この章には保存していない変更があります。保存してから書き換えてください"
+          : target
+            ? `${slotText(slot)}へ動かす`
+            : `${slotText(slot)}にスタブを足す`
       }
       onClick={(event) => {
         event.stopPropagation();
         onAdd(slot);
       }}
     >
-      ＋ ここにスタブ
+      {target ? "ここへ動かす" : "＋ ここにスタブ"}
     </button>
+  );
+}
+
+/** 仮のカード：無いシーンへのジャンプの行き先（E501。T4-35）。 */
+function Ghost({
+  ghost,
+  locked,
+  onCreate,
+}: {
+  readonly ghost: PlotGhost;
+  readonly locked: boolean;
+  readonly onCreate: () => void;
+}) {
+  return (
+    <section
+      className="card plot-ghost"
+      aria-label={`${ghost.id}（無いシーン）`}
+    >
+      <span className="plot-card-head">
+        <span className="plot-card-id">{ghost.id}</span>
+        <span className="plot-ghost-tag">無いシーン（E501）</span>
+      </span>
+      <span className="plot-card-foot">← {ghost.from.join("、")}</span>
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={locked}
+        title={`${slotText(ghost.slot)}に ${ghost.id} のスタブを作り、ジャンプをつなぎ直す`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onCreate();
+        }}
+      >
+        このIDでスタブを作る
+      </button>
+    </section>
   );
 }
 
@@ -171,16 +405,27 @@ function Card({
   card,
   selected,
   locked,
+  dragging,
   onSelect,
   onOpen,
   onEdit,
+  onPointerDown,
+  onStartMove,
+  onNeighbor,
+  onDelete,
 }: {
   readonly card: PlotCard;
   readonly selected: boolean;
   readonly locked: boolean;
+  readonly dragging: boolean;
   readonly onSelect: (id: string | null) => void;
   readonly onOpen: (id: string) => void;
   readonly onEdit: Props["onEdit"];
+  readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
+  readonly onStartMove: () => void;
+  /** Alt+↑（-1）・Alt+↓（1）で、となりの溝へ動かす。 */
+  readonly onNeighbor: (dir: -1 | 1) => void;
+  readonly onDelete: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState<CardField | null>(null);
@@ -275,6 +520,7 @@ function Card({
   if (card.mark === "stub") classes.push("card-stub");
   if (card.mark === "ai") classes.push("card-ai");
   if (selected) classes.push("is-selected");
+  if (dragging) classes.push("is-dragging");
   const editable = selected && !locked;
   const exits = card.exits.slice(0, MAX_EXITS);
   return (
@@ -285,6 +531,7 @@ function Card({
       aria-label={`${card.id} ${card.title}`}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: カードをキーで選ぶ
       tabIndex={0}
+      onPointerDown={onPointerDown}
       onClick={(event) => {
         event.stopPropagation();
         onSelect(card.id);
@@ -314,6 +561,16 @@ function Card({
         if (event.key === "Enter") {
           event.preventDefault();
           start("title");
+        }
+        // Alt+↑↓ でとなりの溝へ動かす（確かめてから書く。T4-35）。
+        if (
+          event.altKey &&
+          !locked &&
+          (event.key === "ArrowUp" || event.key === "ArrowDown")
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          onNeighbor(event.key === "ArrowUp" ? -1 : 1);
         }
       }}
     >
@@ -387,6 +644,34 @@ function Card({
           <span title="入ってくるシーンの数">← {card.entries}</span>
         )}
       </span>
+      {editable && editing === null && (
+        <span className="plot-card-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="置き場所の溝を選んで動かす（ドラッグ、Alt+↑↓ でも）"
+            onClick={(event) => {
+              event.stopPropagation();
+              onStartMove();
+            }}
+          >
+            動かす
+          </button>
+          {card.mark === "stub" && (
+            <button
+              type="button"
+              className="btn btn-sm plot-delete"
+              title="スタブを消す（メモに残せる）"
+              onClick={(event) => {
+                event.stopPropagation();
+                onDelete();
+              }}
+            >
+              消す
+            </button>
+          )}
+        </span>
+      )}
     </article>
   );
 }

@@ -57,6 +57,49 @@ export type StubPlace =
   | { readonly kind: "before"; readonly scene: string }
   | { readonly kind: "after"; readonly scene: string };
 
+/** 書き換えたファイルの前と後（プロット表示の取り消し。null は無いファイル。コアの `FileChange`。T4-35）。 */
+export interface FileChange {
+  readonly path: string;
+  readonly before: string | null;
+  readonly after: string | null;
+}
+
+/** 動かすときに直すルート（null はルートの無い列）。 */
+export interface RouteChange {
+  readonly from: string | null;
+  readonly to: string | null;
+}
+
+/** シーンを動かす前に見せるもの（抜き出す行と書き込む行。T4-35）。 */
+export interface MovePreview {
+  readonly removed: WritePreview;
+  readonly inserted: WritePreview;
+  readonly route: RouteChange | null;
+}
+
+/** スタブを消す前に見せるもの（抜き出す行、入ってくるジャンプ、残すメモ。T4-35）。 */
+export interface DeletePreview {
+  readonly removed: WritePreview;
+  readonly incoming: readonly {
+    readonly from: string;
+    readonly file: string;
+    readonly line: number;
+  }[];
+  readonly memo: string | null;
+  /** 開始シーン（消すと開始シーンが無くなる）。 */
+  readonly start: boolean;
+}
+
+/** プロット表示で動かした・消した・戻した結果（T4-35）。 */
+export interface PlotEditedResult {
+  readonly written: readonly { readonly file: string; readonly text: string }[];
+  readonly summary: Summary;
+  readonly checks: readonly IrDiagnostic[];
+  readonly changes: readonly FileChange[];
+  readonly layout_removed: LayoutPoint | null;
+  readonly memo: string | null;
+}
+
 /** 構造グラフの粒度（D048）。 */
 export type GraphLevel = "scene" | "chapter" | "route";
 
@@ -1625,6 +1668,8 @@ export interface StoryWrittenResult {
   readonly text: string;
   readonly summary: Summary;
   readonly checks: readonly IrDiagnostic[];
+  /** 書いた章の前と後（スタブを足す・カードを直す。プロット表示の取り消しに使う。T4-35）。 */
+  readonly changes?: readonly FileChange[];
 }
 
 /** 型定義の編集（コアの `typedef::TypeEdit`、T2-10）。 */

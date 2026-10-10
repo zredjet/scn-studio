@@ -8,7 +8,12 @@
 // - 溝（スタブを書く位置）：セルの先頭は先頭のカードの直前、カードの後ろはそのカードの直後、空のセルは章の
 //   末尾。新しいスタブのルートは列の値（R230）。
 
-import type { StubPlace, Summary } from "../core/types.ts";
+import type {
+  FileChange,
+  LayoutPoint,
+  StubPlace,
+  Summary,
+} from "../core/types.ts";
 import { type SceneMark, sceneMark } from "../scenes/list.ts";
 import { NO_ROUTE, startSceneOf } from "./model.ts";
 
@@ -37,6 +42,7 @@ export interface PlotCard {
   readonly title: string;
   readonly summary: string | null;
   readonly file: string;
+  readonly route: string | null;
   readonly mark: SceneMark;
   readonly chars: number;
   readonly exits: readonly PlotExit[];
@@ -56,11 +62,23 @@ export interface PlotSlot {
   readonly place: StubPlace;
 }
 
+/**
+ * 仮のカード（無いシーンへのジャンプの行き先。E501。T4-35）：最初の出元のセルに1枚。出元の直後に同じIDで
+ * スタブを足すと、つなぎ直せる。
+ */
+export interface PlotGhost {
+  readonly id: string;
+  /** 出元のシーン（本文の順）。 */
+  readonly from: readonly string[];
+  readonly slot: PlotSlot;
+}
+
 /** 帯と列の交わり。`slots` は `cards` の前後（`slots[i]` が `cards[i]` の前、最後が末尾）。空のセルは章の末尾だけ。 */
 export interface PlotCell {
   readonly column: string;
   readonly cards: readonly PlotCard[];
   readonly slots: readonly PlotSlot[];
+  readonly ghosts: readonly PlotGhost[];
 }
 
 /** 章の帯。 */
@@ -147,6 +165,7 @@ export function buildPlot(summary: Summary, options: PlotOptions): Plot {
       title: s.title,
       summary: s.meta.summary,
       file: s.file,
+      route: s.meta.route,
       mark: sceneMark(s),
       chars: s.chars,
       exits,
@@ -157,6 +176,17 @@ export function buildPlot(summary: Summary, options: PlotOptions): Plot {
     };
     return { card, column: s.meta.route ?? "" };
   });
+
+  // 無いシーンへのジャンプ：行き先ごとに、出元（本文の順）。
+  const missing = new Map<string, string[]>();
+  for (const { card } of cards) {
+    for (const e of card.exits) {
+      if (e.exists) continue;
+      const from = missing.get(e.to) ?? [];
+      if (!from.includes(card.id)) from.push(card.id);
+      missing.set(e.to, from);
+    }
+  }
 
   const bands = files.map((file) => {
     const title =
@@ -181,7 +211,14 @@ export function buildPlot(summary: Summary, options: PlotOptions): Plot {
                 slot({ kind: "after", scene: c.id }, i + 1),
               ),
             ];
-      return { column: column.key, cards: here, slots };
+      const ghosts: PlotGhost[] = [...missing]
+        .filter(([, from]) => here.some((c) => c.id === from[0]))
+        .map(([id, from]) => ({
+          id,
+          from,
+          slot: slot({ kind: "after", scene: from[0] ?? "" }, -1),
+        }));
+      return { column: column.key, cards: here, slots, ghosts };
     });
     return { file, title, cells };
   });
@@ -220,4 +257,63 @@ export function cardValueProblem(
     return "メタ情報のリストか区切りと読み違えるので、書けません";
   }
   return null;
+}
+
+/**
+ * となりの溝（Alt+↑↓。T4-35）：セルの中では、前（上）なら1つ前のカードの直前、後（下）なら1つ後のカードの直後。
+ * セルの端では、前後の章の帯の同じ列（前なら末尾、後なら先頭）。無ければ null。
+ */
+export function neighborSlot(
+  plot: Plot,
+  cardKey: string,
+  dir: -1 | 1,
+): PlotSlot | null {
+  for (const [b, band] of plot.bands.entries()) {
+    for (const cell of band.cells) {
+      const i = cell.cards.findIndex((c) => c.key === cardKey);
+      if (i < 0) continue;
+      const inside = dir < 0 ? cell.slots[i - 1] : cell.slots[i + 2];
+      if (
+        inside !== undefined &&
+        (dir < 0 ? i > 0 : i < cell.cards.length - 1)
+      ) {
+        return inside;
+      }
+      const next = plot.bands[b + dir]?.cells.find(
+        (c) => c.column === cell.column,
+      );
+      if (next === undefined) return null;
+      return (dir < 0 ? next.slots.at(-1) : next.slots[0]) ?? null;
+    }
+  }
+  return null;
+}
+
+/** 動かす先の溝で、ルートの行を直すか（列が変われば直す。`route` の無い列へは消す）。 */
+export function routeChangeFor(
+  card: PlotCard,
+  slot: PlotSlot,
+): { readonly set: boolean; readonly route: string | null } {
+  return card.route === slot.route
+    ? { set: false, route: null }
+    : { set: true, route: slot.route };
+}
+
+/** プロット表示の取り消しの1段（T4-35）：書いたファイルの前と後と、除いたフロー図の位置。 */
+export interface UndoEntry {
+  /** 何をしたか（取り消しのボタンの title）。 */
+  readonly label: string;
+  readonly changes: readonly FileChange[];
+  readonly layout: { readonly id: string; readonly point: LayoutPoint } | null;
+}
+
+/** 取り消しを積む（上限を超えたら古いものから捨てる。書き換えていなければ積まない）。 */
+export function pushUndo(
+  stack: readonly UndoEntry[],
+  entry: UndoEntry,
+  max = 50,
+): readonly UndoEntry[] {
+  if (entry.changes.every((c) => c.before === c.after)) return stack;
+  const next = [...stack, entry];
+  return next.length > max ? next.slice(next.length - max) : next;
 }

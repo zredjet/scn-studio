@@ -6,6 +6,7 @@ import type { RenamePreview } from "../src/core/types.ts";
 import {
   LINES_SHOWN,
   linesText,
+  removedAt,
   renameCount,
   renamePlaces,
   writtenAt,
@@ -60,5 +61,20 @@ test("書き込む場所", () => {
       lines: ["## 放課後の図書室 #s015", "---", "summary: …", "---"],
     }),
     "chapter01.scn 120行目から",
+  );
+});
+
+test("抜き出す行の場所（プロット表示で動かす・消す。T4-35）", () => {
+  assert.equal(
+    removedAt({
+      file: "story/chapter01.scn",
+      line: 113,
+      lines: ["## 沈黙のあと #s014", "---", "summary: x", "---"],
+    }),
+    "chapter01.scn 113〜116行目",
+  );
+  assert.equal(
+    removedAt({ file: "story/a.scn", line: 3, lines: ["## a #s1"] }),
+    "a.scn 3行目",
   );
 });

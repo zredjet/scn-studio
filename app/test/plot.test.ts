@@ -7,9 +7,13 @@ import type { IrEdge, SceneSummary, Summary } from "../src/core/types.ts";
 import {
   buildPlot,
   cardValueProblem,
+  neighborSlot,
   type Plot,
   type PlotCell,
+  pushUndo,
+  routeChangeFor,
   slotText,
+  type UndoEntry,
 } from "../src/graph/plot.ts";
 
 function scene(
@@ -291,4 +295,96 @@ test("カードの値：題名は空と改行を断る。要約は空（消す�
   assert.notEqual(cardValueProblem("summary", "一\n二"), null);
   // 全角空白は値の一部（前後の半角空白だけを除く）。全角空白だけの題名は空とみなす。
   assert.notEqual(cardValueProblem("title", "　"), null);
+});
+
+test("となりの溝（Alt+↑↓。T4-35）：セルの中では前後のカードを越え、端では前後の章の帯の同じ列へ", () => {
+  const plot = buildPlot(
+    summaryOf(
+      [
+        scene("s1", A, "灯"),
+        scene("s2", A, "灯"),
+        scene("s3", A, "灯"),
+        scene("s4", B, "紬"),
+      ],
+      [],
+      "s1",
+    ),
+    {},
+  );
+  const place = (key: string, dir: -1 | 1) => {
+    const slot = neighborSlot(plot, key, dir);
+    return slot === null ? null : [slot.file, slot.route, slot.place];
+  };
+  assert.deepEqual(place("s2", -1), [A, "灯", { kind: "before", scene: "s1" }]);
+  assert.deepEqual(place("s2", 1), [A, "灯", { kind: "after", scene: "s3" }]);
+  // 帯の端：前の帯は無い。次の帯の同じ列は空なので章の末尾。
+  assert.equal(place("s1", -1), null);
+  assert.deepEqual(place("s3", 1), [B, "灯", { kind: "end" }]);
+  // 次の帯から戻ると、前の帯のセルの末尾（最後のカードの後ろ）。
+  assert.deepEqual(place("s4", -1), [A, "紬", { kind: "end" }]);
+});
+
+test("仮のカード（T4-35）：無いシーンへのジャンプは、最初の出元のセルに1枚。出元の直後に同じIDで足せる", () => {
+  const plot = buildPlot(
+    summaryOf(
+      [scene("s1", A, "灯"), scene("s2", A, "灯"), scene("s3", B, "紬")],
+      [edge("s1", "s9"), edge("s3", "s9"), edge("s2", "s8")],
+      "s1",
+    ),
+    {},
+  );
+  const akari = cell(plot, A, "灯");
+  assert.deepEqual(
+    akari.ghosts.map((g) => [g.id, g.from, g.slot.place]),
+    [
+      ["s9", ["s1", "s3"], { kind: "after", scene: "s1" }],
+      ["s8", ["s2"], { kind: "after", scene: "s2" }],
+    ],
+  );
+  assert.deepEqual(cell(plot, B, "紬").ghosts, []);
+  assert.equal(akari.ghosts[0]?.slot.route, "灯");
+});
+
+test("動かす先のルート（T4-35）：列が変われば直す（route の無い列へは消す）、同じなら直さない", () => {
+  const plot = buildPlot(
+    summaryOf([scene("s1", A, "灯"), scene("s2", A, null)], [], "s1"),
+    {},
+  );
+  const s1 = cell(plot, A, "灯").cards[0];
+  const first = (file: string, column: string) => {
+    const slot = cell(plot, file, column).slots[0];
+    assert.ok(slot);
+    return slot;
+  };
+  assert.ok(s1);
+  assert.deepEqual(routeChangeFor(s1, first(A, "")), {
+    set: true,
+    route: null,
+  });
+  assert.deepEqual(routeChangeFor(s1, first(B, "灯")), {
+    set: false,
+    route: null,
+  });
+});
+
+test("取り消しの積み重ね（T4-35）：新しいものを上に、上限を超えたら古いものから捨てる", () => {
+  const entry = (label: string): UndoEntry => ({
+    label,
+    changes: [{ path: "story/a.scn", before: "a", after: "b" }],
+    layout: null,
+  });
+  let stack: readonly UndoEntry[] = [];
+  for (const label of ["1", "2", "3"]) stack = pushUndo(stack, entry(label), 2);
+  assert.deepEqual(
+    stack.map((e) => e.label),
+    ["2", "3"],
+  );
+  assert.equal(stack.at(-1)?.label, "3");
+  // 前と後が同じ（書き換えなかった）なら積まない。
+  const same: UndoEntry = {
+    label: "x",
+    changes: [{ path: "story/a.scn", before: "a", after: "a" }],
+    layout: null,
+  };
+  assert.equal(pushUndo(stack, same, 2), stack);
 });

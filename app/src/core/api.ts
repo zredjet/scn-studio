@@ -38,6 +38,7 @@ import type {
   CatalogWritten,
   ConceptData,
   ConceptDraft,
+  DeletePreview,
   DevSettings,
   DraftWriteResult,
   EntriesDraft,
@@ -45,6 +46,7 @@ import type {
   EntryUsage,
   FieldProposal,
   FieldsWrittenResult,
+  FileChange,
   FlowEdge,
   GraphLevel,
   Idea,
@@ -56,8 +58,10 @@ import type {
   MergeApplied,
   MergeChoice,
   MergeView,
+  MovePreview,
   OpenedProject,
   Playthrough,
+  PlotEditedResult,
   PlotWriteResult,
   PluginItem,
   PluginRun,
@@ -225,6 +229,66 @@ export function editSceneCard(
     title,
     summary,
   });
+}
+
+/**
+ * シーンを動かすときに見せるもの（書かない。動かせなければ誤りの文で失敗する）。`setRoute` なら `route` に直す
+ * （null は消す。T4-35）。
+ */
+export function moveScenePreview(
+  scene: string,
+  file: string,
+  place: StubPlace,
+  setRoute: boolean,
+  route: string | null,
+): Promise<MovePreview> {
+  return invoke<MovePreview>("move_scene_preview", {
+    scene,
+    file,
+    place,
+    setRoute,
+    route,
+  });
+}
+
+/** シーンの塊を動かす（プロット表示。章をまたいでもよい。T4-35）。 */
+export function moveScene(
+  scene: string,
+  file: string,
+  place: StubPlace,
+  setRoute: boolean,
+  route: string | null,
+): Promise<PlotEditedResult> {
+  return invoke<PlotEditedResult>("move_scene", {
+    scene,
+    file,
+    place,
+    setRoute,
+    route,
+  });
+}
+
+/** スタブを消すときに見せるもの（書かない。T4-35）。 */
+export function deleteStubPreview(
+  scene: string,
+  keepMemo: boolean,
+): Promise<DeletePreview> {
+  return invoke<DeletePreview>("delete_stub_preview", { scene, keepMemo });
+}
+
+/** スタブを消す（メモに残せる。入ってくるジャンプは消さない。T4-35）。 */
+export function deleteStub(
+  scene: string,
+  keepMemo: boolean,
+): Promise<PlotEditedResult> {
+  return invoke<PlotEditedResult>("delete_stub", { scene, keepMemo });
+}
+
+/** プロット表示の操作を取り消す（書いた後のままなら前の中身に戻す。T4-35）。 */
+export function restoreFiles(
+  changes: readonly FileChange[],
+): Promise<PlotEditedResult> {
+  return invoke<PlotEditedResult>("restore_files", { changes });
 }
 
 /** 章ごとの検索の範囲（本文と行ID。バイト位置。保存していない本文も。作品全体の検索。T4-22）。 */

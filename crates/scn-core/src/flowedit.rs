@@ -314,7 +314,30 @@ pub fn stub_text(
     summary: Option<&str>,
     route: Option<&str>,
 ) -> String {
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let nl = chapter_newline(text);
+    let mut block = format!("## {title} #{id}{nl}");
+    if summary.is_some() || route.is_some() {
+        block.push_str(&format!("---{nl}"));
+        if let Some(summary) = summary {
+            block.push_str(&format!("summary: {summary}{nl}"));
+        }
+        if let Some(route) = route {
+            block.push_str(&format!("route: {route}{nl}"));
+        }
+        block.push_str(&format!("---{nl}"));
+    }
+    placed_block(text, at, &block)
+}
+
+/// 章の改行（`\r\n` があればそれ）。
+pub fn chapter_newline(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// 章の `at`（行の始まり。次のシーンの見出しの始まりか、章の終わり）にシーンの塊（改行で終わる）を置くときに
+/// 書き込む中身：前の行とは空行で分け（もう空行で終わっていれば足さない）、後ろに見出しが続くなら空行で分ける。
+pub fn placed_block(text: &str, at: usize, block: &str) -> String {
+    let nl = chapter_newline(text);
     let head = text.get(..at).unwrap_or(text);
     let mut out = String::new();
     if !head.is_empty() && !head.ends_with('\n') {
@@ -326,21 +349,38 @@ pub fn stub_text(
     if !blank_end {
         out.push_str(nl);
     }
-    out.push_str(&format!("## {title} #{id}{nl}"));
-    if summary.is_some() || route.is_some() {
-        out.push_str(&format!("---{nl}"));
-        if let Some(summary) = summary {
-            out.push_str(&format!("summary: {summary}{nl}"));
-        }
-        if let Some(route) = route {
-            out.push_str(&format!("route: {route}{nl}"));
-        }
-        out.push_str(&format!("---{nl}"));
-    }
+    out.push_str(block);
     if at < text.len() {
         out.push_str(nl);
     }
     out
+}
+
+/// 動かすシーンの塊（見出しから次の見出しの手前まで）：後ろの空行を除いて改行1つで終え、改行を `nl` にそろえる
+/// （プロット表示で動かす。T4-35）。
+pub fn moved_block(block: &str, nl: &str) -> String {
+    let body = block.trim_end_matches(['\r', '\n']);
+    let mut out = String::new();
+    for line in body.split('\n') {
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push_str(nl);
+    }
+    out
+}
+
+/// 章から `start..end`（シーンの塊）を抜いた中身。塊が章の終わりにあれば、前の区切りの空行も除く（改行1つで
+/// 終える）。
+pub fn without_block(text: &str, start: usize, end: usize) -> String {
+    let head = text.get(..start).unwrap_or_default();
+    let tail = text.get(end..).unwrap_or_default();
+    if !tail.is_empty() {
+        return format!("{head}{tail}");
+    }
+    let trimmed = head.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("{trimmed}{}", chapter_newline(text))
 }
 
 /// メタ情報の1行の値を確かめる：前後の半角空白とタブを除き（全角空白は値の一部として残す）、空でなく、改行を

@@ -5825,3 +5825,90 @@ button.sb-btn:hover {
 .plot-empty {
   padding: var(--sp-5) 0;
 }
+
+/* プロット表示で動かす・消す（T4-35）：動かす先の溝、ドラッグ、カードの操作、仮のカード、確かめの欄 */
+.plot-view.is-moving .plot-slot:not(:disabled) {
+  height: 28px;
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  opacity: 1;
+}
+
+.plot-view.is-moving .plot-slot.is-over,
+.plot-view.is-moving .plot-slot:not(:disabled):hover {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.plot-view.is-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.plot-card.is-dragging {
+  opacity: 0.5;
+}
+
+.plot-drag-label {
+  position: fixed;
+  z-index: 30;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--accent-strong);
+  font-size: var(--fs-small);
+  pointer-events: none;
+}
+
+.plot-moving-notice {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: var(--sp-2) 0 0;
+}
+
+.plot-card-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.plot-delete {
+  color: var(--danger);
+}
+
+.plot-ghost {
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px dashed var(--danger-border);
+  background: var(--danger-tint);
+}
+
+.plot-ghost-tag {
+  color: var(--danger);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+}
+
+.plot-ghost .btn {
+  align-self: flex-start;
+}
+
+.plot-incoming {
+  margin: 0;
+  padding-left: 1.2em;
+  font-size: var(--fs-small);
+}
+
+.plot-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+
+.dialog-foot > .dialog-foot-left {
+  margin-right: auto;
+}

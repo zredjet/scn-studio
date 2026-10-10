@@ -37,7 +37,7 @@ use scn_core::route;
 use scn_core::scaffold::create_project as scaffold_project;
 use scn_core::script;
 use scn_core::typedef::TypeEdit;
-use scn_core::workspace::{AssetKey, Change, SaveOutcome, Workspace};
+use scn_core::workspace::{AssetKey, Change, FileChange, SaveOutcome, Workspace};
 use scn_core::{ChapterTitle, Project, Span, analyze, analyze_with_chapters};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2081,6 +2081,7 @@ fn add_stub(
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    let before = workspace.text(&file).map(str::to_owned);
     let written = workspace
         .add_stub(
             &file,
@@ -2091,7 +2092,156 @@ fn add_stub(
             &place.unwrap_or_default(),
         )
         .map_err(|e| e.to_string())?;
-    story_written(workspace, &written)
+    story_changed(workspace, &written, before)
+}
+
+/// 書き足した章と、取り消しに使う前と後（プロット表示。T4-35）。
+fn story_changed(
+    workspace: &Workspace,
+    written: &scn_core::workspace::StoryWritten,
+    before: Option<String>,
+) -> Result<Response, String> {
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    let changes = [FileChange {
+        path: written.file.clone(),
+        before,
+        after: Some(written.text.clone()),
+    }];
+    json_response(&json!({
+        "file": written.file,
+        "text": written.text,
+        "summary": summary,
+        "checks": checks,
+        "changes": changes,
+    }))
+}
+
+/// プロット表示で動かした・消した・戻した章と、表示に要る分（T4-35）。
+fn plot_edited(
+    workspace: &Workspace,
+    written: &[scn_core::workspace::StoryWritten],
+    changes: &[FileChange],
+    layout_removed: Option<scn_core::layout::Point>,
+    memo: Option<&str>,
+) -> Result<Response, String> {
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "written": written,
+        "summary": summary,
+        "checks": checks,
+        "changes": changes,
+        "layout_removed": layout_removed,
+        "memo": memo,
+    }))
+}
+
+/// シーンを動かすときに見せるもの（書かない。T4-35）。`set_route` なら `route` に直す（`None` は消す）。
+#[tauri::command]
+fn move_scene_preview(
+    scene: String,
+    file: String,
+    place: StubPlace,
+    set_route: bool,
+    route: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let route = set_route.then_some(route.as_deref());
+    let preview = workspace
+        .move_scene_preview(&scene, &file, &place, route)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&preview, "動かす行")?)
+}
+
+/// シーンの塊を動かす（プロット表示。章をまたいでもよい。T4-35）。
+#[tauri::command]
+fn move_scene(
+    scene: String,
+    file: String,
+    place: StubPlace,
+    set_route: bool,
+    route: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let route = set_route.then_some(route.as_deref());
+    let preview = workspace
+        .move_scene_preview(&scene, &file, &place, route)
+        .map_err(|e| e.to_string())?;
+    refuse_during_auto(&state, workspace.root(), Some(&preview.removed.file))?;
+    refuse_during_auto(&state, workspace.root(), Some(&preview.inserted.file))?;
+    let done = workspace
+        .move_scene(&scene, &file, &place, route)
+        .map_err(|e| e.to_string())?;
+    plot_edited(
+        workspace,
+        &done.written,
+        &done.changes,
+        done.layout_removed,
+        None,
+    )
+}
+
+/// スタブを消すときに見せるもの（書かない。T4-35）。
+#[tauri::command]
+fn delete_stub_preview(
+    scene: String,
+    keep_memo: bool,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let preview = workspace
+        .delete_stub_preview(&scene, keep_memo)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&preview, "消す行")?)
+}
+
+/// スタブを消す（プロット表示。メモに残せる。入ってくるジャンプは消さない。T4-35）。
+#[tauri::command]
+fn delete_stub(
+    scene: String,
+    keep_memo: bool,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let preview = workspace
+        .delete_stub_preview(&scene, keep_memo)
+        .map_err(|e| e.to_string())?;
+    refuse_during_auto(&state, workspace.root(), Some(&preview.removed.file))?;
+    let done = workspace
+        .delete_stub(&scene, keep_memo)
+        .map_err(|e| e.to_string())?;
+    plot_edited(
+        workspace,
+        &done.written,
+        &done.changes,
+        done.layout_removed,
+        done.memo.as_deref(),
+    )
+}
+
+/// プロット表示の操作を取り消す（書いた後のままなら前の中身に戻す。T4-35）。
+#[tauri::command]
+fn restore_files(changes: Vec<FileChange>, state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    for change in &changes {
+        if workspace.text(&change.path).is_some() {
+            refuse_during_auto(&state, workspace.root(), Some(&change.path))?;
+        }
+    }
+    let written = workspace
+        .restore_files(&changes)
+        .map_err(|e| e.to_string())?;
+    plot_edited(workspace, &written, &[], None, None)
 }
 
 /// シーンのカードの題名と要約を直す（プロット表示。見出しの題名と summary の行だけ。T4-34）。
@@ -2106,10 +2256,11 @@ fn edit_scene_card(
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    let before = workspace.text(&file).map(str::to_owned);
     let written = workspace
         .edit_scene_card(&file, &scene, title.as_deref(), summary.as_deref())
         .map_err(|e| e.to_string())?;
-    story_written(workspace, &written)
+    story_changed(workspace, &written, before)
 }
 
 /// 章ごとの検索の範囲（本文と行ID。作品全体の検索の「本文だけ」と執筆表示。保存していない本文も。バイト位置。T4-22）。
@@ -4001,6 +4152,11 @@ pub fn run() {
             add_chapter,
             add_stub,
             edit_scene_card,
+            move_scene_preview,
+            move_scene,
+            delete_stub_preview,
+            delete_stub,
+            restore_files,
             add_flow_edge,
             symbol_at,
             rename_preview,

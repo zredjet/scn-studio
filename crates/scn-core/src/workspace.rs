@@ -9,19 +9,22 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, set_file};
 use crate::bible::{FORESHADOW_TYPE, body_of, front_fields, set_body, set_field, yaml_scalar};
 use crate::concept::CONCEPT_FILE;
 use crate::flowedit::{
-    FlowEdge, StubPlace, insert_edge, meta_value, remove_meta_line, set_heading_title, stub_text,
+    FlowEdge, StubPlace, chapter_newline, insert_edge, meta_value, moved_block, placed_block,
+    remove_meta_line, set_heading_title, stub_text, without_block,
 };
 use crate::ideas::{
     ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, is_idea_path, new_idea_file,
     new_idea_text, stub_scene, summary_line,
 };
-use crate::layout::{LAYOUT_FILE, LayoutError, Point, rename_layout_key, update_layout};
+use crate::layout::{
+    LAYOUT_FILE, LayoutError, Point, remove_layout_key, rename_layout_key, update_layout,
+};
 use crate::line_id::{AssignedLineId, LineIdGenerator, assign_line_ids};
 use crate::merge::{Choice, Merge, merge_scn, merge_text};
 use crate::project::{
@@ -286,6 +289,74 @@ pub struct WritePreview {
     pub line: usize,
     /// 書き込む行（区切りの空行を除く。改行は含めない）。
     pub lines: Vec<String>,
+}
+
+/// 書き換えたファイルの前と後（プロット表示の取り消し。T4-35）。`None` は無いファイル（作ったか消した）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// 動かすときに直すルート（前と後。`None` はルートの無い列）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouteChange {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// シーンを動かす前に見せるもの（T4-35）：抜き出す行（元の章で）と、書き込む行（行き先の章の、抜き出した後の
+/// 行番号で）と、直すルート。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MovePreview {
+    pub removed: WritePreview,
+    pub inserted: WritePreview,
+    pub route: Option<RouteChange>,
+}
+
+/// 消すスタブに入ってくるジャンプ（自動では消さない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Incoming {
+    pub from: String,
+    pub file: String,
+    /// ジャンプを書いた行（1から）。
+    pub line: usize,
+}
+
+/// スタブを消す前に見せるもの（T4-35）：抜き出す行、入ってくるジャンプ、残すメモのファイル。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeletePreview {
+    pub removed: WritePreview,
+    pub incoming: Vec<Incoming>,
+    pub memo: Option<String>,
+    /// 開始シーン（消すと開始シーンが無くなる）。
+    pub start: bool,
+}
+
+/// プロット表示で動かした・消した結果（T4-35）：書いた章、取り消しに使う前と後、除いたフロー図の位置、書いた
+/// メモ。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlotEdited {
+    pub written: Vec<StoryWritten>,
+    pub changes: Vec<FileChange>,
+    pub layout_removed: Option<Point>,
+    pub memo: Option<String>,
+}
+
+/// 消す中身（書く前）：消した後の章、見せるもの、残すメモ（ファイルと中身）。
+struct PlannedDelete {
+    file: String,
+    text: String,
+    preview: DeletePreview,
+    memo: Option<(String, String)>,
+}
+
+/// 動かす中身（書く前）。
+struct PlannedMove {
+    /// 書く章と、書いた後の中身（同じ章なら1つ）。
+    texts: Vec<(String, String)>,
+    preview: MovePreview,
 }
 
 /// `text` の `start`（バイト位置）に `added` を入れたときの、書き込む行。前後の空行（区切り）は除く。
@@ -3046,6 +3117,483 @@ impl Workspace {
         Ok(title.to_owned())
     }
 
+    // ---- 動かす・消す・取り消す（プロット表示。T4-35、D092） ----
+
+    /// 1つだけあるシーンの範囲（章、見出しの始まり、次の見出しの手前）。無い・IDが重なっているなら断る。
+    fn single_scene(
+        &self,
+        ir: &crate::ir::Ir,
+        id: &str,
+    ) -> Result<(String, usize, usize), ProjectError> {
+        let refused = |message: String| ProjectError::Refused(message);
+        match ir.scenes.iter().filter(|s| s.id == id).count() {
+            0 => return Err(refused(format!("シーン {id} がありません"))),
+            1 => {}
+            _ => {
+                return Err(refused(format!(
+                    "シーンID {id} が重なっています（E108）。本文で直してから動かしてください"
+                )));
+            }
+        }
+        crate::ai::scene_range(&self.project, ir, id)
+            .ok_or_else(|| refused(format!("シーン {id} がありません")))
+    }
+
+    /// シーン `id` の塊を、章 `file` の `place` へ動かす中身（書かない）。`route` が `Some` ならルートの行も直す
+    /// （`Some(None)` は消す）。前後の行は1バイトも変えず、塊の後ろの空行と改行だけを行き先にそろえる。動かした
+    /// 後に読み直して、辺が変わらないこと、章の誤りが増えないことを確かめる。
+    fn planned_move(
+        &self,
+        id: &str,
+        file: &str,
+        place: &StubPlace,
+        route: Option<Option<&str>>,
+    ) -> Result<PlannedMove, ProjectError> {
+        let refused = |message: String| ProjectError::Refused(message);
+        let ir = crate::analyze(&self.project);
+        let (source, start, end) = self.single_scene(&ir, id)?;
+        self.check_clean_chapter(&source)?;
+        self.check_clean_chapter(file)?;
+        let at = match place {
+            StubPlace::End => self.text(file).unwrap_or_default().len(),
+            StubPlace::Before { scene } | StubPlace::After { scene } => {
+                if scene == id {
+                    return Err(refused("動かすシーンの前後には置けません".to_owned()));
+                }
+                let Some((at_file, s, e)) = crate::ai::scene_range(&self.project, &ir, scene)
+                else {
+                    return Err(refused(format!("シーン {scene} がありません")));
+                };
+                if at_file != file {
+                    return Err(refused(format!(
+                        "シーン {scene} は別の章（{at_file}）にあります"
+                    )));
+                }
+                if matches!(place, StubPlace::Before { .. }) {
+                    s
+                } else {
+                    e
+                }
+            }
+        };
+        if source == file && (at == start || at == end) {
+            return Err(refused("同じ位置です".to_owned()));
+        }
+        let source_text = self.text(&source).unwrap_or_default().to_owned();
+        let block = source_text.get(start..end).unwrap_or_default();
+        let removed_text = without_block(&source_text, start, end);
+        let (target_text, at) = if source == file {
+            let at = if at >= end { at - (end - start) } else { at };
+            (removed_text.clone(), at.min(removed_text.len()))
+        } else {
+            (self.text(file).unwrap_or_default().to_owned(), at)
+        };
+        let mut moved = moved_block(block, chapter_newline(&target_text));
+        let current_route = ir
+            .scenes
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.meta.route.clone());
+        let mut route_change = None;
+        if let Some(to) = route {
+            let to = to
+                .map(|r| meta_value(r).map_err(|e| refused(format!("ルート：{e}"))))
+                .transpose()?;
+            if to != current_route {
+                moved = match &to {
+                    Some(r) => crate::ai::set_meta_line(&moved, "route", r),
+                    None => remove_meta_line(&moved, "route"),
+                }
+                .map_err(refused)?;
+                route_change = Some(RouteChange {
+                    from: current_route.clone(),
+                    to: to.clone(),
+                });
+            }
+        }
+        let added = placed_block(&target_text, at, &moved);
+        let new_target = format!(
+            "{}{added}{}",
+            target_text.get(..at).unwrap_or_default(),
+            target_text.get(at..).unwrap_or_default()
+        );
+        let removed_preview = write_preview(&source, &source_text, start, block);
+        let inserted_preview = write_preview(file, &target_text, at, &added);
+        let mut texts = vec![(file.to_owned(), new_target)];
+        if source != file {
+            texts.push((source.clone(), removed_text));
+        }
+        // 読み直して確かめる：辺が変わらない、シーンが行き先に1つ、ルート、章の誤りが増えない。
+        let mut trial = self.project.clone();
+        for (path, text) in &texts {
+            if let Some(f) = trial.files.iter_mut().find(|f| &f.path == path) {
+                f.text.clone_from(text);
+            }
+        }
+        let trial_ir = crate::analyze(&trial);
+        let edge_list = |ir: &crate::ir::Ir| {
+            let mut list: Vec<_> = ir
+                .edges
+                .iter()
+                .map(|e| {
+                    (
+                        e.from.clone(),
+                        e.to.clone(),
+                        e.kind,
+                        e.via,
+                        e.label.clone(),
+                        e.cond_text.clone(),
+                    )
+                })
+                .collect();
+            list.sort();
+            list
+        };
+        if effective_start(&trial_ir) != effective_start(&ir) {
+            return Err(refused(
+                "動かすと開始シーン（project.toml に start_scene が無いので、最初のシーン）が変わるので、動かしません。start_scene を書いてから動かしてください"
+                    .to_owned(),
+            ));
+        }
+        let moved_scene: Vec<_> = trial_ir.scenes.iter().filter(|s| s.id == id).collect();
+        let route_ok = route_change
+            .as_ref()
+            .is_none_or(|c| moved_scene.first().is_some_and(|s| s.meta.route == c.to));
+        if edge_list(&trial_ir) != edge_list(&ir)
+            || moved_scene.len() != 1
+            || moved_scene.first().is_none_or(|s| s.file != file)
+            || !route_ok
+        {
+            return Err(refused(
+                "動かすと本文の読み方が変わるので、動かしません（本文で直してください）".to_owned(),
+            ));
+        }
+        // 誤り（E）が増えないこと（動かす章をどちらも差し替えた後の、それらの章の合計で数える。塊の誤りは塊と
+        // 一緒に移るだけなので、章ごとには比べない）。
+        let errors = |ir: &crate::ir::Ir| {
+            ir.diagnostics
+                .iter()
+                .filter(|d| texts.iter().any(|(p, _)| *p == d.file) && d.code.starts_with('E'))
+                .count()
+        };
+        if errors(&trial_ir) > errors(&ir) {
+            return Err(refused(
+                "動かすと章の誤り（E）が増えるので、動かしません".to_owned(),
+            ));
+        }
+        Ok(PlannedMove {
+            texts,
+            preview: MovePreview {
+                removed: removed_preview,
+                inserted: inserted_preview,
+                route: route_change,
+            },
+        })
+    }
+
+    /// シーンを動かすときに見せるもの（書かない。動かせなければ、動かすときと同じ誤り。T4-35）。
+    pub fn move_scene_preview(
+        &self,
+        id: &str,
+        file: &str,
+        place: &StubPlace,
+        route: Option<Option<&str>>,
+    ) -> Result<MovePreview, ProjectError> {
+        Ok(self.planned_move(id, file, place, route)?.preview)
+    }
+
+    /// シーンの塊（見出しから次の見出しの手前まで）を、章 `file` の `place` へ動かす（プロット表示。T4-35）。章を
+    /// またいでもよく、`route` が `Some` ならルートの行も直す。暗黙に次へ進まない（D017）ので、辺は変わらない。
+    /// 別のルートへ動かしたら、フロー図の位置を除く（自動の配置に任せる。R235）。
+    pub fn move_scene(
+        &mut self,
+        id: &str,
+        file: &str,
+        place: &StubPlace,
+        route: Option<Option<&str>>,
+    ) -> Result<PlotEdited, ProjectError> {
+        let plan = self.planned_move(id, file, place, route)?;
+        let rerouted = plan.preview.route.is_some();
+        let changes = self.write_chapters(&plan.texts)?;
+        let layout_removed = if rerouted {
+            self.remove_layout_position("scene", id)
+        } else {
+            None
+        };
+        Ok(PlotEdited {
+            written: plan
+                .texts
+                .into_iter()
+                .map(|(file, text)| StoryWritten { file, text })
+                .collect(),
+            changes,
+            layout_removed,
+            memo: None,
+        })
+    }
+
+    /// 章をまとめて書く：先にすべての章のディスクの中身が知っている中身と同じかを確かめてから書く。前と後を返す。
+    fn write_chapters(
+        &mut self,
+        texts: &[(String, String)],
+    ) -> Result<Vec<FileChange>, ProjectError> {
+        self.check_chapters_on_disk(texts.iter().map(|(f, _)| f.as_str()))?;
+        let mut changes = Vec::new();
+        for (file, text) in texts {
+            let before = self.text(file).map(str::to_owned);
+            self.write_chapter(file, text)?;
+            changes.push(FileChange {
+                path: file.clone(),
+                before,
+                after: Some(text.clone()),
+            });
+        }
+        Ok(changes)
+    }
+
+    /// 章が開いていて、保存していない変更も、まだ取り込んでいない外部の変更も無く、ディスクの中身が知っている
+    /// 中身と同じこと。
+    fn check_chapters_on_disk<'a>(
+        &self,
+        files: impl Iterator<Item = &'a str>,
+    ) -> Result<(), ProjectError> {
+        for file in files {
+            self.check_clean_chapter(file)?;
+            let path = self.root.join(file);
+            match read_disk(&path) {
+                Disk::Text(on_disk) if self.disk_text(file) == Some(on_disk.as_str()) => {}
+                _ => {
+                    return Err(error(
+                        &path,
+                        io::ErrorKind::InvalidData,
+                        "章が外で変わっています。取り込んでから書き換えてください",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// フロー図の位置を除く（読めない・無ければ何もしない）。除いた位置。
+    fn remove_layout_position(&mut self, level: &str, key: &str) -> Option<Point> {
+        match remove_layout_key(&self.root, level, key) {
+            Ok(Some((point, text))) => {
+                self.layout_written = Some(text);
+                Some(point)
+            }
+            _ => None,
+        }
+    }
+
+    /// スタブを消す中身：消した後の章、抜き出す行、入ってくるジャンプ、残すメモ（ファイルと中身）。
+    fn planned_delete(&self, id: &str, keep_memo: bool) -> Result<PlannedDelete, ProjectError> {
+        let refused = |message: String| ProjectError::Refused(message);
+        let ir = crate::analyze(&self.project);
+        let (file, start, end) = self.single_scene(&ir, id)?;
+        let scene = ir.scenes.iter().find(|s| s.id == id);
+        if !scene.is_some_and(|s| s.is_stub) {
+            return Err(refused(
+                "本文のあるシーンはプロット表示から消せません。本文の画面で消してください"
+                    .to_owned(),
+            ));
+        }
+        self.check_clean_chapter(&file)?;
+        let text = self.text(&file).unwrap_or_default().to_owned();
+        let block = text.get(start..end).unwrap_or_default();
+        let new_text = without_block(&text, start, end);
+        let incoming = ir
+            .edges
+            .iter()
+            .filter(|e| e.to == id && e.from != id)
+            .filter_map(|e| {
+                let from = ir.scenes.iter().find(|s| s.id == e.from)?;
+                let source = self.project.files.iter().find(|f| f.path == from.file)?;
+                let line = source
+                    .text
+                    .get(..e.span.start)
+                    .map_or(1, |h| h.bytes().filter(|&b| b == b'\n').count() + 1);
+                Some(Incoming {
+                    from: e.from.clone(),
+                    file: from.file.clone(),
+                    line,
+                })
+            })
+            .collect();
+        let memo = if keep_memo {
+            let title = scene.map(|s| s.title.clone()).unwrap_or_default();
+            let summary = scene.and_then(|s| s.meta.summary.clone());
+            let mut body = if title.trim().is_empty() {
+                id.to_owned()
+            } else {
+                title
+            };
+            if let Some(summary) = summary {
+                body.push_str(&format!("\n\n{summary}"));
+            }
+            body.push_str(&format!(
+                "\n\nプロット表示から消したスタブ（{file} の {id}）の元の行：\n\n```\n{}```\n",
+                moved_block(block, "\n")
+            ));
+            let dir = self.root.join(IDEAS_DIR);
+            let memo_text = new_idea_text(&body, &[])
+                .and_then(|t| {
+                    set_field(&t, "status", &serde_json::Value::String("保留".to_owned()))
+                })
+                .map_err(|e| error(&dir, io::ErrorKind::InvalidInput, &e.to_string()))?;
+            Some((new_idea_file(&self.root), memo_text))
+        } else {
+            None
+        };
+        let preview = DeletePreview {
+            removed: write_preview(&file, &text, start, block),
+            incoming,
+            memo: memo.as_ref().map(|(f, _)| f.clone()),
+            start: effective_start(&ir).as_deref() == Some(id),
+        };
+        Ok(PlannedDelete {
+            file,
+            text: new_text,
+            preview,
+            memo,
+        })
+    }
+
+    /// スタブを消すときに見せるもの（書かない。消せなければ、消すときと同じ誤り。T4-35）。
+    pub fn delete_stub_preview(
+        &self,
+        id: &str,
+        keep_memo: bool,
+    ) -> Result<DeletePreview, ProjectError> {
+        Ok(self.planned_delete(id, keep_memo)?.preview)
+    }
+
+    /// スタブを消す（プロット表示。T4-35）。本文のあるシーンは消さない。`keep_memo` なら、題名と要約と元の行を
+    /// アイデアメモ（保留）に残す。入ってくるジャンプは消さない（行き先の無いジャンプ E501 になる）。フロー図の
+    /// 位置を除く。
+    pub fn delete_stub(&mut self, id: &str, keep_memo: bool) -> Result<PlotEdited, ProjectError> {
+        let PlannedDelete {
+            file,
+            text: new_text,
+            memo,
+            ..
+        } = self.planned_delete(id, keep_memo)?;
+        // 章を書けることを先に確かめる（メモだけが残らないように）。
+        self.check_chapters_on_disk(std::iter::once(file.as_str()))?;
+        let mut changes = Vec::new();
+        if let Some((memo_file, memo_text)) = &memo {
+            let dir = self.root.join(IDEAS_DIR);
+            fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
+                path: dir.clone(),
+                source,
+            })?;
+            self.write_settings_file(memo_file, memo_text)?;
+            self.reset_stale_fields(memo_file);
+            changes.push(FileChange {
+                path: memo_file.clone(),
+                before: None,
+                after: Some(memo_text.clone()),
+            });
+        }
+        match self.write_chapters(&[(file.clone(), new_text.clone())]) {
+            Ok(written) => changes.extend(written),
+            Err(e) => {
+                // 章を書けなかったら、作ったメモも消す。
+                if let Some((memo_file, _)) = &memo {
+                    let _ = fs::remove_file(self.root.join(memo_file));
+                    self.settings_written.remove(memo_file);
+                }
+                return Err(e);
+            }
+        }
+        let layout_removed = self.remove_layout_position("scene", id);
+        Ok(PlotEdited {
+            written: vec![StoryWritten {
+                file,
+                text: new_text,
+            }],
+            changes,
+            layout_removed,
+            memo: memo.map(|(f, _)| f),
+        })
+    }
+
+    /// プロット表示の操作を取り消す（T4-35）：`changes` のファイルがすべて書いた後のまま（`after`）なら、前の中身
+    /// （`before`。`None` なら消す）に戻す。本文の章（保存していない変更も、取り込んでいない外の変更も無いこと）と
+    /// アイデアメモだけ。1つでも変わっていれば、どれも戻さない。戻した章を返す。
+    pub fn restore_files(
+        &mut self,
+        changes: &[FileChange],
+    ) -> Result<Vec<StoryWritten>, ProjectError> {
+        let refused = |message: String| ProjectError::Refused(message);
+        for change in changes {
+            let path = &change.path;
+            if self.file(path).is_some() {
+                self.check_clean_chapter(path)?;
+                let (Some(after), Some(_)) = (&change.after, &change.before) else {
+                    return Err(refused(format!(
+                        "{path} は章なので、作ったり消したりして戻せません"
+                    )));
+                };
+                let on_disk = match read_disk(&self.root.join(path)) {
+                    Disk::Text(t) => Some(t),
+                    _ => None,
+                };
+                if self.text(path) != Some(after.as_str())
+                    || on_disk.as_deref() != Some(after.as_str())
+                {
+                    return Err(refused(format!(
+                        "{path} が書いた後に変わっているので、戻せません"
+                    )));
+                }
+            } else if is_idea_path(path) {
+                let on_disk = match read_disk(&self.root.join(path)) {
+                    Disk::Text(t) => Some(t),
+                    Disk::Missing => None,
+                    Disk::Unreadable => {
+                        return Err(refused(format!("{path} を読めないので、戻せません")));
+                    }
+                };
+                if on_disk != change.after {
+                    return Err(refused(format!(
+                        "{path} が書いた後に変わっているので、戻せません"
+                    )));
+                }
+            } else {
+                return Err(refused(format!(
+                    "{path} は本文の章でもアイデアメモでもないので、戻しません"
+                )));
+            }
+        }
+        let mut written = Vec::new();
+        // 書いたときと逆の順に戻す（動かしは「先に足し、後で抜く」ので、戻すときは先に抜いた元を戻す。途中で
+        // 書けなくても、シーンがどちらの章にも無いことにならない）。
+        for change in changes.iter().rev() {
+            let path = &change.path;
+            if self.file(path).is_some() {
+                if let Some(before) = &change.before {
+                    self.write_chapter(path, before)?;
+                    written.push(StoryWritten {
+                        file: path.clone(),
+                        text: before.clone(),
+                    });
+                }
+            } else {
+                match &change.before {
+                    Some(before) => self.write_settings_file(path, before)?,
+                    None => {
+                        let full = self.root.join(path);
+                        fs::remove_file(&full).map_err(|source| ProjectError::Write {
+                            path: full.clone(),
+                            source,
+                        })?;
+                        self.settings_written.remove(path);
+                    }
+                }
+            }
+        }
+        Ok(written)
+    }
+
     /// 章が開いている本文のファイルで、保存していない変更も、まだ取り込んでいない外部の変更も無いこと。
     fn check_clean_chapter(&self, file: &str) -> Result<(), ProjectError> {
         let path = self.root.join(file);
@@ -3127,6 +3675,14 @@ fn scene_separator(text: &str, nl: &str) -> String {
         out.push_str(nl);
     }
     out
+}
+
+/// 開始シーン：`start_scene` がシーンの一覧にあればそれ、無ければ最初のシーン（仕様書16節の到達性と同じ）。
+fn effective_start(ir: &crate::ir::Ir) -> Option<String> {
+    ir.start_scene
+        .clone()
+        .filter(|s| ir.scenes.iter().any(|x| &x.id == s))
+        .or_else(|| ir.scenes.first().map(|s| s.id.clone()))
 }
 
 /// 章の本文を `text` にすると、その章の誤り（E）が増えるなら、そのわけ。

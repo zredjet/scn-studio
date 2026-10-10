@@ -257,6 +257,29 @@ pub fn rename_layout_key(
     Ok(Some(text))
 }
 
+/// 位置を除く（プロット表示で消したシーンと、別のルートへ動かしたシーン。T4-35）。ファイルが読めない・壊れて
+/// いるときと、その位置が無いときは書かずに `None`。除いた位置と、書いた中身を返す。
+pub fn remove_layout_key(
+    root: &Path,
+    level: &str,
+    key: &str,
+) -> Result<Option<(Point, String)>, ProjectError> {
+    let loaded = read_layout(root);
+    if loaded.state != LayoutState::Ok {
+        return Ok(None);
+    }
+    let mut layout = loaded.layout;
+    let Some(point) = layout
+        .level_mut(level)
+        .and_then(|points| points.remove(key))
+    else {
+        return Ok(None);
+    };
+    let text = layout_text(&layout);
+    write_source(root, LAYOUT_FILE, &text)?;
+    Ok(Some((point, text)))
+}
+
 /// 位置のキーを変えた後の `layout.json` の中身（書かない。言語サーバーの名前の変更。T3-15）。ファイルが
 /// 読めない・壊れているときと、その位置が無いときは `None`。
 pub fn renamed_layout_text(root: &Path, level: &str, from: &str, to: &str) -> Option<String> {

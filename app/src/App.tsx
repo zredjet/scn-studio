@@ -3930,6 +3930,7 @@ export function App() {
                           layoutVersion={layoutVersion}
                           onSelectScene={selectFlowScene}
                           onOpenConcept={() => selectScreen("concept")}
+                          onIdeasWritten={() => setIdeasVersion((v) => v + 1)}
                           onOpen={selectScene}
                           chapters={project.files}
                           dirtyChapters={dirty}

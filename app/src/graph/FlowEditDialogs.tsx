@@ -108,6 +108,7 @@ export function StubDialog({
   defaultChapter,
   sceneIds,
   at = null,
+  fixedId = null,
   onSubmit,
   onClose,
 }: {
@@ -117,6 +118,8 @@ export function StubDialog({
   readonly sceneIds: readonly string[];
   /** 溝から開いたとき（章を選ばせず、その位置とルートで足す）。 */
   readonly at?: StubAt | null;
+  /** 決まったシーンID（仮のカードから、無いシーンへのジャンプをつなぎ直す。T4-35）。 */
+  readonly fixedId?: string | null;
   /** 足す。できなければ誤りの文を返す（できれば null）。 */
   readonly onSubmit: (
     file: string,
@@ -135,7 +138,7 @@ export function StubDialog({
   const chapter = at?.file ?? picked;
   const route = at?.route ?? null;
   const place: StubPlace = at?.place ?? { kind: "end" };
-  const [id, setId] = useState(suggestSceneId(sceneIds));
+  const [id, setId] = useState(fixedId ?? suggestSceneId(sceneIds));
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   /** 足すときに断られたわけ（そのときの欄の中身。打ち直したら出さない）。 */
@@ -210,6 +213,7 @@ export function StubDialog({
           <input
             className="input mono"
             value={id}
+            readOnly={fixedId !== null}
             spellCheck={false}
             aria-invalid={idProblem !== null}
             onChange={(event) => setId(event.target.value)}
