@@ -95,6 +95,8 @@ import type {
   Summary,
   SummaryDrift,
   SummaryWriteResult,
+  Synopses,
+  SynopsisWritten,
   TypeEdit,
   TypeSource,
   TypeTemplate,
@@ -432,6 +434,24 @@ export function promoteIdea(
   promotion: Promotion,
 ): Promise<PromotedWritten> {
   return invoke<PromotedWritten>("promote_idea", { path, seen, promotion });
+}
+
+/** あらすじ（`plot/*.md`）と、読み飛ばしたもの（T4-36）。 */
+export function readSynopses(): Promise<Synopses> {
+  return invoke<Synopses>("read_synopses");
+}
+
+/**
+ * あらすじの本文を書く（`file` が null なら `route` のあらすじを作る。`seen` は画面が読んだときの中身。外で
+ * 変わっていれば書かずに `conflict`。T4-36）。
+ */
+export function writeSynopsis(
+  file: string | null,
+  route: string | null,
+  seen: string | null,
+  body: string,
+): Promise<SynopsisWritten> {
+  return invoke<SynopsisWritten>("write_synopsis", { file, route, seen, body });
 }
 
 /** 企画書の画面の中身。 */

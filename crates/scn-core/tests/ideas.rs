@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scn_core::concept::concept_data;
+use scn_core::flowedit::StubPlace;
 use scn_core::ideas::{IdeaTarget, Promotion, ideas};
 use scn_core::workspace::{Change, Promoted, Workspace};
 use scn_core::{analyze, load_project};
@@ -184,6 +185,8 @@ fn promote_to_scene_keeps_other_lines() {
                 file: "story/chapter02.scn".to_owned(),
                 id: "s099".to_owned(),
                 title: "屋上の鍵".to_owned(),
+                place: StubPlace::End,
+                route: None,
             },
         )
         .unwrap();
@@ -321,6 +324,8 @@ fn promote_refusals() {
         file: file.to_owned(),
         id: id.to_owned(),
         title: "題".to_owned(),
+        place: StubPlace::End,
+        route: None,
     };
     // 使われているシーンID、形の誤ったID、無い章。
     for promotion in [
@@ -336,6 +341,8 @@ fn promote_refusals() {
             file: "story/chapter01.scn".to_owned(),
             id: "s100".to_owned(),
             title: title.to_owned(),
+            place: StubPlace::End,
+            route: None,
         };
         assert!(ws.promote_idea("ideas/x.md", memo, &promotion).is_err());
     }
@@ -402,6 +409,8 @@ fn promote_refuses_changed_chapter() {
         file: "story/chapter03.scn".to_owned(),
         id: "s100".to_owned(),
         title: "題".to_owned(),
+        place: StubPlace::End,
+        route: None,
     };
     // 監視の知らせの前に、外で変わった。
     fs::write(&path, format!("{chapter}// 外で足した\n")).unwrap();
@@ -451,6 +460,8 @@ fn promote_refuses_unreadable_type_and_readonly_memo() {
         file: "story/chapter02.scn".to_owned(),
         id: "zz1".to_owned(),
         title: "題".to_owned(),
+        place: StubPlace::End,
+        route: None,
     };
     assert!(ws.promote_idea("ideas/x.md", memo, &scene).is_err());
     assert_eq!(
@@ -484,6 +495,8 @@ fn promote_reports_unwritten_memo() {
                 file: "story/chapter02.scn".to_owned(),
                 id: "zz1".to_owned(),
                 title: "題".to_owned(),
+                place: StubPlace::End,
+                route: None,
             },
         )
         .unwrap();

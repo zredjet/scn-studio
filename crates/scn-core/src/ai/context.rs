@@ -49,6 +49,8 @@ pub struct ContextSources {
     pub summaries: SummaryCache,
     /// アイデアメモ（T3-10。文脈の `ideas`）。
     pub ideas: Vec<super::plot::IdeaNote>,
+    /// あらすじ（T4-36。文脈の `plot`）。
+    pub synopses: crate::synopsis::Synopses,
     /// 読めなかったもの（知らせる文）。
     pub problems: Vec<String>,
 }
@@ -91,6 +93,7 @@ pub fn read_sources(root: &Path) -> ContextSources {
         style,
         summaries,
         ideas: super::plot::read_idea_notes(root),
+        synopses: crate::synopsis::read_synopses(root),
         problems,
     }
 }
@@ -309,7 +312,7 @@ pub fn context_limit(context_tokens: u64) -> u64 {
 }
 
 /// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`style` は指摘と提案のタスクだけ。
-pub const TRIM_ORDER: [&str; 15] = [
+pub const TRIM_ORDER: [&str; 16] = [
     "previous_summaries",
     "scene_summaries",
     "chapter_summaries",
@@ -321,6 +324,7 @@ pub const TRIM_ORDER: [&str; 15] = [
     "variables",
     "structure",
     "types",
+    "plot",
     "concept",
     "missing_entries",
     "style",
@@ -329,8 +333,9 @@ pub const TRIM_ORDER: [&str; 15] = [
 ];
 
 /// 節を並べる順（上から下へ）。
-const SECTION_ORDER: [&str; 14] = [
+const SECTION_ORDER: [&str; 15] = [
     "concept",
+    "plot",
     "ideas",
     "style",
     "structure",
@@ -648,6 +653,65 @@ impl Builder<'_> {
         })
     }
 
+    /// あらすじの節（T4-36）：対象のルート（無ければ今のシーンのルート）のあらすじ。どちらも無ければ、すべての
+    /// あらすじをプロット表示の列の順（開始シーンのルートが先、ほかは本文に初めて現れた順、シーンの無いルートは
+    /// ファイル名の順で後ろ）に。読み飛ばしたあらすじは知らせる。
+    fn plot_text(&mut self) -> Option<String> {
+        let synopses = &self.sources.synopses;
+        self.notes.extend(synopses.problems.iter().cloned());
+        let target: Option<Option<String>> = self.task.target_route.clone().or_else(|| {
+            self.scene.map(|id| {
+                self.ir
+                    .scenes
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.meta.route.clone())
+            })
+        });
+        let chosen: Vec<&crate::synopsis::Synopsis> = match &target {
+            Some(route) => synopses.for_route(route.as_deref()).into_iter().collect(),
+            None => {
+                let start = self
+                    .ir
+                    .start_scene
+                    .as_deref()
+                    .and_then(|id| self.ir.scenes.iter().find(|s| s.id == id))
+                    .or_else(|| self.ir.scenes.first());
+                let mut routes: Vec<Option<&str>> = Vec::new();
+                if let Some(s) = start {
+                    routes.push(s.meta.route.as_deref());
+                }
+                for s in &self.ir.scenes {
+                    if !routes.contains(&s.meta.route.as_deref()) {
+                        routes.push(s.meta.route.as_deref());
+                    }
+                }
+                let mut list: Vec<&crate::synopsis::Synopsis> = routes
+                    .iter()
+                    .filter_map(|r| synopses.for_route(*r))
+                    .collect();
+                for s in &synopses.synopses {
+                    if !list.iter().any(|x| x.file == s.file) {
+                        list.push(s);
+                    }
+                }
+                list
+            }
+        };
+        let parts: Vec<String> = chosen
+            .iter()
+            .map(|s| {
+                format!(
+                    "## あらすじ（ルート：{}。{}）\n\n{}",
+                    s.route.as_deref().unwrap_or("ルートの無いシーン"),
+                    s.file,
+                    s.body.trim()
+                )
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
     /// 文脈に入れる項目か。生成と自律では、`context` に書いていなくても文体を入れる（文体見本は必ず入れる）。
     fn has(&self, name: &str) -> bool {
         self.task.context.iter().any(|i| i.name() == name)
@@ -738,6 +802,14 @@ impl Builder<'_> {
                     "企画書",
                     format!("## 企画書（concept.md）\n\n{}", text?),
                 ))
+            }
+            "plot" => {
+                let text = self.plot_text();
+                if text.is_none() {
+                    self.notes
+                        .push("あらすじ（plot/*.md）がありません".to_owned());
+                }
+                Some(section("plot", "あらすじ", text?))
             }
             "style" => {
                 let text = self.sources.style.as_deref().map(str::trim);

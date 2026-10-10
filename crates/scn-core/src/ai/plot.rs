@@ -429,6 +429,7 @@ pub fn skeleton_scene_text(scene: &SkeletonScene, route: Option<&str>, nl: &str)
 /// 骨格の依頼に、対象のルートを書き足したタスク。
 pub fn with_route(task: &AiTask, route: &str) -> AiTask {
     let mut t = task.clone();
+    t.target_route = Some(Some(route.trim().to_owned()));
     let prompt = t.prompt.unwrap_or_default();
     t.prompt = Some(format!(
         "{}\n\n対象のルート：{}（足すシーンのメタ情報の route に書きます）",

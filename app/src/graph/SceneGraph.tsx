@@ -26,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RunResult, TaskRunner } from "../ai/model.ts";
 import { branchTargetText, proposalLetter, resultKey } from "../ai/model.ts";
+import { bodyOfText } from "../bible/fields.ts";
 import {
   addFlowEdge,
   addStub,
@@ -33,15 +34,20 @@ import {
   deleteStub,
   editSceneCard,
   moveScene,
+  promoteIdea,
+  readIdeas,
   readLayout,
+  readSynopses,
   restoreFiles,
   sceneGraph,
   writeLayout,
+  writeSynopsis,
 } from "../core/api.ts";
 import type {
   BranchProposal,
   FileChange,
   GraphLevel,
+  Idea,
   IrDiagnostic,
   Layout,
   LayoutPoint,
@@ -50,6 +56,7 @@ import type {
   SceneSummary,
   StoryWrittenResult,
   Summary,
+  Synopses,
 } from "../core/types.ts";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { flowStatus } from "../shell/status.ts";
@@ -67,7 +74,7 @@ import {
   startSceneOf,
 } from "./model.ts";
 import { nodeTypes } from "./nodes.tsx";
-import { DeleteDialog, MoveDialog } from "./PlotDialogs.tsx";
+import { DeleteDialog, MoveDialog, RouteDialog } from "./PlotDialogs.tsx";
 import { PlotView } from "./PlotView.tsx";
 import {
   buildPlot,
@@ -77,6 +84,7 @@ import {
   routeChangeFor,
   slotText,
   type UndoEntry,
+  unplacedIdeas,
 } from "./plot.ts";
 
 /** フローの画面の表示：構造グラフか、プロット表示（T4-34）。 */
@@ -112,6 +120,10 @@ interface Props {
   readonly onOpenConcept: () => void;
   /** アイデアメモを書いた（消したスタブを残した・取り消した。企画の画面が読み直す。T4-35）。 */
   readonly onIdeasWritten: () => void;
+  /** アイデアメモとあらすじが変わった回数、画面を見せた回数（読み直す。T4-36）。 */
+  readonly ideasVersion: number;
+  readonly plotVersion: number;
+  readonly shown: number;
 }
 
 /** フロー図の AI の分岐案（T3-10）。 */
@@ -225,14 +237,30 @@ export function SceneGraph({
   onSelectScene,
   onOpenConcept,
   onIdeasWritten,
+  ideasVersion,
+  plotVersion,
+  shown,
 }: Props) {
   /**
    * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
    * T4-35）、書き足す辺（T2-9）。
    */
   const [stubOpen, setStubOpen] = useState<
-    { readonly at: StubAt | null; readonly id?: string } | false
+    | {
+        readonly at: StubAt | null;
+        readonly id?: string;
+        /** 未配置のメモから置く（T4-36）。 */
+        readonly memo?: Idea;
+      }
+    | false
   >(false);
+  /** あらすじ（T4-36）。プロット表示のときだけ読む。 */
+  const [synopses, setSynopses] = useState<Synopses | null>(null);
+  /** アイデアメモ（未配置の欄。T4-36）と、保留も見せるか。 */
+  const [ideas, setIdeas] = useState<readonly Idea[]>([]);
+  const [withHold, setWithHold] = useState(false);
+  /** 「＋ ルート」の欄（T4-36）。 */
+  const [routeOpen, setRouteOpen] = useState(false);
   /** プロット表示の取り消し（そのセッションの中で複数段。T4-35、R229）。 */
   const [undo, setUndo] = useState<readonly UndoEntry[]>([]);
   /** 動かす・消す前の確かめの欄（T4-35）。 */
@@ -378,6 +406,53 @@ export function SceneGraph({
     setLayout((l) => ({ ...l, scene: apply(l.scene) }));
     setMoved((m) => ({ ...m, scene: apply(m.scene) }));
   };
+  /** 未配置のメモを溝へ置く（スタブに昇格する。T4-36）。できなければ誤りの文。 */
+  const placeMemo = async (
+    memo: Idea,
+    file: string,
+    id: string,
+    title: string,
+    at: StubAt | null,
+  ): Promise<string | null> => {
+    if (memo.text === null) return "メモを読めません";
+    try {
+      const result = await promoteIdea(memo.file, memo.text, {
+        kind: "scene",
+        file,
+        id,
+        title,
+        place: at?.place ?? { kind: "end" },
+        route: at?.route ?? null,
+      });
+      const edit = result.edit;
+      if (edit.kind === "conflict") {
+        onIdeasWritten();
+        return "メモが外で変わっていました。読み直したので、もう一度置いてください";
+      }
+      if (edit.kind === "unsupported") return edit.message;
+      if (edit.scene !== null) {
+        onStoryWritten({
+          file: edit.scene.file,
+          text: edit.scene.text,
+          summary: result.summary,
+          checks: result.checks,
+        });
+      }
+      onIdeasWritten();
+      if (edit.kind === "memo_unwritten") {
+        setError(
+          `スタブは足しましたが、メモを書けませんでした：${edit.message}`,
+        );
+      } else {
+        record(`メモを ${id} に置く`, edit.changes);
+      }
+      setSelected(id);
+      return null;
+    } catch (e) {
+      return String(e);
+    }
+  };
+
   /** いちばん新しい操作を取り消す（後で変わっていれば戻さず、その段は捨てる）。 */
   const undoLast = () => {
     const entry = undo.at(-1);
@@ -408,6 +483,26 @@ export function SceneGraph({
     return list;
   }, [summary.scenes]);
 
+  // あらすじとアイデアメモを読む（プロット表示のとき。外で変わったとき、書いたとき。T4-36）。
+  const reloadSynopses = useCallback(() => {
+    readSynopses()
+      .then(setSynopses)
+      .catch((e: unknown) => setError(`あらすじを読めません：${String(e)}`));
+  }, []);
+  useEffect(() => {
+    void plotVersion;
+    if (view === "plot") reloadSynopses();
+  }, [view, plotVersion, reloadSynopses]);
+  useEffect(() => {
+    void ideasVersion;
+    // 画面を見せるたびにも読み直す（企画の画面で採用にしたメモは、知らせが来ないため）。
+    void shown;
+    if (view !== "plot") return;
+    readIdeas()
+      .then(setIdeas)
+      .catch((e: unknown) => setError(`メモを読めません：${String(e)}`));
+  }, [view, ideasVersion, shown]);
+
   // プロット表示（T4-34）。エンディングはシーンの粒度の構造グラフから。
   const plotAll = useMemo(() => {
     if (view !== "plot") return null;
@@ -417,8 +512,8 @@ export function SceneGraph({
         if (g.id !== null && g.endings.length > 0) endings.set(g.id, g.endings);
       }
     }
-    return { summary, endings };
-  }, [view, graph, summary]);
+    return { summary, endings, synopses: synopses?.synopses ?? [] };
+  }, [view, graph, summary, synopses]);
   /** プロット表示の列（ルートの絞り込みの選択肢）。 */
   const plotColumns = useMemo(
     () => (plotAll === null ? [] : buildPlot(plotAll.summary, plotAll).columns),
@@ -690,6 +785,16 @@ export function SceneGraph({
               <button
                 type="button"
                 className="btn btn-sm"
+                title="新しいルートの列を作り、あらすじから書き始める"
+                onClick={() => setRouteOpen(true)}
+              >
+                ＋ ルート
+              </button>
+            )}
+            {view === "plot" && (
+              <button
+                type="button"
+                className="btn btn-sm"
                 disabled={undo.length === 0}
                 title={
                   undo.length === 0
@@ -788,6 +893,40 @@ export function SceneGraph({
                 })
               }
               onUndo={undo.length > 0 ? undoLast : null}
+              onSaveSynopsis={async (column, body, seen) => {
+                try {
+                  const result = await writeSynopsis(
+                    column.synopsis?.file ?? null,
+                    column.synopsis === null ? column.route : null,
+                    seen,
+                    body,
+                  );
+                  reloadSynopses();
+                  if (result.kind === "saved") return { kind: "saved" };
+                  return {
+                    kind: "conflict",
+                    current:
+                      result.text === null ? null : bodyOfText(result.text),
+                  };
+                } catch (e) {
+                  return { kind: "failed", message: String(e) };
+                }
+              }}
+              unplaced={unplacedIdeas(ideas, withHold)}
+              withHold={withHold}
+              onWithHold={setWithHold}
+              onPlaceMemo={(idea, slot) =>
+                setStubOpen({
+                  at: {
+                    file: slot.file,
+                    place: slot.place,
+                    route: slot.route,
+                    label: slotText(slot),
+                  },
+                  memo: idea,
+                })
+              }
+              notices={synopses?.problems ?? []}
             />
           )}
           {view === "graph" && (
@@ -890,8 +1029,12 @@ export function SceneGraph({
             sceneIds={summary.scenes.map((s) => s.id)}
             at={stubOpen.at}
             fixedId={stubOpen.id ?? null}
+            memo={stubOpen.memo ?? null}
             onSubmit={async (file, id, title, text) => {
               const at = stubOpen.at;
+              const memo = stubOpen.memo;
+              if (memo !== undefined)
+                return placeMemo(memo, file, id, title, at);
               try {
                 const result = await addStub(
                   file,
@@ -925,6 +1068,23 @@ export function SceneGraph({
               }
             }}
             onClose={() => setStubOpen(false)}
+          />
+        )}
+        {routeOpen && (
+          <RouteDialog
+            routes={plotColumns.map((c) => c.route)}
+            onSubmit={async (name, body) => {
+              try {
+                const result = await writeSynopsis(null, name, null, body);
+                reloadSynopses();
+                return result.kind === "saved"
+                  ? null
+                  : "外で変わっていたので、書きませんでした";
+              } catch (e) {
+                return String(e);
+              }
+            }}
+            onClose={() => setRouteOpen(false)}
           />
         )}
         {moveTarget !== null && (

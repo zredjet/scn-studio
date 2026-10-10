@@ -20,7 +20,7 @@ use crate::flowedit::{
 };
 use crate::ideas::{
     ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, is_idea_path, new_idea_file,
-    new_idea_text, stub_scene, summary_line,
+    new_idea_text, summary_line,
 };
 use crate::layout::{
     LAYOUT_FILE, LayoutError, Point, remove_layout_key, rename_layout_key, update_layout,
@@ -39,6 +39,9 @@ use crate::provenance::{
 };
 use crate::rename::{RenameTarget, plan_rename};
 use crate::scaffold::CONCEPT_TEMPLATE;
+use crate::synopsis::{
+    PLOT_DIR, Synopses, is_plot_path, new_synopsis_file, new_synopsis_text, read_synopses,
+};
 use crate::typedef::{TypeEdit, TypeSource, edit_type, retitle_type};
 use crate::vardecl::{add_decl, set_decl_field};
 
@@ -120,6 +123,8 @@ pub enum Change {
     Settings,
     /// アイデアメモ（`ideas/*.md`）が外で変わった。アプリはメモの一覧を読み直す（T2-6）。
     Ideas,
+    /// あらすじ（`plot/*.md`）が外で変わった。アプリはあらすじを読み直す（T4-36）。
+    Plot,
     /// 出自の記録（`ai/provenance.jsonl`）が変わった（外部のエージェントが書き足した、`git pull` など）。
     /// アプリは AI の行の印を取り直す（T3-4）。
     Provenance,
@@ -297,6 +302,22 @@ pub struct FileChange {
     pub path: String,
     pub before: Option<String>,
     pub after: Option<String>,
+}
+
+/// あらすじを書いた結果（T4-36）：書いた（ファイルと中身）か、画面が読んだ後に外で変わっていたか（今の中身。
+/// 無ければ `None`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SynopsisWritten {
+    Saved {
+        file: String,
+        before: Option<String>,
+        text: String,
+    },
+    Conflict {
+        file: String,
+        text: Option<String>,
+    },
 }
 
 /// 動かすときに直すルート（前と後。`None` はルートの無い列）。
@@ -1327,14 +1348,18 @@ impl Workspace {
             }
             _ if rel == PROVENANCE_FILE => Change::Provenance,
             ["ai", "proposals", name] if name.ends_with(".md") => Change::Proposals,
-            _ if is_idea_path(&rel) => {
+            _ if is_idea_path(&rel) || is_plot_path(&rel) => {
                 let on_disk = fs::read(self.root.join(&rel)).ok();
                 let mine = self.settings_written.get(&rel).map(String::as_bytes);
                 if on_disk.is_some() && on_disk.as_deref() == mine {
                     return Change::None;
                 }
                 self.settings_written.remove(&rel);
-                Change::Ideas
+                if is_plot_path(&rel) {
+                    Change::Plot
+                } else {
+                    Change::Ideas
+                }
             }
             // AIタスクの定義（`ai/` の直下の `*.yaml`。T3-6）も設定として読み直す。
             _ if SETTINGS_FILES.contains(&rel.as_str())
@@ -1546,7 +1571,7 @@ impl Workspace {
         write_source(&self.root, file, text)?;
         self.settings_written
             .insert(file.to_owned(), text.to_owned());
-        if is_idea_path(file) {
+        if is_idea_path(file) || is_plot_path(file) {
             return Ok(());
         }
         self.reload_settings()
@@ -3068,10 +3093,13 @@ impl Workspace {
                 file: chapter,
                 id,
                 title,
+                place,
+                route,
             } => {
-                let title = self.check_new_scene(chapter, id, title)?;
-                let text =
-                    self.append_scene(chapter, id, &title, summary_line(&body).as_deref())?;
+                // 書く位置とルート（プロット表示の未配置から溝へ置いたとき。T4-36）。要約はメモの最初の行。
+                let (at, added) =
+                    self.checked_stub(chapter, id, title, Some(&body), route.as_deref(), place)?;
+                let text = self.insert_scene(chapter, at, &added)?;
                 Some(StoryWritten {
                     file: chapter.clone(),
                     text,
@@ -3115,6 +3143,90 @@ impl Workspace {
             return Err(invalid("題名が空か、改行を含んでいます"));
         }
         Ok(title.to_owned())
+    }
+
+    // ---- あらすじ（`plot/`。T4-36、D092） ----
+
+    /// 作品のあらすじ（読み飛ばしたものの知らせも）。
+    pub fn synopses(&self) -> Synopses {
+        read_synopses(&self.root)
+    }
+
+    /// あらすじの本文を書く（T4-36）。`file` があれば、そのファイルの本文だけを差し替える（フロントマターは
+    /// 1バイトも変えない）。`seen` は画面が読んだときの中身で、ディスクの中身と違えば書かずに今の中身を返す。
+    /// `file` が無ければ、ルート `route`（`None` はルートの無い列）のあらすじを新しく作る（そのルートのあらすじが
+    /// もうあれば断る）。今の出自が `ai` の本文を人が直したら `ai-edited` と記録する。
+    pub fn write_synopsis(
+        &mut self,
+        file: Option<&str>,
+        route: Option<&str>,
+        seen: Option<&str>,
+        body: &str,
+    ) -> Result<SynopsisWritten, ProjectError> {
+        let refused = |message: String| ProjectError::Refused(message);
+        let body = body.replace("\r\n", "\n");
+        let Some(file) = file else {
+            let route = route
+                .map(|r| meta_value(r).map_err(|e| refused(format!("ルート：{e}"))))
+                .transpose()?;
+            if let Some(existing) = self.synopses().for_route(route.as_deref()) {
+                return Err(refused(format!(
+                    "このルートのあらすじは {} にあります",
+                    existing.file
+                )));
+            }
+            let dir = self.root.join(PLOT_DIR);
+            fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
+                path: dir.clone(),
+                source,
+            })?;
+            let file = new_synopsis_file(&self.root, route.as_deref());
+            let text = new_synopsis_text(route.as_deref(), &body);
+            self.write_settings_file(&file, &text)?;
+            // 前に同じ名前のあらすじが AI のものだった記録が残っていれば打ち消す。
+            self.reset_stale_fields(&file);
+            return Ok(SynopsisWritten::Saved {
+                file,
+                before: None,
+                text,
+            });
+        };
+        if !is_plot_path(file) {
+            return Err(refused(format!(
+                "{file} はあらすじ（plot/*.md）のパスではありません"
+            )));
+        }
+        let current = match read_disk(&self.root.join(file)) {
+            Disk::Text(text) => Some(text),
+            Disk::Missing => None,
+            Disk::Unreadable => {
+                return Err(refused(format!("{file} はUTF-8で読めないので、書きません")));
+            }
+        };
+        let Some(current) = current.filter(|c| Some(c.as_str()) == seen) else {
+            return Ok(SynopsisWritten::Conflict {
+                file: file.to_owned(),
+                text: match read_disk(&self.root.join(file)) {
+                    Disk::Text(text) => Some(text),
+                    _ => None,
+                },
+            });
+        };
+        // フロントマターの無いあらすじに `---` で始まる本文を書くと、フロントマターと読み違えるので、空の
+        // フロントマターを置く。
+        let has_front = body_of(&current).len() != current.trim_start_matches('\u{feff}').len();
+        let text = if !has_front && body.starts_with("---") {
+            new_synopsis_text(None, &body)
+        } else {
+            set_body(&current, &body)
+        };
+        self.write_settings_file(file, &text)?;
+        self.record_edited_ai_fields(file, &current, &text);
+        Ok(SynopsisWritten::Saved {
+            file: file.to_owned(),
+            before: Some(current),
+            text,
+        })
     }
 
     // ---- 動かす・消す・取り消す（プロット表示。T4-35、D092） ----
@@ -3545,7 +3657,7 @@ impl Workspace {
                         "{path} が書いた後に変わっているので、戻せません"
                     )));
                 }
-            } else if is_idea_path(path) {
+            } else if is_idea_path(path) || is_plot_path(path) {
                 let on_disk = match read_disk(&self.root.join(path)) {
                     Disk::Text(t) => Some(t),
                     Disk::Missing => None,
@@ -3560,7 +3672,7 @@ impl Workspace {
                 }
             } else {
                 return Err(refused(format!(
-                    "{path} は本文の章でもアイデアメモでもないので、戻しません"
+                    "{path} は本文の章でもアイデアメモでもあらすじでもないので、戻しません"
                 )));
             }
         }
@@ -3608,21 +3720,6 @@ impl Workspace {
             ));
         }
         Ok(())
-    }
-
-    /// 章の末尾にスタブのシーンを足して書く（前の中身は1バイトも変えない）。ディスクの中身が知っている中身と
-    /// 違えば（まだ取り込んでいない外部の変更）、書かない。書いた中身を返す。
-    fn append_scene(
-        &mut self,
-        file: &str,
-        id: &str,
-        title: &str,
-        summary: Option<&str>,
-    ) -> Result<String, ProjectError> {
-        let current = self.text(file).unwrap_or_default();
-        let at = current.len();
-        let added = stub_scene(current, title, id, summary);
-        self.insert_scene(file, at, &added)
     }
 
     /// 章の `at`（バイト位置）に `added` を入れて書く（前後の中身は1バイトも変えない）。書いた中身を返す。

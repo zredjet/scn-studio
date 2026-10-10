@@ -9,6 +9,7 @@ import {
   firstLine,
   groupIdeas,
   isValidId,
+  memoSummary,
   statusCounts,
   suggestSceneId,
   targetLabel,
@@ -114,4 +115,15 @@ test("昇格の欄の初めの値：題名は最初の文（30字まで）、シ
   assert.ok(isValidId("s_01"));
   assert.ok(!isValidId("s-1"));
   assert.ok(!isValidId(""));
+});
+
+test("メモから昇格するときの要約（T4-36）：コアの summary_line と同じ（全角空白は残す、[…] と --- は書かない）", () => {
+  assert.equal(
+    memoSummary("\n  　屋上の鍵を預ける。\n二行目"),
+    "　屋上の鍵を預ける。",
+  );
+  assert.equal(memoSummary("\u3000\n本文"), "本文");
+  assert.equal(memoSummary("[灯, 紬]\n本文"), null);
+  assert.equal(memoSummary("---\n本文"), null);
+  assert.equal(memoSummary("   "), null);
 });

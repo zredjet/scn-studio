@@ -100,6 +100,36 @@ export interface PlotEditedResult {
   readonly memo: string | null;
 }
 
+/** あらすじ（`plot/*.md`。コアの `synopsis::Synopsis`。T4-36）。 */
+export interface Synopsis {
+  readonly file: string;
+  /** 結ぶルート（null はルートの無いシーンの列）。 */
+  readonly route: string | null;
+  readonly body: string;
+  /** ファイルの中身（書くときに、読んだときの中身として渡す）。 */
+  readonly text: string;
+}
+
+/** 作品のあらすじと、読み飛ばしたもの。 */
+export interface Synopses {
+  readonly synopses: readonly Synopsis[];
+  readonly problems: readonly string[];
+}
+
+/** あらすじを書いた結果（コアの `workspace::SynopsisWritten`）。 */
+export type SynopsisWritten =
+  | {
+      readonly kind: "saved";
+      readonly file: string;
+      readonly before: string | null;
+      readonly text: string;
+    }
+  | {
+      readonly kind: "conflict";
+      readonly file: string;
+      readonly text: string | null;
+    };
+
 /** 構造グラフの粒度（D048）。 */
 export type GraphLevel = "scene" | "chapter" | "route";
 
@@ -249,6 +279,8 @@ export type Change =
   | { readonly kind: "settings" }
   /** アイデアメモ（`ideas/*.md`）が外で変わった（T2-6）。 */
   | { readonly kind: "ideas" }
+  /** あらすじ（`plot/*.md`）が外で変わった（T4-36）。 */
+  | { readonly kind: "plot" }
   | { readonly kind: "provenance" }
   /** 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった（T3-8）。 */
   | { readonly kind: "proposals" };
@@ -1479,6 +1511,9 @@ export type Promotion =
       readonly file: string;
       readonly id: string;
       readonly title: string;
+      /** 書く位置（省くと章の末尾）と、メタ情報の route（プロット表示の未配置から溝へ置くとき。T4-36）。 */
+      readonly place?: StubPlace;
+      readonly route?: string | null;
     };
 
 /** 昇格の結果（コアの `workspace::Promoted`）。 */
@@ -1488,6 +1523,8 @@ export type Promoted =
       readonly text: string;
       readonly target: string;
       readonly scene: { readonly file: string; readonly text: string } | null;
+      /** スタブにしたときの、メモと章の前と後（プロット表示の取り消し。T4-36）。 */
+      readonly changes?: readonly FileChange[];
     }
   | {
       /** 昇格先は作ったが、メモを書けなかった。 */

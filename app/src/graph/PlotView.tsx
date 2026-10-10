@@ -8,6 +8,8 @@
 // - 動かす（T4-35）：カードをドラッグして溝に落とす・選んだカードで Alt+↑↓・「動かす」の後に溝を選ぶ。どれも
 //   置き場所を決めたら、変わる行を見せてから書く（`MoveDialog`）。消す（スタブだけ）も見せてから。⌘Z で取り消す。
 // - 無いシーンへのジャンプの行き先は、仮のカード（赤の点線）で見せ、同じIDのスタブを作ってつなぎ直せる。
+// - あらすじ（T4-36）：列の見出しの下の欄で開いて書く（欄を離れたときと ⌘S で書く）。未配置の欄のメモは、
+//   ドラッグか「置く」の後に溝を選ぶと、その位置と列のルートでスタブに昇格する欄を開く。
 // - 保存していない変更のある章のカードは直せず、動かせず、溝も使えない（コアも断る）。
 
 import {
@@ -18,12 +20,15 @@ import {
   useState,
 } from "react";
 import { isComposingKey } from "../bible/fields.ts";
+import { defaultTitle, firstLine } from "../concept/ideas.ts";
+import type { Idea } from "../core/types.ts";
 import { SceneMarkView } from "../scenes/SceneMark.tsx";
 import {
   cardValueProblem,
   neighborSlot,
   type Plot,
   type PlotCard,
+  type PlotColumn,
   type PlotGhost,
   type PlotSlot,
   slotText,
@@ -62,11 +67,37 @@ interface Props {
   readonly onGhost: (ghost: PlotGhost) => void;
   /** いちばん新しい操作を取り消す（⌘Z。無ければ null。T4-35）。 */
   readonly onUndo: (() => void) | null;
+  /** 列のあらすじを書く（`seen` は打ち始めたときの中身。T4-36）。 */
+  readonly onSaveSynopsis: (
+    column: PlotColumn,
+    body: string,
+    seen: string | null,
+  ) => Promise<SynopsisSave>;
+  /** 未配置のメモ（T4-36）と、保留も見せるか。 */
+  readonly unplaced: readonly Idea[];
+  readonly withHold: boolean;
+  readonly onWithHold: (withHold: boolean) => void;
+  /** メモを溝へ置く（スタブに昇格する欄を開く。T4-36）。 */
+  readonly onPlaceMemo: (idea: Idea, slot: PlotSlot) => void;
+  /** あらすじを読み飛ばした知らせ（同じルートが2つなど）。 */
+  readonly notices: readonly string[];
 }
 
-/** ドラッグしているカードと、指している溝。 */
+/** 動かす・置くもの：カードか、未配置のメモ。 */
+type Payload =
+  | { readonly kind: "card"; readonly card: PlotCard }
+  | { readonly kind: "memo"; readonly idea: Idea };
+
+/** 動かす・置くものの名前（知らせと札）。 */
+function payloadName(payload: Payload): string {
+  return payload.kind === "card"
+    ? payload.card.id
+    : `メモ「${defaultTitle(payload.idea.body) || payload.idea.file}」`;
+}
+
+/** ドラッグしているものと、指している溝。 */
 interface Drag {
-  readonly card: PlotCard;
+  readonly payload: Payload;
   readonly x: number;
   readonly y: number;
   readonly over: string | null;
@@ -84,9 +115,15 @@ export function PlotView({
   onDelete,
   onGhost,
   onUndo,
+  onSaveSynopsis,
+  unplaced,
+  withHold,
+  onWithHold,
+  onPlaceMemo,
+  notices,
 }: Props) {
-  /** 「動かす」を押して、置き場所の溝を選んでいるカード。 */
-  const [moving, setMoving] = useState<PlotCard | null>(null);
+  /** 「動かす」「置く」を押して、置き場所の溝を選んでいるもの。 */
+  const [moving, setMoving] = useState<Payload | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** ドラッグを落とした直後のクリックを、カードを選ぶ操作にしない。 */
   const dropped = useRef(false);
@@ -98,11 +135,16 @@ export function PlotView({
   }
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
-  const onMoveRef = useRef(onMove);
-  onMoveRef.current = onMove;
+  /** 動かす・置くものを溝へ落とした（カードは動かす欄、メモは昇格の欄を開く）。 */
+  const drop = (payload: Payload, slot: PlotSlot) => {
+    if (payload.kind === "card") onMove(payload.card, slot);
+    else onPlaceMemo(payload.idea, slot);
+  };
+  const dropRef = useRef(drop);
+  dropRef.current = drop;
 
-  /** カードを押した：少し動かしたらドラッグにする（入力欄とボタンからは始めない）。 */
-  const startDrag = (card: PlotCard, event: PointerEvent<HTMLElement>) => {
+  /** カードかメモを押した：少し動かしたらドラッグにする（入力欄とボタンからは始めない）。 */
+  const startDrag = (payload: Payload, event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     if ((event.target as HTMLElement).closest("input, button") !== null) return;
     const from = { x: event.clientX, y: event.clientY };
@@ -136,7 +178,7 @@ export function PlotView({
         !(hit as HTMLButtonElement).disabled
           ? (hit.dataset.slot ?? null)
           : null;
-      setDrag({ card, x: e.clientX, y: e.clientY, over });
+      setDrag({ payload, x: e.clientX, y: e.clientY, over });
     };
     const up = () => {
       finish();
@@ -146,7 +188,7 @@ export function PlotView({
         dropped.current = false;
       }, 0);
       const slot = over === null ? undefined : slotsRef.current.get(over);
-      if (slot !== undefined) onMoveRef.current(card, slot);
+      if (slot !== undefined) dropRef.current(payload, slot);
     };
     const esc = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -213,100 +255,134 @@ export function PlotView({
     >
       {moving !== null && (
         <p className="notice plot-moving-notice" role="status">
-          {moving.id} を置く場所の「ここへ動かす」を押します（Esc でやめる）。
+          {payloadName(moving)} を置く場所の「ここへ動かす」を押します（Esc
+          でやめる）。
         </p>
       )}
-      <div
-        className="plot-grid"
-        style={{
-          gridTemplateColumns: `repeat(${columns}, minmax(220px, 280px))`,
-        }}
-      >
-        {plot.columns.map((c, i) => (
-          <div key={`head:${c.key}`} className="plot-col-head">
-            <b>{c.label}</b>
-            {c.common && c.label !== "共通" && (
-              <span className="tag tag-accent">共通</span>
-            )}
-            <span className="plot-col-count">{counts[i]}枚</span>
-          </div>
-        ))}
-        {plot.bands.map((band) => {
-          const locked = dirtyChapters.has(band.file);
-          return [
-            <div key={`band:${band.file}`} className="plot-band-head">
-              <b>{band.title}</b>
-              <span className="mono">{band.file.replace(/^story\//, "")}</span>
-              {locked && (
-                <span className="plot-locked">（保存していない変更あり）</span>
+      {notices.map((n) => (
+        <p key={n} className="notice notice-warn plot-notice" role="status">
+          {n}
+        </p>
+      ))}
+      <div className="plot-body">
+        <Unplaced
+          ideas={unplaced}
+          withHold={withHold}
+          onWithHold={onWithHold}
+          moving={moving?.kind === "memo" ? moving.idea.file : null}
+          onPointerDown={(idea, event) =>
+            startDrag({ kind: "memo", idea }, event)
+          }
+          onPlace={(idea) => setMoving({ kind: "memo", idea })}
+          dropped={dropped}
+        />
+        <div
+          className="plot-grid"
+          style={{
+            gridTemplateColumns: `repeat(${columns}, minmax(220px, 280px))`,
+          }}
+        >
+          {plot.columns.map((c, i) => (
+            <div key={`head:${c.key}`} className="plot-col-head">
+              <b>{c.label}</b>
+              {c.common && c.label !== "共通" && (
+                <span className="tag tag-accent">共通</span>
               )}
-            </div>,
-            ...band.cells.map((cell) => (
-              <div
-                key={`cell:${band.file}:${cell.column}`}
-                className="plot-cell"
-              >
-                {cell.slots.map((slot, i) => {
-                  const card = cell.cards[i];
-                  return [
-                    <Slot
-                      key={slot.key}
-                      slot={slot}
-                      empty={cell.cards.length === 0}
-                      locked={locked}
-                      target={targeting}
-                      over={drag?.over === slot.key}
-                      onAdd={(s) => {
-                        if (moving === null) {
-                          onAddAt(s);
-                          return;
-                        }
-                        const card = moving;
-                        setMoving(null);
-                        onMove(card, s);
-                      }}
-                    />,
-                    card !== undefined && (
-                      <Card
-                        key={card.key}
-                        card={card}
-                        selected={card.id === selected}
+              <span className="plot-col-count">{counts[i]}枚</span>
+            </div>
+          ))}
+          {plot.columns.map((c) => (
+            <SynopsisBox
+              key={`synopsis:${c.key}`}
+              column={c}
+              onSave={onSaveSynopsis}
+            />
+          ))}
+          {plot.bands.map((band) => {
+            const locked = dirtyChapters.has(band.file);
+            return [
+              <div key={`band:${band.file}`} className="plot-band-head">
+                <b>{band.title}</b>
+                <span className="mono">
+                  {band.file.replace(/^story\//, "")}
+                </span>
+                {locked && (
+                  <span className="plot-locked">
+                    （保存していない変更あり）
+                  </span>
+                )}
+              </div>,
+              ...band.cells.map((cell) => (
+                <div
+                  key={`cell:${band.file}:${cell.column}`}
+                  className="plot-cell"
+                >
+                  {cell.slots.map((slot, i) => {
+                    const card = cell.cards[i];
+                    return [
+                      <Slot
+                        key={slot.key}
+                        slot={slot}
+                        empty={cell.cards.length === 0}
                         locked={locked}
-                        dragging={drag?.card.key === card.key}
-                        onSelect={(id) => {
-                          if (!dropped.current) onSelect(id);
+                        target={targeting}
+                        over={drag?.over === slot.key}
+                        onAdd={(s) => {
+                          if (moving === null) {
+                            onAddAt(s);
+                            return;
+                          }
+                          const payload = moving;
+                          setMoving(null);
+                          drop(payload, s);
                         }}
-                        onOpen={onOpen}
-                        onEdit={onEdit}
-                        onPointerDown={(event) => {
-                          if (!locked) startDrag(card, event);
-                        }}
-                        onStartMove={() => setMoving(card)}
-                        onNeighbor={(dir) => {
-                          const target = neighborSlot(plot, card.key, dir);
-                          if (
-                            target !== null &&
-                            !dirtyChapters.has(target.file)
-                          )
-                            onMove(card, target);
-                        }}
-                        onDelete={() => onDelete(card)}
-                      />
-                    ),
-                  ];
-                })}
-                {cell.ghosts.map((ghost) => (
-                  <Ghost
-                    key={`ghost:${ghost.id}`}
-                    ghost={ghost}
-                    locked={locked}
-                    onCreate={() => onGhost(ghost)}
-                  />
-                ))}
-              </div>
-            )),
-          ];
-        })}
+                      />,
+                      card !== undefined && (
+                        <Card
+                          key={card.key}
+                          card={card}
+                          selected={card.id === selected}
+                          locked={locked}
+                          dragging={
+                            drag?.payload.kind === "card" &&
+                            drag.payload.card.key === card.key
+                          }
+                          onSelect={(id) => {
+                            if (!dropped.current) onSelect(id);
+                          }}
+                          onOpen={onOpen}
+                          onEdit={onEdit}
+                          onPointerDown={(event) => {
+                            if (!locked)
+                              startDrag({ kind: "card", card }, event);
+                          }}
+                          onStartMove={() => setMoving({ kind: "card", card })}
+                          onNeighbor={(dir) => {
+                            const target = neighborSlot(plot, card.key, dir);
+                            if (
+                              target !== null &&
+                              !dirtyChapters.has(target.file)
+                            )
+                              onMove(card, target);
+                          }}
+                          onDelete={() => onDelete(card)}
+                        />
+                      ),
+                    ];
+                  })}
+                  {cell.ghosts.map((ghost) => (
+                    <Ghost
+                      key={`ghost:${ghost.id}`}
+                      ghost={ghost}
+                      locked={locked}
+                      onCreate={() => onGhost(ghost)}
+                    />
+                  ))}
+                </div>
+              )),
+            ];
+          })}
+        </div>
       </div>
       {drag !== null && (
         <div
@@ -314,7 +390,8 @@ export function PlotView({
           style={{ left: drag.x + 14, top: drag.y + 14 }}
           aria-hidden="true"
         >
-          {drag.card.id} を動かす
+          {payloadName(drag.payload)} を
+          {drag.payload.kind === "card" ? "動かす" : "置く"}
         </div>
       )}
     </div>
@@ -673,5 +750,246 @@ function Card({
         </span>
       )}
     </article>
+  );
+}
+
+/** あらすじを書いた結果：書けた、ぶつかった（今の中身）、書けなかった（わけ）。 */
+export type SynopsisSave =
+  | { readonly kind: "saved" }
+  | { readonly kind: "conflict"; readonly current: string | null }
+  | { readonly kind: "failed"; readonly message: string };
+
+/**
+ * 列のあらすじの欄（T4-36）：たたんでいれば初めの行、開けば書ける欄。欄を離れたときと ⌘S で書く。書く前の中身
+ * （seen）は打ち始めたときのものを持ち、その後に読み直しが届いても変えない（外の変更を黙って上書きしない）。
+ * ぶつかったら今の中身を見せ、下書きは残して、どちらにするかを選ばせる。
+ */
+function SynopsisBox({
+  column,
+  onSave,
+}: {
+  readonly column: PlotColumn;
+  readonly onSave: Props["onSaveSynopsis"];
+}) {
+  const body = column.synopsis?.body ?? "";
+  const text = column.synopsis?.text ?? null;
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(body);
+  const [message, setMessage] = useState<string | null>(null);
+  /** ぶつかったときの今の中身（本文。無ければ null）。選ぶまで書かない。 */
+  const [conflict, setConflict] = useState<{
+    readonly body: string | null;
+  } | null>(null);
+  /** 打ったか（打っていなければ、読み直した中身を出す）。 */
+  const touched = useRef(false);
+  /** 打ち始めたときの中身（書くときに seen として渡す）。 */
+  const seen = useRef<string | null>(text);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (touched.current) return;
+    setDraft(body);
+    seen.current = text;
+  }, [body, text]);
+  useEffect(() => {
+    if (open) ref.current?.focus();
+  }, [open]);
+  const save = (force = false) => {
+    if (!touched.current || (conflict !== null && !force)) return;
+    const value = draft;
+    void onSave(column, value, seen.current).then((result) => {
+      if (result.kind === "saved") {
+        touched.current = false;
+        setConflict(null);
+        setMessage("書きました");
+        return;
+      }
+      if (result.kind === "conflict") {
+        setConflict({ body: result.current });
+        setOpen(true);
+        setMessage(null);
+        return;
+      }
+      setOpen(true);
+      setMessage(result.message);
+    });
+  };
+  const preview = firstLine(body);
+  return (
+    <div className="plot-synopsis">
+      {open ? (
+        <>
+          <textarea
+            ref={ref}
+            className="input plot-synopsis-text"
+            aria-label={`${column.label}のあらすじ`}
+            value={draft}
+            rows={8}
+            placeholder="このルートの筋を、散文で自由に書きます（箱と食い違っていてもかまいません）"
+            onChange={(event) => {
+              if (!touched.current) seen.current = text;
+              touched.current = true;
+              setDraft(event.target.value);
+              setMessage(null);
+            }}
+            onBlur={() => save()}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (isComposingKey(event)) return;
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                event.key.toLowerCase() === "s"
+              ) {
+                event.preventDefault();
+                save();
+              }
+            }}
+          />
+          {conflict !== null && (
+            <div
+              className="notice notice-warn plot-synopsis-conflict"
+              role="alert"
+            >
+              <span>
+                打っている間に、あらすじが外で変わりました（下書きはそのまま残しています）。今の中身：
+              </span>
+              <pre className="code-box">
+                {conflict.body ?? "（ファイルがありません）"}
+              </pre>
+              <span className="plot-synopsis-foot">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    // 今の中身にする（下書きは捨てる）。
+                    touched.current = false;
+                    setConflict(null);
+                    setDraft(conflict.body ?? "");
+                    seen.current = text;
+                  }}
+                >
+                  今の中身にする
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    // 今の中身に対して、下書きで書く。
+                    seen.current = text;
+                    setConflict(null);
+                    save(true);
+                  }}
+                >
+                  下書きで上書きする
+                </button>
+              </span>
+            </div>
+          )}
+          <span className="plot-synopsis-foot">
+            {message !== null && <span className="hint">{message}</span>}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={conflict !== null}
+              onClick={() => {
+                save();
+                setOpen(false);
+              }}
+            >
+              たたむ
+            </button>
+          </span>
+        </>
+      ) : (
+        <button
+          type="button"
+          className={`plot-synopsis-toggle${preview === "" ? " is-empty" : ""}`}
+          title={column.synopsis?.file ?? "あらすじ（plot/ に作ります）"}
+          onClick={() => setOpen(true)}
+        >
+          <span className="plot-synopsis-label">あらすじ</span>
+          {preview === "" ? "書く" : preview}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 未配置の欄（T4-36）：採用で、まだ置いていないメモ。ドラッグか「置く」の後に溝を選ぶ。 */
+function Unplaced({
+  ideas,
+  withHold,
+  onWithHold,
+  moving,
+  onPointerDown,
+  onPlace,
+  dropped,
+}: {
+  readonly ideas: readonly Idea[];
+  readonly withHold: boolean;
+  readonly onWithHold: (withHold: boolean) => void;
+  /** 「置く」を押して置き場所を選んでいるメモ。 */
+  readonly moving: string | null;
+  readonly onPointerDown: (
+    idea: Idea,
+    event: PointerEvent<HTMLElement>,
+  ) => void;
+  readonly onPlace: (idea: Idea) => void;
+  readonly dropped: { readonly current: boolean };
+}) {
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: 背景の押しを止めるだけ
+    <aside
+      className="plot-unplaced"
+      aria-label="未配置"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className="plot-unplaced-head">
+        <b>未配置</b>
+        <span className="plot-col-count">{ideas.length}</span>
+      </div>
+      <label className="plot-check">
+        <input
+          type="checkbox"
+          checked={withHold}
+          onChange={(event) => onWithHold(event.target.checked)}
+        />
+        保留も見せる
+      </label>
+      {ideas.length === 0 ? (
+        <p className="hint">
+          採用のメモで、まだ置いていないものはありません。企画の画面でメモを「採用」にすると、ここに出ます。
+        </p>
+      ) : (
+        ideas.map((idea) => (
+          <div
+            key={idea.file}
+            className={`card plot-memo${moving === idea.file ? " is-selected" : ""}`}
+            onPointerDown={(event) => onPointerDown(idea, event)}
+            onClickCapture={(event) => {
+              if (dropped.current) event.stopPropagation();
+            }}
+          >
+            <b className="plot-memo-title">
+              {defaultTitle(idea.body) || idea.file}
+            </b>
+            <span className="plot-memo-body">{firstLine(idea.body)}</span>
+            <span className="plot-card-foot">
+              <span>{idea.status}</span>
+              {idea.tags.map((t) => (
+                <span key={t}>#{t}</span>
+              ))}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              title="置き場所の溝を選んで、スタブにする（ドラッグでも）"
+              onClick={() => onPlace(idea)}
+            >
+              置く
+            </button>
+          </div>
+        ))
+      )}
+    </aside>
   );
 }

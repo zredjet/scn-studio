@@ -109,6 +109,8 @@ pub enum ContextItem {
     PreviousSummaries,
     /// 企画書（`concept.md`）。
     Concept,
+    /// あらすじ（`plot/*.md`）：対象のルート（無ければ今のシーンのルート）のもの。どちらも無ければすべて（T4-36）。
+    Plot,
     /// 文体（`style.md`）。
     Style,
     /// ルートごとの要約。
@@ -138,6 +140,7 @@ impl ContextItem {
             Self::Variables => "variables",
             Self::PreviousSummaries => "previous_summaries",
             Self::Concept => "concept",
+            Self::Plot => "plot",
             Self::Style => "style",
             Self::RouteSummaries => "route_summaries",
             Self::ChapterSummaries => "chapter_summaries",
@@ -157,6 +160,7 @@ impl ContextItem {
             "variables" => Self::Variables,
             "previous_summaries" => Self::PreviousSummaries,
             "concept" => Self::Concept,
+            "plot" => Self::Plot,
             "style" => Self::Style,
             "route_summaries" => Self::RouteSummaries,
             "chapter_summaries" => Self::ChapterSummaries,
@@ -199,6 +203,10 @@ pub struct AiTask {
     pub budget_tokens: Option<u64>,
     /// 依頼の文。無ければ実行できない（E802）。
     pub prompt: Option<String>,
+    /// 対象のルート（ルートの骨格などで選んだもの。定義のファイルには書かない。文脈の `plot` が使う。T4-36）。
+    /// `Some(None)` は `route` の無いシーンの列。
+    #[serde(skip)]
+    pub target_route: Option<Option<String>>,
 }
 
 /// 読んだ定義と、誤り（キーの名前と、知らせる文）。
@@ -368,6 +376,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             max_iterations,
             budget_tokens,
             prompt,
+            target_route: None,
         },
         problems,
     )
@@ -398,7 +407,7 @@ fn context_items(
             problems.push((
                 "context",
                 format!(
-                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・style・route_summaries・chapter_summaries・scene_summaries）。読み飛ばします"
+                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries）。読み飛ばします"
                 ),
             ));
             continue;

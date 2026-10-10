@@ -453,6 +453,8 @@ export function App() {
   const [settingsVersion, setSettingsVersion] = useState(0);
   /** アイデアメモが外で変わった回数（企画の画面が読み直す。T2-6）。 */
   const [ideasVersion, setIdeasVersion] = useState(0);
+  /** あらすじ（`plot/*.md`）が外で変わった回数（プロット表示が読み直す。T4-36）。 */
+  const [plotVersion, setPlotVersion] = useState(0);
   /**
    * 開いているマージの画面（T2-7）。`mine` は開いたときに送った自分の本文、`sent` はコアに渡した元（null なら
    * コアが知っている元）、`base` はこのマージの元（置き換えを見送ったときに、次のマージの元にする）。
@@ -964,6 +966,10 @@ export function App() {
           case "ideas":
             changed.push("アイデアメモ");
             setIdeasVersion((n) => n + 1);
+            break;
+          case "plot":
+            changed.push("あらすじ");
+            setPlotVersion((n) => n + 1);
             break;
           case "provenance":
             // 出自の記録が外で変わった：AI の行の印を取り直す（T3-4）。
@@ -3931,6 +3937,9 @@ export function App() {
                           onSelectScene={selectFlowScene}
                           onOpenConcept={() => selectScreen("concept")}
                           onIdeasWritten={() => setIdeasVersion((v) => v + 1)}
+                          ideasVersion={ideasVersion}
+                          plotVersion={plotVersion}
+                          shown={shownCount}
                           onOpen={selectScene}
                           chapters={project.files}
                           dirtyChapters={dirty}

@@ -5912,3 +5912,129 @@ button.sb-btn:hover {
 .dialog-foot > .dialog-foot-left {
   margin-right: auto;
 }
+
+/* あらすじと未配置（T4-36）：列の見出しの下のあらすじの欄、左の未配置の欄 */
+.plot-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  width: max-content;
+}
+
+.plot-unplaced {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: 220px;
+  max-height: calc(100vh - 160px);
+  margin-top: var(--sp-3);
+  padding: var(--sp-2);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg);
+}
+
+.plot-unplaced-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-base);
+}
+
+.plot-memo {
+  gap: 4px;
+  padding: 8px 10px;
+  cursor: grab;
+}
+
+.plot-memo-title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.plot-memo-body {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot-memo .btn {
+  align-self: flex-start;
+}
+
+.plot-synopsis {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: var(--sp-2);
+}
+
+.plot-synopsis-toggle {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--paper);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.plot-synopsis-toggle:hover {
+  border-color: var(--border-strong);
+}
+
+.plot-synopsis-toggle.is-empty {
+  border-style: dashed;
+  color: var(--text-3);
+}
+
+.plot-synopsis-label {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+}
+
+.plot-synopsis-text {
+  width: 100%;
+  min-height: 140px;
+  resize: vertical;
+  font-family: var(--font-text);
+  font-size: var(--fs-base);
+  line-height: 1.7;
+}
+
+.plot-synopsis-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.plot-notice {
+  margin: var(--sp-2) 0 0;
+}
+
+.plot-synopsis-conflict {
+  flex-direction: column;
+  gap: 6px;
+}

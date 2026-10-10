@@ -80,11 +80,16 @@ pub enum Promotion {
         id: String,
         name: String,
     },
-    /// 章（`story/` の下の `*.scn`）の末尾にスタブのシーンを足す（要約はメモの最初の行）。
+    /// 章（`story/` の下の `*.scn`）にスタブのシーンを足す（要約はメモの最初の行）。書く位置は既定で章の末尾。
+    /// プロット表示の未配置から溝へ置くときは、その位置と列のルート（T4-36）。
     Scene {
         file: String,
         id: String,
         title: String,
+        #[serde(default)]
+        place: crate::flowedit::StubPlace,
+        #[serde(default)]
+        route: Option<String>,
     },
 }
 

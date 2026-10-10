@@ -3,7 +3,13 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { IrEdge, SceneSummary, Summary } from "../src/core/types.ts";
+import type {
+  Idea,
+  IrEdge,
+  SceneSummary,
+  Summary,
+  Synopsis,
+} from "../src/core/types.ts";
 import {
   buildPlot,
   cardValueProblem,
@@ -14,6 +20,7 @@ import {
   routeChangeFor,
   slotText,
   type UndoEntry,
+  unplacedIdeas,
 } from "../src/graph/plot.ts";
 
 function scene(
@@ -387,4 +394,64 @@ test("取り消しの積み重ね（T4-35）：新しいものを上に、上限
     layout: null,
   };
   assert.equal(pushUndo(stack, same, 2), stack);
+});
+
+function synopsis(
+  route: string | null,
+  file = `plot/${route ?? "none"}.md`,
+): Synopsis {
+  return { file, route, body: `${route ?? "全体"}の筋`, text: "" };
+}
+
+test("あらすじ（T4-36）：同じルートの列に付く。シーンの無いルートのあらすじは列を足す", () => {
+  const plot = buildPlot(
+    summaryOf([scene("s1", A, "灯"), scene("s2", B, "紬")], [], "s1"),
+    { synopses: [synopsis("紬"), synopsis("湊"), synopsis(null)] },
+  );
+  assert.deepEqual(
+    plot.columns.map((c) => [c.key, c.label, c.synopsis?.file ?? null]),
+    [
+      ["灯", "灯", null],
+      ["紬", "紬", "plot/紬.md"],
+      ["湊", "湊", "plot/湊.md"],
+      ["", "ルート未設定", "plot/none.md"],
+    ],
+  );
+  // シーンの無い列にも、帯ごとに空のセル（章の末尾の溝）がある。
+  assert.deepEqual(
+    cell(plot, A, "湊").slots.map((s) => [s.route, s.place]),
+    [["湊", { kind: "end" }]],
+  );
+});
+
+test("未配置（T4-36）：採用で、まだ昇格していないメモ。保留は切り替えで足す", () => {
+  const idea = (
+    file: string,
+    status: string,
+    promoted: string | null,
+  ): Idea => ({
+    file,
+    text: "x",
+    status,
+    tags: [],
+    promoted_to: promoted,
+    target: null,
+    body: "x",
+    problems: [],
+  });
+  const ideas = [
+    idea("ideas/a.md", "採用", null),
+    idea("ideas/b.md", "採用", "scene/s1"),
+    idea("ideas/c.md", "保留", null),
+    idea("ideas/d.md", "未整理", null),
+    { ...idea("ideas/e.md", "採用", null), text: null },
+  ];
+  assert.deepEqual(
+    unplacedIdeas(ideas, false).map((i) => i.file),
+    ["ideas/a.md"],
+  );
+  assert.deepEqual(
+    unplacedIdeas(ideas, true).map((i) => i.file),
+    ["ideas/a.md", "ideas/c.md"],
+  );
 });

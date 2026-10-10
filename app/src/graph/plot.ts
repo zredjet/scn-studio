@@ -10,9 +10,11 @@
 
 import type {
   FileChange,
+  Idea,
   LayoutPoint,
   StubPlace,
   Summary,
+  Synopsis,
 } from "../core/types.ts";
 import { type SceneMark, sceneMark } from "../scenes/list.ts";
 import { NO_ROUTE, startSceneOf } from "./model.ts";
@@ -25,6 +27,8 @@ export interface PlotColumn {
   readonly label: string;
   /** 開始シーンのルートの列（共通）。 */
   readonly common: boolean;
+  /** この列のあらすじ（`plot/*.md`。無ければ null。T4-36）。 */
+  readonly synopsis: Synopsis | null;
 }
 
 /** カードの出口（行き先ごとに1つ）。 */
@@ -98,6 +102,8 @@ export interface PlotOptions {
   readonly endings?: ReadonlyMap<string, readonly string[]>;
   /** この列（`PlotColumn.key`）だけを出す。 */
   readonly route?: string | null;
+  /** あらすじ（シーンの無いルートのあらすじは列を足す。T4-36）。 */
+  readonly synopses?: readonly Synopsis[];
 }
 
 /** 章のファイルの見せ方（`story/` を除く）。 */
@@ -105,8 +111,14 @@ function fileLabel(file: string): string {
   return file.replace(/^story\//, "");
 }
 
-/** 列：開始シーンのルートを先頭に、ほかは本文に初めて現れた順。 */
-function columnsOf(summary: Summary): PlotColumn[] {
+/**
+ * 列：開始シーンのルートを先頭に、ほかは本文に初めて現れた順。シーンの無いルートのあらすじは、あらすじの順に
+ * 後ろへ足す（あらすじから書き始めるため。T4-36）。
+ */
+function columnsOf(
+  summary: Summary,
+  synopses: readonly Synopsis[],
+): PlotColumn[] {
   const start = startSceneOf(summary);
   const startRoute =
     summary.scenes.find((s) => s.id === start)?.meta.route ?? null;
@@ -119,13 +131,17 @@ function columnsOf(summary: Summary): PlotColumn[] {
     routes.splice(routes.indexOf(startRoute), 1);
     routes.unshift(startRoute);
   }
+  for (const s of synopses) {
+    if (!routes.includes(s.route)) routes.push(s.route);
+  }
   return routes.map((route) => {
     const common = start !== null && route === startRoute;
     return {
       key: route ?? "",
       route,
-      label: route ?? (common ? "共通" : NO_ROUTE),
+      label: route ?? (common || start === null ? "共通" : NO_ROUTE),
       common,
+      synopsis: synopses.find((s) => s.route === route) ?? null,
     };
   });
 }
@@ -133,7 +149,7 @@ function columnsOf(summary: Summary): PlotColumn[] {
 export function buildPlot(summary: Summary, options: PlotOptions): Plot {
   const start = startSceneOf(summary);
   const ids = new Set(summary.scenes.map((s) => s.id));
-  const columns = columnsOf(summary).filter(
+  const columns = columnsOf(summary, options.synopses ?? []).filter(
     (c) =>
       options.route === undefined ||
       options.route === null ||
@@ -316,4 +332,17 @@ export function pushUndo(
   if (entry.changes.every((c) => c.before === c.after)) return stack;
   const next = [...stack, entry];
   return next.length > max ? next.slice(next.length - max) : next;
+}
+
+/** 未配置のメモ（T4-36）：採用で、まだ昇格していないもの（`withHold` なら保留も）。読めないメモは除く。 */
+export function unplacedIdeas(
+  ideas: readonly Idea[],
+  withHold: boolean,
+): Idea[] {
+  return ideas.filter(
+    (i) =>
+      i.text !== null &&
+      i.promoted_to === null &&
+      (i.status === "採用" || (withHold && i.status === "保留")),
+  );
 }

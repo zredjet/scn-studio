@@ -397,7 +397,7 @@ pub fn provenance_csv(rows: &[ProvenanceRow]) -> String {
     csv_table(&PROVENANCE_COLUMNS, &table)
 }
 
-/// 項目の記録を持てるファイル（企画書と設定DBのエントリ。T4-3。アイデアメモ。T4-29）。
+/// 項目の記録を持てるファイル（企画書と設定DBのエントリ。T4-3。アイデアメモ。T4-29。あらすじ。T4-36）。
 pub fn is_field_file(file: &str) -> bool {
     let parts: Vec<&str> = file.split('/').collect();
     let safe = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.contains('\\');
@@ -406,6 +406,8 @@ pub fn is_field_file(file: &str) -> bool {
         ["bible", "entries", type_id, name] => safe(type_id) && safe(name) && name.ends_with(".md"),
         // アイデアメモ（ネタ出しで足したメモの本文。T4-29）。
         ["ideas", name] => safe(name) && name.ends_with(".md"),
+        // あらすじ（AI の下書きの本文。T4-36）。
+        ["plot", name] => safe(name) && name.ends_with(".md"),
         _ => false,
     }
 }

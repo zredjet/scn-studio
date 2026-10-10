@@ -66,6 +66,7 @@ pub mod scaffold;
 pub mod script;
 pub mod search;
 mod sema;
+pub mod synopsis;
 pub mod syntax;
 pub mod typedef;
 pub mod tyrano;

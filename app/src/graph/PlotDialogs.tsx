@@ -267,3 +267,97 @@ export function DeleteDialog({
     </Dialog>
   );
 }
+
+/** 「＋ ルート」（T4-36）：新しいルートの名前と、あらすじ（省いてよい）。`plot/` にあらすじを作り、列ができる。 */
+export function RouteDialog({
+  routes,
+  onSubmit,
+  onClose,
+}: {
+  /** 今ある列のルート（同じ名前は作らない）。 */
+  readonly routes: readonly (string | null)[];
+  readonly onSubmit: (name: string, body: string) => Promise<string | null>;
+  readonly onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [body, setBody] = useState("");
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const trimmed = name.replace(/^[ \t]+|[ \t]+$/g, "");
+  const problem =
+    trimmed === ""
+      ? null
+      : routes.includes(trimmed)
+        ? `ルート「${trimmed}」はもうあります`
+        : /[\r\n]/.test(trimmed) ||
+            (trimmed.startsWith("[") && trimmed.endsWith("]"))
+          ? "ルートの名前は1行で、[…] の形にはしません"
+          : null;
+  const ready = !busy && trimmed !== "" && problem === null;
+  const submit = () => {
+    if (!ready) return;
+    setBusy(true);
+    void onSubmit(trimmed, body).then((e) => {
+      setBusy(false);
+      if (e === null) onClose();
+      else setFailed(e);
+    });
+  };
+  return (
+    <Dialog
+      title="ルートを足す"
+      onClose={onClose}
+      foot={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            キャンセル
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!ready}
+            onClick={submit}
+          >
+            作る
+          </button>
+        </>
+      }
+    >
+      <label className="field">
+        <span className="lbl">
+          ルートの名前<span className="hint">メタ情報の route に書く名前</span>
+        </span>
+        <input
+          className="input"
+          value={name}
+          autoFocus
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        <span className="lbl">
+          あらすじ
+          <span className="hint">
+            省いてよい（plot/ に書く。後で列の上の欄で直せる）
+          </span>
+        </span>
+        <textarea
+          className="input"
+          rows={6}
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+        />
+      </label>
+      {problem !== null && (
+        <span className="hint write-problem" role="alert">
+          {problem}
+        </span>
+      )}
+      {failed !== null && (
+        <p className="notice notice-danger" role="alert">
+          {failed}
+        </p>
+      )}
+    </Dialog>
+  );
+}

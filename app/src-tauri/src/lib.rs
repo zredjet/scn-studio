@@ -842,10 +842,62 @@ fn promote_idea(
     if let Promotion::Scene { file, .. } = &promotion {
         refuse_during_auto(&state, workspace.root(), Some(file))?;
     }
+    let chapter_before = match &promotion {
+        Promotion::Scene { file, .. } => workspace.text(file).map(str::to_owned),
+        Promotion::Entry { .. } => None,
+    };
     let promoted = workspace
         .promote_idea(&path, &seen, &promotion)
         .map_err(|e| e.to_string())?;
-    after_settings_write(workspace, to_json(&promoted, "昇格の結果")?)
+    let mut value = to_json(&promoted, "昇格の結果")?;
+    // スタブにしたら、メモと章の前と後（プロット表示の取り消し。T4-36）。
+    if let scn_core::workspace::Promoted::Saved {
+        text,
+        scene: Some(scene),
+        ..
+    } = &promoted
+        && let Some(object) = value.as_object_mut()
+    {
+        let changes = [
+            FileChange {
+                path: path.clone(),
+                before: Some(seen.clone()),
+                after: Some(text.clone()),
+            },
+            FileChange {
+                path: scene.file.clone(),
+                before: chapter_before,
+                after: Some(scene.text.clone()),
+            },
+        ];
+        object.insert("changes".to_owned(), json!(changes));
+    }
+    after_settings_write(workspace, value)
+}
+
+/// あらすじ（`plot/*.md`）と、読み飛ばしたもの（T4-36）。
+#[tauri::command]
+fn read_synopses(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&to_json(&workspace.synopses(), "あらすじ")?)
+}
+
+/// あらすじの本文を書く（`file` が無ければ `route` のあらすじを作る。`seen` は画面が読んだときの中身。T4-36）。
+#[tauri::command]
+fn write_synopsis(
+    file: Option<String>,
+    route: Option<String>,
+    seen: Option<String>,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let written = workspace
+        .write_synopsis(file.as_deref(), route.as_deref(), seen.as_deref(), &body)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&written, "あらすじ")?)
 }
 
 /// 企画書の画面の中身（フロントマターの項目、主要キャラ、エンディングと本文の対応）。
@@ -4157,6 +4209,8 @@ pub fn run() {
             delete_stub_preview,
             delete_stub,
             restore_files,
+            read_synopses,
+            write_synopsis,
             add_flow_edge,
             symbol_at,
             rename_preview,

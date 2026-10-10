@@ -66,6 +66,25 @@ export function firstLine(body: string): string {
   return "";
 }
 
+/**
+ * スタブに昇格するときの要約（コアの `ideas::summary_line` と同じ規則）：本文の最初の空でない行（前後の半角空白と
+ * タブを除く。全角空白は本文の一部として残す。全角空白だけの行は空とみなす）。メタ情報の値と読み違える `[…]` の
+ * 行と `---` の行なら書かない（null）。
+ */
+export function memoSummary(body: string): string | null {
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (line.replace(/\u3000/g, "") === "") continue;
+    if (
+      (line.startsWith("[") && line.endsWith("]")) ||
+      line.trimEnd() === "---"
+    )
+      return null;
+    return line;
+  }
+  return null;
+}
+
 /** スタブのシーンの題名の初めの値：本文の最初の文（句点・感嘆符・疑問符の手前）を30字まで。 */
 export function defaultTitle(body: string): string {
   const sentence = firstLine(body).split(/[。．！？!?]/u)[0] ?? "";

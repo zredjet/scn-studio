@@ -5,7 +5,12 @@
 // ルートを決めて開く（`at`）。
 
 import { type KeyboardEvent, useEffect, useState } from "react";
-import { isValidId, suggestSceneId } from "../concept/ideas.ts";
+import {
+  defaultTitle,
+  isValidId,
+  memoSummary,
+  suggestSceneId,
+} from "../concept/ideas.ts";
 import { flowEdgePreview, stubPreview } from "../core/api.ts";
 import type { StubPlace, WritePreview } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
@@ -109,6 +114,7 @@ export function StubDialog({
   sceneIds,
   at = null,
   fixedId = null,
+  memo = null,
   onSubmit,
   onClose,
 }: {
@@ -120,6 +126,8 @@ export function StubDialog({
   readonly at?: StubAt | null;
   /** 決まったシーンID（仮のカードから、無いシーンへのジャンプをつなぎ直す。T4-35）。 */
   readonly fixedId?: string | null;
+  /** 未配置のメモから置くとき（題名の初めの値と、要約はメモの最初の行。T4-36）。 */
+  readonly memo?: { readonly file: string; readonly body: string } | null;
   /** 足す。できなければ誤りの文を返す（できれば null）。 */
   readonly onSubmit: (
     file: string,
@@ -139,8 +147,12 @@ export function StubDialog({
   const route = at?.route ?? null;
   const place: StubPlace = at?.place ?? { kind: "end" };
   const [id, setId] = useState(fixedId ?? suggestSceneId(sceneIds));
-  const [title, setTitle] = useState("");
-  const [summary, setSummary] = useState("");
+  const [title, setTitle] = useState(
+    memo === null ? "" : defaultTitle(memo.body),
+  );
+  // メモから置くときの要約は、メモの最初の行（コアの昇格と同じ。欄では直さない）。
+  const [typed, setSummary] = useState("");
+  const summary = memo === null ? typed : (memoSummary(memo.body) ?? "");
   /** 足すときに断られたわけ（そのときの欄の中身。打ち直したら出さない）。 */
   const [failed, setFailed] = useState<{
     readonly key: string;
@@ -179,7 +191,13 @@ export function StubDialog({
   };
   return (
     <Dialog
-      title={at === null ? "スタブを足す" : `スタブを足す（${at.label}）`}
+      title={
+        memo !== null
+          ? `メモを置く（${at?.label ?? "章の末尾"}）`
+          : at === null
+            ? "スタブを足す"
+            : `スタブを足す（${at.label}）`
+      }
       onClose={onClose}
       foot={
         <>
@@ -192,7 +210,7 @@ export function StubDialog({
             disabled={!ready}
             onClick={submit}
           >
-            足す
+            {memo === null ? "足す" : "置く"}
           </button>
         </>
       }
@@ -244,17 +262,28 @@ export function StubDialog({
             </span>
           </span>
         )}
-        <label className="field span-2">
-          <span className="lbl">
-            要約<span className="hint">省いてよい（summary に書く）</span>
+        {memo === null ? (
+          <label className="field span-2">
+            <span className="lbl">
+              要約<span className="hint">省いてよい（summary に書く）</span>
+            </span>
+            <input
+              className="input"
+              value={summary}
+              onChange={(event) => setSummary(event.target.value)}
+              onKeyDown={onEnter(submit)}
+            />
+          </label>
+        ) : (
+          <span className="field span-2">
+            <span className="lbl">
+              要約<span className="hint">メモの最初の行（{memo.file}）</span>
+            </span>
+            <span className="hint">
+              {summary === "" ? "（なし）" : summary}
+            </span>
           </span>
-          <input
-            className="input"
-            value={summary}
-            onChange={(event) => setSummary(event.target.value)}
-            onKeyDown={onEnter(submit)}
-          />
-        </label>
+        )}
       </div>
       {idProblem !== null && (
         <span className="hint write-problem" role="alert">
