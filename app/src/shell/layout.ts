@@ -162,14 +162,12 @@ export function workspaceWidthFor(
   windowWidth: number,
   screen: Screen,
   aiFocus: boolean,
+  hasListOverride?: boolean,
 ): number {
   const narrow = isNarrow(windowWidth);
+  const hasList = hasListOverride ?? LIST_SCREENS.has(screen);
   const list =
-    aiFocus || !LIST_SCREENS.has(screen)
-      ? 0
-      : narrow
-        ? LIST_WIDTH_NARROW
-        : LIST_WIDTH_WIDE;
+    aiFocus || !hasList ? 0 : narrow ? LIST_WIDTH_NARROW : LIST_WIDTH_WIDE;
   return Math.max(0, windowWidth - RAIL_WIDTH - list);
 }
 
@@ -178,8 +176,14 @@ export function maxContextWidth(
   windowWidth: number,
   screen: Screen,
   aiFocus: boolean,
+  hasListOverride?: boolean,
 ): number {
-  const usable = workspaceWidthFor(windowWidth, screen, aiFocus);
+  const usable = workspaceWidthFor(
+    windowWidth,
+    screen,
+    aiFocus,
+    hasListOverride,
+  );
   const byRatio = Math.floor(windowWidth * MAX_CONTEXT_RATIO);
   const minCenter = aiFocus
     ? Math.min(MIN_CENTER_WIDTH, Math.floor(usable * 0.35))
@@ -196,8 +200,9 @@ export function clampContextWidth(
   windowWidth: number,
   screen: Screen,
   aiFocus: boolean,
+  hasListOverride?: boolean,
 ): number {
-  const max = maxContextWidth(windowWidth, screen, aiFocus);
+  const max = maxContextWidth(windowWidth, screen, aiFocus, hasListOverride);
   const rounded = Number.isFinite(width)
     ? Math.round(width)
     : DEFAULT_CONTEXT_WIDTH;
@@ -219,15 +224,21 @@ export function presetWidth(
   windowWidth: number,
   screen: Screen,
   aiFocus: boolean,
+  hasListOverride?: boolean,
 ): number {
-  const usable = workspaceWidthFor(windowWidth, screen, aiFocus);
+  const usable = workspaceWidthFor(
+    windowWidth,
+    screen,
+    aiFocus,
+    hasListOverride,
+  );
   const raw =
     preset === "standard"
       ? DEFAULT_CONTEXT_WIDTH
       : preset === "half"
         ? Math.round(usable * 0.5)
         : Math.round(usable * 0.62);
-  return clampContextWidth(raw, windowWidth, screen, aiFocus);
+  return clampContextWidth(raw, windowWidth, screen, aiFocus, hasListOverride);
 }
 
 /** 今の幅がいずれかのプリセットに近ければその名前を返す（ボタンの強調表示用）。 */
@@ -236,12 +247,19 @@ export function activePreset(
   windowWidth: number,
   screen: Screen,
   aiFocus: boolean,
+  hasListOverride?: boolean,
 ): PanelPreset | null {
   const order: readonly PanelPreset[] = ["standard", "half", "wide"];
   let best: { readonly preset: PanelPreset; readonly diff: number } | null =
     null;
   for (const p of order) {
-    const target = presetWidth(p, windowWidth, screen, aiFocus);
+    const target = presetWidth(
+      p,
+      windowWidth,
+      screen,
+      aiFocus,
+      hasListOverride,
+    );
     const diff = Math.abs(width - target);
     const tol = p === "standard" ? 12 : 16;
     if (diff <= tol && (best === null || diff < best.diff)) {

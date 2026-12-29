@@ -49,6 +49,7 @@ import type {
   TypeTemplate,
 } from "../core/types.ts";
 import { HistoryModal } from "../history/HistoryModal.tsx";
+import { RelationGraphView } from "../relations/RelationGraphView.tsx";
 import { Icon } from "../shell/icons.tsx";
 import {
   PanelResizeHandle,
@@ -101,7 +102,7 @@ import {
 import { UsagePanel } from "./UsagePanel.tsx";
 import { useSourceGuard } from "./useSourceGuard.ts";
 
-/** ほかの画面からの頼み（エントリを開く、キャラクターを開く、新しいエントリを作る）。 */
+/** ほかの画面からの頼み（エントリを開く、キャラクターを開く、新しいエントリを作る、相関図を開く）。 */
 export type BibleRequest =
   | { readonly kind: "entry"; readonly path: string; readonly seq: number }
   | { readonly kind: "character"; readonly id: string; readonly seq: number }
@@ -110,15 +111,25 @@ export type BibleRequest =
       readonly typeId: string | null;
       readonly name: string;
       readonly seq: number;
-    };
+    }
+  | { readonly kind: "relations"; readonly seq: number };
 
 interface Props {
+  readonly projectRoot: string;
+  readonly visible: boolean;
+  readonly summary: Summary;
   readonly scenes: readonly SceneSummary[];
   /** すべての診断（段階0と段階1）。 */
   readonly diagnostics: readonly IrDiagnostic[];
   /** 設定ファイルが外で変わった回数（読み直す）。 */
   readonly settingsVersion: number;
+  /** 本文が保存された回数（相関図の共演・登場数更新用。T5-14）。 */
+  readonly savedVersion: number;
+  /** `layout.json` が外で変わった回数（相関図の配置を読み直す。T5-14）。 */
+  readonly layoutVersion?: number;
   readonly request: BibleRequest | null;
+  /** 設定DB画面の表示切替（一覧／相関図）を App へ知らせる（パネル幅・AIフォーカス制御用）。 */
+  readonly onModeChange?: (mode: "list" | "relations") => void;
   /** 書いた後：補完の材料、表示に要る分、検証の段階1の診断を画面に渡す。 */
   readonly onWritten: (
     result: {
@@ -163,10 +174,16 @@ const CHARACTER_HINTS: Readonly<Record<string, string>> = {
 };
 
 export function BibleScreen({
+  projectRoot,
+  visible,
+  summary,
   scenes,
   diagnostics,
   settingsVersion,
+  savedVersion,
+  layoutVersion = 0,
   request,
+  onModeChange,
   onWritten,
   onOpenLocation,
   onUnsaved,
@@ -182,6 +199,11 @@ export function BibleScreen({
   const [typeId, setTypeId] = useState<string | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  /** 設定DB画面の表示切替：一覧・フォームか、キャラクター相関図（T5-14、D100）。 */
+  const [screenMode, setScreenMode] = useState<"list" | "relations">("list");
+  useEffect(() => {
+    onModeChange?.(screenMode);
+  }, [screenMode, onModeChange]);
   const [view, setView] = useState<"form" | "source">("form");
   const [historyFile, setHistoryFile] = useState<{
     readonly path: string;
@@ -372,7 +394,10 @@ export function BibleScreen({
       return;
     handled.current = request.seq;
     onRequestHandled();
-    if (request.kind === "entry") {
+    if (request.kind === "relations") {
+      guard(() => setScreenMode("relations"));
+    } else if (request.kind === "entry") {
+      setScreenMode("list");
       setTypeId(typeOfPath(request.path));
       setPath(request.path);
       setQuery("");
@@ -383,14 +408,16 @@ export function BibleScreen({
           f.entry.type_id === data.character_type &&
           f.entry.id === request.id,
       );
+      setScreenMode("list");
       setTypeId(data.character_type);
       if (found !== undefined) setPath(found.path);
       setQuery("");
     } else {
+      setScreenMode("list");
       setTypeId(request.typeId ?? data.character_type);
       setCreating({ id: "", name: request.name, error: null });
     }
-  }, [request, data, onRequestHandled]);
+  }, [request, data, onRequestHandled, guard]);
 
   // 逆引きを取り直す（エントリを選んだとき、設定や本文が変わったとき）。
   const entryPath = entry?.path ?? null;
@@ -805,6 +832,7 @@ export function BibleScreen({
       types: data?.types.length ?? 0,
       entries: entryCount,
       broken: brokenRefs,
+      mode: screenMode,
     }),
   );
 
@@ -820,9 +848,51 @@ export function BibleScreen({
   const form = entry === null ? null : formFields(entryType, entry);
   const definedType = data.types.find((t) => t.id === currentType?.id);
 
+  if (screenMode === "relations") {
+    return (
+      <div className="bible-screen-body">
+        <RelationGraphView
+          projectRoot={projectRoot}
+          visible={visible}
+          settingsVersion={settingsVersion}
+          savedVersion={savedVersion}
+          layoutVersion={layoutVersion}
+          summary={summary}
+          scenes={scenes}
+          onSwitchToList={() => setScreenMode("list")}
+          onOpenEntry={(targetPath) => {
+            setScreenMode("list");
+            setView("form");
+            setTypeId(typeOfPath(targetPath));
+            setPath(targetPath);
+            setQuery("");
+            setEditingType(false);
+          }}
+          onOpenScene={(scene) => onOpenLocation(scene.file, scene.span[0])}
+          onWritten={(written) => applied(written)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="bible-screen-body">
       <nav className="bible-list list-column" aria-label="設定の型とエントリ">
+        <div className="bible-mode-bar">
+          <fieldset className="mode-switch" aria-label="設定DBの表示">
+            <button type="button" aria-pressed={true} onClick={() => {}}>
+              一覧・フォーム
+            </button>
+            <button
+              type="button"
+              aria-pressed={false}
+              title="キャラクター相関図を開く"
+              onClick={() => guard(() => setScreenMode("relations"))}
+            >
+              相関図
+            </button>
+          </fieldset>
+        </div>
         <div className="panel-head">
           <h2 className="h-label">設定の型</h2>
           <button

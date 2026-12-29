@@ -61,6 +61,10 @@ export interface UsePanelLayoutOptions {
   readonly focusMode: boolean;
   /** モーダルやパレット等が開いている間は、Esc や ⌥⌘A で背面レイアウトを変えない。 */
   readonly overlayOpenRef: RefObject<boolean>;
+  /** 現在のサブビューが AI パネルを持つか（俯瞰・相関図では false。T5-13/T5-14）。 */
+  readonly canAiFocusView?: boolean;
+  /** 現在のサブビューが左一覧を持つかの上書き（相関図では false。T5-14）。 */
+  readonly hasLeftListView?: boolean;
 }
 
 export function usePanelLayout({
@@ -68,6 +72,8 @@ export function usePanelLayout({
   hasProject,
   focusMode,
   overlayOpenRef,
+  canAiFocusView = true,
+  hasLeftListView,
 }: UsePanelLayoutOptions) {
   /** 右の欄の開け閉め（画面ごとに覚える）・狭い窓のドロワー・AI フォーカス。 */
   const [panels, setPanels] = useState<PanelState>(() => ({
@@ -92,8 +98,10 @@ export function usePanelLayout({
   const narrow = isNarrow(windowWidth);
 
   const focusText = screen === "text" && focusMode;
-  const aiFocus = !focusText && isAiFocusActive(screen, panels);
-  const canAiFocus = hasProject && !focusText && AI_FOCUS_SCREENS.has(screen);
+  const aiFocus =
+    !focusText && canAiFocusView && isAiFocusActive(screen, panels);
+  const canAiFocus =
+    hasProject && !focusText && canAiFocusView && AI_FOCUS_SCREENS.has(screen);
 
   const latestRef = useRef({
     screen,
@@ -101,6 +109,7 @@ export function usePanelLayout({
     windowWidth,
     aiFocus,
     canAiFocus,
+    hasLeftListView,
   });
   latestRef.current = {
     screen,
@@ -108,6 +117,7 @@ export function usePanelLayout({
     windowWidth,
     aiFocus,
     canAiFocus,
+    hasLeftListView,
   };
 
   const cancelResize = useCallback(() => {
@@ -150,13 +160,13 @@ export function usePanelLayout({
     cancelResize();
   }, [screen, cancelResize]);
 
-  // 集中モード（本文）に入ったら AI フォーカスとドラッグ状態を解除する。
+  // 集中モード（本文）や AI パネルの無いサブビュー（俯瞰・相関図）に入ったら AI フォーカスを解除する。
   useEffect(() => {
-    if (!focusText) return;
+    if (!focusText && canAiFocusView) return;
     setPanels((p) => exitAiFocus(p));
     setAiFocusWidth(null);
     cancelResize();
-  }, [focusText, cancelResize]);
+  }, [focusText, canAiFocusView, cancelResize]);
 
   // 重ねた右の欄は、Esc と外を押したときに閉じる（右の欄の開け閉めのボタンは自分で閉じる）。
   const drawerOpen = panels.drawer && !aiFocus;
@@ -205,7 +215,12 @@ export function usePanelLayout({
   const panelAvailable =
     hasProject && CONTEXT_SCREENS.has(screen) && !focusText;
 
-  const maxWidth = maxContextWidth(windowWidth, screen, aiFocus);
+  const maxWidth = maxContextWidth(
+    windowWidth,
+    screen,
+    aiFocus,
+    hasLeftListView,
+  );
   const rawWidth =
     dragWidth ??
     (aiFocus
@@ -216,18 +231,30 @@ export function usePanelLayout({
     windowWidth,
     screen,
     aiFocus,
+    hasLeftListView,
   );
-  const preset = activePreset(contextWidth, windowWidth, screen, aiFocus);
+  const preset = activePreset(
+    contextWidth,
+    windowWidth,
+    screen,
+    aiFocus,
+    hasLeftListView,
+  );
 
   const commitWidth = useCallback((nextWidth: number) => {
-    const { screen: cur, windowWidth: ww, aiFocus: focus } = latestRef.current;
+    const {
+      screen: cur,
+      windowWidth: ww,
+      aiFocus: focus,
+      hasLeftListView: hasList,
+    } = latestRef.current;
     const startedMode = dragModeRef.current;
     dragModeRef.current = null;
     setDragWidth(null);
     setResizing(false);
     // ドラッグ中に AI フォーカス状態が切り替わっていたら通常幅へ誤保存せず破棄する。
     if (startedMode !== null && startedMode !== focus) return;
-    const clamped = clampContextWidth(nextWidth, ww, cur, focus);
+    const clamped = clampContextWidth(nextWidth, ww, cur, focus, hasList);
     if (focus) {
       setAiFocusWidth(clamped);
     } else {
@@ -243,9 +270,14 @@ export function usePanelLayout({
   }, []);
 
   const onResizeMove = useCallback((nextWidth: number) => {
-    const { screen: cur, windowWidth: ww, aiFocus: focus } = latestRef.current;
+    const {
+      screen: cur,
+      windowWidth: ww,
+      aiFocus: focus,
+      hasLeftListView: hasList,
+    } = latestRef.current;
     if (dragModeRef.current !== null && dragModeRef.current !== focus) return;
-    setDragWidth(clampContextWidth(nextWidth, ww, cur, focus));
+    setDragWidth(clampContextWidth(nextWidth, ww, cur, focus, hasList));
   }, []);
 
   const onPreset = useCallback(
@@ -254,9 +286,10 @@ export function usePanelLayout({
         screen: cur,
         windowWidth: ww,
         aiFocus: focus,
+        hasLeftListView: hasList,
       } = latestRef.current;
       dragModeRef.current = null;
-      commitWidth(presetWidth(p, ww, cur, focus));
+      commitWidth(presetWidth(p, ww, cur, focus, hasList));
     },
     [commitWidth],
   );

@@ -31,6 +31,8 @@ export interface BuildCommandsOptions {
   readonly aiFocus: boolean;
   readonly canAiFocus: boolean;
   readonly toggleAiFocus: () => void;
+  readonly onOpenOverview?: () => void;
+  readonly onOpenRelations?: () => void;
 }
 
 /** コマンドパレット（Mod-K / Mod-Shift-P）に並べる操作一覧を組み立てる。 */
@@ -51,6 +53,8 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     aiFocus,
     canAiFocus,
     toggleAiFocus,
+    onOpenOverview,
+    onOpenRelations,
   } = opts;
   const go = (target: Screen, label: string, keywords: string): Command => ({
     id: `screen-${target}`,
@@ -78,7 +82,29 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     go("concept", "企画", "concept ideas"),
     go("text", "本文", "text editor"),
     go("flow", "フロー", "flow graph"),
+    ...(onOpenOverview !== undefined
+      ? [
+          {
+            id: "screen-overview",
+            label: "画面：俯瞰ダッシュボード",
+            keywords:
+              "overview dashboard matrix foreshadow variables 俯瞰 マトリクス 伏線 変数推移",
+            run: onOpenOverview,
+          } satisfies Command,
+        ]
+      : []),
     go("bible", "設定", "bible"),
+    ...(onOpenRelations !== undefined
+      ? [
+          {
+            id: "screen-relations",
+            label: "画面：キャラクター相関図",
+            keywords:
+              "relations relationship graph character 相関図 関係 キャラクター",
+            run: onOpenRelations,
+          } satisfies Command,
+        ]
+      : []),
     go("assets", "素材", "assets"),
     go("variables", "変数", "variables"),
     go("check", "検証", "check problems"),

@@ -113,6 +113,18 @@
   --preview-provisional-line: #f2b04b; /* 仮素材の札の点線 */
   --preview-provisional-text: #f7cb7e; /* 仮素材の札の文字 */
   --preview-sync-check: #7f8cf0; /* 舞台の上の選択肢に重ねたときの枠 */
+
+  /* 俯瞰ダッシュボード・グラフ用（T5-13・T5-14、D100） */
+  --heat-1: #eef0fc;
+  --heat-2: #d8ddf7;
+  --heat-3: #b8c1f0;
+  --heat-4: #8f9de5;
+  --chart-1: #3343b8;
+  --chart-2: #0b7a72;
+  --chart-3: #b56500;
+  --chart-4: #b42318;
+  --chart-5: #6b3fa0;
+  --chart-6: #2a6f97;
 }
 
 /* セピア（紙色・長文執筆向けの暖色低グレア。T5-08、D099） */
@@ -168,6 +180,17 @@
   --danger-border: #e5aba3;
   --stub-line: #8e806e;
   --scrim: rgba(34, 27, 20, 0.44);
+
+  --heat-1: #eee8da;
+  --heat-2: #dcd5e8;
+  --heat-3: #bfc0e2;
+  --heat-4: #999fd6;
+  --chart-1: #2e3fa6;
+  --chart-2: #0e6e66;
+  --chart-3: #a05800;
+  --chart-4: #ad261c;
+  --chart-5: #663b96;
+  --chart-6: #26648a;
 }
 
 /* ダーク（夜間作業向けの暗色テーマ。T5-08、D099） */
@@ -223,4 +246,15 @@
   --danger-border: #7c3532;
   --stub-line: #6d788b;
   --scrim: rgba(0, 0, 0, 0.62);
+
+  --heat-1: #1e2438;
+  --heat-2: #273154;
+  --heat-3: #334273;
+  --heat-4: #44589c;
+  --chart-1: #8b9bff;
+  --chart-2: #58d1c2;
+  --chart-3: #f0b34f;
+  --chart-4: #f57c73;
+  --chart-5: #c39bff;
+  --chart-6: #68c5f0;
 }

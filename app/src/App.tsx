@@ -245,6 +245,7 @@ export function App() {
 
   const [flowLevel, setFlowLevel] = useState<GraphLevel>("scene");
   const [flowView, setFlowView] = useState<FlowView>("graph");
+  const [bibleMode, setBibleMode] = useState<"list" | "relations">("list");
   const [openSearch, setOpenSearch] = useState(0);
   const [flowScene, setFlowScene] = useState<string | null>(null);
   const [layoutVersion, setLayoutVersion] = useState(0);
@@ -263,11 +264,18 @@ export function App() {
   const aiRun = useRef(Date.now());
 
   const overlayOpenRef = useRef(false);
+  const canAiFocusView =
+    !(screen === "flow" && flowView === "overview") &&
+    !(screen === "bible" && bibleMode === "relations");
+  const hasLeftListView =
+    screen === "bible" && bibleMode === "relations" ? false : undefined;
   const panelLayout = usePanelLayout({
     screen,
     hasProject: project !== null,
     focusMode: viewPrefs.focus,
     overlayOpenRef,
+    canAiFocusView,
+    hasLeftListView,
   });
 
   const latest = useRef<WorkspaceLatest>({
@@ -697,6 +705,7 @@ export function App() {
 
   onResetProjectViewsRef.current = () => {
     setPlotFocusSynopsis(null);
+    setBibleMode("list");
     rename.setRenaming(null);
     setPalette(false);
     setStats([]);
@@ -753,6 +762,22 @@ export function App() {
         requestBible((seq) => ({ kind: "entry", path, seq })),
       ),
     [session.leaveSettings, requestBible],
+  );
+
+  const openRelations = useCallback(() => {
+    const go = () => requestBible((seq) => ({ kind: "relations", seq }));
+    // 設定DB画面の中に居るときは BibleScreen の useSourceGuard が確認するため二重確認を避ける。
+    if (latest.current.screen === "bible") go();
+    else session.leaveSettings(go);
+  }, [session.leaveSettings, requestBible]);
+
+  const openOverview = useCallback(
+    () =>
+      session.leaveSettings(() => {
+        setFlowView("overview");
+        setScreen("flow");
+      }),
+    [session.leaveSettings],
   );
 
   const goTo = useCallback(
@@ -999,6 +1024,8 @@ export function App() {
         aiFocus: panelLayout.aiFocus,
         canAiFocus: panelLayout.canAiFocus,
         toggleAiFocus: panelLayout.toggleCurrentAiFocus,
+        onOpenOverview: openOverview,
+        onOpenRelations: openRelations,
       }),
     [
       viewPrefs,
@@ -1013,6 +1040,8 @@ export function App() {
       panelLayout.aiFocus,
       panelLayout.canAiFocus,
       panelLayout.toggleCurrentAiFocus,
+      openOverview,
+      openRelations,
     ],
   );
 
@@ -1247,6 +1276,7 @@ export function App() {
                       >
                         <KeepAlive active={screen === "flow"}>
                           <SceneGraph
+                            projectRoot={project.root}
                             summary={project.summary}
                             checks={project.checks}
                             level={flowLevel}
@@ -1269,6 +1299,9 @@ export function App() {
                             plotAi={aiAdapters.plotAi}
                             focusSynopsis={plotFocusSynopsis}
                             onOpen={selectScene}
+                            onOpenAt={(file, span) => goTo(file, span[0])}
+                            onOpenEntry={openEntry}
+                            settingsVersion={settingsVersion}
                             chapters={project.files}
                             dirtyChapters={dirty}
                             onStoryWritten={(result) => {
@@ -1412,10 +1445,16 @@ export function App() {
                         <KeepAlive active={screen === "bible"}>
                           <BibleScreen
                             key={`${project.root}\u0000${openSeq}`}
+                            projectRoot={project.root}
+                            visible={screen === "bible"}
+                            summary={project.summary}
                             scenes={project.summary.scenes}
                             diagnostics={allDiagnostics}
                             settingsVersion={settingsVersion}
+                            savedVersion={savedVersion}
+                            layoutVersion={layoutVersion}
                             request={bibleRequest}
+                            onModeChange={setBibleMode}
                             ai={{
                               runner: aiAdapters.entriesRunner,
                               result:

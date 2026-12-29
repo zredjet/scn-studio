@@ -224,3 +224,98 @@ test("例外を見落とさない（直書きの色・px の文字・影は見�
   ];
   assert.deepEqual(problems(allowed), []);
 });
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const raw = hex.replace(/^#/, "");
+  const full =
+    raw.length === 3
+      ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
+      : raw;
+  return [
+    Number.parseInt(full.slice(0, 2), 16),
+    Number.parseInt(full.slice(2, 4), 16),
+    Number.parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = parseHexRgb(hex);
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function themeTokenMap(selector: string): Map<string, string> {
+  const tokens = readFileSync(
+    new URL("../src/styles/tokens.css", import.meta.url),
+    "utf8",
+  ).replace(/\/\*[\s\S]*?\*\//g, "");
+  const map = new Map<string, string>();
+  for (const [, sel = "", body = ""] of tokens.matchAll(
+    /([^{}]+)\{([^{}]*)\}/g,
+  )) {
+    if (sel.trim() !== selector) continue;
+    for (const part of body.split(";")) {
+      const i = part.indexOf(":");
+      if (i < 0) continue;
+      const k = part.slice(0, i).trim();
+      const v = part.slice(i + 1).trim();
+      if (k.startsWith("--")) map.set(k, v);
+    }
+  }
+  return map;
+}
+
+test("俯瞰・相関図のトークンが全テーマ（ライト／セピア／ダーク）で WCAG コントラスト基準を満たす", () => {
+  const selectors = [
+    ":root",
+    ':root[data-theme="sepia"]',
+    ':root[data-theme="dark"]',
+  ];
+  for (const sel of selectors) {
+    const map = themeTokenMap(sel);
+    const ink = map.get("--ink") ?? "";
+    const canvas = map.get("--panel-bg-2") ?? "";
+    assert.ok(ink.startsWith("#") && canvas.startsWith("#"), sel);
+
+    // ヒートマップ全段階（1〜4）上の文字（--ink）は 4.5:1 以上。
+    for (const heat of ["--heat-1", "--heat-2", "--heat-3", "--heat-4"]) {
+      const bg = map.get(heat) ?? "";
+      const ratio = contrastRatio(ink, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `${sel} ${heat} (${bg}) 上の --ink (${ink}) は ${ratio.toFixed(2)}:1 (< 4.5)`,
+      );
+    }
+
+    // 相関図エッジ線色（--text-2 / --ai / --text-3 / --accent）とチャート系列（--chart-1..6）は地に対して 3:1 以上。
+    for (const fgKey of [
+      "--text-2",
+      "--ai",
+      "--text-3",
+      "--accent",
+      "--chart-1",
+      "--chart-2",
+      "--chart-3",
+      "--chart-4",
+      "--chart-5",
+      "--chart-6",
+    ]) {
+      const fg = map.get(fgKey) ?? "";
+      const ratio = contrastRatio(fg, canvas);
+      assert.ok(
+        ratio >= 3.0,
+        `${sel} ${fgKey} (${fg}) on --panel-bg-2 (${canvas}) は ${ratio.toFixed(2)}:1 (< 3.0)`,
+      );
+    }
+  }
+});
