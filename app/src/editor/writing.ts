@@ -898,12 +898,12 @@ export const writingThemeSpec = {
     verticalAlign: "middle",
   },
   ".cm-scn-badge-choice": {
-    backgroundColor: "var(--accent)",
+    backgroundColor: "var(--accent-fill)",
     color: "#ffffff",
   },
   ".cm-scn-badge-if": {
     backgroundColor: "var(--text-2)",
-    color: "#ffffff",
+    color: "var(--paper)",
   },
   ".cm-scn-badge-else": {
     backgroundColor: "var(--sunken)",

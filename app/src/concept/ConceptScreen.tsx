@@ -56,6 +56,8 @@ import type {
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { conceptStatus } from "../shell/status.ts";
 import { AiAside, type ConceptDraftAi } from "./AiAside.tsx";
+import { EndingsEditor } from "./EndingsEditor.tsx";
+import { endingsToJsonValue } from "./endings.ts";
 import type { IdeaBrainstormAi } from "./IdeaBrainstorm.tsx";
 import { IdeaCard } from "./IdeaCard.tsx";
 import {
@@ -883,82 +885,30 @@ export function ConceptScreen({
                 <span className="bible-label">
                   エンディング
                   <span className="bible-label-note">
-                    本文の @エンディング と照合（直すときはソースで）
+                    本文の @エンディング
+                    と照合（フォームから追加・編集・並べ替え可）
                   </span>
                   <OriginBadge
                     origin={aiFields.get(fieldKey(CONCEPT_FILE, "endings"))}
                   />
                 </span>
-                {!concept.endings_listed ? (
-                  <p className="concept-note">
-                    企画書に endings
-                    が書かれていないので、本文と照らしていません。
-                  </p>
-                ) : (
-                  <div className="bible-table-wrap">
-                    <table className="bible-table concept-endings">
-                      <thead>
-                        <tr>
-                          <th scope="col">名前</th>
-                          <th scope="col">到達イメージ</th>
-                          <th scope="col">本文</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {concept.endings.map((e) => (
-                          <tr key={e.id}>
-                            <td className="concept-ending-name">
-                              {e.name === "" ? e.id : e.name}
-                              <span className="concept-ending-id">{e.id}</span>
-                            </td>
-                            <td className="concept-intent">{e.intent}</td>
-                            <td>
-                              {e.scenes.length === 0 ? (
-                                <span className="concept-missing-scene">
-                                  未作成
-                                </span>
-                              ) : (
-                                e.scenes.map((s) => (
-                                  <button
-                                    key={s.id}
-                                    type="button"
-                                    className="concept-scene"
-                                    title={s.title}
-                                    onClick={() =>
-                                      onOpenLocation(s.file, s.span[0])
-                                    }
-                                  >
-                                    {s.id}
-                                  </button>
-                                ))
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                {concept.endings_listed && concept.unplanned.length > 0 && (
-                  <p className="concept-note">
-                    企画書に無いエンディング（本文だけにある）：
-                    {concept.unplanned.map((u) => (
-                      <span key={u.id} className="concept-unplanned">
-                        {u.id}
-                        {u.scenes.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            className="concept-scene"
-                            onClick={() => onOpenLocation(s.file, s.span[0])}
-                          >
-                            {s.id}
-                          </button>
-                        ))}
-                      </span>
-                    ))}
-                  </p>
-                )}
+                <EndingsEditor
+                  concept={concept}
+                  onOpenLocation={onOpenLocation}
+                  onCommitEndings={(next, seen) =>
+                    commitField(
+                      CONCEPT_FILE,
+                      "endings",
+                      { kind: "set", value: endingsToJsonValue(next), seen },
+                      () => {
+                        const now = conceptNow();
+                        return now === null
+                          ? null
+                          : { text: now.text, value: now.fields.endings };
+                      },
+                    )
+                  }
+                />
               </div>
               <BodyField
                 key={CONCEPT_FILE}

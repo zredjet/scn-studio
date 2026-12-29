@@ -19,6 +19,7 @@
 // 知らせない。
 
 import { closeCompletion } from "@codemirror/autocomplete";
+import { isolateHistory } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
 import {
   getSearchQuery,
@@ -33,9 +34,9 @@ import {
   Prec,
   Text,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { closeHoverTooltips, EditorView, keymap } from "@codemirror/view";
 import { scn } from "@scn-studio/lezer-scn";
-import { useEffect, useRef } from "react";
+import { type MutableRefObject, useEffect, useRef } from "react";
 import { PositionMap } from "../core/position.ts";
 import type {
   AssistData,
@@ -58,6 +59,8 @@ import {
   reopenFindPanel,
   setFindRanges,
 } from "./findPanel.ts";
+import { hoverDictionary } from "./hover.ts";
+import { clampCursorOutsideLineId, historyRestore } from "./lineid.ts";
 import { previewLine, setPreviewLine } from "./marker.ts";
 import { type Definition, definitionAt } from "./navigate.ts";
 import type { FindSpec } from "./projectSearch.ts";
@@ -121,12 +124,16 @@ export interface EditorSelectionSnapshot {
   readonly afterCursor: string;
 }
 
-/** エディタへのインライン編集（言い換え反映・続き挿入。通常の `⌘Z` Undo 履歴へ積む。T5-07）。 */
+/** エディタへのインライン編集（言い換え反映・続き挿入・履歴部分復元。通常の `⌘Z` Undo 履歴へ積む。T5-07・T5-11）。 */
 export interface EditorInlineEdit {
   readonly file: string;
   readonly seq: number;
   readonly openSeq: number;
-  readonly mode: "replace_range" | "replace_line_id" | "insert_continuation";
+  readonly mode:
+    | "replace_range"
+    | "replace_line_id"
+    | "insert_continuation"
+    | "replace_document";
   readonly from: number;
   readonly to: number;
   readonly expected: string | null;
@@ -134,6 +141,7 @@ export interface EditorInlineEdit {
   readonly expectedBefore?: string | null;
   readonly appliedKey?: string;
   readonly insert: string;
+  readonly lines?: readonly string[];
 }
 
 /** 本文の置き換え（外部の変更の読み込み直し）。 */
@@ -202,6 +210,21 @@ interface Props {
   readonly openSeq?: number;
   /** 右パネル AI 支援からのインライン編集（言い換え反映・続き挿入。T5-07）。 */
   readonly inlineEdit?: EditorInlineEdit | null;
+  /** 現在のライブ本文（CRLF 保持）を同期取得するリーダー（履歴比較用。T5-11）。 */
+  readonly docReaderRef?: MutableRefObject<(() => string | null) | null>;
+  /** 履歴部分復元を同期実行し、成功／失敗をモーダルへ即返すハンドル（T5-11）。 */
+  readonly applyDocumentRef?: MutableRefObject<
+    | ((
+        file: string,
+        expected: string,
+        lines: readonly string[],
+      ) =>
+        | { readonly ok: true }
+        | { readonly ok: false; readonly message: string })
+    | null
+  >;
+  /** ミニステージの「再生 (F5)」から現在のライブカーソル位置＋IME ガード付きで再生を呼ぶハンドル（T5-10）。 */
+  readonly playHereLiveRef?: MutableRefObject<(() => void) | null>;
   readonly onInlineEditResult?: (
     seq: number,
     ok: boolean,
@@ -280,6 +303,9 @@ export function Editor({
   onSelection,
   openSeq = 0,
   inlineEdit = null,
+  docReaderRef,
+  applyDocumentRef,
+  playHereLiveRef,
   onInlineEditResult,
   onDefinition,
   onQuickOpen,
@@ -296,6 +322,72 @@ export function Editor({
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  useEffect(() => {
+    if (docReaderRef === undefined) return;
+    docReaderRef.current = () => view.current?.state.sliceDoc() ?? null;
+    return () => {
+      docReaderRef.current = null;
+    };
+  }, [docReaderRef]);
+  useEffect(() => {
+    if (applyDocumentRef === undefined) return;
+    applyDocumentRef.current = (targetFile, expected, lines) => {
+      const v = view.current;
+      const current = loaded.current;
+      if (v === null || current === null || current.file !== targetFile) {
+        return {
+          ok: false,
+          message: "別の章が開かれているため履歴を反映できませんでした。",
+        };
+      }
+      if (isComposing(v)) {
+        return {
+          ok: false,
+          message:
+            "日本語入力の変換中は本文へ反映できません。確定してからもう一度押してください。",
+        };
+      }
+      if (v.state.sliceDoc() !== expected) {
+        return {
+          ok: false,
+          message:
+            "本文が変更されていたため履歴を反映できませんでした。履歴を開き直してください。",
+        };
+      }
+      const safeLines = lines.length === 0 ? [""] : lines;
+      const insertText = Text.of(safeLines);
+      const rawAnchor = Math.min(
+        v.state.selection.main.head,
+        insertText.length,
+      );
+      const anchor =
+        props.current.viewMode === "writing"
+          ? clampCursorOutsideLineId(insertText, rawAnchor)
+          : rawAnchor;
+      v.dispatch({
+        changes: { from: 0, to: v.state.doc.length, insert: insertText },
+        selection: { anchor },
+        annotations: [historyRestore.of(true), isolateHistory.of("full")],
+      });
+      v.focus();
+      return { ok: true };
+    };
+    return () => {
+      applyDocumentRef.current = null;
+    };
+  }, [applyDocumentRef]);
+  useEffect(() => {
+    if (playHereLiveRef === undefined) return;
+    playHereLiveRef.current = () => {
+      const v = view.current;
+      const current = loaded.current;
+      if (v === null || current === null || isComposing(v)) return;
+      props.current.onPlayHere?.(current.file, v.state.selection.main.head);
+    };
+    return () => {
+      playHereLiveRef.current = null;
+    };
+  }, [playHereLiveRef]);
   const language = useRef(new Compartment());
   const mode = useRef(new Compartment());
   const titleSet = useRef(new Compartment());
@@ -496,9 +588,12 @@ export function Editor({
 
   /** 定義へ移る（非同期 IPC の古い応答を捨てるための通し番号）。 */
   const defSeq = useRef(0);
-  // 画面を離れたら進行中の定義移動リクエストを無効化する。
+  // 画面を離れたら進行中の定義移動リクエストを無効化し、ホバー辞書を閉じる。
   useEffect(() => {
-    if (!visible) defSeq.current += 1;
+    if (!visible) {
+      defSeq.current += 1;
+      view.current?.dispatch({ effects: closeHoverTooltips });
+    }
   }, [visible]);
 
   /** 定義へ移る（変換中は動かさない。T5-02 で scn-core::navigate へ一本化）。 */
@@ -542,6 +637,13 @@ export function Editor({
     assistSet.current.of(assistEnv.of(assistEnvOf())),
     findContext.of(findContextValue),
     completion(),
+    hoverDictionary({
+      getFile: () => loaded.current?.file ?? null,
+      isVisible: () => props.current.visible,
+      onOpenDefinition: (v, pos) => {
+        goToDefinition(v, pos);
+      },
+    }),
     typingAssist(typingOptions),
     Prec.high(
       keymap.of([
@@ -837,8 +939,9 @@ export function Editor({
       props.current.onSelection?.(null);
       const v = view.current;
       if (v !== null) {
-        // 変換中は補完の窓を出さない（.claude/rules/frontend.md）。
+        // 変換中は補完の窓・ホバー辞書を出さない（.claude/rules/frontend.md）。
         closeCompletion(v);
+        v.dispatch({ effects: closeHoverTooltips });
         const from = v.state.selection.main.from;
         composed.current = { from, to: from };
       }
@@ -1136,6 +1239,43 @@ export function Editor({
         inlineEdit.seq,
         true,
         "選択範囲を言い換えました（⌘Z で元に戻せます）",
+        key,
+      );
+      return;
+    }
+    // 続き挿入・履歴部分復元。
+    if (inlineEdit.mode === "replace_document") {
+      const liveText = v.state.sliceDoc();
+      if (inlineEdit.expected !== null && liveText !== inlineEdit.expected) {
+        report?.(
+          inlineEdit.seq,
+          false,
+          "本文が変更されていたため履歴を反映できませんでした。履歴を開き直してください。",
+          key,
+        );
+        return;
+      }
+      const rawLines = inlineEdit.lines ?? inlineEdit.insert.split("\n");
+      const safeLines = rawLines.length === 0 ? [""] : rawLines;
+      const insertText = Text.of(safeLines);
+      const rawAnchor = Math.min(
+        v.state.selection.main.head,
+        insertText.length,
+      );
+      const anchor =
+        props.current.viewMode === "writing"
+          ? clampCursorOutsideLineId(insertText, rawAnchor)
+          : rawAnchor;
+      v.dispatch({
+        changes: { from: 0, to: v.state.doc.length, insert: insertText },
+        selection: { anchor },
+        annotations: [historyRestore.of(true), isolateHistory.of("full")],
+      });
+      v.focus();
+      report?.(
+        inlineEdit.seq,
+        true,
+        "選んだ履歴を本文へ反映しました（⌘Z で元に戻せます）",
         key,
       );
       return;

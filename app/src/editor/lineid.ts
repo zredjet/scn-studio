@@ -27,6 +27,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { SearchQuery, setSearchQuery } from "@codemirror/search";
 import {
+  Annotation,
   type ChangeSet,
   EditorSelection,
   EditorState,
@@ -285,10 +286,27 @@ function dedupe(changes: Replacement[]): Replacement[] {
     .sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
-/** 行IDを置き直さない変更（変換中の入力、取り消し、プログラムによる置き換え）。 */
+/** 履歴部分復元のように通常 Undo に積むが、行IDの再配置は行わないトランザクション印（T5-11）。 */
+export const historyRestore = Annotation.define<boolean>();
+
+/**
+ * 執筆表示でカーソルが隠し行ID（` ^xxxx`）の中や後ろへ落ちないよう、行IDの手前へ丸める。
+ * トランザクション適用前の新しい `Text` に対しても安全に使えるよう行末パターンで判定する。
+ */
+export function clampCursorOutsideLineId(doc: Text, pos: number): number {
+  const clamped = Math.max(0, Math.min(pos, doc.length));
+  const line = doc.lineAt(clamped);
+  const match = LINE_ID_AT_END.exec(line.text);
+  if (match === null) return clamped;
+  const idFrom = line.from + match.index;
+  return clamped > idFrom ? idFrom : clamped;
+}
+
+/** 行IDを置き直さない変更（変換中の入力、取り消し、プログラムによる置き換え、履歴部分復元）。 */
 function untouchable(tr: Transaction): boolean {
   return (
     tr.annotation(programmatic) === true ||
+    tr.annotation(historyRestore) === true ||
     tr.isUserEvent("input.type.compose") ||
     tr.isUserEvent("undo") ||
     tr.isUserEvent("redo")
