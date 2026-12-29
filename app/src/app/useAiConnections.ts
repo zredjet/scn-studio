@@ -1,5 +1,5 @@
 import {
-  type MutableRefObject,
+  type RefObject,
   useCallback,
   useEffect,
   useRef,
@@ -31,15 +31,19 @@ import type { LatestRef } from "./helpers.ts";
 
 export interface UseAiConnectionsOptions {
   readonly projectRoot: string | null;
+  readonly openSeq: number;
   readonly savedVersion: number;
   readonly settingsVersion: number;
   readonly latest: LatestRef;
-  readonly aiRun: MutableRefObject<number>;
+  readonly aiRun: RefObject<number>;
 }
 
 /** AI の接続先・タスク一覧・出自マップ・接続テスト（T3-4・T3-5・T3-7・D093）。 */
 export function useAiConnections(opts: UseAiConnectionsOptions) {
-  const { projectRoot, savedVersion, settingsVersion, latest, aiRun } = opts;
+  const { projectRoot, openSeq, savedVersion, settingsVersion, latest, aiRun } =
+    opts;
+  const openSeqRef = useRef(openSeq);
+  openSeqRef.current = openSeq;
 
   /** AIが書いた行（行IDから、今の出自。T3-4）。作品を開いたとき、保存・読み込み直しのたびに取り直す。 */
   const [aiLineMap, setAiLineMap] = useState<ReadonlyMap<string, string>>(
@@ -80,6 +84,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
 
   // AIが書いた行と項目を取り直す（作品を開いたとき、保存・読み込み直し・設定ファイルが変わったたびに）。
   useEffect(() => {
+    void openSeq;
     void savedVersion;
     void settingsVersion;
     if (projectRoot === null) return;
@@ -99,12 +104,13 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     return () => {
       live = false;
     };
-  }, [projectRoot, savedVersion, settingsVersion]);
+  }, [projectRoot, openSeq, savedVersion, settingsVersion]);
 
   /** AI の接続先とタスク一覧をまとめて取り直す（古い応答は連番で捨て、設定変更の完了と同期する。D093）。 */
   const refreshAi = useCallback(async () => {
     const seq = ++aiRefreshSeq.current;
     const rootAtStart = latest.current.project?.root ?? null;
+    const openAtStart = openSeqRef.current;
     if (rootAtStart === null) {
       setAiState(null);
       setAiError(null);
@@ -122,7 +128,8 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     ]);
     if (
       seq !== aiRefreshSeq.current ||
-      latest.current.project?.root !== rootAtStart
+      latest.current.project?.root !== rootAtStart ||
+      openSeqRef.current !== openAtStart
     ) {
       return;
     }
@@ -153,9 +160,10 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
   // AIの接続先とタスクを取り直す（作品を開いたとき、設定ファイルが変わったとき。T3-5・T3-7・D093）。
   useEffect(() => {
     void projectRoot;
+    void openSeq;
     void settingsVersion;
     void refreshAi();
-  }, [projectRoot, settingsVersion, refreshAi]);
+  }, [projectRoot, openSeq, settingsVersion, refreshAi]);
 
   /**
    * 走っている回を取り消し、後で届く結果を捨てる（走っていた接続先は「取り消した」にする）。
@@ -185,11 +193,12 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     [aiRun],
   );
 
-  // 作品を開き直したら、試した結果を忘れる（走っている回も取り消す）。
+  // 作品を開き直したら（同じフォルダでも）、試した結果を忘れる（走っている回も取り消す）。
   useEffect(() => {
     void projectRoot;
+    void openSeq;
     dropAiTests([], true);
-  }, [projectRoot, dropAiTests]);
+  }, [projectRoot, openSeq, dropAiTests]);
 
   const runAiTest = useCallback(
     (name: string, confirmedDestination: string | null) => {
@@ -202,7 +211,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
       const run = aiRun.current;
       aiRunning.current = run;
       const settle = (state: TestState) => {
-        if (aiRun.current !== run) return;
+        if (aiRunning.current !== run) return;
         aiRunning.current = null;
         setAiTests((m) => new Map(m).set(name, { target, state }));
       };

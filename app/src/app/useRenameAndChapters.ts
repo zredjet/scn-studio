@@ -1,6 +1,6 @@
 import {
   type Dispatch,
-  type MutableRefObject,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useState,
@@ -37,10 +37,10 @@ import {
 } from "./helpers.ts";
 
 export interface UseRenameAndChaptersOptions {
-  readonly buffers: MutableRefObject<Map<string, string>>;
-  readonly saved: MutableRefObject<Map<string, string>>;
-  readonly mergeBases: MutableRefObject<Map<string, string>>;
-  readonly skipBases: MutableRefObject<Map<string, string>>;
+  readonly buffers: RefObject<Map<string, string>>;
+  readonly saved: RefObject<Map<string, string>>;
+  readonly mergeBases: RefObject<Map<string, string>>;
+  readonly skipBases: RefObject<Map<string, string>>;
   readonly latest: LatestRef;
   readonly replaceText: ReplaceTextFn;
   readonly showSummary: ShowSummaryFn;

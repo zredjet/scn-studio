@@ -10,13 +10,13 @@ import { findingsForScene } from "./ai/model.ts";
 import { buildCommands } from "./app/commands.ts";
 import {
   analysisFor,
+  applyWorkspaceChanges,
   blurActive,
   type Conflict,
   measureIpc,
   NOTICE_MS,
   type ProjectView,
   SAVE_WAIT_MS,
-  withFile,
   withoutConflict,
   withoutFiles,
 } from "./app/helpers.ts";
@@ -464,12 +464,19 @@ export function App() {
     const rest = (latest.current.project?.files ?? []).filter(
       (f) => f !== file,
     );
+    if (latest.current.project !== null) {
+      latest.current.project = { ...latest.current.project, files: rest };
+    }
     setProject((p) =>
       p === null ? null : { ...p, files: p.files.filter((f) => f !== file) },
     );
     setDirty((set) => withoutFiles(set, new Set([file])));
     setConflicts((map) => withoutConflict(map, file));
-    if (latest.current.currentFile === file) setCurrentFile(rest[0] ?? null);
+    if (latest.current.currentFile === file) {
+      const next = rest[0] ?? null;
+      latest.current.currentFile = next;
+      setCurrentFile(next);
+    }
   }, []);
 
   /** ファイルの表示を変え、覚える。 */
@@ -559,6 +566,7 @@ export function App() {
   const projectRoot = project?.root ?? null;
   const aiConn = useAiConnections({
     projectRoot,
+    openSeq,
     savedVersion,
     settingsVersion,
     latest,
@@ -731,6 +739,7 @@ export function App() {
       saved.current = new Map(opened.files.map((f) => [f.path, f.text]));
       const files = opened.files.map((f) => f.path);
       const first = files[0] ?? null;
+      request.current += 1;
       afterComposition.current = [];
       setOpenSeq((n) => n + 1);
       setFocus(null);
@@ -851,82 +860,45 @@ export function App() {
     // 変換中は取り込まず（表示を変えず）、変換が終わってから取り込む。取り込むときの「まだ送っていない
     // 編集があるか」は、そのときのエディタで決める。
     const onChanged = (event: WorkspaceChanged) => {
-      const { currentFile: current, dirty: dirtyNow } = latest.current;
-      let files = latest.current.project?.files ?? [];
-      const newConflicts = new Map(latest.current.conflicts);
-      const closed = new Set<string>();
-      const changed: string[] = [];
-      const unreadable: string[] = [];
-      for (const change of event.changes) {
-        switch (change.kind) {
-          case "reloaded":
-          case "added": {
-            const before = saved.current.get(change.file);
-            files = withFile(files, change.file);
-            saved.current.set(change.file, change.text);
-            if (dirtyNow.has(change.file)) {
-              // コアが読み込み直す前に、まだ送っていない編集があった。コアに自分の編集を戻し、選ばせる。
-              // コアは読み込み直す前の中身を知らないので、マージの元として覚えておく。
-              rememberBase(mergeBases.current, change.file, before);
-              newConflicts.set(change.file, { deleted: false });
-              const mine = buffers.current.get(change.file);
-              if (mine !== undefined)
-                void parseBuffer(change.file, mine).catch(() => {});
-            } else {
-              buffers.current.set(change.file, change.text);
-              if (change.file === current && before !== undefined)
-                replaceText(change.file, change.text, before);
-            }
-            changed.push(change.file);
-            break;
-          }
-          case "removed":
-            if (dirtyNow.has(change.file)) {
-              // コアが閉じる前に、まだ送っていない編集があった。閉じるか、残して保存で作り直すかを選ばせる。
-              saved.current.delete(change.file);
-              newConflicts.set(change.file, { deleted: true });
-            } else {
-              buffers.current.delete(change.file);
-              saved.current.delete(change.file);
-              files = files.filter((f) => f !== change.file);
-              newConflicts.delete(change.file);
-              closed.add(change.file);
-            }
-            changed.push(change.file);
-            break;
-          case "conflict":
-            newConflicts.set(change.file, { deleted: change.deleted });
-            changed.push(change.file);
-            break;
-          case "unreadable":
-            unreadable.push(change.file);
-            break;
-          case "settings":
-            changed.push("設定ファイル");
-            setSettingsVersion((n) => n + 1);
-            break;
-          case "ideas":
-            changed.push("アイデアメモ");
-            setIdeasVersion((n) => n + 1);
-            break;
-          case "plot":
-            changed.push("あらすじ");
-            setPlotVersion((n) => n + 1);
-            break;
-          case "provenance":
-            // 出自の記録が外で変わった：AI の行の印を取り直す（T3-4）。
-            setSavedVersion((n) => n + 1);
-            break;
-          case "proposals":
-            // 外部のAIエージェントの提案が変わった：一覧を読み直す（T3-8）。
-            aiWork.bumpProposalsVersion();
-            break;
-          case "layout":
-            setLayoutVersion((n) => n + 1);
-            break;
-        }
+      const prevCurrent = latest.current.currentFile;
+      const next = applyWorkspaceChanges(
+        {
+          files: latest.current.project?.files ?? [],
+          currentFile: prevCurrent,
+          dirty: latest.current.dirty,
+          conflicts: latest.current.conflicts,
+        },
+        event,
+        {
+          buffers: buffers.current,
+          saved: saved.current,
+          mergeBases: mergeBases.current,
+        },
+      );
+      for (const r of next.reparse) {
+        void parseBuffer(r.file, r.text).catch(() => {});
       }
-      setConflicts(newConflicts);
+      for (const r of next.replacements) {
+        replaceText(r.file, r.text, r.before);
+      }
+      if (next.settingsChanged) setSettingsVersion((n) => n + 1);
+      if (next.ideasChanged) setIdeasVersion((n) => n + 1);
+      if (next.plotChanged) setPlotVersion((n) => n + 1);
+      if (next.proposalsChanged) aiWork.bumpProposalsVersion();
+      if (next.layoutChanged) setLayoutVersion((n) => n + 1);
+      // 変換中に複数イベントが積まれて同期的に連続実行されても直前の遷移が見えるよう、ref を先に更新する。
+      latest.current.conflicts = next.conflicts;
+      latest.current.dirty = next.dirty;
+      latest.current.currentFile = next.currentFile;
+      if (latest.current.project !== null) {
+        latest.current.project = {
+          ...latest.current.project,
+          title: event.title,
+          brackets: event.brackets,
+          files: next.files,
+        };
+      }
+      setConflicts(next.conflicts);
       // 開いているマージの画面のファイルが変わったら、見せたマージは古いので閉じる。
       setMerge((m) =>
         m !== null &&
@@ -934,9 +906,8 @@ export function App() {
           ? null
           : m,
       );
-      if (closed.size > 0) setDirty((set) => withoutFiles(set, closed));
-      if (current !== null && closed.has(current))
-        setCurrentFile(files[0] ?? null);
+      if (next.closed.size > 0) setDirty(next.dirty);
+      if (next.currentFile !== prevCurrent) setCurrentFile(next.currentFile);
       setSavedVersion((n) => n + 1);
       setProject((p) =>
         p === null
@@ -945,17 +916,17 @@ export function App() {
               ...p,
               title: event.title,
               brackets: event.brackets,
-              files,
+              files: next.files,
             },
       );
       setAssist(event.assist);
       setEditorSettings(event.editor);
       showSummary(event.summary, event.checks);
-      if (changed.length > 0)
-        setNotice(`外部の変更を取り込みました：${changed.join("、")}`);
-      if (unreadable.length > 0)
+      if (next.changed.length > 0)
+        setNotice(`外部の変更を取り込みました：${next.changed.join("、")}`);
+      if (next.unreadable.length > 0)
         setError(
-          `${unreadable.join("、")} をUTF-8で読めないので、外部の変更を取り込んでいません`,
+          `${next.unreadable.join("、")} をUTF-8で読めないので、外部の変更を取り込んでいません`,
         );
     };
     const unlistenChanged = onWorkspaceChanged((event) =>
@@ -984,6 +955,7 @@ export function App() {
         if (seq !== request.current) return;
         showSummary(result.summary);
         whenIdle(() => {
+          if (seq !== request.current) return;
           if (result.scene !== null && result.scene.scene === sceneId) {
             setScene(result.scene);
           }
@@ -993,7 +965,9 @@ export function App() {
           if (failed !== null) setError((e) => (e === failed ? null : e));
         });
       } catch (e) {
+        if (seq !== request.current) return;
         whenIdle(() => {
+          if (seq !== request.current) return;
           parseError.current = String(e);
           setError(String(e));
         });

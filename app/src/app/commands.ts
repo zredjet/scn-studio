@@ -1,4 +1,4 @@
-import type { MutableRefObject } from "react";
+import type { RefObject } from "react";
 import type { PreviewRequest } from "../core/types.ts";
 import type { Screen } from "../shell/LeftBar.tsx";
 import { type Command, keyForScreen } from "../shell/palette.ts";
@@ -7,8 +7,8 @@ import type { ViewPrefs } from "../shell/viewPrefs.ts";
 export interface BuildCommandsOptions {
   readonly viewPrefs: ViewPrefs;
   readonly currentFile: string | null;
-  readonly buffers: MutableRefObject<Map<string, string>>;
-  readonly lastCursor: MutableRefObject<{
+  readonly buffers: RefObject<Map<string, string>>;
+  readonly lastCursor: RefObject<{
     file: string;
     offset: number;
   } | null>;

@@ -1,4 +1,4 @@
-import type { MutableRefObject } from "react";
+import type { RefObject } from "react";
 import { devReport, parseBuffer } from "../core/api.ts";
 import type {
   AssistData,
@@ -8,8 +8,10 @@ import type {
   OpenedProject,
   Summary,
   ViewMode,
+  WorkspaceChanged,
 } from "../core/types.ts";
 import type { Analysis } from "../editor/Editor.tsx";
+import { rememberBase } from "../editor/merge.ts";
 import type { Screen } from "../shell/LeftBar.tsx";
 
 export interface ProjectView {
@@ -51,7 +53,7 @@ export interface WorkspaceLatest {
   narrow: boolean;
 }
 
-export type LatestRef = MutableRefObject<WorkspaceLatest>;
+export type LatestRef = RefObject<WorkspaceLatest>;
 
 export type ReplaceTextFn = (
   file: string,
@@ -99,6 +101,161 @@ export function withoutConflict(
   const next = new Map(map);
   next.delete(file);
   return next;
+}
+
+export interface WorkspaceChangeSnapshot {
+  readonly files: readonly string[];
+  readonly currentFile: string | null;
+  readonly dirty: ReadonlySet<string>;
+  readonly conflicts: ReadonlyMap<string, Conflict>;
+}
+
+export interface WorkspaceChangeResult {
+  readonly files: readonly string[];
+  readonly currentFile: string | null;
+  readonly dirty: ReadonlySet<string>;
+  readonly conflicts: ReadonlyMap<string, Conflict>;
+  readonly closed: ReadonlySet<string>;
+  readonly changed: readonly string[];
+  readonly unreadable: readonly string[];
+  readonly replacements: readonly {
+    readonly file: string;
+    readonly text: string;
+    readonly before: string;
+  }[];
+  readonly reparse: readonly { readonly file: string; readonly text: string }[];
+  readonly settingsChanged: boolean;
+  readonly ideasChanged: boolean;
+  readonly plotChanged: boolean;
+  readonly provenanceChanged: boolean;
+  readonly proposalsChanged: boolean;
+  readonly layoutChanged: boolean;
+}
+
+/**
+ * 外部変更（`workspace-changed`）の 1 イベント分を状態へ反映する。
+ * IME 変換中に複数イベントが `whenIdle` へ積まれて同期的に連続実行されても、
+ * 直前の変更（追加ファイルや競合）が上書きされないよう純粋な遷移として計算する。
+ */
+export function applyWorkspaceChanges(
+  state: WorkspaceChangeSnapshot,
+  event: Pick<WorkspaceChanged, "changes">,
+  stores: {
+    readonly buffers: Map<string, string>;
+    readonly saved: Map<string, string>;
+    readonly mergeBases: Map<string, string>;
+  },
+): WorkspaceChangeResult {
+  const { currentFile: current, dirty: dirtyNow } = state;
+  let files = [...state.files];
+  const newConflicts = new Map(state.conflicts);
+  const closed = new Set<string>();
+  const changed: string[] = [];
+  const unreadable: string[] = [];
+  const replacements: { file: string; text: string; before: string }[] = [];
+  const reparse: { file: string; text: string }[] = [];
+  let settingsChanged = false;
+  let ideasChanged = false;
+  let plotChanged = false;
+  let provenanceChanged = false;
+  let proposalsChanged = false;
+  let layoutChanged = false;
+
+  for (const change of event.changes) {
+    switch (change.kind) {
+      case "reloaded":
+      case "added": {
+        const before = stores.saved.get(change.file);
+        files = withFile(files, change.file);
+        stores.saved.set(change.file, change.text);
+        if (dirtyNow.has(change.file)) {
+          // コアが読み込み直す前に、まだ送っていない編集があった。コアに自分の編集を戻し、選ばせる。
+          // コアは読み込み直す前の中身を知らないので、マージの元として覚えておく。
+          rememberBase(stores.mergeBases, change.file, before);
+          newConflicts.set(change.file, { deleted: false });
+          const mine = stores.buffers.get(change.file);
+          if (mine !== undefined)
+            reparse.push({ file: change.file, text: mine });
+        } else {
+          stores.buffers.set(change.file, change.text);
+          if (change.file === current && before !== undefined)
+            replacements.push({
+              file: change.file,
+              text: change.text,
+              before,
+            });
+        }
+        changed.push(change.file);
+        break;
+      }
+      case "removed":
+        if (dirtyNow.has(change.file)) {
+          // コアが閉じる前に、まだ送っていない編集があった。閉じるか、残して保存で作り直すかを選ばせる。
+          stores.saved.delete(change.file);
+          newConflicts.set(change.file, { deleted: true });
+        } else {
+          stores.buffers.delete(change.file);
+          stores.saved.delete(change.file);
+          files = files.filter((f) => f !== change.file);
+          newConflicts.delete(change.file);
+          closed.add(change.file);
+        }
+        changed.push(change.file);
+        break;
+      case "conflict":
+        newConflicts.set(change.file, { deleted: change.deleted });
+        changed.push(change.file);
+        break;
+      case "unreadable":
+        unreadable.push(change.file);
+        break;
+      case "settings":
+        changed.push("設定ファイル");
+        settingsChanged = true;
+        break;
+      case "ideas":
+        changed.push("アイデアメモ");
+        ideasChanged = true;
+        break;
+      case "plot":
+        changed.push("あらすじ");
+        plotChanged = true;
+        break;
+      case "provenance":
+        // 出自の記録が外で変わった：AI の行の印を取り直す（T3-4）。
+        provenanceChanged = true;
+        break;
+      case "proposals":
+        // 外部のAIエージェントの提案が変わった：一覧を読み直す（T3-8）。
+        proposalsChanged = true;
+        break;
+      case "layout":
+        layoutChanged = true;
+        break;
+    }
+  }
+
+  const nextDirty = closed.size > 0 ? withoutFiles(dirtyNow, closed) : dirtyNow;
+  const nextCurrentFile =
+    current !== null && closed.has(current) ? (files[0] ?? null) : current;
+
+  return {
+    files,
+    currentFile: nextCurrentFile,
+    dirty: nextDirty,
+    conflicts: newConflicts,
+    closed,
+    changed,
+    unreadable,
+    replacements,
+    reparse,
+    settingsChanged,
+    ideasChanged,
+    plotChanged,
+    provenanceChanged,
+    proposalsChanged,
+    layoutChanged,
+  };
 }
 
 /** ステータスバーの知らせを出しておく時間（ミリ秒）。 */

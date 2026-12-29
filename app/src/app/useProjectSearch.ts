@@ -1,6 +1,6 @@
 import {
   type Dispatch,
-  type MutableRefObject,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -23,7 +23,7 @@ export interface UseProjectSearchOptions {
   readonly analysis: Analysis | null;
   readonly modes: ReadonlyMap<string, ViewMode>;
   readonly narrow: boolean;
-  readonly buffers: MutableRefObject<Map<string, string>>;
+  readonly buffers: RefObject<Map<string, string>>;
   readonly setPanels: Dispatch<SetStateAction<PanelState>>;
 }
 
@@ -46,10 +46,13 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
   } | null>(null);
   /** 検索の範囲を使っているか（「本文だけ」か「すべての章」を開いている間だけ取り直す）。 */
   const rangesWanted = useRef(false);
+  /** 範囲の読み込みの世代番号（プロジェクト切替や検索終了後に届いた古い応答を捨てる）。 */
+  const rangesSeq = useRef(0);
   /** すべての章の検索の条件（右の欄に結果を出す。null なら出さない）。 */
   const [findAllSpec, setFindAllSpec] = useState<FindSpec | null>(null);
 
   const resetSearch = useCallback(() => {
+    rangesSeq.current += 1;
     setSearchRanges(null);
     rangesWanted.current = false;
     setFindAllSpec(null);
@@ -57,8 +60,9 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
 
   /** 本文の範囲と、そのときの本文を読む（バイト位置を同じ本文で UTF-16 に直すため）。 */
   const loadRanges = useCallback(() => {
+    const seq = ++rangesSeq.current;
     const sources = new Map(buffers.current);
-    return storySearchRanges().then((ranges) => ({ ranges, sources }));
+    return storySearchRanges().then((ranges) => ({ seq, ranges, sources }));
   }, [buffers]);
 
   /** 検索の範囲が要る（検索の欄で「本文だけ」か「すべての章」を選んだ。T4-22）。 */
@@ -66,12 +70,17 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
     if (rangesWanted.current) return;
     rangesWanted.current = true;
     void loadRanges()
-      .then(setSearchRanges)
+      .then((r) => {
+        if (r.seq === rangesSeq.current && rangesWanted.current) {
+          setSearchRanges({ ranges: r.ranges, sources: r.sources });
+        }
+      })
       .catch(() => {});
   }, [loadRanges]);
 
   /** 検索の欄を閉じた：すべての章の結果を消し、範囲を読むのをやめる。 */
   const onFindClosed = useCallback(() => {
+    rangesSeq.current += 1;
     setFindAllSpec(null);
     rangesWanted.current = false;
   }, []);
@@ -95,7 +104,9 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
     let live = true;
     void loadRanges()
       .then((r) => {
-        if (live) setSearchRanges(r);
+        if (live && r.seq === rangesSeq.current && rangesWanted.current) {
+          setSearchRanges({ ranges: r.ranges, sources: r.sources });
+        }
       })
       .catch(() => {});
     return () => {

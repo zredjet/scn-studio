@@ -1,6 +1,6 @@
 import {
   type Dispatch,
-  type MutableRefObject,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -36,8 +36,8 @@ export interface UsePreviewControllerOptions {
   readonly currentFile: string | null;
   readonly currentScene: string | null;
   readonly flowScene: string | null;
-  readonly buffers: MutableRefObject<Map<string, string>>;
-  readonly lastCursor: MutableRefObject<{
+  readonly buffers: RefObject<Map<string, string>>;
+  readonly lastCursor: RefObject<{
     file: string;
     offset: number;
   } | null>;

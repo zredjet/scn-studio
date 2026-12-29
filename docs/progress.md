@@ -66,10 +66,19 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
   - `target/debug/deps`：約 84.5 万ファイル（27 MB）→ 2,312 ファイル（74 KB、`*.rcgu.o` = 0 件）
   - `scn-core` 結合テスト 402 件：6.35 秒（`cargo clippy -p scn-core` 2.81 秒、`cargo clippy -p scn-app` 1.04 秒）
   - `scripts/check-all`（初回 `scn-cli`/`scn-lsp` ビルド込み）：4 分 22 秒〜35 分 19 秒 → **43.75 秒**（Rust 525 件、app 310 件、lezer-scn 43 件、vscode-scn 26 件、警告 0）。`samples/` は無変更
+- 品質レビュー（`/tri-review`：Rust / フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：
+  - Tauri 6 モジュール分割および `App.tsx` 9 モジュール分割はいずれも新規機能リグレッション 0 件を確認
+  - 指摘の修正と回帰テスト追加：
+    - **High**（Gemini Rust）：単一バイナリ化した `integration` 内で `parse.rs` の `insta::glob!` がプロセス大域の `GLOB_STACK` を共有し並列実行時に他モジュールの失敗誤帰属・握り潰しを起こす問題を、スレッドローカルな `with_settings!` ループへ置換し `insta` の `glob` feature を削除して根絶
+    - **Medium**（Codex + Gemini Rust）：`ai/client.rs` の `conn.cloud == true` 時 `.no_proxy()` 例外を `is_local_host`（LAN/`*.local` を含む）から新設 `is_loopback_host` に絞り、LAN 内の企業ゲートウェイ向けプロキシ設定を維持（単体回帰テスト `os_proxy_bypass_only_applies_to_local_connections_and_loopback` を追加）
+    - **Medium**（Claude Rust）：`autotests = false` でのテストファイル追加漏れを防ぐ `every_test_file_is_registered` テストを `tests/integration.rs` に追加、`CLAUDE.md` に手順を明記
+    - **Low**（Codex + Gemini + Claude Rust）：`claude_code.rs` の親なし `argv[0]` 解決（回帰検証追加）、`tests/ai.rs` の通常呼び出しアイドルタイムアウトを 400ms → 5s に緩和、`scripts/check-all*` に doctest 除外コメントを追記
+    - **フロント＆既存ライフサイクル修正**（Codex + Claude + Gemini Frontend）：React 19 非推奨 `MutableRefObject` → `RefObject` 統一、変換中に積まれた複数 `workspace-changed` の競合・追加ファイル上書き防止（`applyWorkspaceChanges` 抽出＋回帰テスト 2 件）、章削除時の `latest.current.currentFile` 同期更新、`runAuto` のプロジェクト切替キャンセル＆ガード、`useAiConnections` の接続テスト終了判定 `aiRunning.current !== run` 修正・`openSeq` 対応、`load()` 時の `parseBuffer` 世代無効化、`useProjectSearch` の `needRanges` 世代ガード、`docs/progress.md` の D093 記載修正
+  - 再検証：対象クレート・パッケージのみ再実行（`cargo clippy --workspace --all-targets -- -D warnings` 警告 0、`cargo test -p scn-core --lib --tests` 467 件合格、`pnpm run lint` 警告 0、`pnpm -C app build` 成功、`pnpm -C app test` 312 件合格）
 
 ### 2026-12-29 D093 AI接続・タスクの定義ファイル不要化とデフォルト有効化（人の頼み）
 
-- 決定：`docs/decisions.md` の D093。`project.toml`・`ai/*.yaml` を一切書き換えずに全AI機能をローカル／クラウド両対応で即使えるようにし、クラウド送信・送信前確認も既定で有効（使う側の責任、環境設定から任意で無効化・毎回確認をオン可）にした。仕様 `docs/spec/project-files.md`、ガイド `docs/guide/app.md`・`docs/guide/scn.md`、`README.md`、`CLAUDE.md`、`.claude/rules/` を更新
+- 決定：`docs/decisions.md` の D093。`project.toml`・`ai/*.yaml` を一切書き換えずに全AI機能をローカル／クラウド両対応で即使えるようにし、クラウド送信は既定で許可し、送信前の毎回確認は既定でオフ（1クリック実行。使う側の責任、環境設定から任意で無効化・毎回確認をオン可）にした。仕様 `docs/spec/project-files.md`、ガイド `docs/guide/app.md`・`docs/guide/scn.md`、`README.md`、`CLAUDE.md`、`.claude/rules/` を更新
 - コア（`scn-core`・`scn-cli`）：
   - 組み込み接続先 `local`（`openai-compatible`、`http://localhost:11434/v1`）と `cloud`（`anthropic`、`https://api.anthropic.com/v1`）を常時提供（`effective_decls_for`）。破損した `[ai.<名前>]`（`Settings.broken_ai`）は組み込みで置き換えず誤りとして示す
   - 組み込み19タスクを `effective_tasks_for` で自動補完（作品側の `ai/*.yaml` を優先し、破損した `Project.broken_ai_tasks` は組み込みで置き換えず拒否）

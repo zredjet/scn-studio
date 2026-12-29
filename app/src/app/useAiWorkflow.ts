@@ -1,6 +1,6 @@
 import {
   type Dispatch,
-  type MutableRefObject,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -98,11 +98,11 @@ export interface UseAiWorkflowOptions {
   readonly screen: Screen;
   readonly openSeq: number;
   readonly savedVersion: number;
-  readonly buffers: MutableRefObject<Map<string, string>>;
-  readonly saved: MutableRefObject<Map<string, string>>;
-  readonly mergeBases: MutableRefObject<Map<string, string>>;
+  readonly buffers: RefObject<Map<string, string>>;
+  readonly saved: RefObject<Map<string, string>>;
+  readonly mergeBases: RefObject<Map<string, string>>;
   readonly latest: LatestRef;
-  readonly aiRun: MutableRefObject<number>;
+  readonly aiRun: RefObject<number>;
   readonly replaceText: ReplaceTextFn;
   readonly showSummary: ShowSummaryFn;
   readonly whenIdle: WhenIdleFn;
@@ -246,6 +246,12 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     setSummarizeRun(null);
     setSummarizeResult(null);
     setSummarizeError(null);
+    if (autoRunning.current !== null) void cancelAi(autoRunning.current);
+    autoRunning.current = null;
+    setAiAutoRun(null);
+    setAiAutoResult(null);
+    setAiAutoError(null);
+    setAiScreenRequest(null);
     setBranchHidden(new Set());
     setIdeaHidden(new Set());
     setDriftHidden(new Set());
@@ -941,6 +947,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       );
     }).then(keep);
     void onAiDraftWritten((w) => {
+      // 作品を開き直した後に届いた古い自律実行の書き込みは無視する。
+      if (autoRunning.current === null) return;
       // コアが書く前の本文（エディタがまだ送っていない編集があれば、置き換えずに選ばせる）。
       const before = w.before ?? buffers.current.get(w.file) ?? w.text;
       whenIdle(() =>
@@ -1000,6 +1008,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         );
       runAiAuto(task.id, file, run, branch, confirmed, stages)
         .then((result) => {
+          if (autoRunning.current !== run) return;
           autoRunning.current = null;
           setAiAutoResult({ ...result, run });
           // 企画と設定の段で書いたら、設定を読み直す（T4-6）。
@@ -1019,6 +1028,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           );
         })
         .catch((e: unknown) => {
+          if (autoRunning.current !== run) return;
           autoRunning.current = null;
           setAiAutoError(String(e));
           setAiAutoRun(null);
