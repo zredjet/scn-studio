@@ -44,6 +44,31 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ5 Wave 2：テーマ切替・ホバー辞書＆エンディング直編集・ミニライブステージ・進捗バー＆履歴比較部分復元・素材サムネイル＆D&D（T5-08〜T5-12、D099、人の頼み）
+
+- フェーズ5の Wave 2（T5-08〜T5-12、執筆体験・エディタ UX の磨き込み）を完了した
+- 主な変更：
+  - **T5-08（テーマ切替 `[7]`）**：
+    - `app/src/styles/tokens.css` に `:root[data-theme="sepia"]`（紙色）と `:root[data-theme="dark"]`（ダーク）を追加し、`app.css` / `components.css` / `preview.css` / `editor/state.ts` / `SceneGraph.tsx`（`data-theme` 監視による SVG 矢印色追従）のすべてをトークン経由で統一
+    - `app/src/shell/viewPrefs.ts`・`main.tsx`・`SettingsPages.tsx`・`commands.ts`・`PreviewWindow.tsx` に `light` / `sepia` / `dark` / `system`（OS 追従、`storage` イベントでプレビュー別窓にも即時同期）を追加
+  - **T5-09（エディタ内ホバー辞書 ＋ 企画書エンディング直接編集 `[8]`）**：
+    - `crates/scn-core/src/navigate.rs` に `HoverInfo`・`hover_needs_ir`・`hover_info_in_source_opt`（キャラ／変数／シーン／その他設定DBエントリの構造化ホバー情報、非シーン参照時は IR 解析省略）を追加、Tauri `editor_hover`（`async`）と `app/src/editor/hover.ts`（CodeMirror `hoverTooltip`、IME 変換中・非表示時・クリック時即時閉鎖、執筆モードのジャンプウィジェットオフセット補正、「定義を開く（F12）」導線）を接続
+    - `app/src/concept/{endings.ts,EndingsEditor.tsx,ConceptScreen.tsx}` で `concept.md` の `endings` を追加・編集・並べ替え・削除・未登録 `@エンディング` 1 クリック取り込みまでフォーム直編集可能に（`seen` 衝突検知・編集中の他行操作ガード・未一覧時の適切な案内つき）
+  - **T5-10（エディタ連動ミニライブステージ `[4]`）**：
+    - `crates/scn-core/src/route.rs` に `scene_entry_stage`（シーン入口までの背景・立ち絵・BGM を `route_to` 最短経路で算出・分岐ごとのステップ上限リセット）、`preview.rs` に `mini_stage_assets` を追加
+    - `app/src/editor/{miniStage.ts,MiniStage.tsx}`・`ContextPanel.tsx`・`EditorWorkspace.tsx` で、カーソル行までのライブ `.scn`（未保存編集・条件分岐スタック・全角字下げ・エスケープ・表示名上書き・ルビ・複数行台詞対応）を 16:9 ミニ舞台へリアルタイム描画（折りたたみ＋前シーン引き継ぎトグル記憶、IME 変換中は更新停止＆再生抑止）
+  - **T5-11（執筆進捗バー ＋ Git 履歴／退避スナップショット差分比較＆部分復元 `[9]`）**：
+    - `Summary.target_chars` と `app/src/scenes/{progress.ts,WritingProgressBar.tsx}` で想定文字数に対する全体／ルート／章進捗とスタブ・AI 下書き残数を本文左一覧とプロット画面ヘッダに表示
+    - `crates/scn-core/src/{gitops,history,bible,workspace}.rs` に安全な Git 履歴取得（`--literal-pathspecs`・`--diff-filter=d`・`rev-parse --verify`・`ls-tree` 通常ファイル確認・16 MiB 上限・`cat-file blob <hash>:./<safe>`）・`ideas/` 退避スナップショット構造抽出（末尾アンカーで埋め込み見出し誤認防止・作成日時昇降順統合）・行ハンク差分・項目単位差分＆部分復元（`is_body`/`present` 分離・`remove_field`・再読込失敗時ロールバック）を追加
+    - `app/src/history/{hunks.ts,HistoryModal.tsx}`・`Editor.tsx`・`editor/lineid.ts`・`BibleScreen.tsx` で本文ハンク左右比較＆エディタ部分復元（`historyRestore` ＋ `isolateHistory.of("full")` で 1 回の `⌘Z` に完全分離）と設定DB項目部分復元を実装
+  - **T5-12（素材画面サムネイル一覧 ＋ D&D ファイル割り当て `[10]`）**：
+    - `app/src/assets/{model.ts,AssetsScreen.tsx}` に一覧／サムネイル切替（背景 16:9 カード・立ち絵キャラ×差分マトリクス内サムネイル）と Tauri ネイティブ D&D 割り当て（`innerSize().width / window.innerWidth` による DPR・ズーム安全座標変換、`<KeepAlive>` 非表示ガード）を追加
+    - `crates/scn-core/src/{assets,workspace}.rs` に `import_and_assign_asset_file` を追加（ラスター画像・音声のみ許可し SVG・シンボリックリンク・256 MiB 超を拒否、作品外ファイルは `assets/<種別>/` へコンポーネント単位の脱出検証つき 64 KiB ストリーミング非破壊コピー＆連番回避のうえ `catalog.yaml` へ割り当て）
+  - 品質レビュー（`/tri-review`：Rust/Tauri・フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri**：`project.rs` の予測不能 `create_new(true)` 一時ファイル、`gitops.rs` の厳格相対パス検証・サブディレクトリリポジトリの `:./` 固定・`textconv` 抑止・unborn HEAD 対応、`history.rs` の終端アンカー構造抽出・前後共通行トリミング優先・作成日時マージ、`navigate.rs` のキャラ名／ID ホバー統一と非シーン IR 省略、`assets.rs` の SVG 除外・Windows 予約名サニタイズ・ソースシンボリックリンク拒否・256 MiB 上限・コンポーネント検証、`route.rs` の未知シーン即終了と不完全再生時初期化、`workspace.rs` の `is_body`/`present` 分離・`remove_field`・再読込失敗時ロールバック・`entry_files` 境界検証、`story.rs`/`settings.rs`/`export.rs` の `async` 化
+    - **フロント UI**：`tokens.css`・`editor/state.ts`・`app.css`・`SceneGraph.tsx` のダーク／セピアコントラスト＆キャレット・ツールチップ・SVG 矢印追従、`Editor.tsx`・`lineid.ts`・`hunks.ts`・`HistoryModal.tsx`・`BibleScreen.tsx` の同期復元＆`isolateHistory` 1 手 Undo・重複行ID検知・陳腐化応答破棄・適用中クローズ抑止・同期失敗時モーダル保持、`hover.ts` の執筆モードオフセット補正＆クリック閉鎖、`endings.ts`・`EndingsEditor.tsx` の厳格フォーム編集可否・ID 追跡・編集中排他、`miniStage.ts`・`MiniStage.tsx`・`EditorWorkspace.tsx` の分岐スタック・`.scn` 構文整合・`openSeq` 初期化・IME ガード、`AssetsScreen.tsx`・`api.ts` のズーム対応 DPR 変換・`<KeepAlive>` 非表示ガード・排他ロック
+  - 確かめたこと：`scripts/check-all` 成功（44 秒、Rust 574 件・app 352 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ5 Wave 1：設定DB全型への深掘り横展開・影響指摘からの直接修正案生成・本文右パネル 1 クリック AI 支援（T5-05〜T5-07、D098、人の頼み）
 
 - フェーズ5の Wave 1（T5-05〜T5-07、AI 共作の完成）を完了した

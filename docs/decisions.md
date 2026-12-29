@@ -1107,3 +1107,14 @@
     - 言い換え反映と続き挿入はライブエディタ（CodeMirror トランザクション）へ適用することで未保存編集中でも安全に働き、標準 `⌘Z` Undo・IME 変換中ガード・章切替時の誤挿入防止を満たす（保存済み行の `rephrase` 行ID採用とも併用可能）。
 - 理由：人の承認（2026-12-30、Wave 1 計画の 3 点合意）。タスク ID の乱立と二重実装を避けつつ、ローカル／クラウド／外部 CLI のすべてで定義ファイル手編集なしに企画・設定DB・プロット・本文の AI 共作ループを一気通貫で完成させるため。
 - 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`ai/{develop,impact,task,context,run,mod}.rs`・`scaffold.rs`）・`templates/ai/{impact_fix_scene,continue_scene,character_*}.yaml`、`app/src-tauri/src/ai/tasks.rs`、`app/src/`（`bible/`・`ai/`・`shell/ContextPanel.tsx`・`editor/{Editor,EditorAiPanel}.tsx`・`app/{EditorWorkspace,useAiAdapters,useCharacterDevStore}.ts*`・`App.tsx`・`styles/app.css`）。
+
+## D099 フェーズ5 Wave 2（テーマ切替・ホバー辞書＆エンディング編集・ミニライブステージ・進捗バー＆履歴復元・素材サムネイル＆D&D）（2026-12-30）
+
+- 決定：
+  - **T5-08（テーマ切替、`[7]`）**：D085 のライト専用を拡張し、`tokens.css` に `:root[data-theme="sepia"]`（暖色紙面）と `:root[data-theme="dark"]` を追加する。選択肢は **ライト（既定）／セピア（紙色）／ダーク／OS に合わせる** の 4 択とし、`ViewPrefs.theme` に保存してアプリ全体・CodeMirror・プレビュー別ウィンドウへ同期する（`styles.test.ts` のトークン経由制約は維持）。
+  - **T5-09（ホバー辞書 ＋ 企画書エンディング直接編集、`[8]`）**：`scn-core::navigate` に未保存バッファ対応の `hover_info_in_source`（キャラの一人称・口調、変数宣言、シーン要約、非キャラ設定DBエントリ概要）を追加し、CodeMirror の `hoverTooltip` で表示する（IME 変換中は抑止）。企画画面の `endings` はソース切替なしで追加・編集・並べ替え・削除および未計画エンディング（`unplanned`）の 1 クリック取り込みを行えるフォームにする。
+  - **T5-10（エディタ連動ミニライブステージ、`[4]`）**：本文右パネル「このシーン」タブ上部に折りたたみ可能な 16:9 ミニライブステージを置く。現在シーン先頭からカーソル行までのライブ本文（未保存編集含む）を即時走査して描画し、シーン冒頭で省略された背景・立ち絵等は「前シーンから引き継ぐ」（既定オン）で `route_to` 最短経路の入口状態を非同期補完する（IME 変換中は更新停止）。
+  - **T5-11（執筆進捗バー ＋ Git 履歴／退避スナップショット比較＆部分復元、`[9]`）**：企画書の `volume.chars` に対する全体・ルート別・章別進捗とスタブ残数を本文左一覧上部・プロットヘッダへ表示する。履歴比較＆部分復元は専用画面を増やさず、本文画面ヘッダ「履歴」（Git ハンク左右比較＆エディタへの部分反映、`⌘Z` Undo 対応）と設定DB画面ヘッダ「履歴・退避」（Git 履歴＋`ideas/` 退避スナップショットの項目左右比較＆チェック選択復元）からモーダルで開く。
+  - **T5-12（素材サムネイル一覧 ＋ D&D ファイル割り当て、`[10]`）**：素材画面に「一覧」／「サムネイル」表示切替と立ち絵キャラ×差分マトリクスのサムネイル表示を追加する。Tauri ネイティブ D&D で `assets/` 内ファイルはそのまま割り当て、`assets/` 外からのファイルは種別フォルダ（`assets/bg/`・`assets/chara/<キャラID>/`・`assets/bgm/`・`assets/se/`）へ安全に非破壊コピー（許可拡張子検証・衝突時連番リネーム・パストラバーサル／シンボリックリンク脱出拒否）してから `catalog.yaml` へ割り当てる。
+- 理由：人の承認（2026-12-30、Wave 2 の 4 点すべて推奨案で合意）。テキスト正本・IME 安全・トークン一貫性・安全境界を守りながら、長編執筆時の視認性・演出確認・巻き戻し・素材管理の摩擦をまとめて解消するため。
+- 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`navigate.rs`・`gitops.rs`・`history.rs`・`assets.rs`・`workspace.rs`・`route.rs`）、`app/src-tauri/src/`（`story.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`styles/{tokens,app}.css`・`shell/{viewPrefs,ContextPanel}.ts*`・`preferences/SettingsPages.tsx`・`app/commands.ts`・`preview/PreviewWindow.tsx`・`editor/{hover,miniStage,MiniStage,Editor}.ts*`・`concept/{ConceptScreen,endings}.ts*`・`scenes/{SceneList,progress}.ts*`・`history/HistoryModal.tsx`・`assets/`）。
