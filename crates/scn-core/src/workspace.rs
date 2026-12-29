@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, set_file};
-use crate::bible::{FORESHADOW_TYPE, body_of, front_fields, set_body, set_field, yaml_scalar};
+use crate::bible::{
+    FORESHADOW_PAYOFF, FORESHADOW_TYPE, FieldType, body_of, check_value, front_fields, has_front,
+    set_body, set_field, yaml_scalar,
+};
 use crate::concept::CONCEPT_FILE;
 use crate::flowedit::{
     FlowEdge, StubMeta, StubPlace, chapter_newline, insert_edge, meta_value, moved_block,
@@ -39,6 +42,7 @@ use crate::provenance::{
 };
 use crate::rename::{RenameTarget, plan_rename};
 use crate::scaffold::CONCEPT_TEMPLATE;
+use crate::sema::{Resolution, resolve_character_in};
 use crate::synopsis::{
     PLOT_DIR, Synopses, is_plot_path, new_synopsis_file, new_synopsis_text, read_synopses,
 };
@@ -202,6 +206,28 @@ pub enum EntryEdit {
     Conflict { text: String },
     /// フォームでは書き換えられない書き方なので、書かなかった（ソース表示で直す）。
     Unsupported { message: String },
+}
+
+/// AI の項目案を採用するときの反映方法（T4-39、D095）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldAdoptMode {
+    /// 今の値を案で置き換える（単値・既定）。
+    #[default]
+    Replace,
+    /// 複数行の項目・本文の末尾に追記する。
+    Append,
+    /// リスト項目に、重複を除いて追加する。
+    AddUnique,
+}
+
+/// AI の項目案の採用1件（[`Workspace::adopt_field_proposals`] に渡す。T4-39）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldAdoptItem {
+    pub key: String,
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub mode: FieldAdoptMode,
 }
 
 /// 企画書・エントリに AI の下書きを書いた結果（T4-4・T4-5）。
@@ -1597,6 +1623,30 @@ impl Workspace {
         self.reload_settings()
     }
 
+    /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確かめる（T4-39）。
+    fn ensure_inside_root(&self, path: &Path) -> Result<(), ProjectError> {
+        let Ok(root) = fs::canonicalize(&self.root) else {
+            return Ok(());
+        };
+        let mut probe = path;
+        while probe.symlink_metadata().is_err() {
+            let Some(parent) = probe.parent() else {
+                break;
+            };
+            probe = parent;
+        }
+        if let Ok(canon) = fs::canonicalize(probe)
+            && !canon.starts_with(&root)
+        {
+            return Err(error(
+                path,
+                io::ErrorKind::PermissionDenied,
+                "作品フォルダの外を指すシンボリックリンクには書けません",
+            ));
+        }
+        Ok(())
+    }
+
     /// 人が企画書かエントリを書いた後に、直した AI の項目を記録する（T4-3）。書けなかったら、わけを
     /// [`Self::take_field_provenance_problem`] で受け取れるようにする（書いた中身は残す）。
     fn record_edited_ai_fields(&mut self, file: &str, before: &str, after: &str) {
@@ -1838,6 +1888,379 @@ impl Workspace {
         self.field_provenance_problem = self
             .record_ai_fields(file, &[key.to_owned()], task, model)
             .err();
+        Ok(EntryEdit::Saved { text })
+    }
+
+    /// AI の項目案を1件または複数件まとめて採用する（T4-39、D095）。
+    ///
+    /// すべての対象項目について型・モード・別名衝突・`seen` との衝突・フロントマター整合を先に確かめ、
+    /// 1つでも衝突・失敗すればファイルを書き換えずに返す（原子的な一括採用）。値が変わった項目だけ
+    /// 出自を `ai` と記録する。
+    pub fn adopt_field_proposals(
+        &mut self,
+        file: &str,
+        items: &[FieldAdoptItem],
+        seen: &str,
+        task: &str,
+        model: &str,
+    ) -> Result<EntryEdit, ProjectError> {
+        if !is_field_file(file) {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "企画書か設定DBのエントリのパスではありません",
+            ));
+        }
+        if items.is_empty() {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "採用する項目がありません",
+            ));
+        }
+        let mut seen_keys = BTreeSet::new();
+        for item in items {
+            let k = item.key.as_str();
+            if k.is_empty()
+                || k != k.trim()
+                || k.chars().any(char::is_control)
+                || matches!(k, "id" | "name" | "status")
+            {
+                return Err(error(
+                    &self.root.join(file),
+                    io::ErrorKind::InvalidInput,
+                    &format!("項目 {k:?} は採用で書き換えられません"),
+                ));
+            }
+            if !seen_keys.insert(k) {
+                return Err(error(
+                    &self.root.join(file),
+                    io::ErrorKind::InvalidInput,
+                    &format!("項目 {k} が重複しています"),
+                ));
+            }
+        }
+        let path = self.entry_path(file)?;
+        self.ensure_inside_root(&path)?;
+        let current = self.read_settings_file(&path)?;
+
+        let orig_has_front = has_front(&current);
+        let orig_front = front_fields(&current);
+        if current != seen {
+            let seen_has_front = has_front(seen);
+            let seen_front = front_fields(seen);
+            let (Ok(cur_map), Ok(seen_map)) = (&orig_front, &seen_front) else {
+                let _ = self.reload_settings();
+                return Ok(EntryEdit::Conflict { text: current });
+            };
+            if orig_has_front != seen_has_front
+                || cur_map.get("id") != seen_map.get("id")
+                || cur_map.get("name") != seen_map.get("name")
+            {
+                let _ = self.reload_settings();
+                return Ok(EntryEdit::Conflict { text: current });
+            }
+            for item in items {
+                let changed = if item.key == crate::provenance::BODY_KEY {
+                    body_of(&current).replace("\r\n", "\n") != body_of(seen).replace("\r\n", "\n")
+                } else {
+                    cur_map.get(&item.key) != seen_map.get(&item.key)
+                };
+                if changed {
+                    let _ = self.reload_settings();
+                    return Ok(EntryEdit::Conflict { text: current });
+                }
+            }
+        }
+
+        // 設定DBのエントリなら現在の型定義を突き合わせて、削除済み項目や型不一致の書き込みを防ぐ。
+        let bible_entry = if file.starts_with("bible/entries/") {
+            let Some(e) = self.project.bible.entries.iter().find(|e| e.path == file) else {
+                return Err(error(
+                    &path,
+                    io::ErrorKind::InvalidInput,
+                    "設定DBのエントリが見つかりません",
+                ));
+            };
+            Some((e.id.clone(), e.type_id.clone()))
+        } else {
+            None
+        };
+        let type_fields = bible_entry.as_ref().and_then(|(_, type_id)| {
+            self.project
+                .bible
+                .types
+                .iter()
+                .find(|t| &t.id == type_id)
+                .map(|t| t.fields.clone())
+        });
+        let other_characters: Vec<_> = match &bible_entry {
+            Some((id, type_id)) if type_id == self.project.bible.character_type() => self
+                .project
+                .characters
+                .iter()
+                .filter(|c| &c.id != id)
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        let mut text = current.clone();
+        let mut written_keys = Vec::with_capacity(items.len());
+        for item in items {
+            if item.key == crate::provenance::BODY_KEY {
+                let Some(prop) = item.value.as_str() else {
+                    return Err(error(
+                        &path,
+                        io::ErrorKind::InvalidInput,
+                        "本文の案が文字列ではありません",
+                    ));
+                };
+                let cur_norm = body_of(&text).replace("\r\n", "\n");
+                let prop_norm = prop.replace("\r\n", "\n");
+                let next_body = match item.mode {
+                    FieldAdoptMode::Replace => {
+                        if prop_norm.trim().is_empty() {
+                            String::new()
+                        } else if prop_norm.ends_with('\n') {
+                            prop_norm
+                        } else {
+                            format!("{prop_norm}\n")
+                        }
+                    }
+                    FieldAdoptMode::Append => {
+                        let prop_body = prop_norm.trim_matches(['\r', '\n']);
+                        if cur_norm.trim().is_empty() {
+                            if prop_body.is_empty() {
+                                cur_norm.clone()
+                            } else {
+                                format!("{prop_body}\n")
+                            }
+                        } else if prop_body.is_empty() {
+                            cur_norm.clone()
+                        } else {
+                            format!("{}\n\n{prop_body}\n", cur_norm.trim_end_matches('\n'))
+                        }
+                    }
+                    FieldAdoptMode::AddUnique => {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            "本文にリスト追加は使えません",
+                        ));
+                    }
+                };
+                if next_body == cur_norm {
+                    continue;
+                }
+                text = set_body(&text, &next_body);
+                written_keys.push(item.key.clone());
+                continue;
+            }
+
+            let field_def = if let Some(ref defs) = type_fields {
+                let Some(def) = defs.iter().find(|f| f.key == item.key) else {
+                    return Err(error(
+                        &path,
+                        io::ErrorKind::InvalidInput,
+                        &format!("項目 {} は現在の型定義にありません", item.key),
+                    ));
+                };
+                Some(def)
+            } else {
+                None
+            };
+            if let Some(def) = field_def {
+                match item.mode {
+                    FieldAdoptMode::Append if def.kind != FieldType::Longtext => {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            &format!("項目 {} は複数行ではないため追記できません", item.key),
+                        ));
+                    }
+                    FieldAdoptMode::AddUnique
+                        if !matches!(def.kind, FieldType::List { .. } | FieldType::Multiselect) =>
+                    {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            &format!("項目 {} はリストではないため追加できません", item.key),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+
+            let cur_val = front_fields(&text)
+                .ok()
+                .and_then(|f| f.get(&item.key).cloned());
+            let final_val = match item.mode {
+                FieldAdoptMode::Replace => item.value.clone(),
+                FieldAdoptMode::Append => {
+                    let Some(prop) = item.value.as_str() else {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            &format!("{} の追記の案が文字列ではありません", item.key),
+                        ));
+                    };
+                    let prop_norm = prop.replace("\r\n", "\n");
+                    let prop_body = prop_norm.trim_matches(['\r', '\n']);
+                    match &cur_val {
+                        None | Some(serde_json::Value::Null) => {
+                            serde_json::Value::String(prop_body.to_owned())
+                        }
+                        Some(serde_json::Value::String(cur)) => {
+                            let cur_norm = cur.replace("\r\n", "\n");
+                            if cur_norm.trim().is_empty() {
+                                serde_json::Value::String(prop_body.to_owned())
+                            } else if prop_body.is_empty() {
+                                serde_json::Value::String(cur_norm)
+                            } else {
+                                serde_json::Value::String(format!(
+                                    "{}\n{prop_body}",
+                                    cur_norm.trim_end_matches('\n')
+                                ))
+                            }
+                        }
+                        Some(_) => {
+                            return Err(error(
+                                &path,
+                                io::ErrorKind::InvalidInput,
+                                &format!("{} は文字列ではないため追記できません", item.key),
+                            ));
+                        }
+                    }
+                }
+                FieldAdoptMode::AddUnique => {
+                    let Some(prop_arr) = item.value.as_array() else {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            &format!("{} のリスト追加の案がリストではありません", item.key),
+                        ));
+                    };
+                    let mut merged: Vec<serde_json::Value> = match &cur_val {
+                        None | Some(serde_json::Value::Null) => Vec::new(),
+                        Some(serde_json::Value::Array(existing)) => existing.clone(),
+                        Some(serde_json::Value::String(s)) if s.trim().is_empty() => Vec::new(),
+                        Some(serde_json::Value::Object(_)) => {
+                            return Err(error(
+                                &path,
+                                io::ErrorKind::InvalidInput,
+                                &format!("{} は対応表のためリスト追加できません", item.key),
+                            ));
+                        }
+                        Some(scalar) => vec![scalar.clone()],
+                    };
+                    for v in prop_arr {
+                        if !merged.contains(v) {
+                            merged.push(v.clone());
+                        }
+                    }
+                    serde_json::Value::Array(merged)
+                }
+            };
+
+            // 型定義に照らして最終値を検証する（伏線の payoff リスト特例を含む）。
+            if let (Some((_, type_id)), Some(def)) = (&bible_entry, field_def) {
+                let payoff = type_id == FORESHADOW_TYPE && def.key == FORESHADOW_PAYOFF;
+                if !payoff && let Some(problem) = check_value(&def.kind, &def.options, &final_val) {
+                    return Err(error(
+                        &path,
+                        io::ErrorKind::InvalidInput,
+                        &format!("{} は{problem}", item.key),
+                    ));
+                }
+            }
+            // キャラクターの呼び名が他キャラのID・名前・呼び名と重なると話者解決が壊れるため防ぐ。
+            if item.key == "aliases"
+                && !other_characters.is_empty()
+                && let Some(arr) = final_val.as_array()
+            {
+                for alias in arr.iter().filter_map(serde_json::Value::as_str) {
+                    let trimmed = alias.trim();
+                    if !trimmed.is_empty()
+                        && !matches!(
+                            resolve_character_in(&other_characters, trimmed),
+                            Resolution::NotFound
+                        )
+                    {
+                        return Err(error(
+                            &path,
+                            io::ErrorKind::InvalidInput,
+                            &format!(
+                                "呼び名「{trimmed}」はほかのキャラクターの名前・呼び名と重なるため採用できません"
+                            ),
+                        ));
+                    }
+                }
+            }
+
+            // 値が実質変わっていなければ書き込み・出自記録ともスキップする（人手入力への誤った AI 出自付与を防ぐ）。
+            let unchanged = match (&cur_val, &final_val) {
+                (Some(serde_json::Value::String(a)), serde_json::Value::String(b)) => {
+                    a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+                }
+                (Some(a), b) => a == b,
+                (None, _) => false,
+            };
+            if unchanged {
+                continue;
+            }
+            match set_field(&text, &item.key, &final_val) {
+                Ok(next) => {
+                    text = next;
+                    written_keys.push(item.key.clone());
+                }
+                Err(e) => {
+                    return Ok(EntryEdit::Unsupported {
+                        message: e.to_string(),
+                    });
+                }
+            }
+        }
+
+        if written_keys.is_empty() {
+            return Ok(EntryEdit::Saved { text: current });
+        }
+
+        // 本文経由の偽フロントマター注入や未終端 `---` 破損が無いことを書く前に検証する。
+        let after_has_front = has_front(&text);
+        let Ok(after_front) = front_fields(&text) else {
+            return Ok(EntryEdit::Unsupported {
+                message: "書き換え後のフロントマターを読めないため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        };
+        if let Ok(before_front) = &orig_front
+            && (after_has_front != orig_has_front
+                || after_front.get("id") != before_front.get("id")
+                || after_front.get("name") != before_front.get("name")
+                || after_front.get("status") != before_front.get("status"))
+        {
+            return Ok(EntryEdit::Unsupported {
+                message: "書き換えでフロントマターの構造や識別子が変わるため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        }
+
+        // 準備中に外部編集が入っていれば上書きせず Conflict を返す。
+        let latest_disk = self.read_settings_file(&path)?;
+        if latest_disk != current {
+            let _ = self.reload_settings();
+            return Ok(EntryEdit::Conflict { text: latest_disk });
+        }
+
+        write_source(&self.root, file, &text)?;
+        self.settings_written.insert(file.to_owned(), text.clone());
+        self.field_provenance_problem = self
+            .record_ai_fields(file, &written_keys, task, model)
+            .err();
+        if !is_idea_path(file) && !is_plot_path(file) {
+            self.reload_settings()?;
+        }
         Ok(EntryEdit::Saved { text })
     }
 

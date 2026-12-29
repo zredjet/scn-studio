@@ -68,6 +68,14 @@ pub enum TaskOutput {
     /// プロットの箱の案（題名と要約。提案の段階。溝ならスタブとして足し、カードなら要約の案。T4-38）。
     #[serde(rename = "plot_candidates")]
     PlotCandidates,
+    /// 設定DBエントリの項目群の複数案（提案の段階。T4-39、D095）。
+    #[serde(rename = "field_candidates")]
+    FieldCandidates,
+    /// 設定DBエントリへの問い返し質問（指摘の段階。T4-39、D095）。
+    #[serde(rename = "entry_questions")]
+    EntryQuestions,
+    /// キャラクターの試し掛け合い（自由テキスト。提案の段階。T4-39、D095）。
+    Dialogue,
 }
 
 impl TaskOutput {
@@ -84,13 +92,19 @@ impl TaskOutput {
             "idea_candidates" => Some(Self::IdeaCandidates),
             "plot" => Some(Self::Plot),
             "plot_candidates" => Some(Self::PlotCandidates),
+            "field_candidates" => Some(Self::FieldCandidates),
+            "entry_questions" => Some(Self::EntryQuestions),
+            "dialogue" => Some(Self::Dialogue),
             _ => None,
         }
     }
 
     fn fits(self, level: TaskLevel) -> bool {
         match level {
-            TaskLevel::Review => matches!(self, Self::Findings | Self::Summary | Self::Ideas),
+            TaskLevel::Review => matches!(
+                self,
+                Self::Findings | Self::Summary | Self::Ideas | Self::EntryQuestions
+            ),
             TaskLevel::Propose => {
                 matches!(
                     self,
@@ -99,6 +113,8 @@ impl TaskOutput {
                         | Self::IdeaCandidates
                         | Self::Plot
                         | Self::PlotCandidates
+                        | Self::FieldCandidates
+                        | Self::Dialogue
                 )
             }
             TaskLevel::Generate => {
@@ -150,6 +166,8 @@ pub enum ContextItem {
     Types,
     /// 足りない設定と、空いている項目のあるエントリ（T4-5。コアが求める）。
     MissingEntries,
+    /// 対象の設定DBエントリ全文・型の定義・直接関連エントリ（削らない保護節。T4-39、D095）。
+    TargetEntry,
 }
 
 impl ContextItem {
@@ -172,6 +190,7 @@ impl ContextItem {
             Self::Ideas => "ideas",
             Self::Types => "types",
             Self::MissingEntries => "missing_entries",
+            Self::TargetEntry => "target_entry",
         }
     }
 
@@ -193,6 +212,7 @@ impl ContextItem {
             "ideas" => Self::Ideas,
             "types" => Self::Types,
             "missing_entries" => Self::MissingEntries,
+            "target_entry" => Self::TargetEntry,
             _ => return None,
         })
     }
@@ -234,9 +254,15 @@ pub struct AiTask {
     /// 案を出す位置（プロットの箱の案。定義のファイルには書かない。文脈の `plot_order` が印を付ける。T4-38）。
     #[serde(skip)]
     pub target_at: Option<super::plot::PlotAt>,
+    /// 対象の設定DBエントリ（キャラ深掘りAIなど。定義のファイルには書かない。文脈の `target_entry` が使う。T4-39）。
+    #[serde(skip)]
+    pub target_entry: Option<super::develop::EntryTarget>,
+    /// `field_candidates` で対象を絞る項目キーの一覧（定義のファイルには書かない。T4-39）。
+    #[serde(skip)]
+    pub target_keys: Option<Vec<String>>,
 }
 
-/// 組み込みの AI タスク定義（19種。ひな形から読む。D093）。
+/// 組み込みの AI タスク定義（24種。ひな形から読む。D093・D095）。
 pub fn builtin_tasks() -> Vec<AiTask> {
     crate::scaffold::builtin_task_templates()
         .into_iter()
@@ -308,7 +334,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は、level に合いません（review は findings・summary、propose は diff・proposals、generate と auto は draft）。既定の形にします"
+                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -317,7 +343,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は findings・summary・diff・proposals・draft のどれかで書きます。既定の形にします"
+                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue）ではありません。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -441,6 +467,8 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             prompt,
             target_route: None,
             target_at: None,
+            target_entry: None,
+            target_keys: None,
         },
         problems,
     )
@@ -471,7 +499,7 @@ fn context_items(
             problems.push((
                 "context",
                 format!(
-                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・plot_order・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries）。読み飛ばします"
+                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・plot_order・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries・target_entry）。読み飛ばします"
                 ),
             ));
             continue;

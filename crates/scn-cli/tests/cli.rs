@@ -1778,6 +1778,33 @@ fn ai_context() {
         out.stderr
     );
 
+    // キャラクター深掘りAI（T4-39）：--entry と --partner で文脈を組み立てられる。
+    let out = scn(
+        &[
+            "ai",
+            "context",
+            "character_dialogue",
+            ".",
+            "--entry",
+            "bible/entries/character/akari.md",
+            "--partner",
+            "bible/entries/character/tsumugi.md",
+            "--json",
+        ],
+        &dir,
+    );
+    assert_eq!(out.code, SUCCESS, "{}", out.stderr);
+    let char_ctx: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(char_ctx["task"], "character_dialogue");
+    assert!(
+        char_ctx["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["item"] == "target_entry"),
+        "{char_ctx}"
+    );
+
     // 破損した ai/tone_check.yaml があるとき、組み込みタスクで黙って置き換えず失敗させる（D093）。
     let broken_dir = temp_dir("cli-broken-ai-task", &[]);
     let created = scn(&["new", broken_dir.to_str().unwrap()], &repo_root());

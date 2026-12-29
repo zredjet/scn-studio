@@ -1974,17 +1974,22 @@ fn global_active_connection_and_auto_fallback() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 組み込み19タスクの自動補完（D093）：ai/*.yaml が空でも全19タスクが使え、作品側の定義があればそちらを優先する。
+/// 組み込み24タスクの自動補完（D093・D095）：ai/*.yaml が空でも全24タスクが使え、作品側の定義があればそちらを優先する。
 #[test]
 fn builtin_tasks_auto_filled_without_ai_yaml() {
     let all = ai::effective_tasks(&[]);
-    assert_eq!(all.len(), 19);
+    assert_eq!(all.len(), 24);
     assert!(all.iter().all(|t| t.prompt.is_some()));
     let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(
         ids,
         [
             "branch_ideas",
+            "character_candidates",
+            "character_dialogue",
+            "character_dialogue_reflect",
+            "character_from_answers",
+            "character_questions",
             "concept_questions",
             "draft_chapter",
             "draft_concept",

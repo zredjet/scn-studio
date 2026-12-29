@@ -314,7 +314,7 @@ pub fn context_limit(context_tokens: u64) -> u64 {
 /// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`style` は指摘と提案のタスクだけ。
 /// `plot_order`（プロットの並び。T4-38）は入れない：箱の数と順番はコアが計算したものだけを渡すので削らない（入らなけ
 /// れば実行しない）。
-pub const TRIM_ORDER: [&str; 16] = [
+pub const TRIM_ORDER: [&str; 17] = [
     "previous_summaries",
     "scene_summaries",
     "chapter_summaries",
@@ -328,14 +328,15 @@ pub const TRIM_ORDER: [&str; 16] = [
     "types",
     "plot",
     "concept",
+    "target_related",
     "missing_entries",
     "style",
     // 今のシーンは削らない（印として置く）。
     "scene",
 ];
 
-/// 節を並べる順（上から下へ）。
-const SECTION_ORDER: [&str; 16] = [
+/// 節を並べる順（上から下へ）。`target_entry` は `TRIM_ORDER` に入れず削らない（T4-39）。
+const SECTION_ORDER: [&str; 18] = [
     "concept",
     "plot",
     "plot_order",
@@ -351,6 +352,8 @@ const SECTION_ORDER: [&str; 16] = [
     "types",
     "missing_entries",
     "variables",
+    "target_related",
+    "target_entry",
     "scene",
 ];
 
@@ -420,6 +423,18 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         TaskOutput::Ideas => {
             "メモごとの分類案を、1行に1つの JSON で返してください：{\"file\": \"ideas/…（メモのファイル）\", \"status\": \"未整理か採用か保留か没\", \"tags\": [\"タグ\"], \"reason\": \"理由\"}。
 案の無いメモは書かないでください。"
+        }
+        TaskOutput::FieldCandidates => {
+            "項目ごとの更新案を、1つの JSON で返してください：{\"candidates\": [{\"label\": \"案の切り口（一言）\", \"reason\": \"狙いや既存設定とのつながり\", \"fields\": [{\"key\": \"項目のキー\", \"value\": \"値\"}]}]}。
+キーは対象エントリの「項目定義」にあるキー（本文は \"#body\"）だけを使います。リスト項目（list<...>）は改行区切りで1行に1つ書いてください。選択肢のある項目（select）は選択肢のどれかにしてください。参照（ref<...>）は参照先のIDを書きます。"
+        }
+        TaskOutput::EntryQuestions => {
+            "作者への深掘り質問を、1つの JSON で返してください：{\"questions\": [{\"question\": \"質問文\", \"intent\": \"この問いで何がはっきりするか\", \"keys\": [\"関連する項目キー\"]}]}。
+答えを決めつけず、作者が短く答えるだけで設定が深まる具体的な質問にしてください。keys には対象エントリの項目定義にあるキー（本文は \"#body\"）だけを書きます。"
+        }
+        TaskOutput::Dialogue => {
+            "試し掛け合いの本文だけを返してください。台詞は .scn と同じ `話者「台詞」` の形で書き、必要最小限の短いト書き（地の文）だけ混ぜて構いません。
+見出し・メタ情報・行ID・前置き・解説は書かないでください。"
         }
     }
 }
@@ -653,6 +668,8 @@ struct Builder<'a> {
     sources: &'a ContextSources,
     task: &'a AiTask,
     scene: Option<&'a str>,
+    /// `target_entry` と `target_related` の組み立て結果（1回だけ構築し、重複除外にも使う）。
+    target_parts: Option<(String, Option<String>, BTreeSet<String>)>,
     notes: Vec<String>,
 }
 
@@ -725,6 +742,12 @@ impl Builder<'_> {
 
     /// 文脈に入れる項目か。生成と自律では、`context` に書いていなくても文体を入れる（文体見本は必ず入れる）。
     fn has(&self, name: &str) -> bool {
+        if name == "target_related" {
+            return self
+                .target_parts
+                .as_ref()
+                .is_some_and(|(_, rel, _)| rel.is_some());
+        }
         self.task.context.iter().any(|i| i.name() == name)
             || (name == "style" && writes_body(self.task))
     }
@@ -776,9 +799,11 @@ impl Builder<'_> {
             (false, None) => EntryShape::Full,
             (false, Some(keys)) => EntryShape::Fields(keys),
         };
+        let excluded = self.target_parts.as_ref().map(|(_, _, paths)| paths);
         let blocks: Vec<String> = self
             .character_entries()
             .into_iter()
+            .filter(|e| excluded.is_none_or(|paths| !paths.contains(&e.path)))
             .map(|e| {
                 render_entry(
                     &format!("{}（{}）", entry_name(e), e.id),
@@ -959,12 +984,14 @@ impl Builder<'_> {
                 let source = self
                     .scene
                     .and_then(|s| scene_source(self.project, self.ir, s));
+                let excluded = self.target_parts.as_ref().map(|(_, _, paths)| paths);
                 let blocks: Vec<String> = self
                     .project
                     .bible
                     .entries
                     .iter()
                     .filter(|e| e.type_id != character_type)
+                    .filter(|e| excluded.is_none_or(|paths| !paths.contains(&e.path)))
                     .filter(|e| source.is_none_or(|text| mentions(text, &entry_words(e))))
                     .map(|e| {
                         let type_name = self
@@ -1018,6 +1045,14 @@ impl Builder<'_> {
                     "変数",
                     format!("## 変数\n\n{}", lines.join("\n")),
                 ))
+            }
+            "target_related" => {
+                let text = self.target_parts.as_ref()?.1.clone()?;
+                Some(section("target_related", "対象に関連する設定", text))
+            }
+            "target_entry" => {
+                let text = self.target_parts.as_ref()?.0.clone();
+                Some(section("target_entry", "対象エントリ", text))
             }
             "scene" => {
                 let scene = self.scene?;
@@ -1117,12 +1152,43 @@ pub fn assemble(
         ));
         return out;
     }
+    if task.context.contains(&ContextItem::TargetEntry) {
+        match task.target_entry.as_ref() {
+            None => {
+                out.problem = Some(format!(
+                    "{} は対象の設定DBエントリを文脈に入れるタスクです。設定DBの画面でエントリを選びます",
+                    task.name
+                ));
+                return out;
+            }
+            Some(target) => {
+                if !project.bible.entries.iter().any(|e| e.path == target.path) {
+                    out.problem = Some(format!("設定DBのエントリ {} がありません", target.path));
+                    return out;
+                }
+                if let Some(partner) = target.partner.as_deref()
+                    && !project.bible.entries.iter().any(|e| e.path == partner)
+                {
+                    out.problem = Some(format!("相手エントリ {partner} がありません"));
+                    return out;
+                }
+            }
+        }
+    }
+    let target_parts = if task.context.contains(&ContextItem::TargetEntry) {
+        task.target_entry
+            .as_ref()
+            .and_then(|t| super::develop::target_entry_parts(project, t))
+    } else {
+        None
+    };
     let mut builder = Builder {
         project,
         ir,
         sources,
         task,
         scene,
+        target_parts,
         notes: Vec::new(),
     };
     let mut sections: Vec<Section> = Vec::new();
@@ -1208,8 +1274,9 @@ pub fn assemble(
         );
     } else if out.tokens > limit {
         let style_kept = writes_body(task) && sections.iter().any(|s| s.item == "style");
-        // 返す分の上限を書いていれば、減らしても入る（T4-10）。
-        let output_hint = if budget.output_tokens.is_some() {
+        let entry_kept = sections.iter().any(|s| s.item == "target_entry") && this.is_none();
+        // 返す分の上限を減らせば本当に収まる場合だけ案内を添える（T4-10・T4-39）。
+        let output_hint = if budget.output_tokens.is_some() && out.tokens < context_tokens {
             format!("（返す分の上限 {output_tokens} を減らしても入ります）")
         } else {
             String::new()
@@ -1217,6 +1284,11 @@ pub fn assemble(
         out.problem = Some(if style_kept {
             format!(
                 "文脈が上限（{limit}）に入りきりません（見積もり {}）。生成のタスクでは文体（文体見本）を削りません。接続先の context_tokens を増やすか、style.md を短くします{output_hint}",
+                out.tokens
+            )
+        } else if entry_kept {
+            format!(
+                "文脈が上限（{limit}）に入りきりません（見積もり {}）。対象エントリは削りません。接続先の context_tokens を増やすか、対象エントリの本文・項目を短くします{output_hint}",
                 out.tokens
             )
         } else {
@@ -1277,22 +1349,29 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
     let character = entry.type_id == project.bible.character_type();
     let full = entry_parts(project, entry, &EntryShape::Full);
     let effective = super::task::effective_tasks_for(project);
+    let related_to_char = !character && super::develop::is_related_to_any_character(project, entry);
     let tasks = effective
         .iter()
         .filter_map(|task| {
+            let has_target = task.context.contains(&ContextItem::TargetEntry);
             let parts = if character {
-                let fields = task.context.iter().find_map(|i| match i {
-                    ContextItem::Characters { fields } => Some(fields.as_deref()),
-                    _ => None,
-                })?;
-                match fields {
-                    None => full.clone(),
-                    Some(keys) => entry_parts(project, entry, &EntryShape::Fields(keys)),
+                if has_target {
+                    full.clone()
+                } else {
+                    let fields = task.context.iter().find_map(|i| match i {
+                        ContextItem::Characters { fields } => Some(fields.as_deref()),
+                        _ => None,
+                    })?;
+                    match fields {
+                        None => full.clone(),
+                        Some(keys) => entry_parts(project, entry, &EntryShape::Fields(keys)),
+                    }
                 }
+            } else if task.context.contains(&ContextItem::Terms) || (has_target && related_to_char)
+            {
+                full.clone()
             } else {
-                task.context
-                    .contains(&ContextItem::Terms)
-                    .then(|| full.clone())?
+                return None;
             };
             Some(EntryTask {
                 id: task.id.clone(),

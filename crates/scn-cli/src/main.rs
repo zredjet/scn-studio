@@ -205,6 +205,12 @@ enum AiCommand {
         /// 対象のルート（ルートの骨格を作るタスクで。依頼に書き足す）
         #[arg(long)]
         route: Option<String>,
+        /// 対象の設定DBエントリのパス（例：bible/entries/character/akari.md。キャラ深掘りAI・設定の下書きで）
+        #[arg(long)]
+        entry: Option<String>,
+        /// 掛け合い相手の設定DBエントリのパス（試し掛け合いのタスクで）
+        #[arg(long)]
+        partner: Option<String>,
         /// JSONで出す
         #[arg(long)]
         json: bool,
@@ -461,6 +467,8 @@ fn run(command: Command) -> Result<u8, CliError> {
                     tokens,
                     output_tokens,
                     route,
+                    entry,
+                    partner,
                     json,
                 },
         } => run_ai_context(
@@ -468,6 +476,8 @@ fn run(command: Command) -> Result<u8, CliError> {
             &task,
             scene.as_deref(),
             route.as_deref(),
+            entry.as_deref(),
+            partner.as_deref(),
             tokens,
             output_tokens,
             json,
@@ -1505,11 +1515,14 @@ struct CliProvenance<'a> {
 /// `scn ai context`：タスクの文脈を組み立てて出す。あらまし（節、削った節、知らせ）は標準エラーに、指示と依頼は
 /// 標準出力に。実行できない（入りきらない、シーンが要る）ときは終了コード1。
 /// `tokens`・`output_tokens` は `--tokens`・`--output-tokens`（省くと接続先の値）。
+#[allow(clippy::too_many_arguments)]
 fn run_ai_context(
     dir: &Path,
     task_id: &str,
     scene: Option<&str>,
     route: Option<&str>,
+    entry: Option<&str>,
+    partner: Option<&str>,
     tokens: Option<u64>,
     output_tokens: Option<u64>,
     json: bool,
@@ -1576,43 +1589,89 @@ fn run_ai_context(
     };
     let ir = analyze(&project);
     let sources = ai::read_sources(dir);
-    let task = &match route {
-        Some(route) if ai::is_skeleton(task) => ai::with_route(task, route),
-        // あらすじのタスク（T4-37）は対象のルートのあらすじを書く。
-        Some(route) if task.output == ai::TaskOutput::Plot => ai::with_plot_request(
-            task,
-            &ai::PlotRequest {
-                route: Some(route.to_owned()),
-                ..Default::default()
-            },
-        ),
-        // 箱の案（T4-38）は、そのルートの列で、--scene の箱の差し替えの案。
-        Some(route) if task.output == ai::TaskOutput::PlotCandidates => ai::with_plot_request(
-            task,
-            &ai::PlotRequest {
-                route: Some(route.to_owned()),
-                at: scene.map(|s| ai::PlotAt::Replace {
-                    scene: s.to_owned(),
+    let task = &if let Some(entry_path) = entry {
+        match task.output {
+            ai::TaskOutput::FieldCandidates => ai::with_field_candidates_request(
+                task,
+                &project,
+                &ai::FieldCandidatesRequest::Candidates(ai::EntryCandidatesRequest {
+                    entry: entry_path.to_owned(),
+                    ..Default::default()
                 }),
-                ..Default::default()
-            },
-        ),
-        // ネタ出し（T4-38）は、そのルートの筋に入るネタ。
-        Some(route) if task.output == ai::TaskOutput::IdeaCandidates => ai::with_idea_request(
-            task,
-            &ai::IdeaRequest {
-                route: Some(route.to_owned()),
-                ..Default::default()
-            },
-        ),
-        Some(_) => {
-            eprintln!(
-                "{} はルートの骨格・あらすじ・箱の案・ネタ出しのタスクではないので、--route を使いません",
-                task.id
-            );
-            task.clone()
+            )
+            .map_err(CliError::Refused)?,
+            ai::TaskOutput::EntryQuestions => ai::with_entry_questions_request(
+                task,
+                &project,
+                &ai::EntryQuestionsRequest {
+                    entry: entry_path.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .map_err(CliError::Refused)?,
+            ai::TaskOutput::Dialogue => ai::with_dialogue_request(
+                task,
+                &project,
+                &ai::DialogueRequest {
+                    entry: entry_path.to_owned(),
+                    partner_entry: partner.map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+            .map_err(CliError::Refused)?,
+            ai::TaskOutput::Entries => {
+                ai::with_entry_target(task, &project, entry_path).map_err(CliError::Refused)?
+            }
+            _ => {
+                eprintln!(
+                    "{} は対象の設定DBエントリを使うタスクではないので、--entry を使いません",
+                    task.id
+                );
+                task.clone()
+            }
         }
-        None => task.clone(),
+    } else {
+        if partner.is_some() {
+            eprintln!("--partner は --entry と一緒に指定します");
+        }
+        match route {
+            Some(route) if ai::is_skeleton(task) => ai::with_route(task, route),
+            // あらすじのタスク（T4-37）は対象のルートのあらすじを書く。
+            Some(route) if task.output == ai::TaskOutput::Plot => ai::with_plot_request(
+                task,
+                &ai::PlotRequest {
+                    route: Some(route.to_owned()),
+                    ..Default::default()
+                },
+            ),
+            // 箱の案（T4-38）は、そのルートの列で、--scene の箱の差し替えの案。
+            Some(route) if task.output == ai::TaskOutput::PlotCandidates => ai::with_plot_request(
+                task,
+                &ai::PlotRequest {
+                    route: Some(route.to_owned()),
+                    at: scene.map(|s| ai::PlotAt::Replace {
+                        scene: s.to_owned(),
+                    }),
+                    ..Default::default()
+                },
+            ),
+            // ネタ出し（T4-38）は、そのルートの筋に入るネタ。
+            Some(route) if task.output == ai::TaskOutput::IdeaCandidates => ai::with_idea_request(
+                task,
+                &ai::IdeaRequest {
+                    route: Some(route.to_owned()),
+                    ..Default::default()
+                },
+            ),
+            Some(_) => {
+                eprintln!(
+                    "{} はルートの骨格・あらすじ・箱の案・ネタ出しのタスクではないので、--route を使いません",
+                    task.id
+                );
+                task.clone()
+            }
+            None => task.clone(),
+        }
     };
     let assembled = ai::assemble(&project, &ir, &sources, task, scene, budget);
     let code = if assembled.problem.is_some() {

@@ -779,6 +779,12 @@ pub fn set_field(text: &str, key: &str, value: &Value) -> Result<String, EditErr
 
 /// 本文（フロントマターの後ろ）を `body` にする。フロントマターは1バイトも変えない。`body` の改行は、
 /// ファイルの改行（`\r\n` か `\n`）にそろえる（画面の入力欄は `\n` で返すため）。
+/// フロントマター（先頭の `---` … `---`）があるか。
+pub fn has_front(text: &str) -> bool {
+    find_front(text).is_some()
+}
+
+/// フロントマターの後ろの本文を差し替える。フロントマターと、ファイルの改行の種類を残す。
 pub fn set_body(text: &str, body: &str) -> String {
     let nl = newline_of(text);
     let body = if nl == "\r\n" {
@@ -787,7 +793,16 @@ pub fn set_body(text: &str, body: &str) -> String {
         body.to_owned()
     };
     match find_front(text) {
-        Some(front) => format!("{}{body}", text.get(..front.end).unwrap_or_default()),
+        Some(front) => {
+            let head = text.get(..front.end).unwrap_or_default();
+            // 閉じ `---` の直後に改行が無いファイルに本文を足すと `---本文` でフロントマターが壊れるため改行を補う（T4-39）。
+            let sep = if !body.is_empty() && !head.ends_with('\n') {
+                nl
+            } else {
+                ""
+            };
+            format!("{head}{sep}{body}")
+        }
         None => {
             let bom = if text.starts_with('\u{feff}') {
                 "\u{feff}"

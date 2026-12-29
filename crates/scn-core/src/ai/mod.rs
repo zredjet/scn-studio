@@ -21,6 +21,7 @@ mod client;
 mod codex;
 mod connection;
 mod context;
+mod develop;
 mod fielddraft;
 mod generate;
 mod keys;
@@ -46,6 +47,7 @@ pub use codex::{
 };
 pub use connection::*;
 pub use context::*;
+pub use develop::*;
 pub use fielddraft::*;
 pub use generate::*;
 pub use keys::*;

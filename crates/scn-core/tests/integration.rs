@@ -40,6 +40,7 @@ mod ai;
 mod ai_auto;
 mod ai_concept;
 mod ai_context;
+mod ai_develop;
 mod ai_entries;
 mod ai_generate;
 mod ai_plot;

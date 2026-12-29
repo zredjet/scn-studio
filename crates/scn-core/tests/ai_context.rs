@@ -536,7 +536,8 @@ fn entry_contexts() {
     assert_eq!(ai::entry_context(&project, "bible/entries/none.md"), None);
 }
 
-/// サンプルの組み込みのタスクは、`scn new` のひな形と同じ中身にしておく。
+/// サンプルに置かれている組み込みタスクは、`scn new` のひな形と同じ中身にしておく。
+/// D093・D095 以降に足したタスクは自動補完で有効になるため、サンプルへ複製しなくてよい。
 #[test]
 fn builtin_tasks_match_templates() {
     let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/ai");
@@ -545,19 +546,29 @@ fn builtin_tasks_match_templates() {
         .map(|e| e.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 19);
-    for name in names {
-        let template = fs::read_to_string(templates.join(&name)).unwrap();
-        for sample_name in ["houkago", "amayadori"] {
-            let copy = fs::read_to_string(sample(sample_name).join("ai").join(&name)).unwrap();
+    assert_eq!(names.len(), 24);
+    for sample_name in ["houkago", "amayadori"] {
+        let mut matched = 0usize;
+        for name in &names {
+            let copy_path = sample(sample_name).join("ai").join(name);
+            if !copy_path.exists() {
+                continue;
+            }
+            let template = fs::read_to_string(templates.join(name)).unwrap();
+            let copy = fs::read_to_string(&copy_path).unwrap();
             assert_eq!(
                 copy,
                 template,
                 "{sample_name}/ai/{}",
                 name.to_string_lossy()
             );
+            matched += 1;
         }
+        assert_eq!(matched, 19, "{sample_name}");
     }
+    // houkago には独自タスク draft_route があるため、組み込み24 + 独自1 = 25件になる。
+    let (project, _) = houkago();
+    assert_eq!(ai::effective_tasks_for(&project).len(), 25);
 }
 
 /// 言及された用語：名前か呼び名が今のシーンの本文に出るエントリだけ（s021 の「髪留め」。北風高校は出ない）。

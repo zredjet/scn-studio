@@ -1,0 +1,9 @@
+name: キャラへの問い返し
+level: review
+model: cloud
+context: [target_entry, concept, plot, ideas, characters]
+output: entry_questions
+prompt: |
+  対象キャラクターの設定と作品全体の文脈を読み、まだ決まっていない空白・動機や葛藤の浅いところ・
+  他キャラやあらすじとの食い違いを、作者への深掘り質問として返してください。
+  答えを決めつけず、作者が短く答えるだけで人物像やドラマが一段深まる問いにしてください。

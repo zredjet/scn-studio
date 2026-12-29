@@ -138,7 +138,7 @@ pub fn parse_json_items<T>(
     if let Some(read) = items_of_json(&text, key, item) {
         return read;
     }
-    for (open, close) in [('[', ']'), ('{', '}')] {
+    for (open, close) in [('{', '}'), ('[', ']')] {
         // 項目が1つ以上読めたときだけ採る（文の中の `[…]` を配列と取り違えない）。
         if let (Some(start), Some(end)) = (text.find(open), text.rfind(close))
             && let Some(inner) = text.get(start..=end)
@@ -159,10 +159,24 @@ pub fn parse_json_items<T>(
             return (found, unread);
         }
     }
-    if let Ok(value) = serde_json::from_str::<Value>(text.trim())
+    if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}'))
+        && let Some(inner) = text.get(start..=end)
+        && let Ok(value) = serde_json::from_str::<Value>(inner)
         && let Some(f) = item(&value)
     {
-        return (vec![f], Vec::new());
+        let mut unread = Vec::new();
+        for rest in [
+            text.get(..start).unwrap_or_default().trim(),
+            text.get(end + 1..).unwrap_or_default().trim(),
+        ] {
+            unread.extend(
+                rest.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        return (vec![f], unread);
     }
     let mut found = Vec::new();
     let mut unread = Vec::new();
@@ -289,6 +303,12 @@ pub struct RunOutcome {
     pub plot: Option<String>,
     /// 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作（`add_stub`・`edit_scene_card`）。
     pub plot_candidates: Vec<super::plot::PlotCandidate>,
+    /// 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。
+    pub field_candidates: Vec<super::develop::FieldCandidate>,
+    /// 設定DBエントリへの問い返し質問（`output: entry_questions`。T4-39、D095）。
+    pub entry_questions: Vec<super::develop::EntryQuestion>,
+    /// 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。
+    pub dialogue: Option<String>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -323,7 +343,9 @@ pub fn runnable(task: &AiTask) -> Result<(), String> {
             TaskOutput::Diff
             | TaskOutput::IdeaCandidates
             | TaskOutput::Plot
-            | TaskOutput::PlotCandidates,
+            | TaskOutput::PlotCandidates
+            | TaskOutput::FieldCandidates
+            | TaskOutput::Dialogue,
         ) => Ok(()),
         // 提案ノードは、対象のシーンの後に足す選択肢の案（T3-10）。
         (TaskLevel::Propose, _) if task.context.contains(&ContextItem::Scene) => Ok(()),
@@ -417,7 +439,13 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
         ),
         TaskOutput::Concept => return Some(concept_schema()),
         TaskOutput::Entries => return Some(entries_schema()),
-        TaskOutput::Summary | TaskOutput::Proposals | TaskOutput::Draft | TaskOutput::Plot => {
+        TaskOutput::FieldCandidates => return Some(super::develop::field_candidates_schema()),
+        TaskOutput::EntryQuestions => return Some(super::develop::entry_questions_schema()),
+        TaskOutput::Summary
+        | TaskOutput::Proposals
+        | TaskOutput::Draft
+        | TaskOutput::Plot
+        | TaskOutput::Dialogue => {
             return None;
         }
     };
@@ -516,6 +544,9 @@ pub fn run_task(
     let mut entries = None;
     let mut plot = None;
     let mut plot_candidates = Vec::new();
+    let mut field_candidates = Vec::new();
+    let mut entry_questions = Vec::new();
+    let mut dialogue = None;
     let unread_if = |empty: bool| {
         if empty && !text.trim().is_empty() {
             vec![text.trim().to_owned()]
@@ -585,6 +616,35 @@ pub fn run_task(
             plot_candidates = found;
             (Vec::new(), None, unread)
         }
+        TaskOutput::FieldCandidates => {
+            let entry_path = task.target_entry.as_ref().map(|t| t.path.as_str());
+            let (found, mut unread) = super::develop::parse_field_candidates(
+                &text,
+                project,
+                Some(ir),
+                entry_path,
+                task.target_keys.as_deref(),
+            );
+            if found.is_empty() && unread.is_empty() {
+                unread.extend(unread_if(true));
+            }
+            field_candidates = found;
+            (Vec::new(), None, unread)
+        }
+        TaskOutput::EntryQuestions => {
+            let entry_path = task.target_entry.as_ref().map(|t| t.path.as_str());
+            let (found, mut unread) =
+                super::develop::parse_entry_questions(&text, project, entry_path);
+            if found.is_empty() && unread.is_empty() {
+                unread.extend(unread_if(true));
+            }
+            entry_questions = found;
+            (Vec::new(), None, unread)
+        }
+        TaskOutput::Dialogue => {
+            dialogue = super::develop::parse_dialogue(&text);
+            (Vec::new(), None, unread_if(dialogue.is_none()))
+        }
         _ => {
             let (raw, unread) = parse_findings(&text);
             (resolve_findings(project, ir, raw, scene), None, unread)
@@ -607,6 +667,9 @@ pub fn run_task(
         entries,
         plot,
         plot_candidates,
+        field_candidates,
+        entry_questions,
+        dialogue,
         unread,
         text,
         completion,
