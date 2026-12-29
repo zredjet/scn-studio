@@ -78,6 +78,7 @@ import {
 import { PositionMap } from "./core/position.ts";
 import type {
   AssistData,
+  BibleData,
   EditorSettings,
   GraphLevel,
   IrDiagnostic,
@@ -553,6 +554,54 @@ export function App() {
     onSettingsWritten,
     onIdeasWritten: useCallback(() => setIdeasVersion((v) => v + 1), []),
   });
+
+  // T5-05：影響確認の指摘カードから修正案生成・採用・Undo を行う統合アダプタ。
+  const characterDevAi = useMemo(
+    () => ({
+      ...aiAdapters.characterDevAi,
+      impactFix: {
+        ...aiAdapters.impactFixRunnerAi,
+        savedVersion,
+        plotVersion,
+        undoByEntry: characterDevStore.undoByEntry,
+        impactUndoByFinding: characterDevStore.impactUndoByFinding,
+        setImpactFindingUndo: characterDevStore.setImpactFindingUndo,
+        onAdoptSceneProposals: aiWork.adoptWithChanges,
+        onUndoStoryChanges: aiWork.restoreStoryChanges,
+        onAdoptEntryBatch: characterDevStore.adoptBatch,
+        onUndoEntry: (
+          entryPath: string,
+          expectedUndoId?: number,
+          onApplied?: (bible: BibleData) => void,
+        ) =>
+          characterDevStore.undoChanges({
+            entryPath,
+            expectedUndoId,
+            onApplied,
+          }),
+        onPlotWritten: () => setPlotVersion((v) => v + 1),
+        rejectedProposals: aiWork.rejectedProposals,
+        onToggleRejectProposal: aiWork.toggleReject,
+        onGoToProposal: aiWork.goToProposal,
+      },
+    }),
+    [
+      aiAdapters.characterDevAi,
+      aiAdapters.impactFixRunnerAi,
+      savedVersion,
+      plotVersion,
+      aiWork.adoptWithChanges,
+      aiWork.restoreStoryChanges,
+      aiWork.rejectedProposals,
+      aiWork.toggleReject,
+      aiWork.goToProposal,
+      characterDevStore.undoByEntry,
+      characterDevStore.impactUndoByFinding,
+      characterDevStore.setImpactFindingUndo,
+      characterDevStore.adoptBatch,
+      characterDevStore.undoChanges,
+    ],
+  );
 
   useEffect(() => {
     void projectRoot;
@@ -1184,6 +1233,7 @@ export function App() {
                       }
                       onGoToFinding={aiWork.goToFinding}
                       onDismissFinding={aiWork.dismissFinding}
+                      editorAi={aiAdapters.editorAi}
                     />
                     {(screen === "flow" || visited.has("flow")) && (
                       <section
@@ -1401,7 +1451,7 @@ export function App() {
                               onReject: aiWork.rejectField,
                               onDismiss: aiWork.hideResult,
                             }}
-                            characterDev={aiAdapters.characterDevAi}
+                            characterDev={characterDevAi}
                             characterDevStore={characterDevStore}
                             onOpenPlot={(target) => {
                               session.leaveSettings(() => {
@@ -1633,7 +1683,7 @@ export function App() {
                               settingsVersion,
                               plotVersion,
                               boundTasks: aiAdapters.boundWorkbenchTasks,
-                              characterDev: aiAdapters.characterDevAi,
+                              characterDev: characterDevAi,
                               characterDevStore,
                               plotAi: aiAdapters.plotAi,
                               adoptedSkeleton,

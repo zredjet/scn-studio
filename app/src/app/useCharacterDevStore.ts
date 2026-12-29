@@ -26,10 +26,31 @@ import type {
   FieldAdoptItem,
   FieldAdoptMode,
   FieldDiffItem,
+  FileChange,
   IrDiagnostic,
+  PriorFieldProvenance,
+  PriorLineProvenance,
   SettingsWrittenExtra,
   Summary,
 } from "../core/types.ts";
+
+/** 影響指摘からの修正案採用 Undo 状態（タブ切替・絞り込みでアンマウントされても失わない。T5-05）。 */
+export interface ImpactFindingUndoState {
+  readonly run: number;
+  readonly sceneSteps: readonly {
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+  }[];
+  readonly entryUndo: {
+    readonly entryPath: string;
+    readonly undoId: number;
+    readonly adoptedKeys: readonly string[];
+  } | null;
+  readonly synopsisUndo: {
+    readonly changes: readonly FileChange[];
+    readonly priorFieldProvenance: readonly PriorFieldProvenance[];
+  } | null;
+}
 
 export interface UseCharacterDevStoreOptions {
   readonly projectRoot: string | null;
@@ -49,6 +70,15 @@ export interface CharacterDevStore {
   readonly draftsByEntry: Readonly<Record<string, CharacterDevDraft>>;
   readonly baselineByEntry: Readonly<Record<string, string>>;
   readonly undoByEntry: Readonly<Record<string, readonly EntryUndoRecord[]>>;
+  readonly impactUndoByFinding: Readonly<
+    Record<string, ImpactFindingUndoState>
+  >;
+  readonly setImpactFindingUndo: (
+    findingKey: string,
+    updater: (
+      prev: ImpactFindingUndoState | undefined,
+    ) => ImpactFindingUndoState | undefined,
+  ) => void;
   readonly lastDiffByEntry: Readonly<
     Record<
       string,
@@ -96,11 +126,13 @@ export interface CharacterDevStore {
   }) => Promise<{
     readonly error: string | null;
     readonly changedCount: number;
+    readonly undoId: number | null;
     readonly snapshotFile: string | null;
     readonly snapshotProblem: string | null;
   }>;
   readonly undoChanges: (params: {
     readonly entryPath: string;
+    readonly expectedUndoId?: number;
     readonly beforeEnqueue?: () => Promise<void>;
     readonly onApplied?: (bible: BibleData) => void;
   }) => Promise<{
@@ -160,6 +192,9 @@ export function useCharacterDevStore({
   const [overhaulModes, setOverhaulModes] = useState<
     Readonly<Record<string, FieldAdoptMode>>
   >({});
+  const [impactUndoByFinding, setImpactUndoByFinding] = useState<
+    Readonly<Record<string, ImpactFindingUndoState>>
+  >({});
   const [mutating, setMutating] = useState(false);
 
   const undoRef = useRef(undoByEntry);
@@ -192,8 +227,30 @@ export function useCharacterDevStore({
     setDryRunByEntry({});
     setOverhaulUnchecked(new Set());
     setOverhaulModes({});
+    setImpactUndoByFinding({});
     setMutating(false);
   }, [projectRoot, openSeq]);
+
+  const setImpactFindingUndo = useCallback(
+    (
+      findingKey: string,
+      updater: (
+        prev: ImpactFindingUndoState | undefined,
+      ) => ImpactFindingUndoState | undefined,
+    ) => {
+      setImpactUndoByFinding((prev) => {
+        const nextVal = updater(prev[findingKey]);
+        if (nextVal === undefined) {
+          if (!(findingKey in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[findingKey];
+          return copy;
+        }
+        return { ...prev, [findingKey]: nextVal };
+      });
+    },
+    [],
+  );
 
   const syncFromBible = useCallback((bible: BibleData) => {
     latestBibleRef.current = bible;
@@ -320,6 +377,7 @@ export function useCharacterDevStore({
             resolve({
               error: "作品が切り替わりました",
               changedCount: 0,
+              undoId: null,
               snapshotFile: null,
               snapshotProblem: null,
             });
@@ -345,6 +403,7 @@ export function useCharacterDevStore({
                     resolve({
                       error: "作品が切り替わりました",
                       changedCount: 0,
+                      undoId: null,
                       snapshotFile: null,
                       snapshotProblem: null,
                     });
@@ -357,6 +416,7 @@ export function useCharacterDevStore({
                   resolve({
                     error: `退避メモを作れなかったため一括採用を中止しました：${String(e)}`,
                     changedCount: 0,
+                    undoId: null,
                     snapshotFile: null,
                     snapshotProblem: null,
                   });
@@ -369,6 +429,7 @@ export function useCharacterDevStore({
               resolve({
                 error: "作品が切り替わりました",
                 changedCount: 0,
+                undoId: null,
                 snapshotFile,
                 snapshotProblem,
               });
@@ -386,6 +447,7 @@ export function useCharacterDevStore({
               resolve({
                 error: "作品が切り替わりました",
                 changedCount: 0,
+                undoId: null,
                 snapshotFile,
                 snapshotProblem,
               });
@@ -400,6 +462,7 @@ export function useCharacterDevStore({
                 error:
                   "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました",
                 changedCount: 0,
+                undoId: null,
                 snapshotFile,
                 snapshotProblem,
               });
@@ -409,6 +472,7 @@ export function useCharacterDevStore({
               resolve({
                 error: edit.message,
                 changedCount: 0,
+                undoId: null,
                 snapshotFile,
                 snapshotProblem,
               });
@@ -418,10 +482,12 @@ export function useCharacterDevStore({
               const changes = edit.changes ?? [];
               const diffs = edit.diffs ?? [];
               const priorProvenance = edit.prior_provenance ?? [];
+              let createdUndoId: number | null = null;
               if (changes.length > 0) {
                 undoSeqRef.current += 1;
+                createdUndoId = undoSeqRef.current;
                 const record: EntryUndoRecord = {
-                  id: undoSeqRef.current,
+                  id: createdUndoId,
                   entryPath,
                   label: undoLabel,
                   changes,
@@ -481,6 +547,7 @@ export function useCharacterDevStore({
               resolve({
                 error: null,
                 changedCount: diffs.length > 0 ? diffs.length : changes.length,
+                undoId: createdUndoId,
                 snapshotFile,
                 snapshotProblem,
               });
@@ -489,6 +556,7 @@ export function useCharacterDevStore({
             resolve({
               error: null,
               changedCount: 0,
+              undoId: null,
               snapshotFile,
               snapshotProblem,
             });
@@ -496,6 +564,7 @@ export function useCharacterDevStore({
             resolve({
               error: String(e),
               changedCount: 0,
+              undoId: null,
               snapshotFile,
               snapshotProblem,
             });
@@ -511,7 +580,7 @@ export function useCharacterDevStore({
   );
 
   const undoChanges: CharacterDevStore["undoChanges"] = useCallback(
-    ({ entryPath, beforeEnqueue, onApplied }) => {
+    ({ entryPath, expectedUndoId, beforeEnqueue, onApplied }) => {
       const capturedSession = sessionKeyRef.current;
       return new Promise((resolve) => {
         queueRef.current = queueRef.current.then(async () => {
@@ -529,6 +598,14 @@ export function useCharacterDevStore({
           if (top === undefined) {
             resolve({
               error: "取り消せる変更がありません",
+              provenanceProblem: null,
+            });
+            return;
+          }
+          if (expectedUndoId !== undefined && top.id !== expectedUndoId) {
+            resolve({
+              error:
+                "この変更の後に別の変更が加わったか、すでに取り消されています",
               provenanceProblem: null,
             });
             return;
@@ -684,6 +761,8 @@ export function useCharacterDevStore({
     draftsByEntry,
     baselineByEntry,
     undoByEntry,
+    impactUndoByFinding,
+    setImpactFindingUndo,
     lastDiffByEntry,
     dryRunByEntry,
     overhaulUnchecked,

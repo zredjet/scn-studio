@@ -7007,6 +7007,122 @@ button.sb-btn:hover {
   overflow-wrap: anywhere;
 }
 
+/* T5-05：影響確認の指摘カード内修正案引き出し */
+.impact-fix-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-soft);
+}
+
+.impact-fix-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--panel-bg);
+}
+
+.impact-fix-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.impact-fix-adopted {
+  background: var(--ai-tint);
+  color: var(--ai);
+}
+
+.impact-fix-synopsis dl dd {
+  white-space: pre-wrap;
+}
+
+/* T5-07：本文エディタ右パネルの 1 クリック AI 支援 */
+.editor-ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 16px;
+}
+
+.editor-ai-scene-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--paper);
+}
+
+.editor-ai-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--paper);
+}
+
+.editor-ai-check-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editor-ai-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-soft);
+}
+
+.editor-ai-selection-preview {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--panel-bg);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.editor-ai-cursor-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.editor-ai-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-soft);
+}
+
+@container ctx-panel (min-width: 520px) {
+  .editor-ai-check-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
 /* AI フォーカス（T5-03・D097）：左一覧を自動折りたたみ、「対象 40% : AI パネル 60%」の 2 ペインへ（狭い窓でも同じ）。 */
 .app[data-ai-focus="on"] .list-column,
 .app[data-ai-focus="on"] .ideas-main {
@@ -7074,7 +7190,9 @@ button.sb-btn:hover {
   }
 
   .char-dev-subtabs {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
 
   .char-dev-scope-cards {

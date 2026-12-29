@@ -1091,3 +1091,19 @@
     - 上部に対象セレクタバー（キャラ／エントリ・ルート／カード・シーン／章＋専用画面へのジャンプ）を置き、キャラ深掘り（案出し・問い返し・試し掛け合い・見直し・影響確認）・プロット AI・本文 AI・企画 AI・自律のすべてを広い中央領域でそのまま実行・比較・採用できるようにする（状態と採用・Undo は各画面と共有し二重実装しない）。
 - 理由：人の頼みと判断（2026-12-30。4 点の設計判断はすべて推奨案で合意）。Wave 1〜4 の実装速度・レビュー精度を高めるための構造整理と、AI 駆動作業を主役にした快適なレイアウト基盤を最初に整えるため。
 - 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`ai/connection/`・`complete.rs`・`navigate.rs`・`rename.rs`）、`app/src-tauri/src/`（`lib.rs`・`state.rs`・`analyze.rs`・`prefs.rs`・`ai/`・`story.rs`）、`app/src/`（`App.tsx`・`app/`・`preferences/`・`editor/{complete,navigate,Editor}.ts*`・`shell/{layout.ts,PanelLayoutContext.tsx}`・`ai/{AiScreen,CharacterWorkbench,PlotWorkbench,workbench}.ts*`・`styles/{tokens,app}.css`）。
+
+## D098 フェーズ5 Wave 1（設定DB他型への深掘り横展開・影響確認→修正案接続・本文エディタ右パネル 1 クリック AI 支援）（2026-12-30）
+
+- 決定：
+  - **T5-06（設定DB他型への深掘り・見直し・影響確認の横展開）**：
+    - 既存組み込みタスク ID 7 本（`character_candidates`・`character_questions`・`character_from_answers`・`character_dialogue`・`character_dialogue_reflect`・`character_overhaul`・`character_impact_scan`）を維持して既存 `ai/*.yaml` 上書き・CLI 互換を保ちつつ、対象を全 14 組み込み型＋カスタム型へ開放する。プロンプト・文脈見出し・観点プリセットを対象エントリの型（`TypeDef`）に合わせて動的に適応させる。
+    - 「試し掛け合い」は `character` 型に加えて `relationship` 型（参照項目から関係する 2 キャラを自動抽出し、反映案は関係性エントリの項目へ抽出）にも対応し、他の型では掛け合いタブを隠した 4 タブ構成にする。
+    - `compute_impact_scope` を非キャラ型へ補強し、`foreshadow` の `setup`/`payoff` シーン、`relationship` の関係 2 キャラ登場シーン、他型の名称／別名／`avoid` 言及と関連ルートあらすじを漏れなく抽出する。
+  - **T5-05（影響確認の指摘カードから修正案生成へ直接接続）**：
+    - 解決済み指摘（`!unresolved`）に対して、`scene` 指摘は新規組み込みタスク `impact_fix_scene`（`level: propose`、`output: diff`）で対象シーンの行差分案、`character`/`relationship`/`foreshadow`/`entry` 指摘は既存 `character_overhaul`（`output: field_candidates`）で対象エントリの項目提案、`synopsis` 指摘は既存 `plot_sync`（`level: propose`、`output: plot`）で該当ルートの改訂あらすじ案をカード内から直接生成し、それぞれ既存の採用・Undo 機構へ接続する。
+  - **T5-07（本文エディタ右パネルの 1 クリック AI 支援）**：
+    - `ContextPanel` 上部に「このシーン」／「AI 支援」タブを追加する（本文画面で AI フォーカス `⌥⌘A` を有効化したときは自動で「AI 支援」タブを開く）。
+    - 口調チェック（`tone_check`）・設定矛盾チェック（`setting_check`）・選択範囲の言い換え（`rephrase` の選択範囲リクエスト拡張＋インライン反映）・カーソル位置の続き 3 方向数行提案（新規組み込みタスク `continue_scene`、`output: continuation_candidates`）・スタブ下書き（`draft_stub`）の 5 機能を 1 クリック実行・採用できるようにする。
+    - 言い換え反映と続き挿入はライブエディタ（CodeMirror トランザクション）へ適用することで未保存編集中でも安全に働き、標準 `⌘Z` Undo・IME 変換中ガード・章切替時の誤挿入防止を満たす（保存済み行の `rephrase` 行ID採用とも併用可能）。
+- 理由：人の承認（2026-12-30、Wave 1 計画の 3 点合意）。タスク ID の乱立と二重実装を避けつつ、ローカル／クラウド／外部 CLI のすべてで定義ファイル手編集なしに企画・設定DB・プロット・本文の AI 共作ループを一気通貫で完成させるため。
+- 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`ai/{develop,impact,task,context,run,mod}.rs`・`scaffold.rs`）・`templates/ai/{impact_fix_scene,continue_scene,character_*}.yaml`、`app/src-tauri/src/ai/tasks.rs`、`app/src/`（`bible/`・`ai/`・`shell/ContextPanel.tsx`・`editor/{Editor,EditorAiPanel}.tsx`・`app/{EditorWorkspace,useAiAdapters,useCharacterDevStore}.ts*`・`App.tsx`・`styles/app.css`）。

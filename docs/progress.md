@@ -44,6 +44,26 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ5 Wave 1：設定DB全型への深掘り横展開・影響指摘からの直接修正案生成・本文右パネル 1 クリック AI 支援（T5-05〜T5-07、D098、人の頼み）
+
+- フェーズ5の Wave 1（T5-05〜T5-07、AI 共作の完成）を完了した
+- 主な変更：
+  - **T5-06（設定DB全型への深掘り・見直し・影響確認の横展開 `[1]`）**：
+    - 既存 7 タスク ID（`character_*`）の互換性を保ったまま、`crates/scn-core/src/ai/{develop,impact,context}.rs` とテンプレート 7 本を全 14 組み込み型＋ユーザー独自型へ適応（型名・項目定義に応じたプロンプト／見出し自動切替、`relationship` 型での関連 2 キャラ自動解決による試し掛け合い・関係設定反映、非対象型の掛け合い拒否）
+    - `compute_impact_scope` を非キャラ型へ拡張：`foreshadow` の `setup`/`payoff` シーン取り込み、`relationship` の関係 2 キャラ登場シーン＆該当ルートあらすじ取り込み、素材種別ごとの参照照合、変更前後の参照・別名・避ける表記による言及捕捉
+    - フロント `app/src/bible/{characterDev.ts,BibleScreen.tsx,CharacterDevPanel.tsx}`・`app/src/ai/CharacterWorkbench.tsx` で全 14 型の観点プリセットと型別 `<optgroup>` セレクタを導入（キャラ・関係型は 5 タブ、他型は掛け合い非表示の 4 タブ）
+  - **T5-05（影響確認の指摘カードから修正案生成への直接接続 `[2]`）**：
+    - 組み込みタスク `impact_fix_scene`（`level: propose`、`output: diff`、`context: [scene, target_entry, characters, terms, style]`）を追加し、CLI `scn ai context impact_fix_scene` にも対応（全 28 組み込みタスク、`samples/` は無変更）
+    - `CharacterImpactTab.tsx`・`ImpactFixDrawer.tsx`・`useCharacterDevStore.ts` で、解決済み指摘（`!unresolved`）カードから対象種別に応じて直接修正案を生成→Container Queries 左右 2 カラム比較→採用→出自巻き戻しつき一括 Undo まで完結（`scene` → `impact_fix_scene` 行差分、`character`/`relationship`/`foreshadow`/`entry` → `character_overhaul` 項目案、`synopsis` → `plot_sync` 改訂あらすじ）
+    - `Workspace::restore_files_with_provenance`・`PriorLineProvenance` を追加し、シーン差分採用・あらすじ採用の Undo 時にも `ai/provenance.jsonl` の出自を正確に巻き戻す
+  - **T5-07（本文エディタ右パネルの 1 クリック AI 支援 `[3]`）**：
+    - 出力形式 `TaskOutput::ContinuationCandidates`（`continuation_candidates`、閉じた strict JSON Schema）と組み込みタスク `continue_scene`、および `rephrase` の選択範囲対応・`DiffScope`（`LineIds` / `Selection`）を `crates/scn-core/src/ai/assist.rs` 等に追加
+    - `ContextPanel.tsx` に「このシーン」／「AI 支援」タブを新設（本文画面の AI フォーカス `⌥⌘A` で自動展開）し、`EditorAiPanel.tsx`・`editorAi.ts`・`Editor.tsx`・`EditorWorkspace.tsx` で口調チェック・設定矛盾チェック・選択範囲言い換え（行IDつき行も未保存行もインライン前後比較＆エディタ反映で `⌘Z` 即 Undo）・カーソル位置の続き 3 方向数行提案（1 クリック挿入）・スタブ下書きを完結
+  - 品質レビュー（`/tri-review`：Rust/Tauri/CLI・フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri / CLI**：`Loader::read`/`Loader::bible` への `ensure_inside_root` シンボリックリンク脱出防止、`DiffScope` による提案スコープ外・見出し等構造行の `unread` 除外と非矛盾指示、`assist.rs` の 4,000 字超 fail-closed・全角空白字下げ保持・不正末尾行ID除去・空案報告、`impact.rs` の非キャラ `usage_scenes` 分離・`before`/`after` 双方の参照抽出・種別つき素材照合・`relationship` 2 キャラ組の非統合・`ImpactFixSceneRequest` 検証、`develop.rs` の関連エントリ 200/280 字圧縮とカスタム `relationship` 反映フォールバック、`tasks.rs` の厳格 JSON/シーン照合、シーン・あらすじ Undo の出自ロールバック、`scn ai context impact_fix_scene` 対応
+    - **フロント UI**：`Editor.tsx` / `editorAi.ts` の CRLF 安全 `Text.of(lines)` と執筆モード `rangeTo` の行ID拡張・`replace_line_id` の `expectedBefore` 検証＆カーソル配置・`openSeq`/`inlineSeen` による別作品再適用防止・IME 変換中選択クリア・ライブカーソル位置への続き挿入・4,000 字／混在行IDガード、`EditorWorkspace.tsx` への選択スナップショット／適用済みキーリフトと `currentSceneSummary` ファイル照合、`ContextPanel.tsx` の `visible` 連動と検索バー併用解消、`EditorAiPanel.tsx` のスタブ完了／エラー表示分離・`liveSel` フォールバック廃止、`useAiWorkflow.ts` / `useAiAdapters.ts` / `useCharacterDevStore.ts` のセッション隔離・`runTask` 戻り値照合・影響修正中の他タブ競合ブロック・`expectedUndoId` 厳密照合、`characterDev.ts` / `CharacterImpactTab.tsx` / `ImpactFixDrawer.tsx` の `Object.hasOwn`・`unresolved` fail-closed・`parseImpactScanRequest` 凍結差分＆陳腐化警告・`mergeStoryUndoSteps`・`SynopsisFixResult` 競合再読込＆対象一致検証、`app.css` のサブタブ可変列
+  - 確かめたこと：`scripts/check-all` 成功（42 秒、Rust 569 件・app 336 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ5 Wave 0：基盤ファイル分割・補完／定義解決のコア一本化・AI パネル広幅化＆ワークベンチ化（T5-01〜T5-04、D097、人の頼み）
 
 - フェーズ5（Wave 0〜4：`docs/plan/phase5.md`）の土台となる Wave 0（T5-01〜T5-04）を完了した

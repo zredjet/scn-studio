@@ -45,6 +45,7 @@ import {
   onAiRunProgress,
   onAiSummarizeProgress,
   proposalFiles as readProposalFiles,
+  restoreFiles,
   runAiAuto,
   runAiSummarize,
   runAiTask,
@@ -69,8 +70,11 @@ import type {
   EntriesDraft,
   FieldProposal,
   FieldsWritten,
+  FileChange,
   IrDiagnostic,
   PlotWriteResult,
+  PriorFieldProvenance,
+  PriorLineProvenance,
   SettingsWrittenExtra,
   SkeletonScene,
   SummarizeResult,
@@ -154,6 +158,10 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     setSettingsVersion,
     setPlotVersion,
   } = opts;
+
+  const sessionKey = `${projectRoot ?? ""}\u0000${openSeq}`;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
 
   /** 走っている AI タスクの実行と、その回の番号（結果を受け取る回）。 */
   const [aiRunState, setAiRunState] = useState<RunState | null>(null);
@@ -581,8 +589,9 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       scene: string | null,
       digest: string | null,
       target?: SkeletonTarget,
-    ) => {
-      if (taskRun.current !== null) return;
+    ): number | null => {
+      if (taskRun.current !== null) return null;
+      const runSession = sessionKeyRef.current;
       aiRun.current += 1;
       const run = aiRun.current;
       const task = info.task;
@@ -599,9 +608,11 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
             run,
             scene,
             message: blocked,
+            request: target?.route ?? null,
+            sessionKey: runSession,
           }),
         );
-        return;
+        return null;
       }
       taskRun.current = run;
       taskRunTarget.current = { task: task.id, scene };
@@ -615,6 +626,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         ...h,
       ]);
       const finish = (result: RunResult, findings: number) => {
+        if (sessionKeyRef.current !== runSession) return;
         setAiResults((m) => new Map(m).set(task.id, result));
         setAiHistory((h) =>
           h.map((e) =>
@@ -626,7 +638,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       };
       runAiTask(task.id, scene, run, digest, target?.route ?? null)
         .then(async (outcome) => {
-          if (taskRun.current !== run) return;
+          if (taskRun.current !== run || sessionKeyRef.current !== runSession)
+            return;
           // 生成は、下書きをスタブに書き込む・ルートの骨格のスタブを足す（人が書いた行は変えない）。企画書と設定の
           // 下書きは空いている項目にだけ書き、値のある項目は案にする（T4-4・T4-5）。
           const written =
@@ -676,7 +689,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
                     return null;
                   })
               : null;
-          if (taskRun.current !== run) return;
+          if (taskRun.current !== run || sessionKeyRef.current !== runSession)
+            return;
           taskRun.current = null;
           setAiRunState(null);
           const source = `${outcome.connection} · ${outcome.model}`;
@@ -716,8 +730,10 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               entryQuestions: outcome.entry_questions,
               dialogue: outcome.dialogue,
               impactFindings: outcome.impact_findings,
+              continuationCandidates: outcome.continuation_candidates,
               request: target?.route ?? null,
               preview: target?.preview === true,
+              sessionKey: runSession,
               fields: written?.fields ?? [],
               created: written?.created ?? [],
               notes: [
@@ -731,7 +747,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           );
         })
         .catch((e: unknown) => {
-          if (taskRun.current !== run) return;
+          if (taskRun.current !== run || sessionKeyRef.current !== runSession)
+            return;
           taskRun.current = null;
           setAiRunState(null);
           finish(
@@ -741,10 +758,12 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               scene,
               message: String(e),
               request: target?.route ?? null,
+              sessionKey: runSession,
             },
             0,
           );
         });
+      return run;
     },
     [
       aiRun,
@@ -1127,19 +1146,63 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   }, [projectRoot, proposalsVersion, openSeq]);
 
   /**
-   * 提案を採用する（人の操作。T3-8）：章ごとに、今の本文に採用できる行だけを当てて保存し（コア）、エディタの本文を
-   * 置き換える。外部の変更とぶつかっている章には採用しない。結果の文を返す。
+   * 提案を採用する（人の操作。T3-8・T5-05）：章ごとに、今の本文に採用できる行だけを当てて保存し（コア）、エディタの本文を
+   * 置き換える。外部の変更とぶつかっている章には採用しない。
+   * `opts.blockDirty` が真のとき（影響確認からの直接採用）は未保存編集がある章への暗黙保存を拒否し、対象ファイル／シーンも厳密に絞る。
    */
-  const adopt = useCallback(
+  const adoptWithChanges = useCallback(
     async (
       set: ProposalSet,
       views: readonly AiProposalView[],
-    ): Promise<string> => {
+      adoptOpts?: {
+        readonly blockDirty?: boolean;
+        readonly expectedFile?: string | null;
+        readonly expectedScene?: string | null;
+      },
+    ): Promise<{
+      readonly message: string;
+      readonly changes: readonly FileChange[];
+      readonly priorLineProvenance: readonly PriorLineProvenance[];
+    }> => {
+      const capturedSession = sessionKeyRef.current;
       const parts: string[] = [];
-      for (const [file, proposals] of proposalsByFile(views)) {
+      const changes: FileChange[] = [];
+      const priorLineProvenance: PriorLineProvenance[] = [];
+      const filteredViews = views.filter((v) => {
+        if (
+          adoptOpts?.expectedFile != null &&
+          v.file !== adoptOpts.expectedFile
+        ) {
+          parts.push(
+            `^${v.proposal.line} は対象ファイル外の提案のため採用しませんでした`,
+          );
+          return false;
+        }
+        if (
+          adoptOpts?.expectedScene != null &&
+          v.scene !== adoptOpts.expectedScene
+        ) {
+          parts.push(
+            `^${v.proposal.line} は対象シーン外の提案のため採用しませんでした`,
+          );
+          return false;
+        }
+        return true;
+      });
+      for (const [file, proposals] of proposalsByFile(filteredViews)) {
+        if (sessionKeyRef.current !== capturedSession) {
+          parts.push("作品が切り替わったため採用を中止しました");
+          break;
+        }
         if (latest.current.conflicts.has(file)) {
           parts.push(
             `${file} は外部の変更とぶつかっています。選んでから採用します`,
+          );
+          continue;
+        }
+        if (adoptOpts?.blockDirty === true && latest.current.dirty.has(file)) {
+          parts.push(
+            `${file} には保存していない編集があります。先に本文を保存（⌘S）してから修正案を採用してください`,
           );
           continue;
         }
@@ -1153,7 +1216,15 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           set.task,
           set.model,
         );
+        if (sessionKeyRef.current !== capturedSession) {
+          parts.push("作品が切り替わりました");
+          break;
+        }
         if (result.kind === "saved") {
+          changes.push({ path: file, before: text, after: result.text });
+          if (result.prior_provenance !== undefined) {
+            priorLineProvenance.push(...result.prior_provenance);
+          }
           saved.current.set(file, result.text);
           buffers.current.set(file, result.text);
           mergeBases.current.delete(file);
@@ -1180,7 +1251,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         for (const s of result.skipped)
           parts.push(`^${s.line} は採用しませんでした：${s.reason}`);
       }
-      return parts.join("\n");
+      return { message: parts.join("\n"), changes, priorLineProvenance };
     },
     [
       buffers,
@@ -1190,6 +1261,65 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       saved,
       setConflicts,
       setDirty,
+      setSavedVersion,
+      showSummary,
+    ],
+  );
+
+  const adopt = useCallback(
+    async (
+      set: ProposalSet,
+      views: readonly AiProposalView[],
+    ): Promise<string> => (await adoptWithChanges(set, views)).message,
+    [adoptWithChanges],
+  );
+
+  /** 影響指摘のシーン・あらすじ修正採用を `restoreFiles` で元に戻す（出自復元・セッション検証付き。T5-05）。 */
+  const restoreStoryChanges = useCallback(
+    async (
+      changes: readonly FileChange[],
+      priorLineProvenance?: readonly PriorLineProvenance[],
+      priorFieldProvenance?: readonly PriorFieldProvenance[],
+    ): Promise<string | null> => {
+      if (changes.length === 0) return null;
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const res = await restoreFiles(
+          changes,
+          priorLineProvenance,
+          priorFieldProvenance,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return "作品が切り替わりました";
+        }
+        for (const w of res.written) {
+          const prev = buffers.current.get(w.file) ?? w.text;
+          saved.current.set(w.file, w.text);
+          buffers.current.set(w.file, w.text);
+          mergeBases.current.delete(w.file);
+          setDirty((d) => withoutFiles(d, new Set([w.file])));
+          if (w.file === latest.current.currentFile) {
+            replaceText(w.file, w.text, prev, prev);
+          }
+        }
+        if (changes.some((c) => c.path.startsWith("plot/"))) {
+          setPlotVersion((n) => n + 1);
+        }
+        setSavedVersion((n) => n + 1);
+        showSummary(res.summary, res.checks);
+        return null;
+      } catch (e: unknown) {
+        return String(e);
+      }
+    },
+    [
+      buffers,
+      latest,
+      mergeBases,
+      replaceText,
+      saved,
+      setDirty,
+      setPlotVersion,
       setSavedVersion,
       showSummary,
     ],
@@ -1282,6 +1412,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     cancelTaskRun,
     goToFinding,
     adopt,
+    adoptWithChanges,
+    restoreStoryChanges,
     toggleReject,
     goToProposal,
     dismissFinding,

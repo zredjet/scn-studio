@@ -93,7 +93,7 @@ cd my-novel
 scn check
 ```
 
-作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク26個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
+作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク28個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
 
 アプリの「新しい作品」も同じものを作る。
 
@@ -185,15 +185,15 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 
 - `--scene`：今のシーン（文脈に今のシーンや前のシーンの要約を入れるタスクで要る）。
 - `--route`：対象のルート（ルートの骨格、あらすじのタスク（`draft_plot`・`plot_sync`）、箱の案（`plot_alternatives`）、ネタ出し（`idea_brainstorm`）で。文脈のあらすじとプロットの並びもそのルートのものになる。箱の案では、`--scene` の箱の差し替えの案の文脈になる）。
-- `--entry`：対象の設定DBエントリのパス（例：`bible/entries/character/akari.md`。キャラクター深掘りAIの7タスクや設定の下書き `draft_entries` で使う。T4-39〜T4-41）。
+- `--entry`：対象の設定DBエントリのパス（例：`bible/entries/character/akari.md`。設定DB深掘りAIの7タスク、`impact_fix_scene`、設定の下書き `draft_entries` で使う。T4-39〜T4-41・T5-05・T5-06）。
 - `--partner`：掛け合い相手キャラクターのパス（`character_dialogue` で `--entry` と一緒に指定する。T4-39）。
-- `--change`：方針転換の指示や変更内容（`character_overhaul`・`character_impact_scan` では `--entry` と一緒に必須。`character_candidates`・`character_questions`・`character_dialogue` でも方向性やお題として渡せる。T4-40・T4-41）。
+- `--change`：方針転換の指示や変更内容（`character_overhaul`・`character_impact_scan`・`impact_fix_scene` では `--entry` と一緒に必須。`character_candidates`・`character_questions`・`character_dialogue` でも方向性やお題として渡せる。T4-40・T4-41・T5-05）。
 - `--tokens`：文脈の長さ（省くとタスクの接続先の `context_tokens`）。返す分（答えの分）を取っておき、残りに入らない節を決まった順で削る。
 - `--output-tokens`：返す分の上限（省くとタスクの接続先の `output_tokens`。それも無ければ文脈の長さの4分の1、多くて4096。`--tokens` だけを渡しても、接続先に `output_tokens` があればそれを使う）。考えるモデルは考える分も返す分に数えるので、大きく取る（16384 など）。
 - 標準エラーの1行目に、文脈の長さ、返す分、文脈の上限（文脈の長さ − 返す分）、見積もりが出る。
 - 終了コード：文脈の組み立てで実行できない（シーンが要るのに無い、削っても入りきらない、返す分の上限が文脈の長さ以上）と1、無いタスクや引数指定の誤り（`--change` 必須タスクでの省略など）は2。
 
-組み込みのタスク26個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
+組み込みのタスク28個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
 
 | タスク | 中身 | 既定の接続先 |
 | --- | --- | --- |
@@ -201,7 +201,9 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 | `tone_check` | 口調チェック | local |
 | `wording_check` | 表記ゆれと誤字 | local |
 | `setting_check` | 設定矛盾チェック | local |
-| `rephrase` | 言い換え候補（行の差分の提案） | local |
+| `rephrase` | 言い換え候補（行の差分の提案・選択範囲の言い換え） | local |
+| `continue_scene` | カーソル位置の続き 3 方向提案（数行の本文案） | local |
+| `impact_fix_scene` | 影響確認の指摘からシーン修正案を生成（行の差分の提案） | cloud |
 | `thin_branches` | 分岐の薄さの指摘 | cloud |
 | `branch_ideas` | 分岐案を出す | cloud |
 | `concept_questions` | 企画書とメモへの問い返し | cloud |
@@ -216,13 +218,13 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 | `draft_chapter` | 章を下書きまで仕上げる | cloud |
 | `draft_concept` | 企画書の下書き | cloud |
 | `draft_entries` | 設定の下書き | cloud |
-| `character_candidates` | キャラ設定の案出し（観点・項目別の複数案） | cloud |
-| `character_questions` | キャラへの問い返し（深掘り質問） | cloud |
-| `character_from_answers` | 回答からキャラ設定を更新提案 | cloud |
-| `character_dialogue` | キャラの試し掛け合い（5〜10行） | cloud |
-| `character_dialogue_reflect` | 掛け合いから口調・口癖を反映案に | cloud |
-| `character_overhaul` | キャラ設定の一括見直し（方針転換の整合提案） | cloud |
-| `character_impact_scan` | キャラ変更の影響範囲スキャン（矛盾洗い出し） | cloud |
+| `character_candidates` | 設定DBエントリの案出し（観点・項目別の複数案。全型対応） | cloud |
+| `character_questions` | 設定DBエントリへの問い返し（深掘り質問。全型対応） | cloud |
+| `character_from_answers` | 回答から設定DBエントリを更新提案（全型対応） | cloud |
+| `character_dialogue` | 試し掛け合い（キャラ型・関係型で 5〜10 行） | cloud |
+| `character_dialogue_reflect` | 掛け合いから口調・口癖や関係設定を反映案に | cloud |
+| `character_overhaul` | 設定DBエントリの一括見直し（方針転換の整合提案。全型対応） | cloud |
+| `character_impact_scan` | 設定変更の影響範囲スキャン（矛盾洗い出し。全型対応） | cloud |
 
 接続先（`local`・`cloud`）は `project.toml` に書かなくても組み込みで用意される（共有したい場合や追加したい場合だけ `[ai.<名前>]` を書く。規約の2節）。この端末だけの接続先の上書き（接続の種類・URL・モデル・文脈の長さ・返す分の上限・全タスク一括切替）とキーは、アプリの環境設定で行う。CLI はこの端末の上書きを読まないので、確かめるときは `--tokens`・`--output-tokens` で渡す。
 

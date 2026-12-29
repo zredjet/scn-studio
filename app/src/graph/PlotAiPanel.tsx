@@ -50,6 +50,8 @@ export interface PlotAiTask {
   readonly result: RunResult | undefined;
   /** このタスクを実行している最中か（前の回の結果を見せない）。 */
   readonly running: boolean;
+  /** 影響確認など別画面から同じタスクが走っているときの無効理由（T5-05）。 */
+  readonly blockedReason?: string | null;
 }
 
 export interface PlotAi {
@@ -242,6 +244,7 @@ export function PlotAiPanel({
           runner={ai.sync.runner(plotRequestArg(column.route, ""))}
           scene={null}
           label="箱からあらすじへ"
+          disabledReason={ai.sync.blockedReason ?? null}
         />
         {syncResult !== undefined && (
           <PlotDraftResult

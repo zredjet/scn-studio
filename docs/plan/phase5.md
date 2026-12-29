@@ -2,7 +2,7 @@
 
 フェーズ5では、AI パネルの広幅化・ワークベンチ化と土台整備（Wave 0）を起点に、AI 共作の完成（Wave 1）、執筆体験・エディタ UX の磨き込み（Wave 2）、長編・分岐の可視化（Wave 3）、実制作・外部連携・別ウィンドウ（Wave 4）を段階的に実装する。
 
-状態：Wave 0（T5-01〜T5-04、D097）完了（2026-12-30）。次は Wave 1（T5-05〜T5-07）の設計判断を確認して着手する。
+状態：Wave 0（T5-01〜T5-04、D097）完了・Wave 1（T5-05〜T5-07、D098）完了（2026-12-30）。次は Wave 2（T5-08〜T5-12）の設計確認。
 
 ---
 
@@ -227,12 +227,85 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 
 ---
 
-## Wave 1〜4 概要メモ（各 Wave 着手前に詳細化）
+## Wave 1 詳細仕様（AI 共作の完成：`T5-05`〜`T5-07`・D098）
 
-### Wave 1（AI 共作の完成）
-- **T5-05 `[2]` 影響確認 → 修正案生成**：`ImpactFinding` カードに「修正案を作る」ボタンを追加。`scene` 指摘なら該当シーンと変更差分を渡して行差分（`diff`）、他エントリ（`character`/`relationship`/`foreshadow`/`entry`）なら対象エントリへの `field_candidates`、あらすじ（`synopsis`）なら `plot` 提案を生成し、既存の採用・Undo フローへ直接接続する。
-- **T5-06 `[1]` 設定DB他型への深掘り横展開**：`CharacterDevPanel` を型汎用 `EntryDevPanel` へ発展させ、`relationship`・`foreshadow`・`world_rule`・`organization`・`place`・`item`・`term` およびカスタム型でも観点プリセット自動適応・案出し・問い返し・見直し・影響確認が動くようにする（掛け合いはキャラクター型／関係性型［関係する2キャラ間］に対応）。
-- **T5-07 `[3]` 本文エディタ右パネルの 1 クリック AI 支援**：`ContextPanel` に「AI」タブ（または節）を追加し、今のシーンに対する口調チェック・設定矛盾チェック・スタブ下書き、選択範囲の言い換え（インライン差分採用）、カーソル位置の続き 3 方向数行提案（新規組み込みタスク）を 1 クリックで実行・採用できるようにする。
+Wave 0 で整えた広幅右パネル・AI フォーカス・2 カラム統合ワークベンチの上に、設定DB他型への深掘り横展開（T5-06）、影響確認から修正案生成への直接接続（T5-05）、本文エディタ右パネルの 1 クリック AI 支援（T5-07）を実装する。実装は土台となる T5-06 → T5-05 → T5-07 の順に進める。
+
+### T5-06 深掘り・一括見直し・影響確認を設定DB他型へ横展開（`[1]`）
+
+**目的**：キャラクター限定だった深掘り AI（案出し・問い返し・試し掛け合い・一括見直し・影響確認）を、設定DBの全 14 組み込み型（`relationship`・`foreshadow`・`world_rule`・`organization`・`place`・`item`・`term`・`event`・`species`・`ability`・`culture`・`motif`・`generic`）およびユーザー独自型へ横展開する。
+
+**設計**
+1. **既存タスク ID 互換＋型動的プロンプト（`crates/scn-core/src/ai/develop.rs`・`templates/ai/character_*.yaml`）**
+   - 既存 7 タスク ID（`character_candidates`・`character_questions`・`character_from_answers`・`character_dialogue`・`character_dialogue_reflect`・`character_overhaul`・`character_impact_scan`）を維持し、既存 `ai/*.yaml` 上書き・CLI・テストと 100% 互換を保つ（タスク一覧を肥大化させない）。
+   - `develop.rs` / `impact.rs` のリクエスト組み立てで、対象エントリが `character` 型以外のときは型名（`TypeDef.name`）と型の項目定義を明示した対象指示へ自動適応し、`target_entry` の見出しも型名を表示する。
+   - 試し掛け合い（`character_dialogue` / `character_dialogue_reflect`）は `character` 型に加え `relationship` 型にも対応する（`relationship` ではエントリ内のキャラ参照項目から関係する 2 キャラを自動解決し、反映案も関係性エントリの編集可能項目から抽出）。それ以外の型では `with_dialogue_request` が対象外を明示拒否し、UI も掛け合いタブを非表示の 4 タブ構成にする。
+2. **他型対応の影響範囲スキャン（`crates/scn-core/src/ai/impact.rs`）**
+   - `compute_impact_scope` を非キャラ型へ補強：
+     - `foreshadow`：`setup`・`payoff` フィールドのシーンIDを登場／関連シーンへ直接取り込み、変更前後の伏線内容と該当シーン・ルートあらすじを紐づける。
+     - `relationship`：関係する 2 キャラ（参照項目）の両方または一方が登場するシーン・該当ルートのあらすじ・両キャラのエントリを影響範囲へ取り込む。
+     - `place`・`item`・`term`・`organization`・`world_rule`・`event`・`ability`・`culture`・`motif`・独自型：`entry_usage` に加え、エントリ名／別名／`avoid`（用語の避ける表記）／変更前名称による本文言及シーン、関連ルートあらすじ、参照先・被参照エントリを抽出。
+3. **型別観点プリセットとフロント統合（`app/src/bible/characterDev.ts`・`BibleScreen.tsx`・`CharacterDevPanel.tsx`・`CharacterWorkbench.tsx`・`useCharacterDevStore.ts`）**
+   - 全 14 組み込み型の観点プリセットを定義し、作品の `TypeDef.fields` と積集合を取る（カスタム型や積集合が空の型は「主な設定」「詳細・本文」へ自動分類＋「項目を選ぶ」常時有効）。
+   - `BibleScreen.tsx` で全型の右カラムに「逆引き」／「深掘りAI」タブを表示（キャラクター型は従来どおり 5 タブ、`relationship` 型は 2 キャラ掛け合い対応 5 タブ、他型は 4 タブ）。
+   - `AiScreen`（`CharacterWorkbench.tsx`）の対象セレクタを型別 `<optgroup>` で全設定DBエントリ選択可能にし、掛け合い系タスク時は `character`・`relationship` 型のみに絞り込む。
+
+**完了条件**
+- [x] `character` 以外の全組み込み型（`relationship`・`foreshadow`・`world_rule`・`organization`・`place`・`item`・`term` 等）およびカスタム型で案出し・問い返し・一括見直し・影響確認が実行・採用・退避・一括 Undo できる
+- [x] `relationship` 型で関係する 2 キャラ間の試し掛け合いと関係性項目への反映案抽出が動作する
+- [x] Rust（`ai_develop.rs`）・フロント（`character_dev.test.ts` / `workbench.test.ts`）に非キャラ型・`relationship` 型の自動テストがある
+
+---
+
+### T5-05 影響確認（T4-41）の指摘カードから修正案生成へ直接接続（`[2]`）
+
+**目的**：影響範囲スキャン（`character_impact_scan`）が出した指摘カードから「直しに行く」手作業を減らし、指摘の対象種別に応じた修正案（シーン行差分 `diff`・他エントリ項目案 `field_candidates`・あらすじ案 `plot`）をカードから 1 クリック生成→比較→採用→Undo まで完結させる。
+
+**設計**
+1. **3 ルートの修正案生成（`crates/scn-core`・`app/src-tauri`）**
+   - **`scene` 指摘向け**：新規組み込みタスク `impact_fix_scene`（`level: propose`、`output: diff`、`context: [scene, target_entry, characters, terms, style]`）を追加。リクエスト JSON `ImpactFixSceneRequest { entry, diffs, change_summary, finding_target_id, finding_line, finding_message, finding_suggestion }` を受け取り、対象シーンの行IDつき `Proposal` を生成。採用は既存の `adopt_proposals`、Undo は既存の `restore_files` を使う（対象章に未保存編集がある場合は採用前に保存を促す）。
+   - **他設定DBエントリ（`character` / `relationship` / `foreshadow` / `entry`）指摘向け**：既存の `character_overhaul`（`output: field_candidates`）に対象エントリ（`finding.target_path`）と、元変更差分＋指摘内容をまとめた修正方針を渡して提案を生成。採用は既存の `adopt_field_proposals`（退避チェック付き）、Undo は `restore_bible_files` をそのまま共有する。
+   - **`synopsis` 指摘向け**：既存の `plot_sync`（`level: propose`、`output: plot`）に対象ルートと、元変更差分＋指摘内容をまとめた `direction` を渡して改訂あらすじ案を生成。採用は既存の `adopt_plot_draft`、Undo は `restore_files` を使う。
+2. **指摘カード内での比較・採用・Undo UI（`app/src/bible/CharacterImpactTab.tsx`・`useCharacterDevStore.ts`）**
+   - 解決済み指摘カード（`!f.unresolved`）に「修正案を作る」ボタンを配置（`unresolved` は対象不確定のため無効＋理由表示）。
+   - 実行後、カード直下に展開される修正案パネルで、Container Queries の左右 2 カラム差分（`scene`: 行ごと選択採用、`entry`: 項目選択＋型別モード＋退避、`synopsis`: 前後比較採用）と「元に戻す」を提供。
+   - 採用後は本文／設定DB／プロット画面へ即座に同期し、カードに採用済みバッジを表示。
+
+**完了条件**
+- [x] `scene`・他エントリ・`synopsis` の 3 種すべての解決済み指摘カードから修正案生成→比較→採用→Undo まで完結する
+- [x] `impact_fix_scene` が組み込みタスクとして定義ファイル手編集不要・ローカル／クラウド／CLI 全対応で動く
+- [x] Rust（`ai_develop.rs`）・フロント（`character_dev.test.ts`）にリクエスト生成・修正案パース・安全ガードのテストがある
+
+---
+
+### T5-07 本文エディタ右パネルでの 1 クリック AI 支援（`[3]`）
+
+**目的**：本文執筆中に「AI」画面へ行ったり来たりせず、エディタ右パネル（＋AI フォーカス `⌥⌘A`）から 1 クリックで口調・設定矛盾チェック、選択範囲の言い換え、カーソル位置の続き 3 方向数行提案、スタブ下書きを実行・インライン採用できるようにする。
+
+**設計**
+1. **新規組み込みタスク `continue_scene`（カーソル位置の続き 3 方向数行提案）**
+   - `TaskOutput::ContinuationCandidates`（`continuation_candidates`、`level: propose`）と組み込みタスク `continue_scene`（`context: [scene, style, characters, terms, variables, previous_summaries]`）を `scn-core` に追加。
+   - リクエスト JSON `ContinueSceneRequest { before_cursor, after_cursor, cursor_line, direction, count }` を受け取り、未保存編集中のライブ本文を含むカーソル前後文脈から、切り口の異なる 3 方向（既定 3 案、各 3〜6 行の `.scn` テキスト）を閉じた strict JSON Schema（`{ candidates: [{ label, reason, text }] }`）で生成・正規化（行IDの誤混入除去・空案除外）。
+2. **選択範囲の言い換え拡張（`rephrase` の選択範囲対応）**
+   - 既存の `rephrase`（`output: diff`）および `task_for` を拡張し、`route` に `RephraseRequest { selection_text, selection_lines, direction, before_context, after_context }` が渡された場合は選択範囲に絞って言い換え案を生成する。
+   - 保存済みで行IDがある選択行は `Proposal` として前後比較＋採用（またはエディタバッファへのインライン置換で `⌘Z` Undo 対応）。行IDが未付与の未保存行を選択している場合でも、ライブバッファ上の選択範囲を安全に置換できるフォールバック（新規 `output` を増やさず `Proposal` / インライン置換テキストで扱い、ファイル・選択バージョン一致を検証）を備える。
+3. **本文エディタ右パネル UI（`app/src/shell/ContextPanel.tsx`・`app/src/editor/EditorAiPanel.tsx`・`EditorWorkspace.tsx`・`Editor.tsx`）**
+   - `ContextPanel` 上部に「このシーン」／「AI 支援」の 2 タブを新設（本文画面で AI フォーカス `⌥⌘A` を有効化すると自動で「AI 支援」タブを開く）。
+   - 「AI 支援」タブに共通の接続先セレクタと 5 つの 1 クリック支援を配置：
+     - **点検**：口調チェック（`tone_check`）・設定矛盾チェック（`setting_check`）→ エディタ行マーク＆指摘カード即反映
+     - **選択範囲の言い換え**：現在の選択テキスト（またはカーソル行）のプレビュー＋任意の方向性入力 → インライン前後差分比較＆「本文へ反映」（エディタ置換なので `⌘Z` で即 Undo 可能）
+     - **続きの 3 方向提案**（`continue_scene`）：カーソル位置・任意の方向性入力 → 広幅時は 2 列カードで 3 方向（3〜6 行）を比較し、「カーソル位置に挿入」1 クリックでエディタへ挿入（`⌘Z` 即 Undo、ファイル切替時は誤挿入防止）
+     - **スタブ下書き**（`draft_stub`）：現在シーンがスタブのとき先頭に強調表示、生成プレビュー→採用（AI下書き＋出自記録）
+   - 日本語 IME 変換中は実行・挿入をすべて抑止。
+
+**完了条件**
+- [x] 本文エディタ右パネルの「AI 支援」タブから口調チェック・設定矛盾チェック・選択範囲言い換え・続き 3 方向提案・スタブ下書きがすべて 1 クリック実行・採用できる
+- [x] 続き挿入と言い換え反映がエディタの未保存状態・`⌘Z` Undo・IME 変換中ガード・章切替安全性と矛盾しない
+- [x] `continue_scene` が定義ファイル不要・ローカル／クラウド／CLI 全対応で動き、Rust・フロント双方に自動テストがある
+
+---
+
+## Wave 2〜4 概要メモ（各 Wave 着手前に詳細化）
 
 ### Wave 2（執筆体験・エディタ UX の磨き込み）
 - **T5-08 `[7]` テーマ切替**：`tokens.css` にライト（既定）／ダーク／セピア（紙色）等のテーマセット（`data-theme`）を定義し、`viewPrefs` と環境設定・コマンドパレットから切替可能にする（CodeMirror 構文ハイライト・プレビュー別窓とも同期、`styles.test.ts` 対応）。

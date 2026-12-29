@@ -27,8 +27,12 @@ import type {
 import {
   applyCandidateDecisions,
   findExactCharacterTask,
+  type ImpactFixKind,
+  isImpactFixOverhaulRequest,
+  isImpactFixPlotRequest,
   requestEntryPath,
 } from "../bible/characterDev.ts";
+import type { ImpactFixRunnerAi } from "../bible/ImpactFixDrawer.tsx";
 import { type FieldOrigin, fieldOrigins } from "../bible/origin.ts";
 import {
   brainstormKey,
@@ -42,6 +46,8 @@ import type {
   FieldAdoptMode,
   IdeaCandidate,
 } from "../core/types.ts";
+import type { EditorAiAdapter } from "../editor/EditorAiPanel.tsx";
+import { isRephraseSelectionRequest } from "../editor/editorAi.ts";
 import type { PlotAi } from "../graph/PlotAiPanel.tsx";
 import { aiStatus, type TestRecord } from "../preferences/connection.ts";
 
@@ -71,7 +77,7 @@ export interface UseAiAdaptersOptions {
     scene: string | null,
     digest: string | null,
     target?: SkeletonTarget,
-  ) => void;
+  ) => number | null;
   readonly cancelTaskRun: () => void;
   readonly hideResult: (run: number) => void;
   readonly setIdeasVersion: Dispatch<SetStateAction<number>>;
@@ -136,6 +142,32 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     readonly task: string;
     readonly entry: string | null;
   } | null>(null);
+  /** T5-05 影響指摘からの修正案キャッシュ（`findingKey` ごとに保持し通常タブと分離する）。 */
+  const [impactFixOk, setImpactFixOk] = useState<
+    ReadonlyMap<string, Extract<RunResult, { readonly kind: "ok" }>>
+  >(() => new Map());
+  const [impactFixFail, setImpactFixFail] = useState<
+    ReadonlyMap<string, Extract<RunResult, { readonly kind: "failed" }>>
+  >(() => new Map());
+  const [impactFixRunning, setImpactFixRunning] = useState<{
+    readonly findingKey: string;
+    readonly task: string;
+    readonly request: string;
+  } | null>(null);
+  const impactFixActiveRef = useRef<{
+    readonly findingKey: string;
+    readonly task: string;
+    readonly request: string;
+    readonly runId: number;
+  } | null>(null);
+  /** T5-07 エディタ右パネル「言い換え」の専用結果キャッシュ（AI画面の rephrase と衝突させない）。 */
+  const [editorRephraseRes, setEditorRephraseRes] = useState<RunResult | null>(
+    null,
+  );
+  const [editorRephraseRunning, setEditorRephraseRunning] = useState<{
+    readonly run: number;
+    readonly scene: string | null;
+  } | null>(null);
   /** 現在の作品セッション識別子（作品切替後に遅延解決した旧セッションのキャッシュ汚染を防ぐ）。 */
   const sessionKey = `${projectRoot ?? ""}\u0000${openSeq}`;
   const sessionKeyRef = useRef(sessionKey);
@@ -154,6 +186,12 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     setCharOkResults(new Map());
     setCharFailResults(new Map());
     setCharRunningTarget(null);
+    setImpactFixOk(new Map());
+    setImpactFixFail(new Map());
+    setImpactFixRunning(null);
+    impactFixActiveRef.current = null;
+    setEditorRephraseRes(null);
+    setEditorRephraseRunning(null);
   }, [projectRoot, openSeq]);
 
   // プロットとフローへの支援（T3-10）に使うタスク。組み込みの名前のタスク、無ければ出力の形が合うもの。
@@ -312,27 +350,46 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     info: AiTaskInfo | null,
     preview: boolean,
   ): PlotAi["draft"] => {
-    const result = info === null ? undefined : aiResults.get(info.task.id);
+    const rawResult = info === null ? undefined : aiResults.get(info.task.id);
+    // 影響確認のあらすじ修正案（impact_fix: true）で実行した plot_sync 結果はプロット画面へ混ぜない（T5-05）。
+    const result =
+      rawResult !== undefined &&
+      rawResult.kind !== "cancelled" &&
+      isImpactFixPlotRequest(rawResult.request)
+        ? undefined
+        : rawResult;
+    const blockedByImpact =
+      impactFixRunning !== null &&
+      info !== null &&
+      impactFixRunning.task === info.task.id;
     return {
       id: info?.task.id ?? null,
       runner: (request) => ({
         info,
-        running: aiRunState,
+        running: blockedByImpact ? null : aiRunState,
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-        onRun: (i, scene, digest) =>
-          runTask(i, scene, digest, {
+        onRun: (i, scene, digest) => {
+          const started = runTask(i, scene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview,
-          }),
+          });
+          if (started === null) return;
+          impactFixActiveRef.current = null;
+          setImpactFixRunning(null);
+        },
         onCancel: cancelTaskRun,
       }),
       result: resultShown(result?.run, hiddenResults) ? result : undefined,
-      running: info !== null && aiRunState?.task === info.task.id,
+      running:
+        info !== null && aiRunState?.task === info.task.id && !blockedByImpact,
+      blockedReason: blockedByImpact
+        ? "影響確認のあらすじ修正案を作成しています"
+        : null,
     };
   };
 
@@ -445,10 +502,60 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     "impact_findings",
     "review",
   );
+  const impactFixSceneTask = findExactCharacterTask(
+    aiTasks,
+    "impact_fix_scene",
+    "diff",
+    "propose",
+  );
 
   useEffect(() => {
     if (aiResults.size === 0) return;
     if (lastResetSession.current !== sessionKey) return;
+    const activeFix = impactFixActiveRef.current;
+    if (activeFix !== null) {
+      const fixRes = aiResults.get(activeFix.task);
+      if (
+        fixRes !== undefined &&
+        (fixRes.sessionKey === undefined || fixRes.sessionKey === sessionKey) &&
+        fixRes.run === activeFix.runId
+      ) {
+        if (fixRes.kind === "ok") {
+          setImpactFixOk((prev) => {
+            if (prev.get(activeFix.findingKey)?.run === fixRes.run) return prev;
+            const next = new Map(prev);
+            next.set(activeFix.findingKey, fixRes);
+            return next;
+          });
+          setImpactFixFail((prev) => {
+            if (!prev.has(activeFix.findingKey)) return prev;
+            const next = new Map(prev);
+            next.delete(activeFix.findingKey);
+            return next;
+          });
+        } else if (fixRes.kind === "failed") {
+          setImpactFixFail((prev) => {
+            if (prev.get(activeFix.findingKey)?.run === fixRes.run) return prev;
+            const next = new Map(prev);
+            next.set(activeFix.findingKey, fixRes);
+            return next;
+          });
+        }
+        impactFixActiveRef.current = null;
+      }
+    }
+    const rephraseRes = aiResults.get("rephrase");
+    if (
+      rephraseRes !== undefined &&
+      rephraseRes.kind !== "cancelled" &&
+      (rephraseRes.sessionKey === undefined ||
+        rephraseRes.sessionKey === sessionKey) &&
+      isRephraseSelectionRequest(rephraseRes.request)
+    ) {
+      setEditorRephraseRes((prev) =>
+        prev?.run === rephraseRes.run ? prev : rephraseRes,
+      );
+    }
     const ids = [
       "character_candidates",
       "character_questions",
@@ -460,7 +567,20 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     ];
     for (const id of ids) {
       const res = aiResults.get(id);
-      if (res === undefined || res.kind === "cancelled") continue;
+      if (
+        res === undefined ||
+        res.kind === "cancelled" ||
+        (res.sessionKey !== undefined && res.sessionKey !== sessionKey)
+      ) {
+        continue;
+      }
+      // 影響確認の他エントリ修正案として実行した character_overhaul は通常の見直しタブへ混ぜない。
+      if (
+        id === "character_overhaul" &&
+        isImpactFixOverhaulRequest(res.request)
+      ) {
+        continue;
+      }
       const entry = requestEntryPath(res.request);
       if (entry === null) continue;
       const cacheKey = `${id}\u0000${entry}`;
@@ -489,47 +609,73 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   }, [aiResults, sessionKey]);
 
   useEffect(() => {
-    if (aiRunState === null && charRunningTarget !== null) {
-      setCharRunningTarget(null);
+    if (aiRunState === null) {
+      if (charRunningTarget !== null) setCharRunningTarget(null);
+      if (impactFixRunning !== null) setImpactFixRunning(null);
+      if (editorRephraseRunning !== null) setEditorRephraseRunning(null);
+      // キャンセル等で実行が終わった場合、完了済みの結果が既にあれば上の effect で回収済み、無ければ参照を掃除する。
+      if (
+        impactFixActiveRef.current !== null &&
+        aiResults.get(impactFixActiveRef.current.task)?.run !==
+          impactFixActiveRef.current.runId
+      ) {
+        impactFixActiveRef.current = null;
+      }
     }
-  }, [aiRunState, charRunningTarget]);
+  }, [
+    aiRunState,
+    aiResults,
+    charRunningTarget,
+    impactFixRunning,
+    editorRephraseRunning,
+  ]);
 
-  const charTaskOf = (info: AiTaskInfo | null): CharacterDevTask => ({
-    id: info?.task.id ?? null,
-    runner: (request) => ({
-      info,
-      running:
-        aiRunState !== null &&
-        info !== null &&
-        aiRunState.task === info.task.id &&
-        charRunningTarget !== null &&
-        charRunningTarget.task === info.task.id &&
-        charRunningTarget.entry !== requestEntryPath(request)
-          ? null
-          : aiRunState,
-      connections: aiTaskConnections,
-      activeConnection: aiActiveConnection,
-      onChooseConnection: chooseTaskConnection,
-      onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-      onRun: (i, scene, digest) => {
-        setCharRunningTarget({
-          task: i.task.id,
-          entry: requestEntryPath(request),
-        });
-        runTask(i, scene, digest, {
-          route: request,
-          file: null,
-          newChapter: null,
-          preview: false,
-        });
-      },
-      onCancel: cancelTaskRun,
-    }),
-    resultFor: (entryPath: string) => {
-      if (info === null) return { ok: null, failed: null };
-      const cacheKey = `${info.task.id}\u0000${entryPath}`;
-      const okRaw = charOkResults.get(cacheKey);
-      const failRaw = charFailResults.get(cacheKey);
+  const impactFixTaskForKind = (kind: ImpactFixKind): AiTaskInfo | null => {
+    if (kind === "scene") return impactFixSceneTask;
+    if (kind === "entry") return charOverhaulTask;
+    return plotSyncTask;
+  };
+
+  const impactFixRunnerAi: ImpactFixRunnerAi = {
+    runner: (findingKey, kind, request, targetScene) => {
+      const info = impactFixTaskForKind(kind);
+      return {
+        info,
+        running:
+          aiRunState !== null &&
+          info !== null &&
+          aiRunState.task === info.task.id &&
+          impactFixRunning !== null &&
+          impactFixRunning.findingKey === findingKey
+            ? aiRunState
+            : null,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, scene) =>
+          prepareAiTask(task, scene ?? targetScene, request),
+        onRun: (i, scene, digest) => {
+          const started = runTask(i, scene ?? targetScene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview: false,
+          });
+          if (started === null) return;
+          impactFixActiveRef.current = {
+            findingKey,
+            task: i.task.id,
+            request,
+            runId: started,
+          };
+          setImpactFixRunning({ findingKey, task: i.task.id, request });
+        },
+        onCancel: cancelTaskRun,
+      };
+    },
+    resultFor: (findingKey) => {
+      const okRaw = impactFixOk.get(findingKey);
+      const failRaw = impactFixFail.get(findingKey);
       return {
         ok:
           okRaw !== undefined && resultShown(okRaw.run, hiddenResults)
@@ -541,17 +687,104 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             : null,
       };
     },
-    runningForOtherEntry: (entryPath: string) =>
+    runningForOther: (findingKey) =>
       aiRunState !== null &&
+      impactFixRunning !== null &&
+      impactFixRunning.findingKey !== findingKey,
+    otherTaskRunning: (kind) => {
+      if (aiRunState === null) return false;
+      const info = impactFixTaskForKind(kind);
+      if (info === null) return true;
+      if (impactFixRunning !== null) return false;
+      return true;
+    },
+    onDismiss: (findingKey, run) => {
+      hideResult(run);
+      setImpactFixOk((prev) => {
+        if (prev.get(findingKey)?.run !== run) return prev;
+        const next = new Map(prev);
+        next.delete(findingKey);
+        return next;
+      });
+      setImpactFixFail((prev) => {
+        if (prev.get(findingKey)?.run !== run) return prev;
+        const next = new Map(prev);
+        next.delete(findingKey);
+        return next;
+      });
+    },
+  };
+
+  const charTaskOf = (info: AiTaskInfo | null): CharacterDevTask => {
+    const ownedByImpactFix =
+      impactFixRunning !== null &&
       info !== null &&
-      aiRunState.task === info.task.id &&
-      charRunningTarget !== null &&
-      charRunningTarget.task === info.task.id &&
-      charRunningTarget.entry !== entryPath,
-    otherTaskRunning:
-      aiRunState !== null &&
-      (info === null || aiRunState.task !== info.task.id),
-  });
+      impactFixRunning.task === info.task.id;
+    return {
+      id: info?.task.id ?? null,
+      runner: (request) => ({
+        info,
+        running:
+          ownedByImpactFix ||
+          (aiRunState !== null &&
+            info !== null &&
+            aiRunState.task === info.task.id &&
+            charRunningTarget !== null &&
+            charRunningTarget.task === info.task.id &&
+            charRunningTarget.entry !== requestEntryPath(request))
+            ? null
+            : aiRunState,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+        onRun: (i, scene, digest) => {
+          const started = runTask(i, scene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview: false,
+          });
+          if (started === null) return;
+          impactFixActiveRef.current = null;
+          setImpactFixRunning(null);
+          setCharRunningTarget({
+            task: i.task.id,
+            entry: requestEntryPath(request),
+          });
+        },
+        onCancel: cancelTaskRun,
+      }),
+      resultFor: (entryPath: string) => {
+        if (info === null) return { ok: null, failed: null };
+        const cacheKey = `${info.task.id}\u0000${entryPath}`;
+        const okRaw = charOkResults.get(cacheKey);
+        const failRaw = charFailResults.get(cacheKey);
+        return {
+          ok:
+            okRaw !== undefined && resultShown(okRaw.run, hiddenResults)
+              ? okRaw
+              : null,
+          failed:
+            failRaw !== undefined && resultShown(failRaw.run, hiddenResults)
+              ? failRaw
+              : null,
+        };
+      },
+      runningForOtherEntry: (entryPath: string) =>
+        !ownedByImpactFix &&
+        aiRunState !== null &&
+        info !== null &&
+        aiRunState.task === info.task.id &&
+        charRunningTarget !== null &&
+        charRunningTarget.task === info.task.id &&
+        charRunningTarget.entry !== entryPath,
+      otherTaskRunning:
+        ownedByImpactFix ||
+        (aiRunState !== null &&
+          (info === null || aiRunState.task !== info.task.id)),
+    };
+  };
 
   const characterDevAi: CharacterDevAi = {
     candidates: charTaskOf(charCandidatesTask),
@@ -647,6 +880,166 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     onCancel: cancelTaskRun,
   });
 
+  // T5-07：本文エディタ右パネルの 1 クリック AI 支援用アダプタ（欠損時に別タスクへ誤フォールバックしないよう厳密一致）。
+  const toneCheckTask = findExactCharacterTask(
+    aiTasks,
+    "tone_check",
+    "findings",
+    "review",
+  );
+  const settingCheckTask = findExactCharacterTask(
+    aiTasks,
+    "setting_check",
+    "findings",
+    "review",
+  );
+  const draftStubTask = findExactCharacterTask(
+    aiTasks,
+    "draft_stub",
+    "draft",
+    "generate",
+  );
+  const rephraseTask = findExactCharacterTask(
+    aiTasks,
+    "rephrase",
+    "diff",
+    "propose",
+  );
+  const continueSceneTask = findExactCharacterTask(
+    aiTasks,
+    "continue_scene",
+    "continuation_candidates",
+    "propose",
+  );
+
+  const visibleResultOf = (task: AiTaskInfo | null): RunResult | null => {
+    if (task === null) return null;
+    const raw = aiResults.get(task.task.id);
+    if (
+      raw === undefined ||
+      (raw.sessionKey !== undefined && raw.sessionKey !== sessionKey)
+    ) {
+      return null;
+    }
+    return resultShown(raw.run, hiddenResults) ? raw : null;
+  };
+  const sceneRunnerOf = (
+    info: AiTaskInfo | null,
+    sceneId: string | null,
+  ): TaskRunner => ({
+    info,
+    running:
+      aiRunState !== null &&
+      info !== null &&
+      aiRunState.task === info.task.id &&
+      aiRunState.scene === sceneId
+        ? aiRunState
+        : null,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
+    onPrepare: prepareAiTask,
+    onRun: (i, scene, digest) => {
+      runTask(i, scene, digest);
+    },
+    onCancel: cancelTaskRun,
+  });
+
+  const editorAi: EditorAiAdapter = {
+    toneCheck: {
+      runner: (sceneId) => sceneRunnerOf(toneCheckTask, sceneId),
+      result: visibleResultOf(toneCheckTask),
+      onDismiss: hideResult,
+    },
+    settingCheck: {
+      runner: (sceneId) => sceneRunnerOf(settingCheckTask, sceneId),
+      result: visibleResultOf(settingCheckTask),
+      onDismiss: hideResult,
+    },
+    draftStub: {
+      runner: (sceneId) => sceneRunnerOf(draftStubTask, sceneId),
+      result: visibleResultOf(draftStubTask),
+      onDismiss: hideResult,
+    },
+    rephrase: {
+      runner: (request, sceneId) => ({
+        info: rephraseTask,
+        running:
+          aiRunState !== null &&
+          rephraseTask !== null &&
+          aiRunState.task === rephraseTask.task.id &&
+          editorRephraseRunning !== null &&
+          editorRephraseRunning.run === aiRunState.run &&
+          editorRephraseRunning.scene === sceneId
+            ? aiRunState
+            : null,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+        onRun: (info, scene, digest) => {
+          const started = runTask(info, scene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview: false,
+          });
+          if (started === null) return;
+          setEditorRephraseRunning({ run: started, scene });
+        },
+        onCancel: cancelTaskRun,
+      }),
+      result:
+        editorRephraseRes !== null &&
+        resultShown(editorRephraseRes.run, hiddenResults)
+          ? editorRephraseRes
+          : null,
+      onDismiss: (run) => {
+        hideResult(run);
+        setEditorRephraseRes((prev) => (prev?.run === run ? null : prev));
+      },
+    },
+    continueScene: {
+      runner: (request, sceneId) => ({
+        info: continueSceneTask,
+        running:
+          aiRunState !== null &&
+          continueSceneTask !== null &&
+          aiRunState.task === continueSceneTask.task.id &&
+          aiRunState.scene === sceneId
+            ? aiRunState
+            : null,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+        onRun: (info, scene, digest) => {
+          runTask(info, scene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview: false,
+          });
+        },
+        onCancel: cancelTaskRun,
+      }),
+      result: visibleResultOf(continueSceneTask),
+      onDismiss: hideResult,
+    },
+    otherTaskRunning: (taskId, sceneId) => {
+      if (aiRunState === null) return false;
+      if (taskId === null || aiRunState.task !== taskId) return true;
+      if (taskId === "rephrase") {
+        return (
+          editorRephraseRunning === null ||
+          editorRephraseRunning.run !== aiRunState.run ||
+          editorRephraseRunning.scene !== sceneId
+        );
+      }
+      return aiRunState.scene !== sceneId;
+    },
+  };
+
   const sortResult =
     sortTask === null ? undefined : aiResults.get(sortTask.task.id);
   const ideaSuggestions =
@@ -685,6 +1078,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         charDialogueReflectTask?.task.id,
         charOverhaulTask?.task.id,
         charImpactScanTask?.task.id,
+        impactFixSceneTask?.task.id,
       ].filter((id): id is string => id !== undefined),
     ),
     plot: new Set(
@@ -710,6 +1104,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     brainstormAiFor,
     plotAi,
     characterDevAi,
+    impactFixRunnerAi,
+    editorAi,
     boundWorkbenchTasks,
     entriesRunner,
     runnerOf,
