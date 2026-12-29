@@ -853,6 +853,59 @@ T4-3 企画書と設定の出自（ファイルと項目） ─────┤
 
 ---
 
+## T4-40 キャラクター深掘りAI（第2段：大幅見直しの一括提案・一括 Undo・スナップショット退避。人の頼み。D096）
+
+**目的**：キャラクターの路線変更・大幅見直しが発生したとき、関連項目を整合させた一括見直し提案を受け取り、見直し前の設定を `ideas/` メモへ安全に退避したうえで、選んだ項目だけを原子的に一括採用し、`FileChange` ベースでいつでも安全に一括 Undo できるようにする。
+
+**手順**
+
+1. コア（`crates/scn-core`）：
+   - 組み込みタスク `character_overhaul`（`level: propose`、`output: field_candidates`、`context: [target_entry, concept, plot, ideas, characters]`）を `templates/ai/`・`scaffold.rs` に追加（サンプルは無変更）。
+   - `FieldCandidatesRequest::Overhaul(EntryOverhaulRequest)`：方針転換の指示（必須）・守る項目（`keep_keys`：プロンプトと `target_keys` の両方で変更対象から除外）・対象項目・案数（既定 1、上限 3）。
+   - `AdoptEdit::Saved` に `changes: Vec<FileChange>`・`diffs: Vec<FieldDiffItem>`・`prior_provenance: Vec<PriorFieldProvenance>` を含め、`Workspace::restore_files` は設定DB／企画書を拒否して責務を分離したうえで、専用の `Workspace::restore_entry_files`（シンボリックリンク脱出検証・ディスク完全一致・YAML健全性検証・失敗時ロールバック・設定再読込）でファイル内容と `ai/provenance.jsonl` の項目出自をともに原子的に巻き戻す。
+   - `Workspace::snapshot_entry`：対象エントリの現在内容を `ideas/idea-NNN.md`（`status: 保留`、タグ `設定スナップショット`＋エントリ名、人手出自）へ可読かつ無損失に退避する。
+2. Tauri 層（`app/src-tauri`）：
+   - `task_for` で `overhaul` リクエストを通し、`restore_bible_files`・`snapshot_entry` コマンドを追加。
+3. フロント UI（`app/src`）：
+   - 「キャラ深掘りAI」に「見直し」サブタブを追加（方針転換の指示・守る項目チップ・案数・項目チェック選択＋変更前後差分＋モード選択での一括採用・採用前スナップショット既定オン＋手動退避ボタン・セッション内一括 Undo バー・採用後「影響範囲をスキャン →」導線）。
+
+**完了条件**
+
+- [x] コアのテストがある（`character_overhaul` 模擬サーバー・`keep_keys` 強制・`snapshot_entry`・`adopt_field_proposals` → `restore_entry_files` 往復と出自復元・外部変更時の拒否）
+- [x] フロントの単体テストがある（見直しリクエスト・チェック選択採用・Undo スタック・スナップショット制御）
+- [x] `/tri-review` で指摘を潰し、回帰テストを追加した
+- [x] `scripts/check-all` が成功する
+
+---
+
+## T4-41 キャラクター深掘りAI（第3段：設定差分＋逆引きによる影響範囲スキャン。人の頼み。D096）
+
+**目的**：キャラクター設定の「変更前 → 変更後」の差分とコアの逆引き（`entry_usage`・あらすじ・関連エントリ・伏線）を組み合わせ、既存シーン・あらすじ・他キャラ・関係・伏線に生じる矛盾や要確認箇所を洗い出し、該当箇所へすぐ移動・メモ化できるようにする。
+
+**手順**
+
+1. コア（`crates/scn-core`）・CLI（`crates/scn-cli`）：
+   - `FieldDiffItem` と `diff_entry_texts` / `diff_entry_against_loaded`（フロントマターと `#body` の正規化差分）、`ImpactScope` と `compute_impact_scope`（`entry_usage` の登場シーンと言及のみのシーン・参照先／被参照・紐づく変数に加え、言及または登場ルートに該当する `plot/*.md` あらすじ、登場シーンに仕込み・回収がある伏線・関係も抽出）。
+   - 新たな文脈項目 `ContextItem::ImpactScope`（`impact_scope`：コンパクトな影響一覧。8K 等の短い予算では一覧のみ→最小見出しへ段階短縮するのみで削除しない）と、先に削れる `impact_excerpts`（主要登場・言及シーンの該当行＋前後行の行IDつき抜粋）。
+   - 新たな出力形式 `TaskOutput::ImpactFindings`（`impact_findings`、閉じた strict JSON Schema、`ImpactTargetKind` 6種：`scene` / `synopsis` / `character` / `relationship` / `foreshadow` / `entry`）と、実在するシーン／行ID／あらすじ／設定DBエントリへの厳密な解決（架空の参照や非シーン対象への行ID付与は `unresolved: true`）。
+   - 組み込みタスク `character_impact_scan`（`level: review`、`output: impact_findings`、`context: [target_entry, impact_scope, concept]`）を `templates/ai/`・`scaffold.rs` に追加（全 26 タスク・サンプル無変更）。`scn ai context` に `--change` オプションを追加。
+2. Tauri 層（`app/src-tauri`）：
+   - `task_for` で `ImpactFindings` リクエストを通し、`entry_impact_scope` コマンドを追加。
+3. フロント UI（`app/src`）：
+   - 「キャラ深掘りAI」に「影響確認」サブタブを追加：差分ソース切替（直近の変更／手編集差分・見直し案の採用前チェック・変更内容の手入力）、コア計算の逆引きサマリ（AI 不要・クリック移動）、AI 矛盾スキャン結果のフィルタ・該当箇所ジャンプ（エディタ該当行・設定DBの他エントリ・プロット表示のあらすじ）・`ideas/` メモ保存。
+4. 仕様・ガイド・進捗更新と `/tri-review`、最終 `scripts/check-all`。
+
+**完了条件**
+
+- [x] コアのテストがある（`diff_entry_texts`・`compute_impact_scope`・`character_impact_scan` 模擬サーバー・strict スキーマ・6種ターゲット解決と架空参照の `unresolved`・8K 予算での `impact_excerpts` 優先トリム）
+- [x] CLI のテストがある（`scn ai context --entry --change`）
+- [x] フロントの単体テストがある（差分計算・採用前ドライラン差分・影響スキャンリクエスト・結果フィルタ・メモ化）
+- [x] 仕様（`docs/spec/project-files.md`）・ガイド（`docs/guide/app.md`・`docs/guide/scn.md`）・`docs/progress.md` を更新した
+- [x] `/tri-review` で指摘を潰し、回帰テストを追加した
+- [x] `scripts/check-all` が成功する
+
+---
+
 ## フェーズ4でやらないこと（まとめ）
 
 LLM の学習や微調整（X15）。ローカルの LLM の起動や読み込みの管理（LM Studio・Ollama の操作はそれぞれの道具で）。モデルごとの依頼の文の作り分け（タスクの定義の `prompt` を人が直す）。企画書と設定とあらすじ（T4-37）以外のファイル（変数の宣言、素材カタログ、文体）の生成。必要に見えたら、作らずに `docs/progress.md` に書き残す。

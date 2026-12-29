@@ -1059,3 +1059,18 @@
     - 重い独自チャットDBは持たず、案・質問・ラフ回答・掛け合いは画面メモリ上の一時状態とし、確定したものだけをキャラファイルまたは `ideas/` メモ（テキスト正本）に保存する。
 - 理由：人の頼みと判断（2026-12-29。4点の設計判断はすべて推奨案を採用）。ローカル LLM とクラウド・外部 CLI のいずれでも破綻しにくい構造化設計と、既存のテキスト正本・共作者・出自記録の原則を両立するため。
 - 影響：`docs/plan/phase4.md`（T4-39）、`crates/scn-core/src/ai/`（`develop.rs`・`task.rs`・`context.rs`・`run.rs`・`mod.rs`）・`scaffold.rs`・`workspace.rs`・`templates/ai/character_*.yaml`、`app/src-tauri/src/`（`ai.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`bible/characterDev.ts`・`bible/CharacterDevPanel.tsx`・`bible/BibleScreen.tsx`・`ai/`・`core/`・`App.tsx`・`styles/app.css`）、仕様とガイド（`docs/spec/project-files.md`・`docs/guide/app.md`・`docs/progress.md`）。
+
+## D096 キャラクター深掘りAI（第2段：大幅見直しと一括 Undo・退避／第3段：差分＋逆引きの影響範囲スキャン）（2026-12-29）
+
+- 決定：
+  - **第2段（T4-40：大幅見直しの安全網）**：
+    - 組み込みタスク `character_overhaul`（`level: propose`、`output: field_candidates`）を追加し、方針転換の指示と「守る項目（`keep_keys`）」から関連項目を整合させた一括見直し案を生成する。`keep_keys` はプロンプトだけでなく `target_keys` の除外制約としても強制し、変えたくない軸を壊さない。
+    - 採用時は項目ごとのチェック選択・変更前後差分・型別モード（見直しでは `replace` を既定）で一括採用でき、既定オンのチェックボックス（および常時押せる手動ボタン）で見直し前の設定全文を `ideas/idea-NNN.md`（`status: 保留`、タグ `設定スナップショット`＋キャラ名、人手出自）へ退避する（退避に失敗した場合は採用を中止）。
+    - `adopt_field_proposals` は変更前後の `changes: Vec<FileChange>`・項目差分 `diffs: Vec<FieldDiffItem>`・変更前の項目出自 `prior_provenance` を返す。物語ファイル用の `Workspace::restore_files` からは設定DB／企画書を明示的に拒否して責務を分離し、設定DB専用の `Workspace::restore_entry_files`（シンボリックリンク脱出検証・ディスク完全一致・YAML健全性確認・途中失敗時のロールバック）によりファイル内容と `ai/provenance.jsonl` の出自を原子的に一括 Undo できるようにする（退避メモは安全のため Undo でも削除しない）。
+  - **第3段（T4-41：作品全体との整合スキャン）**：
+    - コアに `diff_entry_texts` / `diff_entry_against_loaded`（変更前→変更後の正規化項目差分）と `compute_impact_scope`（`entry_usage` の登場シーンに加え、話者・立ち絵の無い言及のみのシーン、参照先／被参照・紐づく変数、言及・登場ルートの `plot/*.md` あらすじ、登場シーンに仕込み・回収がある伏線や関係も抽出）を追加し、AI 呼び出し前でも即座に事実ベースの影響範囲を提示する。
+    - `character_impact_scan` の文脈は `[target_entry, impact_scope, concept]` とし（`plot` の重複投入を避ける）、`impact_scope`（コンパクトな影響一覧）と `impact_excerpts`（主要登場・言及シーンの行IDつき抜粋）を分離して組み立てる。8K 等の短い文脈予算では `plot` → `concept` → `impact_excerpts` → `target_related` の順に削ったうえで `impact_scope` は一覧のみ→最小見出しへ段階短縮するにとどめ、根拠ゼロでスキャンしないよう節ごとは削除しない。
+    - 出力形式 `impact_findings`（閉じた strict JSON Schema、`line`・`suggestion` は nullable、`ImpactTargetKind` 6種：`scene`・`synopsis`・`character`・`relationship`・`foreshadow`・`entry`）と組み込みタスク `character_impact_scan`（`level: review`）を追加。コアが全指摘を実在するシーン・行ID・あらすじ・設定DBエントリへ厳密解決し（架空の対象や非シーンへの行ID付与は `unresolved: true`）、画面からエディタ該当行・設定DBの他エントリ・プロット表示の該当あらすじへ直接移動でき、`ideas/` メモとしても保存できるようにする。
+    - 「影響確認」タブでは、直近の一括採用／手編集差分・見直し案の採用前ドライラン差分・変更内容の手入力の3経路からスキャンでき、見直し採用直後にも 1 クリックで影響スキャンへつなげる。
+- 理由：人の頼み（2026-12-29、第2段・第3段の着手）。キャラクターの大幅な路線変更を「退避→一括採用→一括 Undo→作品全体の影響確認」まで 1 つの安全網として貫通させつつ、すべてのデータ型（`FileChange`・`FieldDiffItem`・`ImpactScope`・`ImpactFinding`）を他の設定DB型へもそのまま広げられる素直な形に保つため。
+- 影響：`docs/plan/phase4.md`（T4-40・T4-41）、`crates/scn-core/src/`（`ai/{develop,impact,task,context,run,mod}.rs`・`bible.rs`・`project.rs`・`provenance.rs`・`workspace.rs`・`scaffold.rs`）・`templates/ai/character_{overhaul,impact_scan}.yaml`、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/`（`ai.rs`・`settings.rs`・`story.rs`・`lib.rs`）、`app/src/`（`bible/{characterDev.ts,CharacterDevPanel.tsx,CharacterOverhaulTab.tsx,CharacterImpactTab.tsx,BibleScreen.tsx}`・`ai/`・`app/{useAiAdapters,useAiWorkflow}.ts`・`graph/{SceneGraph,PlotView}.tsx`・`core/`・`App.tsx`・`styles/app.css`）、仕様とガイド（`docs/spec/project-files.md`・`docs/guide/{app,scn}.md`・`docs/progress.md`）。

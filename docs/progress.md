@@ -44,6 +44,22 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-29 キャラクター深掘りAI（第2段・第3段：T4-40・T4-41、D096、人の頼み）
+
+- キャラクターの大幅見直しを安全に支える第2段（T4-40：方針転換の一括見直し提案・選択採用・スナップショット退避・`FileChange` ベースの原子的 Undo）と、作品全体との整合を確認する第3段（T4-41：設定差分＋コア逆引きによる影響範囲スキャン・該当箇所への直接移動・メモ化）を実装した
+- 主な変更：
+  - コア（`crates/scn-core`）・CLI（`crates/scn-cli`）：
+    - 組み込みタスク2種 `character_overhaul`（`output: field_candidates`）と `character_impact_scan`（`output: impact_findings`、`context: [target_entry, impact_scope, concept]`）を追加（全26タスク・サンプルは無変更）。`scn ai context --change` に対応
+    - `FieldCandidatesRequest::Overhaul`（`keep_keys` の厳密検証・変更対象除外）、`Workspace::snapshot_entry`（`ideas/idea-NNN.md` へ `status: 保留`・タグ「設定スナップショット」＋キャラ名・人手出自で排他作成）、`AdoptEdit::Saved` の `changes`/`diffs`/`prior_provenance` 返却、および設定DB専用の原子的ロールバック `Workspace::restore_entry_files`（ファイル内容＋`ai/provenance.jsonl` の出自を途中失敗ロールバック付きで一括復元。物語用の `restore_files` とは責務を分離）
+    - `ai/impact.rs` 新設：`diff_entry_texts`／`diff_entry_against_loaded`／`normalize_explicit_diffs`、`compute_impact_scope`（`entry_usage` に加えて話者・立ち絵の無い言及のみシーン［1文字漢字の誤爆ガード・変更前の名前／別名対応］、該当ルートのあらすじ、登場シーンに仕込み・回収がある伏線・関係、紐づく変数を抽出）、`ContextItem::ImpactScope` と `impact_excerpts` の分離（8K 予算で `plot` → `concept` → `impact_excerpts` → `target_related` の順に削り、`impact_scope` は一覧→最小見出しへ段階短縮するのみで削除しない）、閉じた nullable strict JSON Schema の `TaskOutput::ImpactFindings`（6種ターゲットの厳密解決・架空対象や非シーンへの行ID付与は `unresolved: true`）
+  - Tauri 層（`app/src-tauri`）：`task_for` の `overhaul`／`impact_findings` 経路、`restore_bible_files`・`snapshot_entry`・非同期 `entry_impact_scope` IPC コマンド、`story::restore_files` の設定隔離
+  - フロント UI（`app/src`）：`CharacterOverhaulTab.tsx`（方針転換指示・守る項目・チェック選択一括採用・既定オンの採用前退避＆手動退避・セッション内一括 Undo・影響スキャン導線）、`CharacterImpactTab.tsx`（直近差分／採用前ドライラン／手入力の3経路・AI不要の逆引きサマリ・AI矛盾スキャンの重さ／種類フィルタ・エディタ該当行／他エントリ／プロットあらすじへの直接移動・`ideas/` メモ保存）、`PlotView.tsx` の対象あらすじフォーカス展開、`BibleScreen.tsx` のキュー直列化とプロジェクト切替リセット、`characterDev.ts` の差分・ドライラン・Undo ヘルパー
+  - テスト：`crates/scn-core/tests/ai_develop.rs`、`crates/scn-core/tests/ai_context.rs`、`crates/scn-core/tests/ai.rs`、`crates/scn-cli/tests/cli.rs`、`app/test/character_dev.test.ts`（スナップショット `analyze__settings__ai_task_items` 更新）
+  - 品質レビュー（`/tri-review`：Rust/Tauri・フロントの2バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の3者並列）：全6レビューが品質ゲートを通過。精査した有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri / CLI**：シンボリックリンク脱出の fail-closed 検証（`ensure_inside_root` を設定書込・退避・採用・復元・出自追記へ統一）、`restore_entry_files` の複数ファイル＋出自の完全原子化と `restore_files` からの設定ファイル拒否、`create_idea_as` の排他作成、`snapshot_entry` の改行無損失と同一版読込、`keep_keys` の不明／曖昧ラベル拒否、`impact_scope` の言及のみシーン捕捉・ID話者／本文抜粋・長文あらすじの該当行中心抜粋・`impact_scope` 削除禁止（段階短縮のみ）と `plot` 重複削減、`impact_findings` の空／途中切れ応答での `unread` 保証・厳密ターゲット解決（グローバル行ID乗っ取り防止・非シーン行IDの `unresolved` 化）・nullable strict スキーマ、`entry_impact_scope` の非同期化と全ファイル再読込排除、`scn ai context --change` 未使用時の警告
+    - **フロント UI**：`CharacterImpactTab` の無限 IPC 再取得解消（安定参照とプリミティブ依存キー）・エントリ切替時の同期整合ガードと古いキャッシュ検知・未解決行IDフォールバック明示・フィルタ後も安定するメモ保存キー、`BibleScreen` のアンマウント競合防止（`mountedRef`）・`enqueue` 内 `undoByEntryRef` 解決と兄弟状態更新・プロジェクト切替時のキー再マウントと `useAiWorkflow`/`useAiAdapters` の状態リセット＆陳腐化応答破棄・手動保存時の直近差分クリア・ドライラン時の選択ドラフトフォールバック・削除済みエントリ移動時の通知、`CharacterOverhaulTab` の `<fieldset>` 化とキャッシュ済み案の `keep_keys` 強制・退避／出自復元失敗の表面化、`PlotView` の対象ルートあらすじ自動展開とフォーカス、`AiScreen` の実行ボタン保護と `historyStatus` の未読指摘表示、300px 幅カードと折り返し調整
+  - 確かめたこと：`scripts/check-all` 成功（45 秒、Rust 562 件・app 322 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-29 キャラクター深掘りAI（第1段：T4-39、D095、人の頼み）
 
 - 設定DBのキャラクター画面の右カラムに「逆引き」／「キャラ深掘りAI」のタブ切替を新設し、3つの深掘り機能（観点別・項目別の複数案出し、問い返し→ラフ回答→更新案の1往復フロー、試し掛け合い→口調・口癖への反映案抽出＆アイデアメモ保存）を実装した
