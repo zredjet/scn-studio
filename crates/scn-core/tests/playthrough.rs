@@ -1,7 +1,7 @@
 //! 検証の段階2（自動巡回。T3-2、D063）：fixture（`playthrough/<名前>/`。それぞれが1つのプロジェクト）と、
 //! サンプル、状態の上限。
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -136,7 +136,7 @@ fn playthrough_fixtures_report_diagnostics() {
             ));
         }
         assert!(report.complete, "{name}");
-        insta::assert_snapshot!(name.as_str(), dump(&diagnostics, &report, &dir));
+        crate::assert_snapshot!(name.as_str(), dump(&diagnostics, &report, &dir));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -215,7 +215,7 @@ fn samples() {
             ("W509", "story/chapter03.scn")
         ]
     );
-    insta::assert_snapshot!("sample_houkago", dump(&diagnostics, &report, &dir));
+    crate::assert_snapshot!("sample_houkago", dump(&diagnostics, &report, &dir));
 }
 
 /// 状態の上限：分かれ道が多すぎる作品でも止まらずに終わり、調べきれなかったことを書く。「無い」と言う診断

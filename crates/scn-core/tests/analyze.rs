@@ -1,6 +1,6 @@
 //! 意味解析とIRのテスト：意味系のfixture、サンプル作品のIR、プロジェクトの読み込み。
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -116,7 +116,7 @@ fn semantic_fixtures() {
                 dump_diagnostics(&ir, &project.files)
             ));
         }
-        insta::assert_snapshot!(
+        crate::assert_snapshot!(
             format!("sema__{}", fixture.name),
             snapshot_text(&ir, &project.files)
         );
@@ -210,7 +210,7 @@ fn sample_project() {
     assert!(unknown_assets.iter().any(|m| m.contains("チャイム")));
     assert!(unknown_assets.iter().any(|m| m.contains("駅/夕方")));
 
-    insta::assert_snapshot!("sample_houkago", snapshot_text(&ir, &files));
+    crate::assert_snapshot!("sample_houkago", snapshot_text(&ir, &files));
 }
 
 /// サンプルのIRの要所：話者のID、変数名、選択肢、条件分岐、辺、エンディング、スタブ。
@@ -423,7 +423,7 @@ fn settings_fixtures_report_diagnostics() {
                 dump_with_disk(&ir, &dir)
             ));
         }
-        insta::assert_snapshot!(format!("settings__{name}"), dump_with_disk(&ir, &dir));
+        crate::assert_snapshot!(format!("settings__{name}"), dump_with_disk(&ir, &dir));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

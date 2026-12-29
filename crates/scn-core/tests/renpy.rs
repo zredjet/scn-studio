@@ -71,7 +71,7 @@ fn houkago() {
     let root = sample("houkago");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("houkago", dump(&root, &export, &problems));
+    crate::assert_snapshot!("houkago", dump(&root, &export, &problems));
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn amayadori() {
     let root = sample("amayadori");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("amayadori", dump(&root, &export, &problems));
+    crate::assert_snapshot!("amayadori", dump(&root, &export, &problems));
 }
 
 /// 作業用の作品フォルダ。
@@ -143,7 +143,7 @@ fn inline_markup() {
     );
     let (export, _) = export_of(&t.0);
     let text = text_of(&export, "game/scn/story_a.rpy");
-    insta::assert_snapshot!("inline_markup", text);
+    crate::assert_snapshot!("inline_markup", text);
     let defs = text_of(&export, "game/scn/scn_defs.rpy");
     assert!(
         defs.contains("define akari = Character(\"灯\", what_prefix=\"「\", what_suffix=\"」\")")
@@ -207,7 +207,7 @@ fn control_flow() {
          地の文だけ。\n",
     );
     let (export, _) = export_of(&t.0);
-    insta::assert_snapshot!("control_flow", text_of(&export, "game/scn/story_a.rpy"));
+    crate::assert_snapshot!("control_flow", text_of(&export, "game/scn/story_a.rpy"));
     let defs = text_of(&export, "game/scn/scn_defs.rpy");
     assert!(defs.contains("default persistent.周回_解放 = False\n"));
     assert!(defs.contains("default flag_未宣言 = 0  # 宣言の無い変数（W602）\n"));
@@ -216,7 +216,7 @@ fn control_flow() {
         text_of(&export, "game/scn/scn_start.rpy").lines().last(),
         Some("    jump s_start")
     );
-    insta::assert_debug_snapshot!("control_flow_warnings", export.warnings);
+    crate::assert_debug_snapshot!("control_flow_warnings", export.warnings);
 }
 
 /// プロファイルの値の誤りは読み飛ばし、何を読み飛ばしたかを返す（書き出しは止めない）。知らないキーは黙って
@@ -240,7 +240,7 @@ fn profile_problems() {
          fx: [a]\nvoice: voice.ogg\nstart_label: maybe\ncommand: python x.py\nfonts: x\n",
     );
     let (profile, problems) = read_profile(&t.0);
-    insta::assert_debug_snapshot!("profile_problems", problems);
+    crate::assert_debug_snapshot!("profile_problems", problems);
     assert_eq!(profile.output, "export/renpy");
     assert_eq!(
         profile.positions.get("left").map(String::as_str),
@@ -307,7 +307,7 @@ fn assets_and_write() {
     );
     let (export, problems) = export_of(&t.0);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("assets", dump(&t.0, &export, &problems));
+    crate::assert_snapshot!("assets", dump(&t.0, &export, &problems));
 
     let out = t.0.join("export/renpy");
     let profile = read_profile(&t.0).0;

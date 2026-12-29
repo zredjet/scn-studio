@@ -1,6 +1,6 @@
 //! 検証の段階1（T1-4、`scn check`）：fixture（`check/<名前>/`。それぞれが1つのプロジェクト）。
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -84,7 +84,7 @@ fn check_fixtures_report_diagnostics() {
                 dump(&diagnostics, &dir)
             ));
         }
-        insta::assert_snapshot!(name.as_str(), dump(&diagnostics, &dir));
+        crate::assert_snapshot!(name.as_str(), dump(&diagnostics, &dir));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -132,7 +132,7 @@ fn check_fixture_list_matches_files() {
 fn sample_check() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago");
     let diagnostics = all_diagnostics(&dir);
-    insta::assert_snapshot!("sample_houkago", dump(&diagnostics, &dir));
+    crate::assert_snapshot!("sample_houkago", dump(&diagnostics, &dir));
     let has = |code: &str, needle: &str| {
         diagnostics
             .iter()

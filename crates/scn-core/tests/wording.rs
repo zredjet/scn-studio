@@ -1,6 +1,6 @@
 //! 表記の検査（検証の段階2。T3-3、D064）：fixture（`wording/<名前>/`。それぞれが1つのプロジェクト）と、サンプル。
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -83,7 +83,7 @@ fn wording_fixtures_report_diagnostics() {
                 dump(&diagnostics, &dir)
             ));
         }
-        insta::assert_snapshot!(name.as_str(), dump(&diagnostics, &dir));
+        crate::assert_snapshot!(name.as_str(), dump(&diagnostics, &dir));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -134,7 +134,7 @@ fn samples() {
     assert!(words.is_empty(), "{words:?}");
     let dir = root.join("houkago");
     let (_, words) = run(&dir);
-    insta::assert_snapshot!("sample_houkago", dump(&words, &dir));
+    crate::assert_snapshot!("sample_houkago", dump(&words, &dir));
     assert_eq!(words.iter().map(|d| d.code).collect::<Vec<_>>(), ["I204"]);
 }
 

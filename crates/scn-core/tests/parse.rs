@@ -1,6 +1,6 @@
 //! 構文解析のテスト：fixtureと、サンプル作品のスナップショット。
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -59,7 +59,7 @@ fn fixtures() {
             path.display(),
             support::dump_diagnostics(&source, &parsed.diagnostics)
         );
-        insta::assert_snapshot!(support::dump(&source, &parsed));
+        crate::assert_snapshot!("fixtures", support::dump(&source, &parsed));
     });
 }
 
@@ -132,7 +132,7 @@ fn samples() {
             path.display(),
             support::dump_diagnostics(&source, &errors)
         );
-        insta::assert_snapshot!(support::dump(&source, &parsed));
+        crate::assert_snapshot!("samples", support::dump(&source, &parsed));
     });
 }
 

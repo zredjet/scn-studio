@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 # OS のキーチェーン（macOS のキーチェーン、Windows の資格情報マネージャー）。AI の接続のキー（T3-5）
@@ -35,7 +36,14 @@ proptest = "1.11.0"
 name = "analyze"
 harness = false
 
+# 結合テストを単一バイナリにまとめてリンク本数を抑える（44本 → 2本）。
+# 個別実行：`cargo test -p scn-core --test integration ai::`
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
 # Claude Code（CLI）で呼ぶ（T4-26）：このテストの実行ファイルを模擬の CLI として起動するので、テストの枠を自前にする
 [[test]]
 name = "claude_code"
+path = "tests/claude_code.rs"
 harness = false

@@ -116,7 +116,7 @@ fn houkago() {
     assert_eq!(reachable("s060"), Some(true));
     // s014（勇気が2で選べる「黙ってうなずく」の先）は、命令の無いスタブなので、始める命令が無い。
     assert_eq!(reachable("s014"), None);
-    insta::assert_snapshot!("houkago", serde_json::to_string_pretty(&cases).unwrap());
+    crate::assert_snapshot!("houkago", serde_json::to_string_pretty(&cases).unwrap());
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn amayadori() {
         .find(|c| c.route.target.scene == "s90")
         .unwrap();
     assert_eq!(s90.route.calls, ["s01"]);
-    insta::assert_snapshot!("amayadori", serde_json::to_string_pretty(&cases).unwrap());
+    crate::assert_snapshot!("amayadori", serde_json::to_string_pretty(&cases).unwrap());
 }
 
 /// 作業用の作品フォルダ。

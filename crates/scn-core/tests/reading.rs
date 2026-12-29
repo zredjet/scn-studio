@@ -98,7 +98,7 @@ fn readings(name: &str) -> String {
 #[test]
 fn houkago() {
     let outlines = readings("houkago");
-    insta::assert_snapshot!("houkago_outlines", outlines);
+    crate::assert_snapshot!("houkago_outlines", outlines);
     let root = sample("houkago");
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
@@ -109,7 +109,7 @@ fn houkago() {
     assert_eq!(reading.stop, "ending");
     let label = target_label(&ir, &target);
     assert_eq!(label, "灯ルート");
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "houkago_akari_text",
         plain_text(&project, &reading, &label, true)
     );
@@ -118,7 +118,7 @@ fn houkago() {
 #[test]
 fn amayadori() {
     let outlines = readings("amayadori");
-    insta::assert_snapshot!("amayadori_outlines", outlines);
+    crate::assert_snapshot!("amayadori_outlines", outlines);
     let root = sample("amayadori");
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
@@ -128,7 +128,7 @@ fn amayadori() {
     let reading = read(&project, &ir, &target, &Variables::new());
     assert_eq!(reading.stop, "ending");
     let label = target_label(&ir, &target);
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "amayadori_stay_text",
         plain_text(&project, &reading, &label, true)
     );

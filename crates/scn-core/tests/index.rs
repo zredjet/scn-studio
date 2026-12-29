@@ -17,7 +17,10 @@ fn sample_index() {
         load_project(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"))
             .expect("サンプルを読めない");
     let index = index_of(&project);
-    insta::assert_snapshot!(serde_json::to_string_pretty(&index).unwrap());
+    crate::assert_snapshot!(
+        "sample_index",
+        serde_json::to_string_pretty(&index).unwrap()
+    );
 }
 
 /// 読む位置と書く位置、素材の種類と登録の有無、宣言されていない変数、キャラクターの出現。

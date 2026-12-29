@@ -51,7 +51,7 @@ fn copy_sample(name: &str, tag: &str) -> PathBuf {
 fn child(mode: &str, extra: &[&str]) -> String {
     let mut argv = vec![
         std::env::current_exe().unwrap().display().to_string(),
-        "child_command".to_owned(),
+        "plugin::child_command".to_owned(),
         "--exact".to_owned(),
         "--nocapture".to_owned(),
         "--test-threads=1".to_owned(),
@@ -150,7 +150,7 @@ fn template_samples() {
         let project = load_project(&root).unwrap();
         let ir = analyze(&project);
         let text = render_template(&root, &plugin, &project, &ir).unwrap();
-        insta::assert_snapshot!(snapshot, text);
+        crate::assert_snapshot!(snapshot, text);
         let _ = fs::remove_dir_all(&root);
     }
 }
@@ -177,7 +177,7 @@ fn command_samples() {
         assert!(result.stdout.contains("書きました"), "{result:?}");
         assert!(result.stderr.contains("知らせです"), "{result:?}");
         let written = fs::read_to_string(output.join("scenes.txt")).unwrap();
-        insta::assert_snapshot!(snapshot, written);
+        crate::assert_snapshot!(snapshot, written);
         let _ = fs::remove_dir_all(&root);
     }
 }
@@ -224,7 +224,14 @@ fn command_failures() {
             .unwrap_or_default()
     );
     fs::create_dir_all(root.join("tools")).unwrap();
-    fs::copy(&exe, root.join("tools").join(&file)).unwrap();
+    let child_path = root.join("tools").join(&file);
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&exe, &child_path);
+    #[cfg(not(unix))]
+    let linked = fs::hard_link(&exe, &child_path);
+    if linked.is_err() {
+        fs::copy(&exe, &child_path).unwrap();
+    }
     let relative = child("ignore", &[]).replacen(
         &serde_json::to_string(&exe.display().to_string()).unwrap(),
         &serde_json::to_string(&format!("tools/{file}")).unwrap(),

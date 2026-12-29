@@ -10,7 +10,7 @@
 //! 変数の宣言と型定義のフォームの書き換え（`vardecl`・`typedef`）と、台本の Excel 形式（`script_xlsx`）は、
 //! YAML の断片を組み合わせた入力と任意の文字列で確かめる。
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

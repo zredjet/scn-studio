@@ -66,7 +66,7 @@ fn houkago() {
     let root = sample("houkago");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("houkago", dump(&root, &export, &problems));
+    crate::assert_snapshot!("houkago", dump(&root, &export, &problems));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn amayadori() {
     let root = sample("amayadori");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("amayadori", dump(&root, &export, &problems));
+    crate::assert_snapshot!("amayadori", dump(&root, &export, &problems));
 }
 
 /// 作業用の作品フォルダ。
@@ -138,7 +138,7 @@ fn inline_markup() {
     );
     let (export, _) = export_of(&t.0);
     let text = text_of(&export, "data/scenario/scn/story_a.ks");
-    insta::assert_snapshot!("inline_markup", text);
+    crate::assert_snapshot!("inline_markup", text);
     assert!(text.contains("#灯\n「前[p]後」[p]\n"), "{text}");
     assert!(text.contains("#灯\n「前だけ」[p]\n"), "{text}");
     assert!(text.contains("[emb exp=\"(f['flag.ok'] ? 'true' : 'false')\"]"));
@@ -261,7 +261,7 @@ fn control_flow() {
     );
     let (export, _) = export_of(&t.0);
     let text = text_of(&export, "data/scenario/scn/story_a.ks");
-    insta::assert_snapshot!("control_flow", text);
+    crate::assert_snapshot!("control_flow", text);
     // 選択肢：条件つきの glink と [s]、選択肢ごとのラベル、続きのラベル。
     assert!(text.contains("target=\"*start__2\" text=\"&'行く ' + String(f['flag.勇気']) + '回目'\" cond=\"(f['flag.勇気'] >= (1))\"]"), "{text}");
     assert!(text.contains("*start__2\n[cm]\n[eval exp=\"f['flag.勇気'] += (1)\"]\n[jump storage=\"scn/story_a.ks\" target=\"*s_001\"]\n"), "{text}");

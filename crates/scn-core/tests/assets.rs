@@ -64,10 +64,10 @@ fn dump(list: &AssetList) -> String {
 #[test]
 fn houkago() {
     let list = list_of(&sample("houkago"));
-    insta::assert_snapshot!("houkago_list", dump(&list));
+    crate::assert_snapshot!("houkago_list", dump(&list));
     let csv = orders_csv(&orders(&list));
     assert!(csv.starts_with("\u{feff}種別,名前,キャラ,差分,使用回数,初出,使用シーン,備考\r\n"));
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "houkago_orders",
         csv.trim_start_matches('\u{feff}').replace("\r\n", "\n")
     );
@@ -76,9 +76,9 @@ fn houkago() {
 #[test]
 fn amayadori() {
     let list = list_of(&sample("amayadori"));
-    insta::assert_snapshot!("amayadori_list", dump(&list));
+    crate::assert_snapshot!("amayadori_list", dump(&list));
     let csv = orders_csv(&orders(&list));
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "amayadori_orders",
         csv.trim_start_matches('\u{feff}').replace("\r\n", "\n")
     );
@@ -360,7 +360,7 @@ fn states() {
     );
     assert!(row("あり").path.is_some());
     let csv = orders_csv(&orders(&list));
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "states_orders",
         csv.trim_start_matches('\u{feff}').replace("\r\n", "\n")
     );

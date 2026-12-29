@@ -27,7 +27,7 @@ fn sample_preview_data() {
         (3, 24)
     );
     let json = serde_json::to_string_pretty(&data).unwrap();
-    insta::assert_snapshot!("houkago", json);
+    crate::assert_snapshot!("houkago", json);
 }
 
 /// フェーズ1のゲートの短編（`samples/amayadori`。T1-13）のプレビューのデータ。フロントのテストが、選択肢だけで
@@ -38,7 +38,7 @@ fn gate_story_preview_data() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let json = serde_json::to_string_pretty(&preview_data(&project, &root, &ir)).unwrap();
-    insta::assert_snapshot!("amayadori", json);
+    crate::assert_snapshot!("amayadori", json);
 }
 
 /// 変数の初期値：`default` を型どおりに読み、無いか合わなければ型の既定。

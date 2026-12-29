@@ -36,7 +36,7 @@ fn houkago_route() {
     let target = ReadingTarget::Route {
         name: "灯".to_owned(),
     };
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "houkago_akari",
         files_of(&project, &target, &BookProfile::default())
     );
@@ -51,7 +51,7 @@ fn amayadori_common() {
         .map(|c| c.target)
         .next()
         .unwrap();
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "amayadori_first",
         files_of(&project, &target, &BookProfile::default())
     );

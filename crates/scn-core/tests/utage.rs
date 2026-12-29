@@ -82,7 +82,7 @@ fn houkago() {
     let root = sample("houkago");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("houkago", dump(&root, &export, &problems));
+    crate::assert_snapshot!("houkago", dump(&root, &export, &problems));
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn amayadori() {
     let root = sample("amayadori");
     let (export, problems) = export_of(&root);
     assert!(problems.is_empty(), "{problems:?}");
-    insta::assert_snapshot!("amayadori", dump(&root, &export, &problems));
+    crate::assert_snapshot!("amayadori", dump(&root, &export, &problems));
 }
 
 /// 作業用の作品フォルダ。
@@ -157,7 +157,7 @@ fn inline_markup() {
     let (export, _) = export_of(&t.0);
     let s1 = sheet(&export.scenario, "s1");
     let text = sheet_text(s1);
-    insta::assert_snapshot!("inline_markup", text);
+    crate::assert_snapshot!("inline_markup", text);
     assert!(
         text.contains("\t灯\t\t\t\t\t\t\t「前\n\t灯\t\t\t\t\t\t\t後」\n"),
         "{text}"
@@ -228,7 +228,7 @@ fn control_flow() {
     );
     let (export, _) = export_of(&t.0);
     let text = sheet_text(sheet(&export.scenario, "start"));
-    insta::assert_snapshot!("control_flow", text);
+    crate::assert_snapshot!("control_flow", text);
     assert!(
         text.contains("Selection\t*start__2\t(flag_勇気 >= (1))\t\t\t\t\t\t行く\n"),
         "{text}"

@@ -28,7 +28,7 @@ fn sample_graph() {
         ("sample_graph_route", Level::Route),
     ] {
         let graph = build_graph(&ir, &index, level);
-        insta::assert_snapshot!(name, serde_json::to_string_pretty(&graph).unwrap());
+        crate::assert_snapshot!(name, serde_json::to_string_pretty(&graph).unwrap());
     }
 }
 

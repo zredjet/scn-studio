@@ -21,7 +21,7 @@ fn sample_script() {
     assert_eq!(sheet.missing_line_ids, 2);
     let csv = script_csv(&sheet);
     assert!(csv.starts_with("\u{feff}行ID,シーン,キャラ"));
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "houkago",
         csv.trim_start_matches('\u{feff}').replace("\r\n", "\n")
     );
@@ -150,7 +150,7 @@ fn sample_xlsx() {
     assert!(xml.contains(r#"<t xml:space="preserve">やっと来た。遅いよ</t>"#));
     let workbook = String::from_utf8(files[2].1.clone()).unwrap();
     assert!(workbook.contains(r#"<sheet name="台本""#));
-    insta::assert_snapshot!("houkago_xlsx_sheet", xml.replace("<row ", "\n<row "));
+    crate::assert_snapshot!("houkago_xlsx_sheet", xml.replace("<row ", "\n<row "));
 }
 
 fn row(id: &str, voice: &str, text: &str) -> ScriptRow {

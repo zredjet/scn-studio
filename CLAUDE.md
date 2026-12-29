@@ -55,15 +55,17 @@ app/                    Tauri＋React（src-tauri/ と src/）
 
 ここには実際に動くコマンドだけを書く。コマンドを足したタスク（T0-3のスナップショット更新、T0-5のCLI、T0-7のアプリ起動など）で、この節に追記する。
 
-- まとめて確認：`scripts/check-all`（macOS）、`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1`（Windows）。Rustの書式・clippy・テスト、pnpmの依存の導入、Biome、型検査、フロントのテストを順に走らせ、1つでも失敗したらそこで止まる
+- まとめて確認：`scripts/check-all`（macOS）、`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1`（Windows）。Rustの書式・clippy・テスト、pnpmの依存の導入、Biome、型検査、フロントのテストを順に走らせ、1つでも失敗したらそこで止まる。**開発の途中では連打せず、変更したクレート／テストだけを個別に回し、`scripts/check-all` はコミット前の最終確認に1回だけ走らせる**
+  - 開発途中の個別確認の例：`cargo test -p scn-core --test integration ai::`、`cargo clippy -p scn-core --tests -- -D warnings`、`pnpm -C app test`、`pnpm -C app typecheck`
+  - `[profile.dev]` は `debug = false` にして macOS での `.rcgu.o` 大量蓄積とリンク遅延を防いでいる（デバッガ用にシンボルが要るときだけ `CARGO_PROFILE_DEV_DEBUG=line-tables-only` を付ける）。macOS では Spotlight の検索対象から `target/` を外し、長時間の作業中は `caffeinate -i` でスリープを抑止すると安定する
 - CI：`.github/workflows/ci.yml`（GitHub Actions）が、`main` への push とプルリクエストで、上のまとめての確認を macOS と Windows で走らせる。結果は `gh run list` / `gh run view <ID> --log-failed` で見る
 - リリース：タグ `v<版>` を push すると、`.github/workflows/release.yml` が macOS（Apple Silicon）と Windows（x64・ARM64）のアプリ・`scn`・VS Code 拡張を組み、下書きのリリースを作る（公開は人が行う。版は `Cargo.toml`・`tauri.conf.json`・3つの `package.json` でそろえる。`.github/scripts/version.py` が確かめる）。手動で動かすと組むところまで。説明は `.github/release-notes.md`。手順は `CONTRIBUTING.md`
 - Rust：`cargo test --workspace` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo fmt --all`（確かめるだけなら `cargo fmt --all -- --check`）
 - パーサだけ：`cargo test -p scn-core`
   - スナップショット（`crates/scn-core/tests/snapshots/`）が合わないと、テストが失敗し、新しい結果が `*.snap.new` に出る。中身を読んで確かめてから、環境変数 `INSTA_UPDATE=always` を付けて `cargo test -p scn-core` を実行すると受け入れる（`*.snap.new` は消してから）
   - AIタスクの文脈（`tests/ai_context.rs`）は、サンプルの各タスクの組み立てた文脈をスナップショット（`ai_context__*.snap`）で確かめる
-  - AIの接続のテスト（`tests/ai.rs`）は、テストの中で立てる模擬のサーバー（OpenAI 互換と Messages API）で確かめ、実際の LLM もキーチェーンも使わない：`cargo test -p scn-core --test ai`。タスクの実行・提案・生成と自律・プロットとフローへの支援も同じく模擬のサーバーで（`--test ai_run`・`ai_proposal`・`ai_generate`・`ai_auto`・`ai_plot`）。Claude Code（CLI）で呼ぶテストは模擬の CLI で（実際の CLI もログインも使わない）：`cargo test -p scn-core --test claude_code`
-  - パニックしないことの検査（proptest）を多く試す：`PROPTEST_CASES=20000 cargo test -p scn-core --release --test robustness`
+  - AIの接続のテスト（`tests/ai.rs`）は、テストの中で立てる模擬のサーバー（OpenAI 互換と Messages API）で確かめ、実際の LLM もキーチェーンも使わない：`cargo test -p scn-core --test integration ai::`。タスクの実行・提案・生成と自律・プロットとフローへの支援も同じく模擬のサーバーで（`ai_run::`・`ai_proposal::`・`ai_generate::`・`ai_auto::`・`ai_plot::`）。Claude Code（CLI）で呼ぶテストは模擬の CLI で（実際の CLI もログインも使わない）：`cargo test -p scn-core --test claude_code`
+  - パニックしないことの検査（proptest）を多く試す：`PROPTEST_CASES=20000 cargo test -p scn-core --release --test integration robustness::`
   - 解析の速さを測る（1万行と10万行の合成データ、`criterion`。10万行のIRのJSONを `target/tmp/ir-100k.json` に書き出す）：`cargo bench -p scn-core --bench analyze`
 - 開発用CLI `scn`（`crates/scn-cli`）：`cargo run -p scn-cli -- parse <file.scn>`（診断を `ファイル:行:列 コード メッセージ` で出す。`--json` でJSON）／`cargo run -p scn-cli -- ir <project-dir> [--compact]`（IRをJSONで出す。`--compact` は整形しない。例：`cargo run -p scn-cli -- ir samples/houkago`）
   - 終了コードは、成功が0、エラー（E）の診断があれば1、使い方の誤り・`project.toml` の無いフォルダ・フォルダを読めないなどの入出力の誤りは2。設定ファイルの誤り（読めないものを含む）はエラーの診断（E801〜E803）になるので1
@@ -107,8 +109,8 @@ app/                    Tauri＋React（src-tauri/ と src/）
 ## 作業の進め方
 
 - 1セッションで1タスク（例：T0-3）を扱う。タスクの中身と完了条件は計画書にある。`/phase-task T0-3` で一連の手順を呼び出せる。
-- 複数のファイルにまたがる変更や、設計判断を含む変更は、先に計画を立ててから実装する。一文で説明できる小さな修正は、そのまま進めてよい。
-- 検証できる形で進める。パーサの変更は、先にfixtureとテストを書いてから実装する。
+- 複数のファイルにまたがる変更や、設計判断を含む変更は、先に計画を立ててから実装する。一文で説明できる小さな修正は、そのまま進めてよい。大きな機能変更は「コア → Tauri 層 → フロント UI」のように 10〜15 ファイル単位の小刻みなコミットに分けて手戻りを減らす。
+- 検証できる形で進める。パーサの変更は、先にfixtureとテストを書いてから実装する。作業中の再検証は変更箇所に関わるテスト・clippy・型検査だけに絞り、全体の `scripts/check-all` はコミット前の最終確認に限定する。
 - 完了を報告するときは根拠を添える。実行したコマンド、テスト件数、警告の有無を書く。実行していない確認を「確認済み」と書かない。
 - タスクを閉じる前に、`plan-reviewer` サブエージェントで差分を計画と仕様に照らす。指摘のうち、正しさと完了条件に関わるものだけを直す。
 - タスクの区切りで `docs/progress.md` を更新し、コミットする。

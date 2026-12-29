@@ -155,7 +155,7 @@ fn sample_contexts() {
         let assembled = ai::assemble(&project, &ir, &sources, task, scene, conn.context_tokens);
         assert_eq!(assembled.problem, None, "{}", task.id);
         assert!(assembled.trimmed.is_empty(), "{}", task.id);
-        insta::assert_snapshot!(format!("houkago_{}", task.id), dump(&assembled));
+        crate::assert_snapshot!(format!("houkago_{}", task.id), dump(&assembled));
     }
 }
 
@@ -233,7 +233,7 @@ fn trims_in_order() {
     let a = ai::assemble(&project, &ir, &sources, task, Some("s012"), 100);
     assert!(a.problem.as_deref().unwrap().contains("入りきりません"));
     assert!(a.sections.iter().any(|s| s.item == "scene"));
-    insta::assert_snapshot!(
+    crate::assert_snapshot!(
         "houkago_setting_check_trimmed",
         dump(&ai::assemble(
             &project,
@@ -281,7 +281,7 @@ fn style_is_kept_for_generation() {
     assert!(!a.trimmed.iter().any(|t| t.item == "style"));
     let problem = a.problem.as_deref().unwrap();
     assert!(problem.contains("文体"), "{problem}");
-    insta::assert_snapshot!("houkago_draft_stub_too_long", dump(&a));
+    crate::assert_snapshot!("houkago_draft_stub_too_long", dump(&a));
 
     let check = project
         .ai_tasks
