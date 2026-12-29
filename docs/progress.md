@@ -44,6 +44,26 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ5 Wave 4：実制作支援（行コメント・多言語翻訳・収録ボイス・台本絞り込み）・作品専用 MCP サーバー・AI 別ウィンドウ（T5-15〜T5-17、D101、人の頼み）
+
+- フェーズ5の最終 Wave である Wave 4（T5-15〜T5-17）を完了し、フェーズ5（Wave 0〜4：T5-01〜T5-17、D097〜D101）を全件完了した
+- 主な変更：
+  - **T5-15（実制作支援：`[11]` / X9・N7）**：
+    - `crates/scn-core/src/{comments,i18n,voice}.rs` を新設し、`.scn` 本体を汚さず行IDベースで管理する行コメント（`notes/comments.yaml`）、多言語翻訳（`i18n/<lang>.yaml`、翻訳進捗・孤立 ID・通読テキスト訳文適用 `plain_text_with_translations`）、収録済みボイス解決（`VoiceIndex` による単一走査・`assets/catalog.yaml` 優先＋`assets/voice/` 規約探索・symlink 脱出／非音声拒否）を実装
+    - `crates/scn-core/src/script.rs`・`crates/scn-cli/src/main.rs` にキャラ別絞り込み（`--character`）・再収録候補のみ（`--retakes-only`）・行コメント備考反映（`--with-comments`）・決定的 Unicode／大文字小文字衝突回避つきキャラ別分割出力（`--split-by-character`）および `scn export text --lang <言語>` を追加
+    - `app/src-tauri/src/{production,export}.rs` に実制作 IPC 群を追加し、`app/src/editor/{production.ts,comments.ts,LineNotesPanel.tsx,Editor.tsx}`・`ContextPanel.tsx`・`EditorWorkspace.tsx`・`PreviewScreen.tsx`・`ExportScreen.tsx` で本文右パネル「メモ・翻訳」タブ（コメント編集・シーン内一覧ジャンプ・言語追加／翻訳進捗／行訳編集・収録ボイス試聴・エディタ右端マーカー）、ADV プレビュー自動ボイス再生（音量／ミュート／スキップ連動）、出力画面の台本絞り込み・分割出力・ボイス試聴・言語別通読テキスト書き出しを統合
+  - **T5-16（作品専用 MCP サーバー `scn mcp` ＋ `scn provenance --record`：`[12]` / X5・Y7）**：
+    - `crates/scn-core/src/mcp.rs`・`crates/scn-cli/src/main.rs` に stdio JSON-RPC 2.0 MCP サーバー（`2025-03-26` / `2024-11-05` 互換、バッチ対応、厳格プロトコル・引数型検証）を自己完結実装し、読み取り 9 ツール（`project_summary`・`check`・`entry_usage`・`entry_impact_scope`・`project_overview`・`relation_graph`・`list_entries`・`read_entry`・`search_story`）・安全更新 4 ツール（`set_entry_field`・`create_entry`・`assign_line_ids`・`record_provenance`、`--read-only` 起動時は拒否）・読み取り専用リソース群を公開
+    - `crates/scn-core/src/provenance.rs` にプロセス間ロックファイル（`ai/.provenance.lock`）と実在キー／行ID厳格検証・`record_field_provenance`／`record_line_provenance` を追加し、`scn provenance --record` CLI と `docs/guide/scn.md`（`guide_covers_every_command_and_option` 通過）を整備
+  - **T5-17（AI パネルの別ウィンドウ切り出し：`AI-4`）**：
+    - `app/src-tauri/capabilities/default.json`・`app/src-tauri/src/{state,story,production,lib,ai/*,ai_auto}.rs` に独立ウィンドウ `ai`（`AI_WINDOW`）・作品セッション ID（`workspace_session`）・ウィンドウ別 AI 実行キャンセル管理・実行元ウィンドウ宛てイベント配送（`ai-run-progress` / `ai-summarize-progress` / `ai-auto-progress` / `ai-draft-written`）・端末 AI 設定変更ブロードキャスト（`ai-connections-changed`）・作品切替通知（`ai-project-changed`）・ディスク基準分離スナップショット（`current_project_snapshot`）を実装
+    - `app/src/ai/{aiWindowSync.ts,AiWindow.tsx,AiScreen.tsx}`・`main.tsx`・`App.tsx`・`PanelLayoutContext.tsx`・`commands.ts`・`useAiConnections.ts`・`useAiWorkflow.ts` で、右パネル上部「別窓」・AI 画面「別ウィンドウで開く」・⌘K から 2 カラム統合 AI ワークベンチを独立窓で開き、メイン画面の選択対象・未保存章保護・書き込み同期・テーマ／表示倍率・AI 接続設定・ナビゲーションを双方向同期
+  - 品質レビュー（`/tri-review`：Rust/Tauri/CLI・フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust コア・CLI**：`comments.rs`/`i18n.rs` の YAML 生文字列キー逆シリアライズ（`0x1a2b`/`0012`/`12e4`/`true` 等の型変換防止）・コメント専用／null YAML 許容・重複正規化キー拒否・BOM／CRLF／`|+` 末尾改行／未知キー／`source_hash`／null プレースホルダ保持・`Workspace` 自己変更通知抑止、`voice.rs`/`assets.rs`/`synopsis.rs`/`ideas.rs`/`ai/context.rs`/`plaintext.rs`/`script.rs`/`provenance.rs` 全面の `ensure_inside_root`・symlink 脱出／非音声拒否、`script.rs` の未一致 `--character` 拒否・`retakes_only` 時の `missing_line_ids` 保持・順序非依存 Unicode ケース安全分割ファイル名、`provenance.rs` のロックファイル排他・実在キー／行ID検証、`workspace.rs` のエージェント向け非 `ai-edited` 更新・`#body` フロントマター注入／未終端保護・Windows 予約名拒否、`mcp.rs` のバッチ／厳格 `id`・引数型検証・`isError: true`＋`structuredContent`・競合／部分書込出自保持・`origin: "human"` 拒否、`scn-cli` の `--baseline --no-ai-drafts`／破損基準＋`--retakes-only`／衝突ルート名回避
+    - **Tauri バックエンド**：`current_project_snapshot` の `async` 化＋`disk`/`dirty`/`session_id` 分離、`script_sheet`/`export_script`/`export_text` の `async` 化、全 4 種 AI イベントの実行元ウィンドウ宛て配送とウィンドウ別キャンセル管理（`AI_WINDOW` 閉鎖・作品切替時の自動停止）、ブランチ自律実行中のメモ／翻訳書込排他、`ai_branch_merge`/`ai_branch_delete` のセッション ID 検証、`ai-connections-changed`／`ai-project-changed` 通知
+    - **フロント UI**：`App.tsx`/`AiWindow.tsx`/`useAiWorkflow.ts` の `disk` 基準差分同期（別章の未保存編集保護）・未保存章への別窓書き込み全面ブロック・同作品再オープン時リセット・テーマ＆表示倍率同期・`lineId` ベース生本文ジャンプ・`onAiConnectionsChanged` 同期、`production.ts` の CRLF 座標統一・先頭空行カーソル 0 修正・複数行台詞閉じ行話者解決・地の文／メタ情報／`@raw` 非誤認、`LineNotesPanel.tsx`/`EditorWorkspace.tsx`/`ContextPanel.tsx` の未保存下書き保持・IME カーソル維持・非同期陳腐化ガード・`aria-controls` 整合・`KeepAlive` 離脱時の音声確実停止、`PreviewScreen.tsx` のオート切替時ボイス再再生抑止、`ExportScreen.tsx` の再読込中ガード・空一致キャラ選択の全員拡大防止・`aiDrafts=false` 時基準更新ブロック、`app.css` の 3 タブ 1 行配置・AI 行×コメント行の二重マーカー共存
+  - 確かめたこと：`scripts/check-all` 成功（48 秒、Rust 597 件・app 373 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ5 Wave 3：俯瞰ダッシュボード・キャラクター相関図（T5-13〜T5-14、D100、人の頼み）
 
 - フェーズ5の Wave 3（T5-13〜T5-14、長編・分岐の可視化）を完了した

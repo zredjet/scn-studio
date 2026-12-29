@@ -1133,3 +1133,19 @@
     - 相関図の手動ノード位置は既存 `layout.json` に後方互換の任意キー **`relation`** を追加して保存する（空のときは既存形式と差分を出さず、壊れたファイルの上書き防止や整数座標・ソート済みキーを共有する）。
 - 理由：人の承認（2026-12-30、Wave 3 の 4 点すべて推奨案で合意）。画面構成・ショートカットの一貫性とテキスト正本・依存最小化を守りつつ、長編作品の構造バランスと人物相関を編集と直結した形で俯瞰できるようにするため。
 - 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`overview.rs`・`relations.rs`・`layout.rs`・`route.rs`・`lib.rs`）、`app/src-tauri/src/`（`story.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`overview/`・`relations/`・`graph/SceneGraph.tsx`・`bible/BibleScreen.tsx`・`core/{api,types}.ts`・`app/commands.ts`・`App.tsx`・`styles/{tokens,app}.css`）。
+
+## D101 フェーズ5 Wave 4（実制作機能・作品専用 MCP サーバー・項目出自記録 CLI・AI 別ウィンドウ）（2026-12-30）
+
+- 決定：
+  - **T5-15（行コメント・多言語翻訳・収録ボイス再生・台本絞り込み、`[11]` / X9・N7）**：
+    - `.scn` 本文を汚さないテキスト正本方針を維持し、行IDをキーにした行コメントを `notes/comments.yaml`（演出・収録メモ）、多言語翻訳を `i18n/<lang>.yaml`（言語コード厳格検証・翻訳進捗集計・`scn export text --lang <lang>` 連動）に配置する。
+    - 収録済みボイスは `assets/catalog.yaml` の明示登録または規約パス `assets/voice/<キャラID>_<行ID>.{wav,ogg,mp3,m4a,flac}`（および `assets/voice/<キャラID>/...`）を `assets/` 境界検証つきで自動解決し、ADV プレビュー・本文エディタ右パネル・出力画面の台本プレビューから直接試聴再生できるようにする。
+    - 台本書き出し（`scn-core::script`・`scn export script`・アプリ出力画面）に、キャラクター複数絞り込み・再収録候補のみ絞り込み・行コメントの備考列転記・キャラ別分割出力（`export/script_<キャラID>.csv/.xlsx`）を追加する（既定出力の 7 列形式と既存スナップショット互換を維持）。
+  - **T5-16（作品専用 MCP サーバー `scn mcp` ＋ `scn provenance --record`、`[12]` / X5・Y7）**：
+    - 外部の重い MCP クレートを増やさず、stdio 上の JSON-RPC 2.0 MCP（`initialize`・`tools/list`・`tools/call`・`resources/list`・`resources/read`）を自己完結実装する。読み取り系 9 ツール（サマリ・段階1/2検証・逆引き・影響範囲スキャン・俯瞰・相関図・エントリ一覧／読取・本文検索）と安全更新系 4 ツール（設定DB項目更新・エントリ作成・行ID付与・出自記録、`--read-only` 時は拒否）を公開し、すべて既存の安全境界・競合検出を通す。
+    - `scn provenance --record <ファイル> --key <項目>... --origin <種別> --task <タスク> --model <モデル>`（本文 `#body` 対応）を追加し、`docs/guide/scn.md`（`SCN.md` 生成元）へ全コマンド・オプションを反映する（`samples/` 不変更制約のため `templates/CLAUDE.md` は変更しない）。
+  - **T5-17（AI パネルの別ウィンドウ切り出し、`AI-4`）**：
+    - 既存のプレビュー別ウィンドウ機構（`PREVIEW_WINDOW`・ウィンドウラベル分岐・Tauri イベント双方向同期）を応用し、独立ウィンドウ `ai`（`AiWindow.tsx`）を設ける。
+    - 別ウィンドウには 2 カラム統合 AI ワークベンチ（`AiScreen`）をフル表示し、メインウィンドウの現在シーン／設定DBエントリ／ルート選択へ自動追従するトグル（既定オン）と、採用・Undo・設定変更・画面ジャンプの Tauri イベント双方向同期を提供する。
+- 理由：人の承認（2026-12-30、Wave 4 の 4 点すべて推奨案で合意）。テキスト正本・依存最小化・既存セキュリティ境界を保ちつつ、実制作の収録／翻訳ワークフロー、外部 AI エージェントとの安全な連携、マルチモニターでの AI 駆動執筆を完成させるため。
+- 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`comments.rs`・`i18n.rs`・`voice.rs`・`mcp.rs`・`script.rs`・`preview.rs`・`plaintext.rs`・`provenance.rs`・`workspace.rs`・`lib.rs`）、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/`（`state.rs`・`story.rs`・`settings.rs`・`export.rs`・`ai/`・`lib.rs`）、`app/src/`（`ai/{AiWindow,aiWindowSync}.ts*`・`editor/LineNotesPanel.tsx`・`export/ExportScreen.tsx`・`preview/`・`shell/PanelLayoutContext.tsx`・`core/{api,types}.ts`・`App.tsx`・`main.tsx`・`styles/app.css`）、`docs/guide/{scn,app}.md`。

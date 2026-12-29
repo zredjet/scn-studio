@@ -2,7 +2,7 @@
 
 フェーズ5では、AI パネルの広幅化・ワークベンチ化と土台整備（Wave 0）を起点に、AI 共作の完成（Wave 1）、執筆体験・エディタ UX の磨き込み（Wave 2）、長編・分岐の可視化（Wave 3）、実制作・外部連携・別ウィンドウ（Wave 4）を段階的に実装する。
 
-状態：Wave 0（T5-01〜T5-04、D097）完了・Wave 1（T5-05〜T5-07、D098）完了・Wave 2（T5-08〜T5-12、D099）完了・Wave 3（T5-13〜T5-14、D100）完了（2026-12-30）。次は Wave 4（T5-15〜T5-17）の設計確認待ち。
+状態：フェーズ5 全 Wave（Wave 0〜4：T5-01〜T5-17、D097〜D101）完了（2026-12-30）。
 
 ---
 
@@ -516,7 +516,115 @@ Wave 3 では長編・多分岐作品の構造と人間関係を一望できる 
 
 ---
 
-## Wave 4 概要メモ（Wave 3 完了後に詳細化）
-- **T5-15 `[11]` 実制作機能（X9・N7）**：行IDをキーにした行コメント（演出・収録メモ）と多言語翻訳ファイル（`i18n/<lang>.yaml`）の仕様・コア・UI、収録済みボイス音声ファイルのプレビュー再生、台本書き出しのキャラ別・再収録候補のみ絞り込みを実装する。
-- **T5-16 `[12]` 作品専用 MCP サーバー ＋ 設定出自記録（X5・Y7）**：`scn mcp` サブコマンド（stdio MCP サーバー：逆引き・影響範囲スキャン・段階2検証・設定DB安全更新・行ID付与など `scn-core` 機能を外部 AI エージェントへ提供）と、`scn provenance --record <ファイル> <項目>`（外部エージェントによる設定項目の出自記録）を実装する。
-- **T5-17 `AI-4` AI パネルの別ウィンドウ切り出し**：プレビューの別ウィンドウ機構（`PREVIEW_WINDOW`・Tauri イベント同期・ウィンドウ終了時復帰）を応用し、AI ワークベンチ／パネルを独立ウィンドウで開いてマルチモニターで本文・設定DBと並べて作業できるようにする。
+## Wave 4 詳細仕様（実制作・外部連携・別窓：`T5-15`〜`T5-17`・D101）
+
+Wave 4 では収録・ローカライズの実制作機能（T5-15）、外部 AI エージェント連携の MCP サーバーと設定項目出自記録 CLI（T5-16）、および AI ワークベンチの別ウィンドウ切り出し（T5-17）を実装し、フェーズ5（Wave 0〜4）を完結させる。
+
+### T5-15 実制作機能：行コメント・多言語翻訳・収録ボイス再生・台本絞り込み（`[11]` / X9・N7）
+
+**目的**：行ID（`^xxxx`）の永続性を活かし、`.scn` 本体を汚さずに演出・収録メモや多言語翻訳をテキスト正本で管理し、収録済みボイス音声の試聴再生と現場向け台本絞り込み・キャラ別分割出力までを一貫して行えるようにする。
+
+**設計**
+1. **行IDベース行コメント（`crates/scn-core/src/comments.rs`、`notes/comments.yaml`）**
+   - 置き場所：`notes/comments.yaml`（YAML マップ：行ID → `{ text, kind?, updated_at? }`。`kind` は任意の短い分類、例：`演出`・`収録`・`メモ`）。存在しない場合は空として扱う。
+   - コア API：`read_comments(root)`・`write_comment(root, line_id, text, kind)`（空文字指定時はその行IDのエントリを削除）・`remove_comment(root, line_id)`。書き込み時は必ずパス境界検証（`ensure_inside_root`）・ソート済みキー・アトミック書き換え（`write_source`）を行い、壊れた YAML がある場合は黙って上書きせずエラーを返す。
+   - UI：本文エディタの行マーク（コメント有無の視覚表示）＋右パネル「このシーン」内の「行メモ・翻訳・ボイス」セクション（カーソル行または選択行の行IDに対してコメント閲覧・編集・削除。行ID未付与の未保存行では「保存して行IDを付けてからメモを追加」と案内）。
+2. **多言語翻訳（`crates/scn-core/src/i18n.rs`、`i18n/<lang>.yaml`）**
+   - 置き場所：`i18n/<lang>.yaml`（`<lang>` は `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$` に厳密検証、例：`en`・`zh-CN`・`ko`）。フラットな YAML マップ（行ID → 訳文文字列。`text` と `source_hash?` あるいはシンプルに `line_id: "訳文"` の文字列マップ。可読性・手編集のしやすさを最優先し、文字列値に加えて将来の `{ text, source_hash }` 形式も読み込み互換とする）。
+   - コア API：`list_languages(root)`・`read_translations(root, lang)`・`set_translation(root, lang, line_id, text)`・`translation_status(project, ir, root, lang)`（対象行総数・翻訳済み件数・未翻訳件数・本文に無い孤立行ID件数・シーン別進捗）。
+   - 通読テキスト出力への連動：`scn export text --lang <lang>`（および `plaintext::render_route_with_translations`）で、訳文のある台詞・地の文を訳文へ差し替えた通読テキストを出力可能にする。
+   - UI：エディタ右パネルの「行メモ・翻訳・ボイス」セクションで言語の選択／新規追加・進捗率表示・カーソル行の原文と訳文の並置編集を提供する。
+3. **収録済みボイス解決＆プレビュー再生（`crates/scn-core/src/voice.rs`・`preview.rs`）**
+   - 解決規則（`resolve_voice_file(root, project, speaker_id, line_id)`）：
+     1. `assets/catalog.yaml` に `voice` セクション（または明示登録）があればそちらを優先し `assets::asset_file_in_root` で安全検証。
+     2. 既定の規約パス：`assets/voice/<speaker_id>_<line_id>.{wav,ogg,mp3,m4a,flac}`、続いて `assets/voice/<speaker_id>/<speaker_id>_<line_id>.{wav,ogg,mp3,m4a,flac}` を順に探索し、すべて `assets/` 配下の通常ファイル（シンボリックリンク脱出拒否・音声拡張子検証）であることを保証して絶対パスを返す。
+   - `preview::PreviewAssets` に `voices: BTreeMap<String, String>`（`"<speaker_id>_<line_id>" -> 実ファイル絶対パス`）を追加し、ADV プレビューで台詞表示時に収録済みボイスが存在すれば自動再生・停止（既存の音量・ミュート設定に追従）できるようにする。
+   - エディタ右パネル（カーソル行が台詞のとき）および出力画面「収録の台本」のプレビュー行に、ボイスファイルが実在するとき「▶ 試聴」再生ボタンを表示する。
+4. **台本書き出しのキャラ別・再収録候補絞り込み＆分割出力（`crates/scn-core/src/script.rs`・`scn-cli`・`ExportScreen.tsx`）**
+   - `ScriptRow` に `speaker_id: String`（正規話者ID、既存 `character` 表示名と併用）と `retake_kind: Option<RetakeKind>`（`Changed` / `Added`）を追加（既存の CSV/XLSX 7 列レイアウトとスナップショットは 100% 維持）。
+   - `ScriptFilter { characters: Vec<String>, retakes_only: bool, with_comments: bool }` と `apply_script_filter(sheet, filter, comments)` を追加：
+     - `characters` が非空なら話者 ID または表示名一致行のみに絞り込む（大文字小文字／前後空白・未登録話者にも配慮）。
+     - `retakes_only` が `true` なら再収録候補（`Changed`）および基準後追加（`Added`）の行のみに絞り込む（基準ファイルが無い場合は明示エラー／案内）。
+     - `with_comments` が `true` なら `notes/comments.yaml` の該当行メモを備考列へ追記する。
+   - 分割出力：`write_script_split_by_character(root, sheet, format)` でキャラごとのファイル（`export/script_<安全なキャラID>.csv` または `.xlsx`）を一括出力。
+   - CLI：`scn export script [project] [--character <ID|名前>]... [--retakes-only] [--split-by-character] [--with-comments]`。
+   - アプリ「出力 → 収録の台本」右パネル：キャラクター複数選択チェック・再収録候補のみチェック・行コメントを備考へ含めるチェック・キャラごとに別ファイル出力チェック・各行のボイス試聴ボタン。
+
+**完了条件**
+- [x] `notes/comments.yaml`・`i18n/<lang>.yaml` の読み書きとパス境界・壊れYAML保護が `scn-core` に実装され、テストがある
+- [x] 収録済みボイス解決と ADV プレビュー・エディタ右パネル・台本プレビューでの試聴再生が動作する
+- [x] 台本書き出しのキャラ絞り込み・再収録候補のみ・行コメント反映・キャラ別分割出力が CLI とアプリ双方で動作し、既存 CSV/XLSX スナップショット互換を維持する
+
+---
+
+### T5-16 作品専用 MCP サーバー（`scn mcp`）＋ `scn provenance --record`（`[12]` / X5・Y7）
+
+**目的**：Claude Code・Codex CLI・AGY CLI 等の外部 AI エージェントが、`scn-core` の逆引き・影響範囲スキャン・段階2検証・設定DB安全更新・行ID付与・出自記録を構造化ツールとして直接呼び出せるようにする。
+
+**設計**
+1. **作品専用 MCP サーバー（`crates/scn-core/src/mcp.rs`・`scn-cli` の `scn mcp [project] [--read-only]`）**
+   - 外部の重い MCP クレートを追加せず、stdio 上の改行区切り JSON-RPC 2.0（および `Content-Length` フレーミング両対応または MCP stdio 標準の newline-delimited JSON）で MCP プロトコル（`2025-03-26` / `2024-11-05` 互換）を自己完結実装する。
+   - 対応メソッド：`initialize`・`notifications/initialized`・`ping`・`tools/list`・`tools/call`・`resources/list`・`resources/read`。
+   - **公開ツール（全 13 本）**：
+     - 読み取り系（9 本）：
+       1. `project_summary`：作品名・章・シーン・キャラ・変数・診断件数サマリ
+       2. `check`：`stage: 1 | 2`（段階1診断、または段階2自動巡回＋表記検査＋エンディング到達条件）
+       3. `entry_usage`：設定DBエントリ（`path`）の逆引き（登場シーン・台詞数・参照・紐づく変数）
+       4. `entry_impact_scope`：設定DBエントリの影響範囲スキャン（登場・言及シーン・あらすじ・関連エントリ・変数）
+       5. `project_overview`：俯瞰ダッシュボード（出番マトリクス・伏線タイムライン・ルート別変数推移）
+       6. `relation_graph`：キャラクター相関図データ
+       7. `list_entries`：設定DBの型一覧とエントリ一覧（任意の `type_id` 絞り込み）
+       8. `read_entry`：指定設定DBエントリ（`path`）の構造化項目・本文・生テキスト
+       9. `search_story`：本文横断検索（文字列クエリ・`body_only` 選択）
+     - 安全更新系（4 本、`--read-only` 起動時は明示エラーで拒否）：
+       10. `set_entry_field`：既存 `Workspace::set_entry_field` を通じた設定DB項目の安全更新（`seen` 競合検査・YAML 健全性確認・任意の出自記録つき）
+       11. `create_entry`：既存 `Workspace::create_entry` を通じた設定DBエントリ新規作成
+       12. `assign_line_ids`：`scn fmt` と同じ行ID付与（任意の `provenance_task` / `provenance_model` 指定で出自同時記録）
+       13. `record_provenance`：指定ファイル・項目（または行ID）の出自を `ai/provenance.jsonl` へ追記
+   - リソース（`resources/list`・`resources/read`）：`scn://project/summary`・`scn://project/concept`・`scn://project/style`・`scn://project/variables` 等を読み取り専用で公開。
+   - すべてのツール呼び出しは最新ディスク状態から安全に読み込み（パス脱出・壊れた設定の保護あり）、書き込み後は即座に検証結果を返す。
+2. **外部エージェント向け項目出自記録 CLI（`scn provenance --record`、Y7）**
+   - `scn provenance [project] --record <FILE> --key <KEY>... --origin <ai|ai-edited|human> --task <TASK> --model <MODEL>` を追加（`#body` 指定でフロントマター後ろの本文も記録可、`--key` は複数指定可）。
+   - `FILE` は作品フォルダ内の正規相対パス（`concept.md` または `bible/entries/<型>/<ID>.md`）であることを検証し、`provenance::append_provenance` で安全に追記する。
+   - `docs/guide/scn.md` に `scn mcp` と `scn provenance --record`（および `scn export script` / `scn export text` の新オプション）を漏れなく追記し、`guide_covers_every_command_and_option` テストと `scn format-doc`（`SCN.md` 生成）を最新化する（※ `templates/CLAUDE.md` は `samples/houkago/CLAUDE.template.md` 整合テストがあるため変更しない）。
+
+**完了条件**
+- [x] `scn mcp` が stdio 上で MCP ハンドシェイク・ツール一覧・読み取り／安全更新ツール・`--read-only` 拒否・リソース読み取りを正しく処理し、自動結合テストがある
+- [x] `scn provenance --record` で設定DB／企画書項目の出自を安全に追記でき、`scn provenance` の一覧・CSV・JSON へ反映される
+- [x] `docs/guide/scn.md` が全新規コマンド・オプションを網羅し `guide_covers_every_command_and_option` が通る
+
+---
+
+### T5-17 AI パネルの別ウィンドウ切り出し（`AI-4`）
+
+**目的**：マルチモニターや広い画面で、本文・設定DB・プロットをメインウィンドウに表示したまま、独立ウィンドウの 2 カラム AI ワークベンチを並べて快適に共作できるようにする。
+
+**設計**
+1. **Tauri マルチウィンドウ管理（`app/src-tauri/src/{state,export,lib}.rs`）**
+   - `state.rs` に `pub const AI_WINDOW: &str = "ai";` と `ai_context: Mutex<Option<Value>>`（メイン画面の最新コンテキスト：現在画面・作品ルート・シーンID・設定DBエントリパス・ルート名・バージョン番号等）を追加。
+   - `lib.rs` の `.on_window_event` で `AI_WINDOW` 破棄時にメインウィンドウへ `ai-window-closed` を通知、メインウィンドウ破棄時は既存の `exit(0)` で全別窓ごと終了。
+   - 新規 Tauri コマンド：
+     - `open_ai_window(context)`：すでに `ai` ウィンドウがあればフォーカス＋`ai-context-sync` イベント送信、無ければ `WebviewWindowBuilder::new(&app, AI_WINDOW, ...)` で独立ウィンドウ（`1040×760`、最小 `720×520`、タイトル「AI ワークスペース — scn-studio」）を作成。
+     - `take_ai_context()`：別ウィンドウ起動時に預けた最新コンテキストを取得。
+     - `sync_ai_context(context)`：メインウィンドウから別ウィンドウへ現在対象（シーン・エントリ・ルート・更新バージョン）を同期。
+     - `notify_ai_window_mutation(event)`：別ウィンドウ側で設定DB・本文・アイデア・あらすじ・出自を更新したときにメインウィンドウへ `ai-window-mutated` を送り、メイン側が即座に再読込・画面反映する（また「本文で開く」「設定DBで開く」「プロットで開く」のナビゲーション要求 `ai-window-navigate` もメインウィンドウへ送ってフォーカスさせる）。
+2. **フロントエンド（`app/src/ai/AiWindow.tsx`・`main.tsx`・`App.tsx`・`PanelLayoutContext.tsx`）**
+   - `main.tsx`：`isPreviewWindow()` と同様に `isAiWindow()`（ウィンドウラベル `"ai"`）で `<AiWindow />` を描画。
+   - `AiWindow.tsx`：既存の `useAiConnections`・`useAiWorkflow`・`useAiAdapters`・`useCharacterDevStore`・`AiScreen` をそのまま再利用し、上部にスリムな同期バー（作品タイトル・「メイン画面に連動」トグル［既定オン］・現在の追従対象表示・「メインへ戻す（閉じる）」ボタン）を配置。テーマ切替も `storage` イベントで即時追従。
+   - 起動導線：右パネルヘッダ（`<PanelWidthBar />`）および `AiScreen` ヘッダに「別ウィンドウで開く」ボタンを追加し、コマンドパレット `⌘K` にも「AI ワークスペースを別ウィンドウで開く」を追加。作品切替・作品を閉じたときは別ウィンドウも同期更新（作品なし時は待機表示へ切替）。
+
+**完了条件**
+- [x] 右パネルヘッダ・AI 画面・`⌘K` から独立した AI ワークベンチウィンドウを開閉でき、テーマ変更にも追従する
+- [x] メインウィンドウのシーン／エントリ／ルート選択が別ウィンドウへ連動し、別ウィンドウでの AI 採用・Undo・設定変更・ナビゲーションがメインウィンドウへ安全に同期される
+- [x] 同期ペイロード変換・対象連動ロジック・ウィンドウ状態管理のユニットテストと `styles.test.ts` が通る
+
+---
+
+## Wave 4 設計判断（2026-12-30 合意済み・D101）
+
+以下の 4 点はすべて推奨案で合意し、`docs/decisions.md`（D101）へ記録済み：
+
+1. **行コメント・多言語翻訳・収録ボイスの配置規約（T5-15）**：`.scn` 本体は汚さず、行コメントは `notes/comments.yaml`、多言語翻訳は `i18n/<lang>.yaml`、収録済みボイスは `assets/catalog.yaml` 明示登録または `assets/voice/<キャラID>_<行ID>.*`（サブフォルダ含む）を自動解決する。
+2. **台本書き出しの絞り込み・分割出力（T5-15）**：キャラ複数選択・再収録候補のみ・行コメント備考反映・キャラ別ファイル分割出力（`export/script_<キャラID>.csv/.xlsx`）を `scn-core`・CLI・アプリ出力画面のすべてで提供する。
+3. **作品専用 MCP サーバーと項目出自記録 CLI（T5-16）**：外部の重い MCP クレートを追加せず stdio JSON-RPC 2.0 MCP を自己完結実装し、読み取り系 9 ツール＋安全更新系 4 ツール（`--read-only` で読み取り専用化可）を公開する。`scn provenance --record` で設定DB・企画書項目の出自を追記できるようにし、`docs/guide/scn.md`（`SCN.md`）へ反映する。
+4. **AI パネルの別ウィンドウ切り出し（T5-17）**：`PREVIEW_WINDOW` と同じマルチウィンドウ機構で独立ウィンドウ `ai`（`AiWindow.tsx`）を開き、2 カラム統合 AI ワークベンチをメイン画面の選択対象と双方向同期させる。

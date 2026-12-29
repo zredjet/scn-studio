@@ -168,6 +168,7 @@ $ scn graph --level route
 ## 8. AI：`scn provenance`・`scn ai context`
 
 ### `scn provenance [作品フォルダ] [--json] [-o 書き出し先]`
+### `scn provenance [作品フォルダ] --record <ファイル> --key <項目>... [--origin ai|ai-edited|human] --task <タスク> --model <モデル> [--json]`
 
 AI が書いた行（出自の記録で `ai` か、AI が書いた後に人が直した `ai-edited` の行）と、AI が書いた企画書・設定DBの項目（とネタ出しで足したアイデアメモの本文）の一覧を出す。賞や公募で AI の使用を申告するときに使う。標準エラーに数が出る。
 
@@ -178,6 +179,17 @@ story/chapter01.scn:63:1 ^k3fa ai-edited draft_stub [モデル名] 2026-10-06T21
 ```
 
 `-o ai-lines.csv` で CSV（UTF-8 の BOM 付き、CRLF）に書く（`-o -` で標準出力）。出自の記録（`ai/provenance.jsonl`）は手で直さない（規約の9節）。
+
+外部の AI エージェントが企画書や設定DB・アイデアメモ・あらすじの項目を編集したときは、`--record` で項目の出自を追記できる（Y7・T5-16）：
+
+```
+$ scn provenance . --record bible/entries/character/akari.md --key want --key "#body" --origin ai --task external:claude-code --model claude-opus
+```
+
+- `--record <ファイル>`：対象ファイル（`concept.md`・`bible/entries/<型>/<ID>.md`・`ideas/*.md`・`plot/*.md`）。
+- `--key <項目>`：記録するフロントマターのキー（複数指定可。フロントマターの後ろの本文は `#body`）。
+- `--origin`：`ai`（既定）・`ai-edited`・`human`。
+- `--task`・`--model`：タスク名（外部エージェントなら `external:<名前>`）とモデル名（`ai` / `ai-edited` では両方必須）。
 
 ### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--tokens N] [--output-tokens N] [--json]`
 
@@ -232,23 +244,28 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 
 どの書き出しも、作品フォルダの `export/` の下に書くのが既定で、書くたびに作り直す（書き出したものは手で直さない）。エラーの診断があっても書き出し、終了コード1（台本・発注リスト・Ren'Py・ティラノスクリプト・宴は、標準エラーにエラーの数も知らせる）。`--no-ai-drafts` を付けると、AI下書き（`status: ai-draft`）のシーンの台詞と地の文を省く（流れは残し、省いたことを地の文で示す。台本・テキスト・EPUB・PDF・Ren'Py・ティラノスクリプト・宴・プラグイン）。
 
-### 台本：`scn export script [作品フォルダ] [--format csv|xlsx] [--baseline] [-o 書き出し先]`
+### 台本：`scn export script [作品フォルダ] [--format csv|xlsx] [--baseline] [--character キャラ]... [--retakes-only] [--split-by-character] [--with-comments] [-o 書き出し先]`
 
 収録と校正の表。列は、行ID、シーン、キャラ、台詞、直前の地の文、ボイスファイル名（`キャラID_行ID`）、備考。既定は `export/script.csv`（`--format xlsx` なら `export/script.xlsx`。欄はすべて文字列なので、行IDが数や日付に化けない）。`-o -` で標準出力。
 
 - 行IDの無い台詞は、ボイスファイル名を空にして数を知らせる（先に `scn fmt .`）。
-- `--baseline`：書き出した台本を収録の基準（`export/script-baseline.json`）として記録する。次からの書き出しで、基準の後に変わった台詞の備考に「再収録候補」と書き、変わった・足した・無くなった台詞の数を標準エラーに出す。収録に出すときに付ける。
+- `--baseline`：書き出した台本を収録の基準（`export/script-baseline.json`）として記録する。次からの書き出しで、基準の後に変わった台詞の備考に「再収録候補」と書き、変わった・足した・無くなった台詞の数を標準エラーに出す。収録に出すときに付ける（絞り込みと同時には使えない）。
+- `--character`：指定したキャラクター（ID または名前。複数指定可）の台詞だけに絞り込む。
+- `--retakes-only`：収録の基準から変わった台詞（再収録候補）と基準後に追加された台詞だけに絞り込む（基準が必要）。
+- `--split-by-character`：キャラクターごとに別ファイル（`export/script_<キャラID>.csv` または `.xlsx`）へ分割書き出しする（`-o` とは併用しない）。
+- `--with-comments`：行コメント（`notes/comments.yaml`）を備考列へ転記する。
 
 ### 発注リスト：`scn export orders [作品フォルダ] [-o 書き出し先]`
 
 まだファイルの無い素材（仮素材と、カタログに無い素材）の表。種別、名前、キャラ、差分、使用回数、初出、使用シーン、備考。既定は `export/orders.csv`。
 
-### 通読用のテキスト：`scn export text [作品フォルダ] [--route 名前 | --ending ID] [--no-notes] [-o 書き出し先]`
+### 通読用のテキスト：`scn export text [作品フォルダ] [--route 名前 | --ending ID] [--no-notes] [--lang 言語] [-o 書き出し先]`
 
 道（共通・ルート・エンディングまで）を一本道にした小説の形のテキスト。話者名は書かず、ルビは `｜親文字《読み》`（なろう・カクヨムの記法）。選んだ選択肢を `〔選択：…〕`、エンディングを `〔エンディング：…〕` で注記する（`--no-notes` で書かない）。
 
 - `--route` も `--ending` も無ければ、共通（ルートの無い作品は「通し」）とすべてのルートを `export/text/<道の名前>.txt` に書く。着けない道は知らせて書かない。
 - `--route 名前`・`--ending ID` で1つの道を選ぶ（無い・着けないと終了コード2）。`-o` はこのときだけ使える。
+- `--lang 言語`：`i18n/<言語>.yaml` の訳文を行IDで差し替えて書き出す（未訳行は原文のまま残す。既定ファイル名は `export/text/<道の名前>_<言語>.txt`）。
 
 ### EPUB と縦書きPDF：`scn export epub|pdf [作品フォルダ] [--route 名前 | --ending ID] [--horizontal] [--no-notes] [-o 書き出し先]`
 
@@ -289,11 +306,19 @@ command: python3 tools/my_export.py --out {output}
 - 無い名前を指定すると、プラグインのプロファイルの名前を並べて終了コード2。プロファイルやテンプレートの誤り、コマンドの失敗も2。
 - CLI は外部コマンドを確かめずに実行する（アプリは初めて実行する前に人に見せて確かめる）。人から受け取った作品フォルダでは、先に `export/*.yaml` の `command` を読む。
 
-## 10. エディタから使う：`scn lsp`
+## 10. エディタ・外部エージェントから使う：`scn lsp`・`scn mcp`
+
+### `scn lsp`
 
 言語サーバー（LSP）を標準入出力で動かす。人が直接は実行せず、エディタが起動する。診断（読み込み・構文・意味と検証の段階1）、補完、定義へ移動、参照、名前の変更、ホバー。作品フォルダは、エディタが初めに渡したフォルダか、開いた文書から上へ探した `project.toml` のあるフォルダ。
 
 VS Code では scn-studio の拡張（リポジトリの `packages/vscode-scn`）を入れ、作品フォルダを VS Code のフォルダとして開く。`scn` が `PATH` に無いとき（macOS で Dock から開いた VS Code など）は、設定 `scn.path` に絶対パス（`~/.cargo/bin/scn` を展開したもの）を書く。
+
+### `scn mcp [作品フォルダ] [--read-only]`
+
+作品専用の MCP（Model Context Protocol）サーバーを標準入出力（JSON-RPC 2.0）で動かす（T5-16・X5）。Claude Code・Codex・AGY などの外部 AI エージェントへ、作品概要・検証（段階1／段階2）・設定DB逆引き・影響範囲スキャン・俯瞰ダッシュボード・キャラクター相関図・本文検索・設定DB安全更新・行ID付与・出自記録のツールと作品リソースを提供する。
+
+- `--read-only`：読み取り系ツールとリソースのみを公開し、ファイル更新ツール（設定DB更新・エントリ作成・行ID付与・出自記録）を無効化する。
 
 ## 11. よくある流れ
 
