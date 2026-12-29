@@ -1,0 +1,540 @@
+//! 自律実行（T3-9・T4-6）と AI ブランチ管理の Tauri コマンド。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard};
+
+use scn_core::Project;
+use scn_core::ai;
+use scn_core::assist::completion_data;
+use scn_core::line_id::LineIdGenerator;
+use scn_core::workspace::Workspace;
+use serde_json::{Value, json};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::ai::{
+    ai_settings_file, key_for, read_machine_settings_strict_at, register_ai_run, task_connection,
+};
+use crate::settings::ai_field_list;
+use crate::{
+    Analyzed, AppState, AutoGuard, AutoTarget, analyze_summary, json_response, locked,
+    open_workspace, refuse_during_auto, to_json,
+};
+
+/// 自律の実行を、アプリの作品フォルダにつなぐ（T3-9）。LLM を呼ぶ間はワークスペースをロックせず、書き込むときだけ
+/// ロックする。書き込んだ本文と進み具合はフロントへ知らせる。
+struct AppAutoHost<'a> {
+    app: &'a AppHandle,
+    state: &'a AppState,
+    root: PathBuf,
+    settings_path: PathBuf,
+    cancel: Arc<AtomicBool>,
+    run: u64,
+    task: String,
+    model: String,
+    /// Git のブランチで書いている（書く章に保存していない変更があれば書かない）。
+    branch: bool,
+    /// 書き込んだファイル（作品フォルダからの相対パス。ブランチのコミットに入れる）。
+    written: BTreeSet<String>,
+    /// 開始時に確定したタスクごとの送り先（実行中に設定や接続先が変わったら止める。T4-1、D093）。
+    expected_destinations: BTreeMap<String, String>,
+    /// 実行開始時に人が確かめたクラウド送信（`task_id\tdestination`。途中で確認が有効になったときに照らす）。
+    confirmed_cloud: Vec<String>,
+}
+
+impl AppAutoHost<'_> {
+    /// 今の作品フォルダ（実行の途中で別の作品フォルダを開いたら止める）。
+    fn workspace<'g>(
+        &self,
+        guard: &'g mut MutexGuard<'_, Option<Workspace>>,
+    ) -> Result<&'g mut Workspace, String> {
+        let workspace = open_workspace(guard)?;
+        if workspace.root() != self.root {
+            return Err("実行の途中で、別の作品フォルダを開きました".to_owned());
+        }
+        Ok(workspace)
+    }
+}
+
+impl ai::AutoHost for AppAutoHost<'_> {
+    fn project(&mut self) -> Result<Project, String> {
+        let mut guard = locked(&self.state.workspace)?;
+        Ok(self.workspace(&mut guard)?.project().clone())
+    }
+
+    fn sources(&mut self) -> ai::ContextSources {
+        ai::read_sources(&self.root)
+    }
+
+    fn connection(
+        &mut self,
+        task: &ai::AiTask,
+    ) -> Result<(ai::Connection, Option<String>), String> {
+        let machine = read_machine_settings_strict_at(&self.settings_path)?;
+        let project = self.project()?;
+        let conn = task_connection(&project, &machine, task)?;
+        if conn.cloud && !conn.allowed {
+            return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
+        }
+        let pair = format!("{}\t{}", task.id, conn.destination());
+        if conn.cloud && conn.confirm_before_send && !self.confirmed_cloud.contains(&pair) {
+            return Err(format!(
+                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                task.name, conn.name, conn.model
+            ));
+        }
+        if self.expected_destinations.get(&task.id).map(String::as_str)
+            != Some(conn.destination().as_str())
+        {
+            return Err(format!(
+                "{} の接続先（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
+                task.name, conn.name, conn.model
+            ));
+        }
+        let key = key_for(&conn)?;
+        Ok((conn, key))
+    }
+
+    fn complete(
+        &mut self,
+        conn: &ai::Connection,
+        key: Option<&str>,
+        request: &ai::ChatRequest,
+    ) -> Result<ai::Completion, ai::AiError> {
+        ai::complete(
+            conn,
+            key,
+            request,
+            &ai::CallOptions::default(),
+            &self.cancel,
+            &mut |_| {},
+        )
+    }
+
+    fn write(&mut self, file: &str, scene: &str, body: &[String]) -> Result<Vec<String>, String> {
+        let mut guard = locked(&self.state.workspace)?;
+        let workspace = self.workspace(&mut guard)?;
+        if self.branch && workspace.is_dirty(file) {
+            return Err(format!(
+                "{file} に保存していない変更があるので、ブランチに書き込みませんでした"
+            ));
+        }
+        let seen = workspace.disk_text(file).map(str::to_owned);
+        // 書く前の本文（フロントは、これと同じ本文なら置き換える）。
+        let before = workspace.text(file).map(str::to_owned);
+        let written = {
+            let mut generator = locked(&self.state.generator)?;
+            let generator = generator.get_or_insert_with(LineIdGenerator::new);
+            workspace
+                .write_draft(
+                    file,
+                    scene,
+                    body,
+                    &self.task,
+                    &self.model,
+                    seen.as_deref(),
+                    generator,
+                )
+                .map_err(|e| e.to_string())?
+        };
+        if let Some(reason) = written.refused {
+            return Err(reason);
+        }
+        if written.conflict.is_some() {
+            return Err(format!(
+                "{file} が外部で変更されていたので、書き込みませんでした"
+            ));
+        }
+        if let Some(saved) = &written.saved {
+            self.written.insert(file.to_owned());
+            self.written.insert("ai/provenance.jsonl".to_owned());
+            let Analyzed {
+                summary, checks, ..
+            } = analyze_summary(workspace.project(), true, None)?;
+            let _ = self.app.emit_to(
+                "main",
+                "ai-draft-written",
+                json!({
+                    "file": file,
+                    "before": before,
+                    "text": saved.text,
+                    "provenance_problem": saved.provenance_problem,
+                    "summary": summary,
+                    "checks": checks,
+                }),
+            );
+        }
+        Ok(written.ids)
+    }
+
+    fn write_concept(
+        &mut self,
+        draft: &ai::ConceptDraft,
+        task: &str,
+        model: &str,
+    ) -> Result<scn_core::workspace::FieldsWritten, String> {
+        let mut guard = locked(&self.state.workspace)?;
+        let workspace = self.workspace(&mut guard)?;
+        let written = workspace
+            .write_concept_draft(draft, task, model)
+            .map_err(|e| e.to_string())?;
+        self.written.extend(written.written_paths());
+        Ok(written)
+    }
+
+    fn write_entries(
+        &mut self,
+        draft: &ai::EntriesDraft,
+        task: &str,
+        model: &str,
+    ) -> Result<scn_core::workspace::EntriesWritten, String> {
+        let mut guard = locked(&self.state.workspace)?;
+        let workspace = self.workspace(&mut guard)?;
+        let written = workspace
+            .write_entries_draft(draft, task, model, None)
+            .map_err(|e| e.to_string())?;
+        self.written.extend(written.written_paths());
+        Ok(written)
+    }
+
+    fn event(&mut self, event: ai::AutoEvent) {
+        let _ = self.app.emit_to(
+            "main",
+            "ai-auto-progress",
+            json!({ "run": self.run, "event": event }),
+        );
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// 自律で章のスタブを下書きにする（T3-9）。`branch` なら、Git のブランチ（`ai/<タスク>-<日時>`）を作って書き、
+/// コミットして基のブランチへ戻る（人が差分を見て取り込む）。保存していない変更、コミットしていない変更があれば
+/// 始めない。クラウドの接続先を使うときは、`confirmed_cloud`（人が送る中身を確かめた送り先）に、その送り先が要る。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ai_auto(
+    task: String,
+    file: String,
+    run: u64,
+    branch: bool,
+    confirmed_cloud: Vec<String>,
+    stages: Option<ai::AutoStages>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Response, String> {
+    let (cancel, _registered) = register_ai_run(&state, run)?;
+    if locked(&state.auto)?.is_some() {
+        return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
+    }
+    let (project, root, unsaved) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        let unsaved: Vec<String> = workspace
+            .project()
+            .files
+            .iter()
+            .filter(|f| workspace.is_dirty(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        (
+            workspace.project().clone(),
+            workspace.root().to_owned(),
+            unsaved,
+        )
+    };
+    if !unsaved.is_empty() {
+        return Err(format!(
+            "保存していない変更があります（{}）。保存してから自律で実行します",
+            unsaved.join("、")
+        ));
+    }
+    let settings_path = ai_settings_file(&app)?;
+    let machine = read_machine_settings_strict_at(&settings_path)?;
+    if project.broken_ai_tasks.iter().any(|id| id == &task) {
+        return Err(format!(
+            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+        ));
+    }
+    let all = ai::effective_tasks_for(&project);
+    let definition = all
+        .iter()
+        .find(|t| t.id == task)
+        .cloned()
+        .ok_or_else(|| format!("ai/{task}.yaml がありません"))?;
+    if definition.level != ai::TaskLevel::Auto {
+        return Err(format!("{} は自律のタスクではありません", definition.name));
+    }
+    // 企画と設定の段（T4-6）。
+    let stages = stages.unwrap_or_default();
+    let stage_tasks: Vec<&str> = [
+        (stages.concept, ai::CONCEPT_STAGE_TASK),
+        (
+            stages.entries || stages.entries_after,
+            ai::ENTRIES_STAGE_TASK,
+        ),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, id)| id)
+    .collect();
+    for id in definition
+        .checks
+        .iter()
+        .map(String::as_str)
+        .chain(stage_tasks.iter().copied())
+    {
+        if project.broken_ai_tasks.iter().any(|b| b == id) {
+            return Err(format!(
+                "ai/{id}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+            ));
+        }
+    }
+    // クラウドへ送るタスク（自律と、点検のタスクと、段のタスク）の接続先解決と確認照合（キーチェーン参照を含むため別スレッド）。
+    let involved: Vec<ai::AiTask> = std::iter::once(definition.clone())
+        .chain(
+            all.iter()
+                .filter(|t| {
+                    definition.checks.contains(&t.id) || stage_tasks.contains(&t.id.as_str())
+                })
+                .cloned(),
+        )
+        .collect();
+    let preflight_project = project.clone();
+    let preflight_machine = machine.clone();
+    let preflight_confirmed = confirmed_cloud.clone();
+    let (model, expected_destinations) = tauri::async_runtime::spawn_blocking(move || {
+        let mut expected = BTreeMap::new();
+        let mut main_model = String::new();
+        for (idx, t) in involved.iter().enumerate() {
+            let c = task_connection(&preflight_project, &preflight_machine, t)?;
+            if c.cloud && !c.allowed {
+                return Err(ai::AiError::CloudNotAllowed(c.name).to_string());
+            }
+            let pair = format!("{}\t{}", t.id, c.destination());
+            if c.cloud && c.confirm_before_send && !preflight_confirmed.contains(&pair) {
+                return Err(format!(
+                    "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                    t.name, c.name
+                ));
+            }
+            if idx == 0 {
+                main_model = c.model.clone();
+            }
+            expected.insert(t.id.clone(), c.destination());
+        }
+        Ok::<_, String>((main_model, expected))
+    })
+    .await
+    .map_err(|e| format!("自律の接続先を確かめられません：{e}"))??;
+    let mut branch_info: Option<(String, String)> = None;
+    if branch {
+        if !scn_core::gitops::is_repo(&root) {
+            return Err(
+                "作品フォルダが Git の作業ツリーではありません。ブランチを使わずに実行します（「ブランチで実行」を外す）"
+                    .to_owned(),
+            );
+        }
+        let dirty = scn_core::gitops::uncommitted(&root)?;
+        if !dirty.is_empty() {
+            return Err(format!(
+                "コミットしていない変更があります（{}件）。コミットしてから、ブランチで実行します",
+                dirty.len()
+            ));
+        }
+        let base = scn_core::gitops::current_branch(&root)?;
+        if base == "HEAD" {
+            return Err(
+                "Git がブランチの上にありません（detached HEAD）。ブランチに切り替えてから実行します"
+                    .to_owned(),
+            );
+        }
+        let template = definition
+            .branch
+            .clone()
+            .unwrap_or_else(|| "ai/{task}-{date}".to_owned());
+        let name = scn_core::gitops::branch_name(
+            &root,
+            &template,
+            &definition.id,
+            &scn_core::gitops::date_stamp(),
+        );
+        branch_info = Some((base, name));
+    }
+    // 走っている間は、書く章（ブランチなら、どの章も）を人の保存から守る。
+    {
+        let mut auto = locked(&state.auto)?;
+        if auto.is_some() {
+            return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
+        }
+        *auto = Some(AutoTarget {
+            root: root.clone(),
+            file: file.clone(),
+            branch: branch_info.is_some(),
+            settings: !stage_tasks.is_empty(),
+        });
+    }
+    let _auto = AutoGuard { state: &state };
+    if let Some((_, name)) = &branch_info {
+        scn_core::gitops::start_branch(&root, name)?;
+    }
+    let host_app = app.clone();
+    let task_id = definition.id.clone();
+    let root_for_host = root.clone();
+    let in_branch = branch_info.is_some();
+    let (outcome, written) = tauri::async_runtime::spawn_blocking(move || {
+        let state = host_app.state::<AppState>();
+        let mut host = AppAutoHost {
+            app: &host_app,
+            state: &state,
+            root: root_for_host,
+            settings_path,
+            cancel,
+            run,
+            task: task_id,
+            model,
+            branch: in_branch,
+            written: BTreeSet::new(),
+            expected_destinations,
+            confirmed_cloud,
+        };
+        let outcome = ai::run_auto(&mut host, &definition, &file, &all, &stages);
+        (outcome, host.written)
+    })
+    .await
+    .map_err(|e| format!("自律で実行できません：{e}"))?;
+    let mut branch_json = Value::Null;
+    if let Some((base, name)) = branch_info {
+        branch_json = finish_branch(&root, &base, &name, &outcome, &written);
+    }
+    // 企画と設定の段で書いたら、設定を読み直して、補完の材料・表示に要る分・診断・AI の項目を返す（T4-6）。
+    // 読み直せなくても、実行の結果は返す（設定は null。外部の変更の知らせか、次の操作で読み直す）。
+    let mut settings_json = Value::Null;
+    if outcome.stages.iter().any(|s| s.status == "written") {
+        let refreshed = (|| -> Result<Value, String> {
+            let mut guard = locked(&state.workspace)?;
+            let workspace = open_workspace(&mut guard)?;
+            let _ = workspace.reload_settings();
+            let Analyzed {
+                summary, checks, ..
+            } = analyze_summary(workspace.project(), true, None)?;
+            Ok(json!({
+                "assist": completion_data(workspace.project()),
+                "summary": summary,
+                "checks": checks,
+                "ai_fields": ai_field_list(workspace),
+            }))
+        })();
+        settings_json = refreshed.unwrap_or(Value::Null);
+    }
+    json_response(&json!({
+        "outcome": to_json(&outcome, "自律の結果")?,
+        "branch": branch_json,
+        "settings": settings_json,
+    }))
+}
+
+/// 自律の実行の後のブランチ：書き込んだファイル（と出自の記録）だけをコミットして、基のブランチに戻る。何も
+/// 書かなければブランチを消す。コミットできなければ、書いた分を失わないように、ブランチにとどまる。
+fn finish_branch(
+    root: &Path,
+    base: &str,
+    name: &str,
+    outcome: &ai::AutoOutcome,
+    written: &BTreeSet<String>,
+) -> Value {
+    let paths: Vec<String> = written.iter().cloned().collect();
+    let committed = scn_core::gitops::commit_paths(
+        root,
+        &paths,
+        &format!("ai: {} の下書き（{}）", outcome.task, outcome.file),
+    );
+    let (kept, problem) = match &committed {
+        Err(e) => (
+            true,
+            Some(format!(
+                "コミットできなかったので、ブランチ {name} にとどまりました（{e}）"
+            )),
+        ),
+        Ok(done) => match scn_core::gitops::switch(root, base) {
+            Err(e) => (true, Some(format!("{base} に戻れませんでした（{e}）"))),
+            Ok(()) if !done => (
+                false,
+                scn_core::gitops::delete_branch(root, name)
+                    .err()
+                    .map(|e| format!("空のブランチ {name} を消せませんでした（{e}）")),
+            ),
+            Ok(()) => (true, None),
+        },
+    };
+    json!({
+        "name": name,
+        "base": base,
+        "committed": committed.as_ref().ok(),
+        "kept": kept,
+        "problem": problem,
+    })
+}
+
+/// AI のブランチ（`ai/` で始まるもの）と、今のブランチ。Git でなければ `repo: false`。
+#[tauri::command]
+pub(crate) fn ai_branches(state: State<'_, AppState>) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    if !scn_core::gitops::is_repo(&root) {
+        return json_response(&json!({ "repo": false, "current": null, "branches": [] }));
+    }
+    json_response(&json!({
+        "repo": true,
+        "current": scn_core::gitops::current_branch(&root).ok(),
+        "branches": scn_core::gitops::ai_branches(&root)?,
+    }))
+}
+
+/// AI のブランチと今のブランチの差分（あらましと本文）。
+#[tauri::command]
+pub(crate) fn ai_branch_diff(name: String, state: State<'_, AppState>) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let base = scn_core::gitops::current_branch(&root)?;
+    let (stat, patch) = scn_core::gitops::diff(&root, &base, &name)?;
+    json_response(&json!({ "base": base, "stat": stat, "patch": patch }))
+}
+
+/// AI のブランチを今のブランチに取り込む。保存していない変更があれば取り込まない（ファイルが変わるため）。
+#[tauri::command]
+pub(crate) fn ai_branch_merge(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        refuse_during_auto(&state, workspace.root(), None)?;
+        if workspace
+            .project()
+            .files
+            .iter()
+            .any(|f| workspace.is_dirty(&f.path))
+        {
+            return Err("保存していない変更があります。保存してから取り込みます".to_owned());
+        }
+        workspace.root().to_owned()
+    };
+    scn_core::gitops::merge(&root, &name)
+}
+
+/// AI のブランチを取り込まずに捨てる。
+#[tauri::command]
+pub(crate) fn ai_branch_delete(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    scn_core::gitops::delete_branch(&root, &name)
+}

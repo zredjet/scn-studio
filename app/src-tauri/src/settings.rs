@@ -1,0 +1,770 @@
+//! 設定DB・アイデア・あらすじ・企画書・型・変数・作品設定・素材カタログの Tauri コマンド。
+
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use scn_core::ai;
+use scn_core::assets;
+use scn_core::assist::completion_data;
+use scn_core::bible;
+use scn_core::concept::concept_data;
+use scn_core::ideas::{self, Promotion};
+use scn_core::typedef::TypeEdit;
+use scn_core::workspace::{AssetKey, FileChange, Workspace};
+use serde_json::{Value, json};
+use tauri::State;
+use tauri::ipc::Response;
+
+use crate::{
+    Analyzed, AppState, analyze_summary, brackets, json_response, locked, open_workspace,
+    refuse_during_auto, refuse_settings_during_auto, title_of, to_json, with_index, with_ir,
+};
+
+// ---- 設定DBと変数（T1-10、D049） ----
+
+/// 設定DBの中身（設定DBの画面）。型、読めたエントリ、エントリのファイル（読めなかったものを含む。
+/// ソース表示で直せるように）、キャラクターの型、立ち絵の差分の名前。フロントの型は `BibleData`。
+fn bible_data(workspace: &Workspace) -> Value {
+    let project = workspace.project();
+    let bible = &project.bible;
+    let files: Vec<Value> = workspace
+        .entry_files()
+        .into_iter()
+        .map(|(path, text)| {
+            let entry = bible.entries.iter().find(|e| e.path == path);
+            json!({ "path": path, "text": text, "entry": entry })
+        })
+        .collect();
+    json!({
+        "character_type": bible.character_type(),
+        "types": bible.types,
+        "files": files,
+        "expressions": project.catalog.characters,
+        "placeholders": assets::placeholder_expressions(project, workspace.root()),
+    })
+}
+
+/// 企画書と設定DBのエントリの、今の出自が `ai`・`ai-edited` の項目（画面の印。T4-3）。記録を読めなければ空。
+pub(crate) fn ai_field_list(workspace: &Workspace) -> Vec<Value> {
+    let Ok(provenance) = scn_core::provenance::read_provenance(workspace.root()) else {
+        return Vec::new();
+    };
+    let (rows, _) = scn_core::provenance::provenance_field_rows(
+        workspace.root(),
+        workspace.project(),
+        &provenance,
+    );
+    rows.iter()
+        .map(|r| json!({ "file": r.file, "key": r.key, "origin": r.origin }))
+        .collect()
+}
+
+/// 設定DBか変数を書いた後に返すもの：書いた結果、設定DBの中身、補完の材料、表示に要る分、検証の段階1の診断、
+/// AI の項目と、その出自を書けなかったわけ（T4-3）。
+pub(crate) fn after_settings_write(
+    workspace: &mut Workspace,
+    edit: Value,
+) -> Result<Response, String> {
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    let provenance_problem = workspace.take_field_provenance_problem();
+    json_response(&json!({
+        "edit": edit,
+        "bible": bible_data(workspace),
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+        "ai_fields": ai_field_list(workspace),
+        "provenance_problem": provenance_problem,
+    }))
+}
+
+/// 企画書の下書き（T4-4）を書く：空いている項目にだけ書き、値のある項目は提案にして返す（書くのはコア）。
+#[tauri::command]
+pub(crate) fn write_concept_draft(
+    draft: ai::ConceptDraft,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    let written = workspace
+        .write_concept_draft(&draft, &task, &model)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&written, "書いた結果")?)
+}
+
+/// 設定の下書き（T4-5）を書く：足りないエントリを作り、今あるエントリの空いている項目に書き、値のある項目は
+/// 案にして返す（書くのはコア）。`only` があれば、そのエントリにだけ書く。
+#[tauri::command]
+pub(crate) fn write_entries_draft(
+    draft: ai::EntriesDraft,
+    task: String,
+    model: String,
+    only: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    let written = workspace
+        .write_entries_draft(&draft, &task, &model, only.as_deref())
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&written, "書いた結果")?)
+}
+
+/// AI の下書きの項目の案を採用する（人の操作。T4-4）。`seen` は案を見せたときの中身。
+#[tauri::command]
+pub(crate) fn adopt_field_proposal(
+    file: String,
+    key: String,
+    value: Value,
+    seen: String,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
+    let edit = workspace
+        .adopt_field_proposal(&file, &key, &value, &seen, &task, &model)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// 設定DBの中身（設定DBの画面を開いたとき、設定が外で変わったとき）。
+#[tauri::command]
+pub(crate) fn read_bible(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&bible_data(workspace))
+}
+
+/// エントリの逆引き（登場シーン、参照、紐づく変数）。無いエントリなら null。
+#[tauri::command]
+pub(crate) fn entry_usage(path: String, state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let project = open_workspace(&mut guard)?.project();
+    let mut usage = with_index(project, |ir, index| {
+        to_json(&bible::entry_usage(project, ir, index, &path), "逆引き")
+    })?;
+    // 「AIに渡す内容」（T3-6）：どのタスクに、どの部分が渡るか。
+    if let Value::Object(map) = &mut usage {
+        map.insert(
+            "ai".to_owned(),
+            to_json(&ai::entry_context(project, &path), "AIに渡す内容")?,
+        );
+    }
+    json_response(&usage)
+}
+
+/// エントリの1つの項目を直す（直したキーの値だけを差し替える。D049）。`seen` はフロントが知っている
+/// ファイルの中身。
+#[tauri::command]
+pub(crate) fn set_entry_field(
+    path: String,
+    key: String,
+    value: Value,
+    seen: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
+    let edit = workspace
+        .set_entry_field(&path, &key, &value, &seen)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// エントリの本文（フロントマターの後ろ）を直す。
+#[tauri::command]
+pub(crate) fn set_entry_body(
+    path: String,
+    body: String,
+    seen: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
+    let edit = workspace
+        .set_entry_body(&path, &body, &seen)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// エントリのファイル全体を書く（ソース表示）。`seen` が null なら上書きする。
+#[tauri::command]
+pub(crate) fn write_entry_source(
+    path: String,
+    text: String,
+    seen: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
+    let edit = workspace
+        .write_entry_source(&path, &text, seen.as_deref())
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// エントリを新しく作る（未登録の話者の登録も、ここから。D047、D049）。
+#[tauri::command]
+pub(crate) fn create_entry(
+    type_id: String,
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    let file = workspace
+        .create_entry(&type_id, &id, &name)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, json!({ "kind": "created", "path": file }))
+}
+
+/// アイデアメモの一覧（`ideas/*.md`。昇格先を解いたもの。T2-6、D057）。
+#[tauri::command]
+pub(crate) fn read_ideas(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let root = workspace.root().to_owned();
+    let project = workspace.project();
+    let list = with_ir(project, |ir| {
+        to_json(&ideas::ideas(&root, project, ir), "アイデアメモ")
+    })?;
+    json_response(&list)
+}
+
+/// アイデアメモを新しく作る（`ideas/idea-NNN.md`）。
+#[tauri::command]
+pub(crate) fn create_idea(
+    body: String,
+    tags: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let (file, text) = workspace
+        .create_idea(&body, &tags)
+        .map_err(|e| e.to_string())?;
+    // 同じ名前の古い AI の記録を打ち消せなかったわけ（T4-29。後の別の操作の知らせにしない）。
+    let provenance_problem = workspace.take_field_provenance_problem();
+    json_response(&json!({ "file": file, "text": text, "provenance_problem": provenance_problem }))
+}
+
+/// 組み込みのタスクの定義を、ひな形から作品フォルダに足す（前に作った作品で新しいタスクを使うため。T4-29）。
+#[tauri::command]
+pub(crate) fn add_task_template(
+    task: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    workspace
+        .add_task_template(&task)
+        .map_err(|e| e.to_string())
+}
+
+/// ネタ出しの候補のうち選んだものを、アイデアメモ（未整理。プロット表示からは `adopted` で採用。T4-38）として
+/// 足す（本文の出自は ai。T4-29）。足したメモと、出自を書けなかったわけ。
+#[tauri::command]
+pub(crate) fn add_ai_ideas(
+    candidates: Vec<ai::IdeaCandidate>,
+    task: String,
+    model: String,
+    adopted: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let (added, failed) =
+        workspace.add_ai_ideas(&candidates, &task, &model, adopted.unwrap_or(false));
+    // 途中で足せなかったら、足した分と一緒に、わけを返す（足した分を画面に出し、二重に足さないため）。
+    // 出自の記録の誤りはいつも受け取る（後の別の操作の知らせにしない）。
+    let provenance = workspace.take_field_provenance_problem();
+    let problem = match (failed, provenance) {
+        (Some(f), Some(p)) => Some(format!("{f}。{p}")),
+        (f, p) => f.or(p),
+    };
+    json_response(&json!({
+        "added": added
+            .iter()
+            .map(|(file, text)| json!({ "file": file, "text": text }))
+            .collect::<Vec<_>>(),
+        "ai_fields": ai_field_list(workspace),
+        "provenance_problem": problem,
+    }))
+}
+
+/// アイデアメモを昇格する（エントリかスタブのシーンを作り、メモに `promoted_to` を書く）。`seen` はフロントが
+/// 知っているメモの中身。設定と本文が変わるので、設定DBを書いた後と同じものを返す。
+#[tauri::command]
+pub(crate) fn promote_idea(
+    path: String,
+    seen: String,
+    promotion: Promotion,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    if let Promotion::Scene { file, .. } = &promotion {
+        refuse_during_auto(&state, workspace.root(), Some(file))?;
+    }
+    let chapter_before = match &promotion {
+        Promotion::Scene { file, .. } => workspace.text(file).map(str::to_owned),
+        Promotion::Entry { .. } => None,
+    };
+    let promoted = workspace
+        .promote_idea(&path, &seen, &promotion)
+        .map_err(|e| e.to_string())?;
+    let mut value = to_json(&promoted, "昇格の結果")?;
+    // スタブにしたら、メモと章の前と後（プロット表示の取り消し。T4-36）。
+    if let scn_core::workspace::Promoted::Saved {
+        text,
+        scene: Some(scene),
+        ..
+    } = &promoted
+        && let Some(object) = value.as_object_mut()
+    {
+        let changes = [
+            FileChange {
+                path: path.clone(),
+                before: Some(seen.clone()),
+                after: Some(text.clone()),
+            },
+            FileChange {
+                path: scene.file.clone(),
+                before: chapter_before,
+                after: Some(scene.text.clone()),
+            },
+        ];
+        object.insert("changes".to_owned(), json!(changes));
+    }
+    after_settings_write(workspace, value)
+}
+
+/// あらすじ（`plot/*.md`）と、読み飛ばしたもの（T4-36）。
+#[tauri::command]
+pub(crate) fn read_synopses(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&to_json(&workspace.synopses(), "あらすじ")?)
+}
+
+/// あらすじの本文を書く（`file` が無ければ `route` のあらすじを作る。`seen` は画面が読んだときの中身。T4-36）。
+#[tauri::command]
+pub(crate) fn write_synopsis(
+    file: Option<String>,
+    route: Option<String>,
+    seen: Option<String>,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let written = workspace
+        .write_synopsis(file.as_deref(), route.as_deref(), seen.as_deref(), &body)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&written, "あらすじ")?)
+}
+
+/// 企画書の画面の中身（フロントマターの項目、主要キャラ、エンディングと本文の対応）。
+#[tauri::command]
+pub(crate) fn read_concept(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let root = workspace.root().to_owned();
+    let project = workspace.project();
+    let data = with_ir(project, |ir| {
+        to_json(&concept_data(&root, project, ir), "企画書")
+    })?;
+    json_response(&data)
+}
+
+/// 企画書（`concept.md`）をひな形で作る。
+#[tauri::command]
+pub(crate) fn create_concept(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    let text = workspace.create_concept().map_err(|e| e.to_string())?;
+    after_settings_write(workspace, json!({ "kind": "saved", "text": text }))
+}
+
+/// 型定義のファイルの中身（型の編集の画面。T2-10）。
+#[tauri::command]
+pub(crate) fn type_text(type_id: String, state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let text = workspace.type_text(&type_id).map_err(|e| e.to_string())?;
+    json_response(&json!(text))
+}
+
+/// 型定義を編集する（項目を足す・直す・動かす・消す。T2-10）。
+#[tauri::command]
+pub(crate) fn edit_type(
+    type_id: String,
+    edit: TypeEdit,
+    seen: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let result = workspace
+        .edit_type(&type_id, &edit, &seen)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&result, "書いた結果")?)
+}
+
+/// 型を作る（T2-10）。`source` は元にするもの（空の型、型のテンプレート、今ある型の複製。T4-9）。
+#[tauri::command]
+pub(crate) fn create_type(
+    type_id: String,
+    name: String,
+    source: scn_core::typedef::TypeSource,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let file = workspace
+        .create_type(&type_id, &name, &source)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, json!({ "kind": "created", "path": file }))
+}
+
+/// 設定DBの型のテンプレート集（「＋ 型」の元。T4-9）。作品に依らない。
+#[tauri::command]
+pub(crate) fn type_templates() -> Vec<scn_core::scaffold::TypeTemplateRow> {
+    scn_core::scaffold::type_template_rows()
+}
+
+/// 変数の画面の中身：`variables.yaml` の中身（無ければ null）と、変数の一覧（読み書きの位置を含む）。
+fn variables_data(workspace: &Workspace) -> Result<Value, String> {
+    let project = workspace.project();
+    let text = workspace.variables_text().map_err(|e| e.to_string())?;
+    let rows = with_index(project, |_, index| {
+        to_json(&bible::variable_rows(project, index), "変数の一覧")
+    })?;
+    Ok(json!({ "text": text, "rows": rows }))
+}
+
+#[tauri::command]
+pub(crate) fn read_variables(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&variables_data(workspace)?)
+}
+
+/// `variables.yaml` を書く（宣言はテキストで直す。フォームはフェーズ2）。`seen` が null なら上書きする。
+#[tauri::command]
+pub(crate) fn write_variables(
+    text: String,
+    seen: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let edit = workspace
+        .write_variables(&text, seen.as_deref())
+        .map_err(|e| e.to_string())?;
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "edit": to_json(&edit, "書いた結果")?,
+        "variables": variables_data(workspace)?,
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// 変数の宣言を書いた後に返すもの（`write_variables` と同じ形）。
+fn after_variables_write(workspace: &Workspace, edit: Value) -> Result<Response, String> {
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "edit": edit,
+        "variables": variables_data(workspace)?,
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// 環境設定の「この作品」の頁に出す `project.toml` の値（T4-25、N6）。読んだ設定（無いキーは既定の値か null）と、
+/// `project.toml` の診断の文。
+fn project_settings_data(workspace: &Workspace) -> Value {
+    let project = workspace.project();
+    let s = &project.settings;
+    json!({
+        "title": s.title,
+        "start_scene": s.start_scene,
+        "brackets": s
+            .brackets
+            .iter()
+            .map(|b| json!({ "pair": format!("{}{}", b.open, b.close), "style": b.style }))
+            .collect::<Vec<_>>(),
+        "screen": s.screen.map(|x| json!({ "width": x.width, "height": x.height })),
+        "message_window": s
+            .message_window
+            .map(|m| json!({ "lines": m.lines, "chars_per_line": m.chars_per_line })),
+        "editor": s.editor,
+        "problems": project
+            .load_diagnostics
+            .iter()
+            .filter(|d| d.file == "project.toml")
+            .map(|d| format!("{} {}", d.diag.code, d.diag.message))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// `project.toml` の、環境設定の頁で直せる値（T4-25）。
+#[tauri::command]
+pub(crate) fn project_settings(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&project_settings_data(workspace))
+}
+
+/// `project.toml` のキーを直す（環境設定の「この作品」の頁。T4-25）。書いたら、読み直した設定と、作品名・台詞の
+/// 括弧・エディタの設定・補完の材料・解析の結果を返す（外で変わったときの知らせと同じもの）。
+#[tauri::command]
+pub(crate) fn set_project_settings(
+    edits: Vec<scn_core::projectedit::SettingEdit>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    // 台詞の括弧が変わると、どの章も読み方が変わるので、自律の実行中は書かない。
+    refuse_during_auto(&state, workspace.root(), None)?;
+    let edit = workspace
+        .set_project_settings(&edits)
+        .map_err(|e| e.to_string())?;
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "edit": to_json(&edit, "書いた結果")?,
+        "settings": project_settings_data(workspace),
+        "title": title_of(workspace),
+        "brackets": brackets(workspace.project()),
+        "editor": workspace.project().settings.editor,
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// 変数の宣言の1つの項目を直す（フォーム。T2-10）。`value` が null なら項目を消す。
+#[tauri::command]
+pub(crate) fn set_variable_field(
+    key: String,
+    field: String,
+    value: Value,
+    seen: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let edit = workspace
+        .set_variable_field(&key, &field, &value, &seen)
+        .map_err(|e| e.to_string())?;
+    after_variables_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// 変数を宣言する（フォーム。T2-10）。
+#[tauri::command]
+pub(crate) fn add_variable(
+    key: String,
+    ty: String,
+    values: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let edit = workspace
+        .add_variable(&key, &ty, &values)
+        .map_err(|e| e.to_string())?;
+    after_variables_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+// ---- 素材カタログ（T2-3、D054） ----
+
+/// 素材の一覧（保存していない本文も含めて数える）。
+fn asset_list_of(workspace: &Workspace) -> Result<Value, String> {
+    let (project, root) = (workspace.project(), workspace.root());
+    with_index(project, |_, index| {
+        to_json(&assets::asset_list(project, root, index), "素材の一覧")
+    })
+}
+
+/// カタログを書いた後に返すもの：書いた結果、素材の一覧、補完の材料、表示に要る分、検証の段階1の診断。
+fn after_catalog_write(workspace: &Workspace, edit: Value) -> Result<Response, String> {
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "edit": edit,
+        "assets": asset_list_of(workspace)?,
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// 素材の場所（T3-1、R191）：作品フォルダの `assets/`（`file` が無いとき）か、素材のファイル（`assets/` から数えた
+/// パス。カタログの書き方）。場所の決め方はコア（`assets::asset_location`。無いファイルはいちばん近いある親のフォルダ、
+/// `assets/` の外は断る）。`reveal` なら OS のファイルの画面（Finder、エクスプローラー）で見せる（`assets/` が無ければ
+/// 作る）。返すのは絶対のパス（画面に見せて、コピーできるように）。
+#[tauri::command]
+pub(crate) fn asset_location(
+    file: Option<String>,
+    reveal: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let assets = plain_path(&std::path::absolute(root.join("assets")).map_err(|e| e.to_string())?);
+    if reveal {
+        std::fs::create_dir_all(&assets)
+            .map_err(|e| format!("{} を作れません：{e}", assets.display()))?;
+    }
+    let target = plain_path(&assets::asset_location(&assets, file.as_deref())?);
+    if reveal {
+        // 素材のフォルダそのものはそのまま開く（リンクなら、起動しないよう選んだ状態で見せる）。
+        let linked = std::fs::symlink_metadata(&assets).is_ok_and(|m| m.file_type().is_symlink());
+        reveal_in_file_manager(&target, target == assets && !linked)?;
+    }
+    Ok(target.display().to_string())
+}
+
+/// 作品フォルダを OS のファイルの画面で見せる（タイトルバーの作品メニューの「フォルダを表示」。T4-17）。
+#[tauri::command]
+pub(crate) fn reveal_project(state: State<'_, AppState>) -> Result<(), String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let root = plain_path(&std::path::absolute(root).map_err(|e| e.to_string())?);
+    reveal_in_file_manager(&root, true)
+}
+
+/// Windows の長いパスの印（`\\?\`）を外す（エクスプローラーと、人が写して使うパスのため）。ほかの OS ではそのまま。
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_owned(),
+    }
+}
+
+/// OS のファイルの画面で見せる。素材のフォルダ（`folder`）はそのまま開き、ほかは親の中で選んだ状態で見せる
+/// （macOS の `open` にフォルダを渡すと、`.app` のような束はアプリとして起動してしまうため）。
+fn reveal_in_file_manager(path: &Path, folder: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let spawned = {
+        let mut command = std::process::Command::new("open");
+        if !folder {
+            command.arg("-R");
+        }
+        command.arg(path).spawn()
+    };
+    #[cfg(target_os = "windows")]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("explorer");
+        if folder {
+            command.arg(path);
+        } else {
+            // `/select,"パス"` は1つの引数として、引用符ごとそのまま渡す。
+            command.raw_arg(format!("/select,\"{}\"", path.display()));
+        }
+        command.spawn()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let spawned = {
+        let dir = if folder {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+    let mut child = spawned.map_err(|e| format!("ファイルの画面を開けません：{e}"))?;
+    // すぐ終わるコマンドを待って片づける（画面は止めない）。
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// 素材の一覧（素材カタログの画面を開いたとき、本文や設定が変わったとき）。
+#[tauri::command]
+pub(crate) fn asset_list(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    json_response(&asset_list_of(workspace)?)
+}
+
+/// カタログに意味名を足す（仮素材。D054）。
+#[tauri::command]
+pub(crate) fn add_catalog_entries(
+    items: Vec<AssetKey>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let edit = workspace
+        .add_catalog_entries(&items)
+        .map_err(|e| e.to_string())?;
+    after_catalog_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// カタログの意味名にファイルを割り当てる。`path` は選んだファイル（`assets/` の中だけ。コアで確かめる）。
+#[tauri::command]
+pub(crate) fn assign_asset_file(
+    item: AssetKey,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let edit = workspace
+        .assign_asset_file(&item, Path::new(&path))
+        .map_err(|e| e.to_string())?;
+    after_catalog_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// 発注リストを作品フォルダの `export/orders.csv` に書き出す（`scn export orders` と同じ）。
+#[tauri::command]
+pub(crate) fn export_orders(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let (project, root) = (workspace.project(), workspace.root());
+    let rows = with_index(project, |_, index| {
+        Ok(assets::orders(&assets::asset_list(project, root, index)))
+    })?;
+    let path = assets::write_orders(root, &rows).map_err(|e| e.to_string())?;
+    json_response(&json!({
+        "path": path.display().to_string(),
+        "rows": rows.len(),
+    }))
+}
