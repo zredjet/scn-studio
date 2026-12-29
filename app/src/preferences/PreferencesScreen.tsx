@@ -26,16 +26,22 @@ import type {
   SettingEdit,
 } from "../core/types.ts";
 import {
-  type CliCheck,
+  type CliCheckRecord,
   canListModels,
+  canStructureOutput,
+  cliCheckTarget,
   cliCheckText,
+  currentCliCheck,
   currentModelList,
   currentTest,
   type EffortChoice,
   effortChoice,
   effortLabel,
+  inheritsProjectBudget,
+  isCliVia,
   type ModelList,
   modelListBusy,
+  modelListKey,
   modelListOf,
   modelListText,
   type OverrideDraft,
@@ -55,6 +61,8 @@ import {
   type TestState,
   testTarget,
   usageText,
+  viaCliName,
+  viaLabel,
 } from "./connection.ts";
 import {
   DisplayPage,
@@ -254,10 +262,12 @@ export function PreferencesScreen({
               組み込みの <code>local</code>（ローカル）と <code>cloud</code>
               （クラウド）は、project.toml
               を書き換えずにこの画面だけで設定して使えます（チームで共有したい場合だけ
-              project.toml に <code>[ai.&lt;名前&gt;]</code> を書きます）。URL
-              やモデルの上書き、全タスク一括の切替はこの端末だけの設定です。キーは
-              OS
-              のキーチェーンに置き、作品フォルダには書きません。クラウド送信も既定で有効（使う側の責任）で、必要なら下で接続先ごとに無効化や送信前確認を有効にできます。
+              project.toml に <code>[ai.&lt;名前&gt;]</code> を書きます）。API
+              キーのほか、ログイン済みの外部 CLI（Claude Code・Codex・AGY）も
+              API キーなしでそのまま選べます。キーは OS
+              のキーチェーンに置き、作品フォルダには書きません。クラウド送信やログイン済み
+              CLI
+              の利用（利用規約・モデル選択・利用枠の管理を含む）は既定で有効（使う側の責任）で、必要なら下で接続先ごとに無効化や送信前確認を有効にできます。
             </p>
           </div>
           {error !== null && <p className="notice notice-warn">{error}</p>}
@@ -410,40 +420,70 @@ function ConnectionCard({
   readonly onTest: Props["onTest"];
   readonly onCancel: Props["onCancel"];
 }) {
-  // Claude Code の CLI の場所と、確かめた様子（T4-26）。
+  // 外部 CLI（Claude Code・Codex・AGY）の場所と、確かめた様子（T4-26、D094）。
   const [cli, setCli] = useState(c.cli ?? "");
-  const [cliCheck, setCliCheck] = useState<CliCheck | null>(null);
-  const viaClaude = c.via === "claude-code";
+  const [cliCheckRecord, setCliCheckRecord] = useState<CliCheckRecord | null>(
+    null,
+  );
+  const [viaBusy, setViaBusy] = useState(false);
+  const cliCheckSeq = useRef(0);
+  const viaCli = isCliVia(c.via);
+  const cliCheck = currentCliCheck(c.via, cli, cliCheckRecord);
+  useEffect(() => {
+    void c.via;
+    setCli(c.cli ?? "");
+  }, [c.via, c.cli]);
   const changeVia = (via: AiVia) => {
-    if (via === c.via) return;
-    setCliCheck(null);
+    if (via === c.via || viaBusy) return;
+    setViaBusy(true);
+    cliCheckSeq.current += 1;
+    setCliCheckRecord(null);
+    modelRequest.current += 1;
+    setModelList(null);
     setKey("");
     setConfirming(false);
-    onVia(c.name, via, via === "claude-code" ? cli.trim() || null : null)
+    const nextCli = isCliVia(via) ? (c.cli_paths?.[via] ?? null) : null;
+    onVia(c.name, via, nextCli)
       .then(() =>
         setMessage(
-          via === "claude-code"
-            ? "この端末では Claude Code の CLI で呼びます"
+          isCliVia(via)
+            ? `この端末では ${viaLabel(via)}（CLI）で呼びます`
             : "この端末では API キーで呼びます",
         ),
       )
-      .catch((e: unknown) => setMessage(String(e)));
+      .catch((e: unknown) => setMessage(String(e)))
+      .finally(() => setViaBusy(false));
   };
   const commitCli = () => {
+    if (!isCliVia(c.via) || viaBusy) return;
     const value = cli.trim();
     if (value === (c.cli ?? "")) return;
-    setCliCheck(null);
-    onVia(c.name, "claude-code", value === "" ? null : value)
+    onVia(c.name, c.via, value === "" ? null : value)
       .then(() => setMessage("CLI の場所を保存しました"))
       .catch((e: unknown) => setMessage(String(e)));
   };
   const checkCli = () => {
-    setCliCheck({ kind: "checking" });
-    aiCliCheck(cli.trim() === "" ? null : cli.trim())
-      .then((r) => setCliCheck({ kind: "found", ...r }))
-      .catch((e: unknown) =>
-        setCliCheck({ kind: "failed", message: String(e) }),
-      );
+    if (!isCliVia(c.via) || viaBusy) return;
+    const seq = ++cliCheckSeq.current;
+    const targetVia = c.via;
+    const normalized = cli.trim();
+    const targetKey = cliCheckTarget(targetVia, normalized);
+    setCliCheckRecord({ target: targetKey, state: { kind: "checking" } });
+    aiCliCheck(targetVia, normalized === "" ? null : normalized)
+      .then((r) => {
+        if (seq === cliCheckSeq.current)
+          setCliCheckRecord({
+            target: targetKey,
+            state: { kind: "found", ...r },
+          });
+      })
+      .catch((e: unknown) => {
+        if (seq === cliCheckSeq.current)
+          setCliCheckRecord({
+            target: targetKey,
+            state: { kind: "failed", message: String(e) },
+          });
+      });
   };
   const [provider, setProvider] = useState<ProviderChoice>(
     providerChoice(c.override_provider),
@@ -462,6 +502,31 @@ function ConnectionCard({
     structuredChoice(c.override_structured_output),
   );
   const [effort, setEffort] = useState<EffortChoice>(effortChoice(c.effort));
+  // 呼び方（API / Claude Code / Codex / AGY）を切り替えたら、新しい呼び方専用の上書き値を欄へ反映する（D094）。
+  const prevVia = useRef<AiVia>(c.via);
+  useEffect(() => {
+    if (prevVia.current === c.via) return;
+    prevVia.current = c.via;
+    setModel(c.override_model ?? "");
+    setTokens(
+      c.override_context_tokens === null
+        ? ""
+        : String(c.override_context_tokens),
+    );
+    setOutput(
+      c.override_output_tokens === null ? "" : String(c.override_output_tokens),
+    );
+    setStructured(structuredChoice(c.override_structured_output));
+    setEffort(effortChoice(c.effort));
+    sent.current = null;
+  }, [
+    c.via,
+    c.override_model,
+    c.override_context_tokens,
+    c.override_output_tokens,
+    c.override_structured_output,
+    c.effort,
+  ]);
   const draft: OverrideDraft = {
     provider,
     url,
@@ -472,8 +537,10 @@ function ConnectionCard({
     effort,
   };
   const outputProblem = overrideOutputProblem(c, draft);
-  // 構造化出力は OpenAI 互換だけ（T4-2）。
-  const canStructure = c.provider === "openai-compatible";
+  // 構造化出力は OpenAI 互換 API・Codex CLI・AGY CLI に対応（T4-2、D094）。
+  const canStructure = canStructureOutput(c);
+  const inheritsBudget = inheritsProjectBudget(c);
+  const inheritsStructured = !viaCli && c.in_project;
   const [key, setKey] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -504,7 +571,7 @@ function ConnectionCard({
   const models = currentModelList(c, modelList);
   const loadModels = () => {
     const request = ++modelRequest.current;
-    const base = c.base_url;
+    const base = modelListKey(c);
     setModelList({ kind: "loading", base });
     aiModels(c.name)
       .then((reply) => {
@@ -525,8 +592,8 @@ function ConnectionCard({
       .finally(() => setBusy(false));
   };
   const overridden =
-    c.override_provider !== null ||
-    c.override_base_url !== null ||
+    (!viaCli &&
+      (c.override_provider !== null || c.override_base_url !== null)) ||
     c.override_model !== null ||
     c.override_context_tokens !== null ||
     c.override_output_tokens !== null ||
@@ -581,48 +648,66 @@ function ConnectionCard({
         )}
         {c.is_default && <span className="tag tag-accent">既定</span>}
         {!c.in_project && <span className="tag">組み込み</span>}
-        <span className="ai-provider">{c.provider}</span>
+        <span className="ai-provider">
+          {viaCli ? `${viaLabel(c.via)}（CLI）` : c.provider}
+        </span>
       </div>
       <dl className="ai-fields">
-        <dt>接続の種類</dt>
-        <dd>
-          <code>{c.provider}</code>
-          {c.override_provider !== null && (
-            <span className="ai-note">
-              この端末で上書き（
-              {c.in_project
-                ? `project.toml：${c.project_provider ?? "openai-compatible"}`
-                : "組み込み"}
-              ）
-            </span>
-          )}
-        </dd>
-        <dt>URL</dt>
-        <dd>
-          <code>{c.base_url ?? "（なし）"}</code>
-          {c.override_base_url !== null && (
-            <span className="ai-note">
-              この端末で上書き（
-              {c.in_project
-                ? `project.toml：${c.project_base_url ?? "なし"}`
-                : "組み込み"}
-              ）
-            </span>
-          )}
-          {c.url_hint !== null && (
-            <span className="ai-url-hint">注意：{c.url_hint}</span>
-          )}
-        </dd>
+        {viaCli ? (
+          <>
+            <dt>呼び方</dt>
+            <dd>
+              <code>{viaLabel(c.via)}（CLI）</code>
+              <span className="ai-note">この端末の設定（API キー不要）</span>
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>接続の種類</dt>
+            <dd>
+              <code>{c.provider}</code>
+              {c.override_provider !== null && (
+                <span className="ai-note">
+                  この端末で上書き（
+                  {c.in_project
+                    ? `project.toml：${c.project_provider ?? "openai-compatible"}`
+                    : "組み込み"}
+                  ）
+                </span>
+              )}
+            </dd>
+            <dt>URL</dt>
+            <dd>
+              <code>{c.base_url ?? "（なし）"}</code>
+              {c.override_base_url !== null && (
+                <span className="ai-note">
+                  この端末で上書き（
+                  {c.in_project
+                    ? `project.toml：${c.project_base_url ?? "なし"}`
+                    : "組み込み"}
+                  ）
+                </span>
+              )}
+              {c.url_hint !== null && (
+                <span className="ai-url-hint">注意：{c.url_hint}</span>
+              )}
+            </dd>
+          </>
+        )}
         <dt>モデル</dt>
         <dd>
-          <code>{c.model ?? "（なし）"}</code>
+          <code>
+            {c.model ?? (viaCli ? "（CLI の既定モデル）" : "（なし）")}
+          </code>
           {c.override_model !== null && (
             <span className="ai-note">
-              この端末で上書き（
-              {c.in_project
-                ? `project.toml：${c.project_model ?? "なし"}`
-                : "組み込み"}
-              ）
+              {viaCli
+                ? "この端末で上書き（CLI 既定を上書き）"
+                : `この端末で上書き（${
+                    c.in_project
+                      ? `project.toml：${c.project_model ?? "なし"}`
+                      : "組み込み"
+                  }）`}
             </span>
           )}
         </dd>
@@ -633,17 +718,15 @@ function ConnectionCard({
               <code>{c.structured_output === true ? "使う" : "使わない"}</code>
               {c.override_structured_output !== null && (
                 <span className="ai-note">
-                  この端末で上書き（
-                  {c.in_project
-                    ? `project.toml：${
+                  {inheritsStructured
+                    ? `この端末で上書き（project.toml：${
                         c.project_structured_output === null
                           ? "なし"
                           : c.project_structured_output
                             ? "使う"
                             : "使わない"
-                      }`
-                    : "組み込み"}
-                  ）
+                      }）`
+                    : "この端末で上書き"}
                 </span>
               )}
             </dd>
@@ -665,11 +748,9 @@ function ConnectionCard({
           </code>
           {c.override_context_tokens !== null && (
             <span className="ai-note">
-              この端末で上書き（
-              {c.in_project
-                ? `project.toml：${c.project_context_tokens?.toLocaleString("ja-JP") ?? "なし"}`
-                : "組み込み"}
-              ）
+              {inheritsBudget && c.in_project
+                ? `この端末で上書き（project.toml：${c.project_context_tokens?.toLocaleString("ja-JP") ?? "なし"}）`
+                : "この端末で上書き"}
             </span>
           )}
         </dd>
@@ -682,14 +763,12 @@ function ConnectionCard({
           </code>
           {c.override_output_tokens !== null ? (
             <span className="ai-note">
-              この端末で上書き（
-              {c.in_project
-                ? `project.toml：${c.project_output_tokens?.toLocaleString("ja-JP") ?? "なし"}`
-                : "組み込み"}
-              ）
+              {inheritsBudget && c.in_project
+                ? `この端末で上書き（project.toml：${c.project_output_tokens?.toLocaleString("ja-JP") ?? "なし"}）`
+                : "この端末で上書き"}
             </span>
           ) : (
-            c.project_output_tokens === null && (
+            (!inheritsBudget || c.project_output_tokens === null) && (
               <span className="ai-note">
                 既定（文脈の長さの4分の1、多くて4,096）
               </span>
@@ -698,46 +777,114 @@ function ConnectionCard({
         </dd>
       </dl>
       {missing !== null && <p className="notice notice-warn">{missing}</p>}
+      {c.cli_supported && (
+        <fieldset className="ai-override ai-via">
+          <legend>使い方（この端末）</legend>
+          <div className="seg">
+            {(["api", "claude-code", "codex", "agy"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={c.via === option}
+                disabled={viaBusy}
+                onClick={() => changeVia(option)}
+              >
+                {viaLabel(option)}
+              </button>
+            ))}
+          </div>
+          {viaCli && (
+            <>
+              <label>
+                <span>CLI の場所</span>
+                <input
+                  type="text"
+                  className="mono"
+                  value={cli}
+                  disabled={viaBusy}
+                  placeholder={`自動で探す（${viaCliName(c.via) ?? ""}）`}
+                  spellCheck={false}
+                  onChange={(e) => setCli(e.target.value)}
+                  onBlur={commitCli}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || isComposingKey(event)) return;
+                    event.preventDefault();
+                    commitCli();
+                  }}
+                />
+              </label>
+              <div className="ai-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={viaBusy || cliCheck?.kind === "checking"}
+                  onClick={checkCli}
+                >
+                  CLI を確かめる
+                </button>
+              </div>
+              {cliCheck !== null && (
+                <span
+                  className={
+                    cliCheck.kind === "failed"
+                      ? "ai-field-problem"
+                      : "ai-field-note"
+                  }
+                >
+                  {cliCheckText(cliCheck, c.via)}
+                </span>
+              )}
+            </>
+          )}
+          <span className="ai-field-note">{viaNote(c.via)}</span>
+        </fieldset>
+      )}
       <fieldset className="ai-override">
         <legend>この端末での設定・上書き</legend>
-        <label>
-          <span>接続の種類</span>
-          <select
-            value={provider}
-            onChange={(e) => {
-              const next = e.target.value as ProviderChoice;
-              setProvider(next);
-              setKey("");
-              commit({ ...draft, provider: next });
-            }}
-          >
-            <option value="default">
-              {c.in_project ? "project.toml のまま" : "組み込みのまま"}
-            </option>
-            <option value="openai-compatible">
-              openai-compatible（Ollama・LM Studio・互換API）
-            </option>
-            <option value="anthropic">anthropic（Claude）</option>
-          </select>
-        </label>
-        <label>
-          <span>URL</span>
-          <input
-            type="text"
-            value={url}
-            placeholder={c.project_base_url ?? c.base_url ?? ""}
-            spellCheck={false}
-            onChange={(e) => setUrl(e.target.value)}
-            onBlur={() => commit()}
-            onKeyDown={commitOnEnter}
-          />
-        </label>
+        {!viaCli && (
+          <>
+            <label>
+              <span>接続の種類</span>
+              <select
+                value={provider}
+                onChange={(e) => {
+                  const next = e.target.value as ProviderChoice;
+                  setProvider(next);
+                  setKey("");
+                  commit({ ...draft, provider: next });
+                }}
+              >
+                <option value="default">
+                  {c.in_project ? "project.toml のまま" : "組み込みのまま"}
+                </option>
+                <option value="openai-compatible">
+                  openai-compatible（Ollama・LM Studio・互換API）
+                </option>
+                <option value="anthropic">anthropic（Claude）</option>
+              </select>
+            </label>
+            <label>
+              <span>URL</span>
+              <input
+                type="text"
+                value={url}
+                placeholder={c.project_base_url ?? c.base_url ?? ""}
+                spellCheck={false}
+                onChange={(e) => setUrl(e.target.value)}
+                onBlur={() => commit()}
+                onKeyDown={commitOnEnter}
+              />
+            </label>
+          </>
+        )}
         <label>
           <span>モデル</span>
           <input
             type="text"
             value={model}
-            placeholder={c.project_model ?? ""}
+            placeholder={
+              viaCli ? "省略可（CLI の既定モデル）" : (c.project_model ?? "")
+            }
             spellCheck={false}
             onChange={(e) => setModel(e.target.value)}
             onBlur={() => commit()}
@@ -792,9 +939,9 @@ function ConnectionCard({
             inputMode="numeric"
             value={tokens}
             placeholder={
-              c.project_context_tokens === null
-                ? "既定"
-                : String(c.project_context_tokens)
+              inheritsBudget && c.project_context_tokens !== null
+                ? String(c.project_context_tokens)
+                : "既定"
             }
             spellCheck={false}
             aria-invalid={parsedTokens === "invalid"}
@@ -804,15 +951,19 @@ function ConnectionCard({
           />
         </label>
         <label>
-          <span>返す分の上限（トークン。考えるモデルは考える分も含む）</span>
+          <span>
+            {viaCli
+              ? "返す分の上限（トークン。CLI では文脈の配分のみに使用し max_tokens は渡しません）"
+              : "返す分の上限（トークン。考えるモデルは考える分も含む）"}
+          </span>
           <input
             type="text"
             inputMode="numeric"
             value={output}
             placeholder={
-              c.project_output_tokens === null
-                ? "既定"
-                : String(c.project_output_tokens)
+              inheritsBudget && c.project_output_tokens !== null
+                ? String(c.project_output_tokens)
+                : "既定"
             }
             spellCheck={false}
             aria-invalid={parsedOutput === "invalid" || outputProblem !== null}
@@ -833,7 +984,9 @@ function ConnectionCard({
               }}
             >
               <option value="project">
-                {c.in_project ? "project.toml のまま" : "既定のまま"}
+                {inheritsStructured
+                  ? "project.toml のまま"
+                  : "既定のまま（使わない）"}
               </option>
               <option value="on">使う</option>
               <option value="off">使わない</option>
@@ -903,75 +1056,7 @@ function ConnectionCard({
           </div>
         )}
       </fieldset>
-      {c.claude_code && (
-        <fieldset className="ai-override ai-via">
-          <legend>使い方（この端末）</legend>
-          <div className="seg">
-            <button
-              type="button"
-              aria-pressed={!viaClaude}
-              onClick={() => changeVia("api")}
-            >
-              APIキー
-            </button>
-            <button
-              type="button"
-              aria-pressed={viaClaude}
-              onClick={() => changeVia("claude-code")}
-            >
-              Claude Code（CLI）
-            </button>
-          </div>
-          {viaClaude && (
-            <>
-              <label>
-                <span>CLI の場所</span>
-                <input
-                  type="text"
-                  className="mono"
-                  value={cli}
-                  placeholder="自動で探す（claude）"
-                  spellCheck={false}
-                  onChange={(e) => setCli(e.target.value)}
-                  onBlur={commitCli}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || isComposingKey(event)) return;
-                    event.preventDefault();
-                    commitCli();
-                  }}
-                />
-              </label>
-              <div className="ai-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={cliCheck?.kind === "checking"}
-                  onClick={checkCli}
-                >
-                  CLI を確かめる
-                </button>
-              </div>
-              {cliCheck !== null && (
-                <span
-                  className={
-                    cliCheck.kind === "failed"
-                      ? "ai-field-problem"
-                      : "ai-field-note"
-                  }
-                >
-                  {cliCheckText(cliCheck)}
-                </span>
-              )}
-            </>
-          )}
-          <span className="ai-field-note">
-            {viaClaude
-              ? "ログイン済みの Claude Code の CLI（claude -p）で呼びます。キーをこのアプリに保存しません。ツールは使わせません"
-              : "キーを OS のキーチェーンに保存して、API で呼びます"}
-          </span>
-        </fieldset>
-      )}
-      {c.endpoint !== null && !viaClaude && (
+      {c.endpoint !== null && !viaCli && (
         <fieldset className="ai-key">
           <legend>
             キー
@@ -1136,4 +1221,17 @@ function ConnectionCard({
       {message !== null && <p className="notice">{message}</p>}
     </article>
   );
+}
+
+function viaNote(via: AiVia): string {
+  switch (via) {
+    case "api":
+      return "キーを OS のキーチェーンに保存して、API で呼びます。";
+    case "claude-code":
+      return "ログイン済みの Claude Code CLI（claude -p）で呼びます（API キー不要）。ツール・MCP・個人設定・会話履歴は遮断し、空の一時フォルダで実行します。max_tokens・温度・構造化出力は渡せません。利用規約・モデル選択・利用枠の管理は使う側の責任です。";
+    case "codex":
+      return "ログイン済みの Codex CLI（codex exec）で呼びます（API キー不要）。ツール・MCP・Web検索・個人設定・会話履歴は遮断し、空の一時フォルダ（read-only）で実行します。指示は標準入力へまとめて渡します。max_tokens・温度は渡せません（構造化出力は対応タスクのみ --output-schema を使用）。利用規約・モデル選択・利用枠の管理は使う側の責任です。";
+    case "agy":
+      return "ログイン済みの Antigravity CLI（agy）で呼びます（API キー不要）。空の一時フォルダ・--sandbox・--disable-slash-commands・承認必須モードで実行しますが、agy の仕様上ツール一覧・MCP・個人設定・会話履歴を完全に遮断するフラグはありません（履歴が agy conversations に残る場合があります）。指示は標準入力へまとめて渡します。max_tokens・温度は渡せません。利用規約・モデル選択・利用枠の管理は使う側の責任です。";
+  }
 }

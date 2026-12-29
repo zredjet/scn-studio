@@ -44,6 +44,16 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-29 Codex CLI・AGY CLI 統合対応（D094、人の頼み）
+
+- 実バイナリ（`codex-cli 0.180.0`・`agy 1.6.5`）のフラグ・JSONL/NDJSON 出力・構造化出力・ログイン確認・モデル一覧を実測したうえで、D093 の定義ファイル不要化・既定有効化方針と統合実装した
+- 主な変更：
+  - `crates/scn-core/src/ai/cli_common.rs` に共通プロセス管理（PATH 補完・空作業フォルダ・一時フォルダ・Windows `CREATE_NO_WINDOW` / `taskkill /T /F`・行単位ストリーミング・キャンセル／タイムアウト停止）を切り出し、`claude_code.rs`・`codex.rs`・`agy.rs` を並置
+  - `connection.rs` の `Via` に `Codex`・`Agy` を追加し、`provider = "anthropic"`・既定 URL の制約（`claude_code_capable`）を撤廃。`cli_paths` で CLI ごとのパスを分離保持し、モデル省略時は CLI の既定モデル（`<cli>（既定）`）を使用。CLI 経由は常にクラウド（行き先 `cli <呼び方>`）扱いとし、キーチェーン非参照・`[cloud] blocked`・`confirm_before_send`・`content_digest` を維持
+  - Codex は隔離フラグ一式＋標準入力（`-`）＋OpenAI strict JSON Schema 変換（`--output-schema`。open object の `entries` は省略）＋`codex login status` に対応。AGY は `--input-format stream-json` / `--output-format stream-json`＋`--disable-slash-commands`＋`--sandbox`＋`--json-schema`（`result.structured_output` 優先）＋`agy models`＋`agy login --status` に対応し、仕様上の制限（ツール・MCP・個人設定・会話履歴の完全遮断フラグなし、`max_tokens`/`temperature` 不可）を UI と仕様書に明記
+  - 模擬 CLI ハーネス（`tests/codex_cli.rs` 13 件、`tests/agy_cli.rs` 12 件、`tests/claude_code.rs` 10 件）とフロントエンド単体テスト（`app/test/preferences.test.ts`）を追加
+  - `/tri-review`（Gemini 独立サブエージェント・Codex・Claude の 3 並列レビュー）を実施し、指摘を全件精査して修正・回帰テストを追加：Unix プロセスグループ停止（孫プロセス孤児化防止）、呼び出しごとの一意非公開空作業フォルダ（`0o700`・終了時削除）、`via_overrides` による呼び方別モデル／トークン分離、旧版 Claude Code ブロックの fail-closed 引き継ぎと旧 `cli` パス退避、`destination()` / `content_digest()` への CLI 実行ファイル含有、`--model` オプション注入検証、他プロバイダ鍵環境変数の除去、64 KiB 超 stderr の EOF 吸い上げ、非 UTF-8 安全 stdout、固定期限 linger 停止、stdin 配送検証、Codex スナップショット正本再構成・空応答拒否、AGY `init.permission_mode == "request-review"` 検証・`result: null` 拒否・ANSI/ノイズ耐性モデル一覧、構造化 JSON への `<think>` 誤除去防止、`ai_prepare` の `sends_structured_output` 正確化、フロントエンドの CLI 予算継承整合・`CliCheckRecord` 照合・`viaBusy` 競合防止・`modelList` 読込漏れ防止
+
 ### 2026-12-29 開発ビルド・テストの高速化と巨大ファイルの分割（人の頼み）
 
 - 背景：`target/debug/deps/` に約 84.5 万個の `.rcgu.o`（リンク数上限 65,535・ディレクトリ 27 MB）が蓄積し、44 本の結合テストバイナリ・AI テストの macOS `SCDynamicStore` / XProtect 遅延・巨大ファイル（`lib.rs` 4,760 行、`App.tsx` 4,813 行）が開発ループのボトルネックになっていた

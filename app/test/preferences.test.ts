@@ -6,14 +6,19 @@ import type { AiConnection } from "../src/core/types.ts";
 import {
   aiStatus,
   canListModels,
+  canStructureOutput,
+  cliCheckTarget,
   cliCheckText,
   connectionStatus,
+  currentCliCheck,
   currentModelList,
   currentTest,
   effortChoice,
   effortLabel,
   effortValue,
+  inheritsProjectBudget,
   modelListBusy,
+  modelListKey,
   modelListOf,
   modelListText,
   type OverrideDraft,
@@ -56,7 +61,7 @@ function connection(over: Partial<AiConnection>): AiConnection {
     needs_key: false,
     via: "api",
     cli: null,
-    claude_code: false,
+    cli_supported: true,
     context_tokens: 8192,
     project_context_tokens: null,
     override_context_tokens: null,
@@ -464,6 +469,63 @@ test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも�
     ),
     false,
   );
+  assert.equal(
+    canListModels(
+      connection({
+        cloud: true,
+        via: "codex",
+        endpoint: "cli codex",
+        base_url: null,
+      }),
+    ),
+    false,
+  );
+  // AGY CLI は base_url なしでも `agy models` でモデル一覧を読める（無効化時は不可。D094）。
+  assert.equal(
+    canListModels(
+      connection({
+        cloud: true,
+        via: "agy",
+        endpoint: "cli agy",
+        base_url: null,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    canListModels(
+      connection({
+        cloud: true,
+        allowed: false,
+        via: "agy",
+        endpoint: "cli agy",
+        base_url: null,
+      }),
+    ),
+    false,
+  );
+  const agyConn = connection({
+    cloud: true,
+    via: "agy",
+    cli: "/opt/agy",
+    endpoint: "cli agy",
+    base_url: null,
+  });
+  assert.equal(modelListKey(agyConn), "agy:/opt/agy");
+  const agyList = modelListOf({
+    base_url: "agy:/opt/agy",
+    names: ["gemini-4-hydrogen-low"],
+    error: null,
+  });
+  assert.equal(currentModelList(agyConn, agyList), agyList);
+  assert.equal(
+    currentModelList({ ...agyConn, cli: "/other/agy" }, agyList),
+    null,
+  );
+  assert.equal(
+    modelListBusy(agyConn, { kind: "loading", base: "agy:/opt/agy" }),
+    true,
+  );
   assert.equal(canListModels(connection({ base_url: null })), false);
 
   // 一覧は、コアが頼んだ URL のもの。
@@ -486,14 +548,22 @@ test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも�
     null,
   );
   assert.equal(currentModelList(connection({}), null), null);
-  // 読んでいる間は URL によらず見せ、押したときの URL のままなら読み直せない。失敗は頼んだ URL のときだけ見せる。
+  // 読込中は一致する接続先（URL / AGY CLI）だけに見せ、別 URL や別 via へ漏れ出さない。
   const loading = {
     kind: "loading",
     base: "http://localhost:11434/v1",
   } as const;
+  assert.equal(currentModelList(connection({}), loading), loading);
   assert.equal(
-    currentModelList(connection({ base_url: "x" }), loading),
-    loading,
+    currentModelList(connection({ base_url: "http://other/v1" }), loading),
+    null,
+  );
+  assert.equal(
+    currentModelList(
+      connection({ via: "codex", endpoint: "cli codex", cloud: true }),
+      { kind: "loading", base: "agy:" },
+    ),
+    null,
   );
   assert.equal(modelListBusy(connection({}), loading), true);
   assert.equal(modelListBusy(connection({ base_url: "x" }), loading), false);
@@ -533,7 +603,7 @@ test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも�
   );
 });
 
-test("Claude Code の CLI を確かめた文（T4-26）", () => {
+test("外部 CLI を確かめた文（T4-26、D094）：Claude Code・Codex・AGY のログイン案内", () => {
   assert.equal(cliCheckText({ kind: "checking" }), "CLI を確かめています");
   const found = {
     kind: "found",
@@ -545,17 +615,122 @@ test("Claude Code の CLI を確かめた文（T4-26）", () => {
     "見つかりました：/usr/local/bin/claude（2.1.0 (Claude Code)）。ログイン済み",
   );
   assert.match(
-    cliCheckText({ ...found, logged_in: false }),
-    /ログインしていません/,
+    cliCheckText({ ...found, logged_in: false }, "claude-code"),
+    /claude を起動してログイン/,
   );
   assert.match(
-    cliCheckText({ ...found, logged_in: null }),
+    cliCheckText({ ...found, logged_in: false }, "codex"),
+    /codex login を実行してログイン/,
+  );
+  assert.match(
+    cliCheckText({ ...found, logged_in: false }, "agy"),
+    /agy login を実行してログイン/,
+  );
+  assert.match(
+    cliCheckText({ ...found, logged_in: null }, "codex"),
     /「接続を試す」で確かめます$/,
   );
   assert.equal(
     cliCheckText({ kind: "failed", message: "claude が見つかりません" }),
     "CLI を確かめられません：claude が見つかりません",
   );
+});
+
+test("複数 CLI（Codex・AGY・Claude Code）の構造化出力・試す対象・ステータス表示（D094）", () => {
+  assert.equal(
+    canStructureOutput(
+      connection({ via: "api", provider: "openai-compatible" }),
+    ),
+    true,
+  );
+  assert.equal(
+    canStructureOutput(connection({ via: "api", provider: "anthropic" })),
+    false,
+  );
+  assert.equal(canStructureOutput(connection({ via: "claude-code" })), false);
+  assert.equal(
+    canStructureOutput(connection({ via: "codex", provider: "anthropic" })),
+    true,
+  );
+  assert.equal(
+    canStructureOutput(connection({ via: "agy", provider: "anthropic" })),
+    true,
+  );
+  // CLI パスが変わっただけでも、前の接続テスト結果とは別対象になる。
+  assert.notEqual(
+    testTarget(connection({ via: "codex", cli: "/a/codex" })),
+    testTarget(connection({ via: "codex", cli: "/b/codex" })),
+  );
+  assert.notEqual(
+    testTarget(connection({ via: "codex" })),
+    testTarget(connection({ via: "agy" })),
+  );
+  // CLI 経由でモデル省略時は既定モデル名と CLI 種別を表示する（API の URL を出さない）。
+  const codexStatus = connectionStatus(
+    connection({
+      name: "cloud",
+      cloud: true,
+      via: "codex",
+      endpoint: "cli codex",
+      model: null,
+      base_url: "http://localhost:11434/v1",
+    }),
+    new Map(),
+  );
+  assert.equal(codexStatus.place, "クラウド");
+  assert.match(codexStatus.detail, /Codex（既定） · Codex（CLI）/);
+  assert.doesNotMatch(codexStatus.detail, /localhost/);
+
+  // 回帰：Codex・AGY では project.toml の 8192 文脈長を引き継がないため、出力上限 16384 が誤って拒否されない。
+  const localAsCodex = connection({
+    name: "local",
+    in_project: true,
+    provider: "openai-compatible",
+    project_provider: "openai-compatible",
+    via: "codex",
+    endpoint: "cli codex",
+    cloud: true,
+    context_tokens: 200_000,
+    project_context_tokens: 8192,
+    project_output_tokens: 2048,
+  });
+  assert.equal(inheritsProjectBudget(localAsCodex), false);
+  assert.equal(
+    overrideOutputProblem(localAsCodex, {
+      provider: "default",
+      tokens: "",
+      output: "16384",
+    }),
+    null,
+  );
+  assert.equal(
+    overrideSave(localAsCodex, { ...EMPTY, output: "16384" }).kind,
+    "save",
+  );
+  // 200,000 以上なら正しくエラーにする。
+  assert.notEqual(
+    overrideOutputProblem(localAsCodex, {
+      provider: "default",
+      tokens: "",
+      output: "200000",
+    }),
+    null,
+  );
+
+  // 回帰：CLI 確認結果は (via, 正規化パス) で照合し、同じパスの再読込では消えず、パス変更や via 切替では隠す。
+  const rec = {
+    target: cliCheckTarget("codex", " /opt/codex "),
+    state: {
+      kind: "found",
+      path: "/opt/codex",
+      version: "0.180.0",
+      logged_in: true,
+    },
+  } as const;
+  assert.equal(currentCliCheck("codex", "/opt/codex", rec), rec.state);
+  assert.equal(currentCliCheck("codex", "/other/codex", rec), null);
+  assert.equal(currentCliCheck("agy", "/opt/codex", rec), null);
+  assert.equal(currentCliCheck("api", "/opt/codex", rec), null);
 });
 
 test("考える量の欄（T4-28）：既定は送らない。変えたら保存する", () => {

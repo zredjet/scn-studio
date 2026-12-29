@@ -6,7 +6,50 @@ import type {
   AiModels,
   AiProvider,
   AiTestResult,
+  AiVia,
 } from "../core/types.ts";
+
+/** 外部 CLI 経由の呼び方か（D094）。 */
+export function isCliVia(via: AiVia): boolean {
+  return via !== "api";
+}
+
+/** 呼び方の表示名（D094）。 */
+export function viaLabel(via: AiVia): string {
+  switch (via) {
+    case "api":
+      return "APIキー";
+    case "claude-code":
+      return "Claude Code";
+    case "codex":
+      return "Codex";
+    case "agy":
+      return "AGY";
+  }
+}
+
+/** 呼び方に対応する既定の CLI コマンド名（API では null。D094）。 */
+export function viaCliName(via: AiVia): string | null {
+  switch (via) {
+    case "api":
+      return null;
+    case "claude-code":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "agy":
+      return "agy";
+  }
+}
+
+/** 構造化出力（JSON Schema）に対応している接続先か（T4-2、D094）。 */
+export function canStructureOutput(c: AiConnection): boolean {
+  return (
+    c.via === "codex" ||
+    c.via === "agy" ||
+    (c.via === "api" && c.provider === "openai-compatible")
+  );
+}
 
 /** 「接続を試す」の様子。 */
 export type TestState =
@@ -21,9 +64,9 @@ export interface TestRecord {
   readonly state: TestState;
 }
 
-/** 試した結果が今の接続先のものかを見分ける印（種類・呼び方・行き先・モデル）。 */
+/** 試した結果が今の接続先のものかを見分ける印（種類・呼び方・CLI の場所・行き先・モデル）。 */
 export function testTarget(connection: AiConnection): string {
-  return `${connection.provider}\n${connection.via}\n${connection.endpoint ?? ""}\n${connection.model ?? ""}`;
+  return `${connection.provider}\n${connection.via}\n${connection.cli ?? ""}\n${connection.endpoint ?? ""}\n${connection.model ?? ""}`;
 }
 
 /** 今の接続先で試した結果。設定が変わった後の、前の設定の結果は返さない。 */
@@ -102,7 +145,9 @@ export function connectionStatus(
               : test.kind === "failed"
                 ? ["off", "つながらない"]
                 : ["on", "接続中"];
-  const parts = [c.model ?? "モデル未設定", c.base_url ?? "URL なし"];
+  const parts = isCliVia(c.via)
+    ? [c.model ?? `${viaLabel(c.via)}（既定）`, `${viaLabel(c.via)}（CLI）`]
+    : [c.model ?? "モデル未設定", c.base_url ?? "URL なし"];
   if (test?.kind === "ok")
     parts.push(`応答 ${(test.result.elapsed_ms / 1000).toFixed(2)}秒`);
   if (c.problem !== null) parts.push(c.problem);
@@ -272,11 +317,34 @@ export interface OverrideValues {
 
 const DEFAULT_OPENAI_CONTEXT_TOKENS = 8192;
 const DEFAULT_ANTHROPIC_CONTEXT_TOKENS = 200_000;
+const DEFAULT_CLI_CONTEXT_TOKENS = 200_000;
 
 /**
- * 返す分の上限が文脈の長さ以上なら、その知らせ（T4-10、R221、D093）。保存したときに効く値で比べる（欄が空なら
- * project.toml の値。接続の種類を切り替えるときは切り替え先の既定の文脈の長さで比べ、旧プロバイダの値を
- * 引きずらない）。どちらの欄も空なら比べない（project.toml だけの食い違いで、ほかの上書きを止めない）。
+ * 接続先が `project.toml` の文脈の長さ・返す分の上限を引き継ぐか（Rust の `inherit_decl_budget` と同じ規則。D094）。
+ * Codex・AGY・Anthropic 以外の Claude Code、および provider 上書き時は引き継がない。
+ */
+export function inheritsProjectBudget(
+  connection: AiConnection,
+  nextProvider: string = connection.provider,
+): boolean {
+  const declProvider =
+    connection.project_provider ??
+    (connection.in_project
+      ? "openai-compatible"
+      : connection.name === "cloud"
+        ? "anthropic"
+        : "openai-compatible");
+  const providerChanged = nextProvider !== declProvider;
+  if (providerChanged) return false;
+  if (connection.via === "api") return true;
+  if (connection.via === "claude-code") return declProvider === "anthropic";
+  return false;
+}
+
+/**
+ * 返す分の上限が文脈の長さ以上なら、その知らせ（T4-10、R221、D093、D094）。保存したときに効く値で比べる（欄が空なら
+ * 引き継ぐ設定だけ project.toml の値を使い、Codex・AGY 等は CLI 既定の 200,000 で比べる）。
+ * どちらの欄も空なら比べない（project.toml だけの食い違いで、ほかの上書きを止めない）。
  */
 export function overrideOutputProblem(
   connection: AiConnection,
@@ -293,33 +361,36 @@ export function overrideOutputProblem(
         ? "anthropic"
         : "openai-compatible");
   const nextProvider =
-    draft.provider !== undefined
+    connection.via === "api" && draft.provider !== undefined
       ? (providerValue(draft.provider) ?? declProvider)
       : connection.provider;
-  const providerChangedFromDecl =
-    draft.provider !== undefined &&
-    providerValue(draft.provider) !== null &&
-    nextProvider !== declProvider;
-  const providerSwitching = nextProvider !== connection.provider;
+  const inherits = inheritsProjectBudget(connection, nextProvider);
+  const providerSwitching =
+    connection.via === "api" && nextProvider !== connection.provider;
+  const defaultContext = isCliVia(connection.via)
+    ? DEFAULT_CLI_CONTEXT_TOKENS
+    : nextProvider === "anthropic"
+      ? DEFAULT_ANTHROPIC_CONTEXT_TOKENS
+      : nextProvider === "openai-compatible"
+        ? DEFAULT_OPENAI_CONTEXT_TOKENS
+        : null;
   const effectiveContext =
     tokens === "invalid"
       ? null
       : (tokens ??
-        (!providerChangedFromDecl ? connection.project_context_tokens : null) ??
+        (inherits ? connection.project_context_tokens : null) ??
         (providerSwitching
-          ? nextProvider === "anthropic"
-            ? DEFAULT_ANTHROPIC_CONTEXT_TOKENS
-            : nextProvider === "openai-compatible"
-              ? DEFAULT_OPENAI_CONTEXT_TOKENS
-              : null
+          ? defaultContext
           : connection.override_context_tokens === null
-            ? connection.context_tokens
-            : null));
+            ? (connection.context_tokens ??
+              (isCliVia(connection.via) ? defaultContext : null))
+            : isCliVia(connection.via) && !inherits
+              ? defaultContext
+              : null));
   const effectiveOutput =
     output === "invalid"
       ? null
-      : (output ??
-        (!providerChangedFromDecl ? connection.project_output_tokens : null));
+      : (output ?? (inherits ? connection.project_output_tokens : null));
   return outputTokensProblem(effectiveContext, effectiveOutput);
 }
 
@@ -390,12 +461,19 @@ export type ModelList =
       readonly message: string;
     };
 
-/** 一覧を読んでいて、読み直せないか（URL が変わったら、読み直せる。古い返事は捨てるので）。 */
+/** モデル一覧を照合するキー（API は URL、AGY CLI は `agy:<cli>`。D094）。 */
+export function modelListKey(c: AiConnection): string | null {
+  if (c.via === "agy") return `agy:${c.cli ?? ""}`;
+  if (c.via === "api") return c.base_url;
+  return null;
+}
+
+/** 一覧を読んでいて、読み直せないか（URL や CLI の場所が変わったら、読み直せる。古い返事は捨てるので）。 */
 export function modelListBusy(
   c: AiConnection,
   list: ModelList | null,
 ): boolean {
-  return list?.kind === "loading" && list.base === c.base_url;
+  return list?.kind === "loading" && list.base === modelListKey(c);
 }
 
 /** コアの返事を一覧の様子にする。 */
@@ -405,24 +483,28 @@ export function modelListOf(reply: AiModels): ModelList {
     : { kind: "failed", base: reply.base_url, message: reply.error ?? "" };
 }
 
-/** モデルの一覧を読める接続先か（有効な URL を持つ OpenAI 互換のローカル・クラウドと、キーのある Anthropic API。D093）。 */
+/** モデルの一覧を読める接続先か（OpenAI 互換・キーのある Anthropic API・AGY CLI。D093、D094）。 */
 export function canListModels(c: AiConnection): boolean {
-  if (c.endpoint === null || c.base_url === null) return false;
+  if (c.endpoint === null) return false;
   if (c.cloud && !c.allowed) return false;
-  if (c.via === "claude-code") return false;
+  if (c.via === "agy") return true;
+  if (c.via !== "api") return false;
+  if (c.base_url === null) return false;
   if (c.needs_key && !c.has_key) return false;
   return true;
 }
 
-/** 今の URL の一覧（頼んだ URL が今の URL と違う一覧と失敗は見せない。読んでいる間は見せる。押したときの URL を
- * 保存してから頼むことがあるため）。 */
+/** 今の接続先の一覧（一覧非対応の接続先や、別の URL・CLI 向けの読込中・結果は見せない。D094）。 */
 export function currentModelList(
   c: AiConnection,
   list: ModelList | null,
 ): ModelList | null {
-  if (list === null) return null;
-  if (list.kind === "loading") return list;
-  return list.base === c.base_url ? list : null;
+  if (list === null || !canListModels(c)) return null;
+  const key = modelListKey(c);
+  if (list.kind === "loading") {
+    return list.base === key ? list : null;
+  }
+  return list.base === key ? list : null;
 }
 
 /** 一覧の知らせ（読んでいる・何個から選べる・無い・読めない）。 */
@@ -439,7 +521,7 @@ export function modelListText(list: ModelList): string {
   }
 }
 
-/** Claude Code の CLI を確かめた様子（T4-26）。 */
+/** 外部 CLI を確かめた様子（T4-26、D094）。 */
 export type CliCheck =
   | { readonly kind: "checking" }
   | {
@@ -450,17 +532,45 @@ export type CliCheck =
     }
   | { readonly kind: "failed"; readonly message: string };
 
-/** CLI を確かめた様子の文（ログインの様子が分からなければ「接続を試す」で確かめる）。 */
-export function cliCheckText(check: CliCheck): string {
+/** CLI の確認結果と対象（呼び方＋正規化パス）の組。別 CLI や別パスへ編集したら古い結果を見せない。 */
+export interface CliCheckRecord {
+  readonly target: string;
+  readonly state: CliCheck;
+}
+
+export function cliCheckTarget(via: AiVia, cli: string): string {
+  return `${via}\n${cli.trim()}`;
+}
+
+export function currentCliCheck(
+  via: AiVia,
+  cli: string,
+  record: CliCheckRecord | null,
+): CliCheck | null {
+  if (record === null || !isCliVia(via)) return null;
+  return record.target === cliCheckTarget(via, cli) ? record.state : null;
+}
+
+/** 外部 CLI を確かめた様子の文（ログインの様子が分からなければ「接続を試す」で確かめる。T4-26、D094）。 */
+export function cliCheckText(
+  check: CliCheck,
+  via: AiVia = "claude-code",
+): string {
   switch (check.kind) {
     case "checking":
       return "CLI を確かめています";
     case "found": {
+      const loginHint =
+        via === "codex"
+          ? "ログインしていません。ターミナルで codex login を実行してログインします"
+          : via === "agy"
+            ? "ログインしていません。ターミナルで agy login を実行してログインします"
+            : "ログインしていません。ターミナルで claude を起動してログインします";
       const login =
         check.logged_in === true
           ? "ログイン済み"
           : check.logged_in === false
-            ? "ログインしていません。ターミナルで claude を起動してログインします"
+            ? loginHint
             : "ログインは「接続を試す」で確かめます";
       return `見つかりました：${check.path}（${check.version}）。${login}`;
     }

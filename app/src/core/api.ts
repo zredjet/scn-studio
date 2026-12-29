@@ -834,7 +834,7 @@ export function aiModels(name: string): Promise<AiModels> {
   return invoke<AiModels>("ai_models", { name });
 }
 
-/** この端末での呼び方（API か Claude Code の CLI）と CLI の場所（T4-26）。 */
+/** この端末での呼び方（API キーか外部 CLI）と CLI の場所（T4-26、D094）。 */
 export function setAiVia(
   name: string,
   via: AiVia,
@@ -843,9 +843,12 @@ export function setAiVia(
   return invoke<void>("set_ai_via", { name, via, cli });
 }
 
-/** Claude Code の CLI を確かめる（見つかった場所と版。`cli` が null なら探す。T4-26）。 */
-export function aiCliCheck(cli: string | null): Promise<AiCliCheck> {
-  return invoke<AiCliCheck>("ai_cli_check", { cli });
+/** 外部 CLI（Claude Code・Codex・AGY）を確かめる（見つかった場所と版。`cli` が null なら探す。T4-26、D094）。 */
+export function aiCliCheck(
+  via: AiVia,
+  cli: string | null,
+): Promise<AiCliCheck> {
+  return invoke<AiCliCheck>("ai_cli_check", { via, cli });
 }
 
 /**

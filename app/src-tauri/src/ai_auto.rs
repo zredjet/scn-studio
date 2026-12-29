@@ -82,7 +82,9 @@ impl ai::AutoHost for AppAutoHost<'_> {
         if conn.cloud && conn.confirm_before_send && !self.confirmed_cloud.contains(&pair) {
             return Err(format!(
                 "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
-                task.name, conn.name, conn.model
+                task.name,
+                conn.name,
+                conn.model_label()
             ));
         }
         if self.expected_destinations.get(&task.id).map(String::as_str)
@@ -90,7 +92,9 @@ impl ai::AutoHost for AppAutoHost<'_> {
         {
             return Err(format!(
                 "{} の接続先（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
-                task.name, conn.name, conn.model
+                task.name,
+                conn.name,
+                conn.model_label()
             ));
         }
         let key = key_for(&conn)?;
@@ -323,7 +327,7 @@ pub(crate) async fn ai_auto(
                 ));
             }
             if idx == 0 {
-                main_model = c.model.clone();
+                main_model = c.model_label().to_owned();
             }
             expected.insert(t.id.clone(), c.destination());
         }

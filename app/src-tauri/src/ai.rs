@@ -156,6 +156,7 @@ pub(crate) fn set_ai_override(
                 effort,
                 via: None,
                 cli: None,
+                ..ai::Override::default()
             },
         );
     })
@@ -200,7 +201,7 @@ pub(crate) fn set_ai_cloud_confirm(
     update_ai_settings(&state, &app, |m| m.set_cloud_confirm(confirm))
 }
 
-/// この端末での呼び方（API か Claude Code の CLI）と CLI の場所（T4-26、N3）。ほかの上書きは残す。
+/// この端末での呼び方（API キーか外部 CLI：Claude Code・Codex・AGY）と CLI の場所（T4-26、N3、D094）。ほかの上書きは残す。
 #[tauri::command]
 pub(crate) fn set_ai_via(
     name: String,
@@ -214,19 +215,22 @@ pub(crate) fn set_ai_via(
     update_ai_settings(&state, &app, |m| m.set_via(&name, via, cli.as_deref()))
 }
 
-/// Claude Code の CLI を確かめる（見つかった場所と版と、ログインの様子。T4-26）。ログインの様子が分からない古い CLI
-/// では、「接続を試す」で確かめる。
+/// 外部 CLI（Claude Code・Codex・AGY）を確かめる（見つかった場所と版と、ログインの様子。T4-26、D094）。
+/// ログインの様子が分からないときは null を返し、「接続を試す」で確かめる。
 #[tauri::command]
-pub(crate) async fn ai_cli_check(cli: Option<String>) -> Result<Value, String> {
+pub(crate) async fn ai_cli_check(via: ai::Via, cli: Option<String>) -> Result<Value, String> {
+    let Some(default_name) = via.cli_name() else {
+        return Err("API 呼び出しでは CLI を確認できません".to_owned());
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let path = ai::find_cli(cli.as_deref()).ok_or_else(|| match cli.as_deref() {
+        let path = ai::find_cli_for(via, cli.as_deref()).ok_or_else(|| match cli.as_deref() {
             Some(p) if !p.trim().is_empty() => format!("{} が見つかりません", p.trim()),
-            _ => "claude が見つかりません（インストールするか、場所を書きます）".to_owned(),
+            _ => format!("{default_name} が見つかりません（インストールするか、場所を書きます）"),
         })?;
-        let version = ai::cli_version(&path, std::time::Duration::from_secs(15))
+        let version = ai::cli_version_for(via, &path, std::time::Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
         // ログインしているか（LLM は呼ばない。分からなければ null で、「接続を試す」で確かめる）。
-        let logged_in = ai::cli_logged_in(&path, std::time::Duration::from_secs(15));
+        let logged_in = ai::cli_logged_in_for(via, &path, std::time::Duration::from_secs(15));
         Ok(json!({
             "path": path.display().to_string(),
             "version": version,
@@ -257,6 +261,11 @@ pub(crate) fn set_ai_key(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
+    if endpoint.starts_with("cli ") {
+        return Err(
+            "CLI 経由の接続先では API キーを保存しません（CLI 側のログインを使います）".to_owned(),
+        );
+    }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.set(&endpoint, &key).map_err(|e| e.to_string())
 }
@@ -267,13 +276,15 @@ pub(crate) fn delete_ai_key(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
+    if endpoint.starts_with("cli ") {
+        return Err("CLI 経由の接続先では API キーを使いません".to_owned());
+    }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.delete(&endpoint).map_err(|e| e.to_string())
 }
 
-/// 接続先に入っているモデルの一覧（OpenAI 互換のローカル・クラウドと Anthropic API。T4-23、D093）。この端末での
-/// 上書きを当てた URL に頼み（model が無くてもよい）、頼んだ URL と一緒に返す（画面は、その URL の一覧として見せる）。
-/// 読めなければ `error` に。キーチェーン参照と呼び出しは別のスレッドで行う。
+/// 接続先に入っているモデルの一覧（OpenAI 互換・Anthropic API・AGY CLI。T4-23、D093、D094）。
+/// この端末での上書きを当てた接続先へ頼み（model が無くてもよい）、照合キー（`base_url`）と一緒に返す。
 #[tauri::command]
 pub(crate) async fn ai_models(
     name: String,
@@ -289,7 +300,11 @@ pub(crate) async fn ai_models(
         .find(|d| d.name == name)
         .ok_or_else(|| format!("接続先「{name}」が見つかりません"))?;
     let conn = ai::resolve_for_models(decl, &machine)?;
-    let base_url = conn.base_url.clone();
+    let base_url = if conn.via == ai::Via::Agy {
+        format!("agy:{}", conn.cli.as_deref().unwrap_or(""))
+    } else {
+        conn.base_url.clone()
+    };
     let options = ai::CallOptions {
         connect_timeout: std::time::Duration::from_secs(5),
         idle_timeout: std::time::Duration::from_secs(20),
@@ -298,7 +313,7 @@ pub(crate) async fn ai_models(
         if conn.cloud && !conn.allowed {
             return Ok(Err(ai::AiError::CloudNotAllowed(conn.name)));
         }
-        let key = if conn.via == ai::Via::ClaudeCode {
+        let key = if conn.via.is_cli() {
             None
         } else {
             key_for(&conn)?
@@ -344,7 +359,9 @@ pub(crate) async fn ai_test(
     {
         return Err(format!(
             "{} はクラウド（{} · {}）へ送ります。送る中身を確かめてから試します",
-            conn.name, conn.endpoint, conn.model
+            conn.name,
+            conn.endpoint,
+            conn.model_label()
         ));
     }
     let flag = Arc::clone(&cancel);
@@ -394,8 +411,8 @@ pub(crate) fn key_for(conn: &ai::Connection) -> Result<Option<String>, String> {
     if conn.cloud && !conn.allowed {
         return Err(ai::AiError::CloudNotAllowed(conn.name.clone()).to_string());
     }
-    // Claude Code の CLI で呼ぶなら、キーは使わない（T4-26）。
-    if conn.via == ai::Via::ClaudeCode {
+    // 外部 CLI で呼ぶなら、キーは使わない（T4-26、D094）。
+    if conn.via.is_cli() {
         return Ok(None);
     }
     match SystemKeys.get(&conn.endpoint) {
@@ -457,7 +474,7 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
                 },
                 "connection": conn.as_ref().ok().map(|c| json!({
                     "name": c.name,
-                    "model": c.model,
+                    "model": c.model_label(),
                     // 人がクラウドへ送ることを確かめる単位（行き先とモデル。T4-1）。
                     "destination": c.destination(),
                     "cloud": c.cloud,
@@ -618,13 +635,13 @@ pub(crate) fn ai_prepare(
         "assembled": to_json(&assembled, "文脈")?,
         "connection": {
             "name": conn.name,
-            "model": conn.model,
+            "model": conn.model_label(),
             "destination": conn.destination(),
             "cloud": conn.cloud,
             "allowed": conn.allowed,
             "confirm_before_send": conn.confirm_before_send,
-            // 構造化出力（返す形）を付けて送るか（T4-2）。
-            "structured": conn.structured_output && ai::output_schema(definition.output).is_some(),
+            // 構造化出力（返す形）を実際に付けて送るか（Codex の entries など省略時は false。T4-2、D094）。
+            "structured": conn.sends_structured_output(definition.output),
             // 考える量（T4-28。この端末の上書き。無ければ null）。
             "effort": conn.effort,
         },
@@ -1219,14 +1236,16 @@ pub(crate) async fn ai_summarize(
                     {
                         stopped = Some(format!(
                             "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
-                            cur_conn.name, cur_conn.model
+                            cur_conn.name,
+                            cur_conn.model_label()
                         ));
                         break;
                     }
                     if cur_conn.destination() != expected_dest {
                         stopped = Some(format!(
                             "実行の途中で接続先が変わりました（{} · {}）。設定を確かめてからやり直します",
-                            cur_conn.name, cur_conn.model
+                            cur_conn.name,
+                            cur_conn.model_label()
                         ));
                         break;
                     }

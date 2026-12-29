@@ -289,9 +289,9 @@ export interface RunState {
   readonly thinking: boolean;
 }
 
-/** 送る中身に構造化出力を付けるときの知らせ（T4-2）。 */
+/** 送る中身に構造化出力を付けるときの知らせ（T4-2、D094）。 */
 export const STRUCTURED_NOTE =
-  "構造化出力：返す形（JSON Schema）を response_format で付けて送ります（環境設定で切れます）";
+  "構造化出力：返す形（JSON Schema）を指定して送ります（環境設定で切れます）";
 
 /** 送る中身に考える量を付けるときの知らせ（T4-28）。付けなければ null。 */
 export function effortNote(effort: AiEffort | null): string | null {
