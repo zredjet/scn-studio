@@ -19,18 +19,37 @@ use scn_core::ai::{
 /// テストの名前と中身（模擬の CLI の場所を受け取る）。
 type Case = (&'static str, fn(&Path));
 
+/// 模擬 CLI として起動されたときのディレクトリを求める。
+/// Unix ではシンボリックリンク経由で起動するため `argv[0]` のディレクトリを使うが、
+/// 親パスが空（`PATH` 経由で `claude` だけ渡された）なら `PATH` からシンボリックリンクの場所を探す。
+fn fake_cli_dir(argv0: Option<&Path>, exe: &Path) -> Option<PathBuf> {
+    let is_claude = |p: &Path| p.file_stem().and_then(|s| s.to_str()) == Some("claude");
+    let non_empty_parent = |p: &Path| {
+        p.parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    };
+    if let Some(p) = argv0.filter(|p| is_claude(p)) {
+        if let Some(dir) = non_empty_parent(p) {
+            return Some(dir);
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(p);
+                if candidate.exists() {
+                    return Some(dir);
+                }
+            }
+        }
+    }
+    is_claude(exe).then(|| non_empty_parent(exe)).flatten()
+}
+
 fn main() {
     let argv0 = std::env::args_os().next().map(PathBuf::from);
     let exe = std::env::current_exe().unwrap();
-    // Unix ではシンボリックリンク経由で起動するため argv[0] のファイル名で判定する（macOS の新規バイナリ走査を避ける）。
-    let invoked = argv0
-        .as_deref()
-        .filter(|p| p.file_stem().and_then(|s| s.to_str()) == Some("claude"))
-        .or_else(|| {
-            (exe.file_stem().and_then(|s| s.to_str()) == Some("claude")).then_some(exe.as_path())
-        });
-    if let Some(path) = invoked {
-        fake(path.parent().unwrap());
+    if let Some(dir) = fake_cli_dir(argv0.as_deref(), &exe) {
+        fake(&dir);
         return;
     }
     let tests: [Case; 10] = [
@@ -480,4 +499,17 @@ fn find_written_cli(cli: &Path) {
         Some(cli)
     );
     assert_eq!(ai::find_cli(Some("/no/such/claude")), None);
+    // argv[0] が親なし ("claude") のときは空パスを返さず、フルパスまたは exe にフォールバックする。
+    assert_eq!(
+        fake_cli_dir(Some(cli), Path::new("/tmp/other/bin")),
+        Some(cli.parent().unwrap().to_path_buf())
+    );
+    assert_eq!(
+        fake_cli_dir(Some(Path::new("claude")), cli),
+        Some(cli.parent().unwrap().to_path_buf())
+    );
+    assert_ne!(
+        fake_cli_dir(Some(Path::new("claude")), Path::new("/tmp/other/bin")).as_deref(),
+        Some(Path::new(""))
+    );
 }

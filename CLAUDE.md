@@ -62,6 +62,7 @@ app/                    Tauri＋React（src-tauri/ と src/）
 - リリース：タグ `v<版>` を push すると、`.github/workflows/release.yml` が macOS（Apple Silicon）と Windows（x64・ARM64）のアプリ・`scn`・VS Code 拡張を組み、下書きのリリースを作る（公開は人が行う。版は `Cargo.toml`・`tauri.conf.json`・3つの `package.json` でそろえる。`.github/scripts/version.py` が確かめる）。手動で動かすと組むところまで。説明は `.github/release-notes.md`。手順は `CONTRIBUTING.md`
 - Rust：`cargo test --workspace` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo fmt --all`（確かめるだけなら `cargo fmt --all -- --check`）
 - パーサだけ：`cargo test -p scn-core`
+  - `crates/scn-core/Cargo.toml` は `autotests = false` で結合テストを `tests/integration.rs` に統合している（自前ハーネスの `claude_code.rs` のみ独立）。新しく `crates/scn-core/tests/<名前>.rs` を追加したら `tests/integration.rs` に `mod <名前>;` を足す（未登録は `every_test_file_is_registered` テストが検出する）
   - スナップショット（`crates/scn-core/tests/snapshots/`）が合わないと、テストが失敗し、新しい結果が `*.snap.new` に出る。中身を読んで確かめてから、環境変数 `INSTA_UPDATE=always` を付けて `cargo test -p scn-core` を実行すると受け入れる（`*.snap.new` は消してから）
   - AIタスクの文脈（`tests/ai_context.rs`）は、サンプルの各タスクの組み立てた文脈をスナップショット（`ai_context__*.snap`）で確かめる
   - AIの接続のテスト（`tests/ai.rs`）は、テストの中で立てる模擬のサーバー（OpenAI 互換と Messages API）で確かめ、実際の LLM もキーチェーンも使わない：`cargo test -p scn-core --test integration ai::`。タスクの実行・提案・生成と自律・プロットとフローへの支援も同じく模擬のサーバーで（`ai_run::`・`ai_proposal::`・`ai_generate::`・`ai_auto::`・`ai_plot::`）。Claude Code（CLI）で呼ぶテストは模擬の CLI で（実際の CLI もログインも使わない）：`cargo test -p scn-core --test claude_code`

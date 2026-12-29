@@ -192,6 +192,13 @@ fn quick() -> CallOptions {
     }
 }
 
+fn normal() -> CallOptions {
+    CallOptions {
+        connect_timeout: Duration::from_secs(2),
+        idle_timeout: Duration::from_secs(5),
+    }
+}
+
 fn call(
     conn: &Connection,
     key: Option<&str>,
@@ -206,6 +213,22 @@ fn call(
     (result, deltas)
 }
 
+fn call_with(
+    conn: &Connection,
+    key: Option<&str>,
+    req: &ChatRequest,
+    options: &CallOptions,
+) -> (Result<Completion, AiError>, Vec<String>) {
+    let cancel = AtomicBool::new(false);
+    let mut deltas = Vec::new();
+    let result = ai::complete(conn, key, req, options, &cancel, &mut |r| {
+        if !r.thinking() {
+            deltas.push(r.text().to_owned());
+        }
+    });
+    (result, deltas)
+}
+
 /// 届いた文字と、考えた中身か（T4-2）。
 fn call_all(
     conn: &Connection,
@@ -214,7 +237,7 @@ fn call_all(
 ) -> (Result<Completion, AiError>, Vec<(String, bool)>) {
     let cancel = AtomicBool::new(false);
     let mut received = Vec::new();
-    let result = ai::complete(conn, key, req, &quick(), &cancel, &mut |r| {
+    let result = ai::complete(conn, key, req, &normal(), &cancel, &mut |r| {
         received.push((r.text().to_owned(), r.thinking()));
     });
     (result, received)
@@ -497,7 +520,7 @@ fn timeouts() {
     let conn = local(Provider::OpenaiCompatible, mock.base_url());
     let started = Instant::now();
     assert_eq!(
-        call(&conn, None, &request()).0.unwrap_err(),
+        call_with(&conn, None, &request(), &quick()).0.unwrap_err(),
         AiError::Timeout
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -512,7 +535,7 @@ fn timeouts() {
     ));
     let conn = local(Provider::OpenaiCompatible, mock.base_url());
     let started = Instant::now();
-    let (result, deltas) = call(&conn, None, &request());
+    let (result, deltas) = call_with(&conn, None, &request(), &quick());
     assert_eq!(result.unwrap_err(), AiError::Timeout);
     assert_eq!(deltas, ["は"]);
     assert!(started.elapsed() < Duration::from_secs(2));

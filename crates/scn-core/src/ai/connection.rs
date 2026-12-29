@@ -591,6 +591,22 @@ pub fn is_local_host(host: &url::Host<&str>) -> bool {
     }
 }
 
+/// ループバック（この端末自身：`localhost`・`*.localhost`・`127.0.0.0/8`・`::1`）か。
+/// クラウド扱いの接続（Anthropic 互換など）でもループバック宛てだけは OS のプロキシ設定を通さずに接続する
+/// （企業プロキシ経由で届く LAN 内や `*.local` のゲートウェイには適用しない）。
+pub fn is_loopback_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
 fn is_local_v4(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
 }

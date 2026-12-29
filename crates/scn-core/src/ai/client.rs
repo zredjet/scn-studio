@@ -523,6 +523,13 @@ pub fn list_models(
 /// Anthropic のモデル一覧ページングの上限（無限ループを防ぐ）。
 const MAX_MODEL_PAGES: usize = 10;
 
+/// OS のプロキシ設定を飛ばすか。ローカルの接続（`!conn.cloud`）と、クラウド扱いでもループバック宛て
+/// （この端末上の模擬サーバーやローカル中継）だけは OS のプロキシを通さない。
+/// LAN 内や `*.local` の企業ゲートウェイ（`conn.cloud == true`）は OS のプロキシを尊重する。
+fn bypasses_os_proxy(conn: &Connection, url: &reqwest::Url) -> bool {
+    !conn.cloud || url.host().is_some_and(|h| super::is_loopback_host(&h))
+}
+
 fn fetch_models(
     conn: &Connection,
     key: Option<&str>,
@@ -537,8 +544,7 @@ fn fetch_models(
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !conn.cloud || base_url.host().is_some_and(|h| super::is_local_host(&h)) {
-        // ローカルの行き先（ループバック・LAN 内）は、OS のプロキシを通さない。
+    if bypasses_os_proxy(conn, &base_url) {
         builder = builder.no_proxy();
     }
     let client = builder
@@ -673,8 +679,7 @@ fn call(
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !conn.cloud || url.host().is_some_and(|h| super::is_local_host(&h)) {
-        // ローカルの行き先（ループバック・LAN 内）は、OS のプロキシを通さない。
+    if bypasses_os_proxy(conn, &url) {
         builder = builder.no_proxy();
     }
     let client = builder
@@ -1193,5 +1198,59 @@ mod tests {
         );
         assert_eq!(error_message("  "), "（本文なし）");
         assert_eq!(error_message("plain"), "plain");
+    }
+
+    #[test]
+    fn os_proxy_bypass_only_applies_to_local_connections_and_loopback() {
+        let make = |cloud: bool, base_url: &str| {
+            let conn = Connection {
+                name: "test".to_owned(),
+                provider: if cloud {
+                    Provider::Anthropic
+                } else {
+                    Provider::OpenaiCompatible
+                },
+                base_url: base_url.to_owned(),
+                model: "m".to_owned(),
+                cloud,
+                endpoint: format!("e {base_url}"),
+                allowed: true,
+                confirm_before_send: false,
+                context_tokens: 8192,
+                output_tokens: None,
+                structured_output: false,
+                effort: None,
+                via: Via::Api,
+                cli: None,
+            };
+            let url = reqwest::Url::parse(base_url).unwrap();
+            bypasses_os_proxy(&conn, &url)
+        };
+
+        // ローカル扱いの接続（!conn.cloud）はループバックも LAN も OS プロキシを通さない。
+        assert!(make(false, "http://127.0.0.1:11434/v1"));
+        assert!(make(false, "http://192.168.1.5:11434/v1"));
+        assert!(make(false, "http://lmstudio.local:1234/v1"));
+
+        // クラウド扱いの接続でもループバック宛てだけは OS プロキシを飛ばす（模擬サーバー・ローカル中継）。
+        assert!(make(true, "https://127.0.0.1:8443/v1"));
+        assert!(make(true, "https://localhost:8443/v1"));
+        assert!(make(true, "https://localhost.:8443/v1"));
+        assert!(make(true, "https://api.localhost:8443/v1"));
+        assert!(make(true, "https://[::1]:8443/v1"));
+        assert!(make(true, "https://[::ffff:127.0.0.1]:8443/v1"));
+
+        // クラウド扱いで非ループバック（LAN 内企業ゲートウェイ・*.local・リンクローカル・公開ホスト）は OS プロキシを尊重する。
+        assert!(!make(true, "https://10.0.0.5/v1"));
+        assert!(!make(true, "https://192.168.0.2/v1"));
+        assert!(!make(true, "https://172.16.0.1/v1"));
+        assert!(!make(true, "https://gateway.local/v1"));
+        assert!(!make(true, "https://169.254.1.1/v1"));
+        assert!(!make(true, "https://[fe80::1]/v1"));
+        assert!(!make(true, "https://[fd00::1]/v1"));
+        assert!(!make(true, "https://0.0.0.0/v1"));
+        assert!(!make(true, "https://[::]/v1"));
+        assert!(!make(true, "https://[::ffff:8.8.8.8]/v1"));
+        assert!(!make(true, "https://api.anthropic.com/v1"));
     }
 }

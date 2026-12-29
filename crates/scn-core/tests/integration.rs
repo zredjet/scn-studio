@@ -79,3 +79,34 @@ mod tyrano;
 mod utage;
 mod wording;
 mod workspace;
+
+/// `autotests = false` のため、`tests/*.rs` を足したのに `integration.rs` へ `mod` を書き忘れると
+/// 黙って実行されない。全テストファイルが登録されていることを確かめる。
+#[test]
+fn every_test_file_is_registered() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let source = include_str!("integration.rs");
+    let registered: std::collections::BTreeSet<&str> = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("mod ")?.strip_suffix(';'))
+        .collect();
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
+        if matches!(stem, "integration" | "claude_code") {
+            continue;
+        }
+        if !registered.contains(stem) {
+            missing.push(stem.to_owned());
+        }
+    }
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "tests/integration.rs に未登録のテストファイルがあります：{missing:?}"
+    );
+}

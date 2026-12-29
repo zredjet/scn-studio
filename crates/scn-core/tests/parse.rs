@@ -40,11 +40,24 @@ fn fixture_files() -> Vec<PathBuf> {
     files
 }
 
+fn sample_story_files() -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(sample_dir().join("story"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "scn"))
+        .collect();
+    files.sort();
+    files
+}
+
 /// 各fixtureで、出た診断のコードの集まりが `// expect:` と一致し、ASTと診断がスナップショットと一致する。
+///
+/// `insta::glob!` はプロセス大域の `GLOB_STACK` を使うため、単一結合テストバイナリ内で並列実行すると
+/// 他モジュールの失敗を誤帰属・握り潰すおそれがある。スレッドローカルな `with_settings!` で回す。
 #[test]
 fn fixtures() {
-    insta::glob!("fixtures/*.scn", |path| {
-        let source = read(path);
+    for path in fixture_files() {
+        let source = read(&path);
         let parsed = parse(&source, &ParseOptions::default());
         let expected: BTreeSet<String> = support::expected_codes(&source).into_iter().collect();
         let actual: BTreeSet<String> = parsed
@@ -59,8 +72,14 @@ fn fixtures() {
             path.display(),
             support::dump_diagnostics(&source, &parsed.diagnostics)
         );
-        crate::assert_snapshot!("fixtures", support::dump(&source, &parsed));
-    });
+        let suffix = path.file_name().unwrap().to_string_lossy().into_owned();
+        insta::with_settings!({
+            input_file => &path,
+            snapshot_suffix => suffix,
+        }, {
+            crate::assert_snapshot!("fixtures", support::dump(&source, &parsed));
+        });
+    }
 }
 
 /// 段階0の構文系の診断それぞれに、それを期待するfixtureがある。
@@ -117,8 +136,8 @@ fn samples() {
     let options = scn_core::load_project(&sample_dir())
         .expect("サンプルを読めない")
         .parse_options();
-    insta::glob!("../../../samples/houkago/story", "*.scn", |path| {
-        let source = read(path);
+    for path in sample_story_files() {
+        let source = read(&path);
         let parsed = parse(&source, &options);
         let errors: Vec<_> = parsed
             .diagnostics
@@ -132,8 +151,14 @@ fn samples() {
             path.display(),
             support::dump_diagnostics(&source, &errors)
         );
-        crate::assert_snapshot!("samples", support::dump(&source, &parsed));
-    });
+        let suffix = path.file_name().unwrap().to_string_lossy().into_owned();
+        insta::with_settings!({
+            input_file => &path,
+            snapshot_suffix => suffix,
+        }, {
+            crate::assert_snapshot!("samples", support::dump(&source, &parsed));
+        });
+    }
 }
 
 /// 既定の括弧（「」だけ）では、サンプルの『』の台詞は台詞候補にならない（仕様書6節）。
