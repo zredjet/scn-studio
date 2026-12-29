@@ -24,6 +24,10 @@ import type {
   ScriptSheet,
   Summary,
 } from "../core/types.ts";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { exportStatus } from "../shell/status.ts";
 import {
@@ -1219,7 +1223,9 @@ export function ExportScreen({
           )}
         </div>
       </main>
+      <PanelResizeHandle />
       <aside className="export-side ctx-column" aria-label="選んだ形の設定">
+        <PanelWidthBar />
         {EXPORT_TILES.map((t) => (
           <div key={t.id} className="export-slot" hidden={t.id !== kind}>
             {cardOf(t.id)}

@@ -22,6 +22,10 @@ import type {
   Summary,
 } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { assetsStatus } from "../shell/status.ts";
 import {
@@ -451,7 +455,9 @@ export function AssetsScreen({
           </div>
         )}
       </main>
+      <PanelResizeHandle />
       <aside className="assets-side ctx-column" aria-label="選んだ素材と立ち絵">
+        <PanelWidthBar />
         <div className="panel-head">
           <h2 className="h-label">選んだ素材</h2>
         </div>

@@ -189,42 +189,45 @@ export function IdeaBrainstorm({
           </button>
         </div>
       )}
-      {result?.ok === true &&
-        result.candidates.map((c, i) => {
-          const key = keyOf(result.run, i);
-          const done = added.has(key);
-          return (
-            <label
-              key={key}
-              className={
-                done
-                  ? "concept-ai-card idea-candidate is-done"
-                  : "concept-ai-card idea-candidate"
-              }
-            >
-              <input
-                type="checkbox"
-                checked={done || chosen.has(key)}
-                disabled={done || busy}
-                onChange={() => toggle(key)}
-              />
-              <span className="idea-candidate-text">
-                {c.title !== "" && <strong>{c.title}</strong>}
-                <span>{c.body}</span>
-                {c.tags.length > 0 && (
-                  <span className="idea-tags">
-                    {c.tags.map((t) => (
-                      <span key={t} className="tag">
-                        {t}
-                      </span>
-                    ))}
-                  </span>
-                )}
-                {done && <span className="t-small t-3">メモにしました</span>}
-              </span>
-            </label>
-          );
-        })}
+      {result?.ok === true && result.candidates.length > 0 && (
+        <div className="idea-candidates-grid">
+          {result.candidates.map((c, i) => {
+            const key = keyOf(result.run, i);
+            const done = added.has(key);
+            return (
+              <label
+                key={key}
+                className={
+                  done
+                    ? "concept-ai-card idea-candidate is-done"
+                    : "concept-ai-card idea-candidate"
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={done || chosen.has(key)}
+                  disabled={done || busy}
+                  onChange={() => toggle(key)}
+                />
+                <span className="idea-candidate-text">
+                  {c.title !== "" && <strong>{c.title}</strong>}
+                  <span>{c.body}</span>
+                  {c.tags.length > 0 && (
+                    <span className="idea-tags">
+                      {c.tags.map((t) => (
+                        <span key={t} className="tag">
+                          {t}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  {done && <span className="t-small t-3">メモにしました</span>}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
       {result?.ok === true && result.candidates.length > 0 && (
         <div className="ai-actions">
           <button

@@ -20,6 +20,10 @@ import { routeAt, routeToScene } from "../core/api.ts";
 import type { IrInline, IrSpan, PreviewData } from "../core/ir.ts";
 import type { PreviewRequest, Route } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { ScreenStatus } from "../shell/StatusBar.tsx";
 import { previewStatus } from "../shell/status.ts";
 import { type ChoicePolicy, DebugPanel } from "./DebugPanel.tsx";
@@ -917,7 +921,9 @@ export function PreviewScreen({
               </p>
             </div>
           </main>
+          <PanelResizeHandle />
           <div ref={logRef} className="preview-debug-wrap ctx-column">
+            <PanelWidthBar />
             <DebugPanel
               data={d}
               scene={scene}

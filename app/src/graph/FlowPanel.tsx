@@ -15,6 +15,10 @@ import type {
 } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
 import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
+import {
   edgeLabel,
   entriesOf,
   type LegendCounts,
@@ -133,41 +137,45 @@ export function FlowPanel({
     );
     if (group === undefined) return null;
     return (
-      <aside className="flow-panel ctx-column" aria-label="選択中のまとまり">
-        <div className="flow-panel-head">
-          <span className="flow-panel-id">
-            {graph.level === "chapter" ? "章" : "ルート"} ·{" "}
-            {group.scenes.length}シーン
-          </span>
-          <h2>{group.id ?? NO_ROUTE}</h2>
-        </div>
-        <h3 className="context-heading">シーン</h3>
-        <ul className="flow-scene-list">
-          {keyed(group.scenes, (id) => id).map(([key, id]) => {
-            const scene = scenes.find((s) => s.id === id);
-            return (
-              <li key={key}>
-                <button
-                  type="button"
-                  className="flow-scene-item"
-                  disabled={scene === undefined}
-                  onClick={() => scene !== undefined && onOpen(scene)}
-                >
-                  <span className="flow-scene-id">{id}</span>
-                  {scene?.title ?? ""}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        <h3 className="context-heading">外への出口 {group.exits.length}</h3>
-        <ul className="flow-exits">
-          {keyed(group.exits, edgeKey).map(([key, e]) => (
-            <ExitItem key={key} edge={e} scenes={scenes} />
-          ))}
-        </ul>
-        {extra}
-      </aside>
+      <>
+        <PanelResizeHandle />
+        <aside className="flow-panel ctx-column" aria-label="選択中のまとまり">
+          <PanelWidthBar />
+          <div className="flow-panel-head">
+            <span className="flow-panel-id">
+              {graph.level === "chapter" ? "章" : "ルート"} ·{" "}
+              {group.scenes.length}シーン
+            </span>
+            <h2>{group.id ?? NO_ROUTE}</h2>
+          </div>
+          <h3 className="context-heading">シーン</h3>
+          <ul className="flow-scene-list">
+            {keyed(group.scenes, (id) => id).map(([key, id]) => {
+              const scene = scenes.find((s) => s.id === id);
+              return (
+                <li key={key}>
+                  <button
+                    type="button"
+                    className="flow-scene-item"
+                    disabled={scene === undefined}
+                    onClick={() => scene !== undefined && onOpen(scene)}
+                  >
+                    <span className="flow-scene-id">{id}</span>
+                    {scene?.title ?? ""}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <h3 className="context-heading">外への出口 {group.exits.length}</h3>
+          <ul className="flow-exits">
+            {keyed(group.exits, edgeKey).map(([key, e]) => (
+              <ExitItem key={key} edge={e} scenes={scenes} />
+            ))}
+          </ul>
+          {extra}
+        </aside>
+      </>
     );
   }
   const group = graph.groups.find((g) => g.id === selected);
@@ -175,105 +183,109 @@ export function FlowPanel({
   if (group === undefined || scene === undefined) return null;
   const entries = entriesOf(graph, selected);
   return (
-    <aside className="flow-panel ctx-column" aria-label="選択中のシーン">
-      <div className="flow-panel-head">
-        <span className="flow-panel-id">
-          {scene.id} · {scene.file.replace(/^story\//, "")}
-        </span>
-        <h2>{scene.title}</h2>
-        <div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => onOpen(scene)}
-          >
-            本文を開く
-          </button>
+    <>
+      <PanelResizeHandle />
+      <aside className="flow-panel ctx-column" aria-label="選択中のシーン">
+        <PanelWidthBar />
+        <div className="flow-panel-head">
+          <span className="flow-panel-id">
+            {scene.id} · {scene.file.replace(/^story\//, "")}
+          </span>
+          <h2>{scene.title}</h2>
+          <div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onOpen(scene)}
+            >
+              本文を開く
+            </button>
+          </div>
         </div>
-      </div>
-      <section className="flow-section">
-        <h3 className="context-heading">要約</h3>
-        <p className="flow-summary">{scene.meta.summary ?? "（要約なし）"}</p>
-        <dl className="flow-meta">
-          <dt>ルート</dt>
-          <dd>{scene.meta.route ?? NO_ROUTE}</dd>
-          <dt>状態</dt>
-          <dd>
-            {scene.is_stub
-              ? "スタブ"
-              : scene.meta.status === null
-                ? "—"
-                : (STATUS[scene.meta.status] ?? scene.meta.status)}
-          </dd>
-          <dt>分量</dt>
-          <dd>{scene.chars.toLocaleString("en-US")}字</dd>
-        </dl>
-      </section>
-      <h3 className="context-heading">出口 {group.exits.length}</h3>
-      <ul className="flow-exits">
-        {keyed(group.exits, edgeKey).map(([key, e]) => (
-          <ExitItem key={key} edge={e} scenes={scenes} />
-        ))}
-        {keyed(group.endings, (id) => `ending-${id}`).map(([key, id]) => (
-          <li key={key} className="flow-exit">
-            <span className="flow-exit-cond">エンディング</span>
-            <span>{id}</span>
-          </li>
-        ))}
-      </ul>
-      <h3 className="context-heading">入口 {entries.length}</h3>
-      <ul className="flow-entries">
-        {keyed(entries, edgeKey).map(([key, e]) => {
-          const from = scenes.find((s) => s.id === e.from);
-          const label = edgeLabel(e);
-          return (
-            <li key={key}>
-              {e.from} {from?.title ?? ""} から
-              {label === null ? "無条件" : `（${label}）`}
+        <section className="flow-section">
+          <h3 className="context-heading">要約</h3>
+          <p className="flow-summary">{scene.meta.summary ?? "（要約なし）"}</p>
+          <dl className="flow-meta">
+            <dt>ルート</dt>
+            <dd>{scene.meta.route ?? NO_ROUTE}</dd>
+            <dt>状態</dt>
+            <dd>
+              {scene.is_stub
+                ? "スタブ"
+                : scene.meta.status === null
+                  ? "—"
+                  : (STATUS[scene.meta.status] ?? scene.meta.status)}
+            </dd>
+            <dt>分量</dt>
+            <dd>{scene.chars.toLocaleString("en-US")}字</dd>
+          </dl>
+        </section>
+        <h3 className="context-heading">出口 {group.exits.length}</h3>
+        <ul className="flow-exits">
+          {keyed(group.exits, edgeKey).map(([key, e]) => (
+            <ExitItem key={key} edge={e} scenes={scenes} />
+          ))}
+          {keyed(group.endings, (id) => `ending-${id}`).map(([key, id]) => (
+            <li key={key} className="flow-exit">
+              <span className="flow-exit-cond">エンディング</span>
+              <span>{id}</span>
             </li>
-          );
-        })}
-      </ul>
-      <h3 className="context-heading">変数</h3>
-      <dl className="flow-vars">
-        <dt>書き</dt>
-        <dd>{group.writes.length === 0 ? "—" : group.writes.join("、")}</dd>
-        <dt>読み</dt>
-        <dd>
-          {group.reads.length === 0
-            ? "—"
-            : group.reads.map(prettyExpr).join("、")}
-        </dd>
-      </dl>
-      <section className="flow-section flow-ai" aria-label="AIの提案">
-        <h3 className="context-heading">AIの提案</h3>
-        {ai.runner.info !== null && (
-          <span className="context-faint">{ai.runner.info.task.name}</span>
-        )}
-        <QuickRun
-          runner={ai.runner}
-          scene={scene.id}
-          label={
-            ai.result?.kind === "ok" && ai.result.scene === scene.id
-              ? "別の案を出す"
-              : "分岐案を出す"
-          }
-        />
-        {ai.result?.kind === "failed" && ai.result.scene === scene.id && (
-          <p className="notice notice-warn">{ai.result.message}</p>
-        )}
-        {ai.result?.scene === scene.id && (
-          <BranchProposals
-            result={ai.result}
-            scenes={scenes}
-            hidden={ai.hidden}
-            onAdopt={ai.onAdopt}
-            onReject={ai.onReject}
+          ))}
+        </ul>
+        <h3 className="context-heading">入口 {entries.length}</h3>
+        <ul className="flow-entries">
+          {keyed(entries, edgeKey).map(([key, e]) => {
+            const from = scenes.find((s) => s.id === e.from);
+            const label = edgeLabel(e);
+            return (
+              <li key={key}>
+                {e.from} {from?.title ?? ""} から
+                {label === null ? "無条件" : `（${label}）`}
+              </li>
+            );
+          })}
+        </ul>
+        <h3 className="context-heading">変数</h3>
+        <dl className="flow-vars">
+          <dt>書き</dt>
+          <dd>{group.writes.length === 0 ? "—" : group.writes.join("、")}</dd>
+          <dt>読み</dt>
+          <dd>
+            {group.reads.length === 0
+              ? "—"
+              : group.reads.map(prettyExpr).join("、")}
+          </dd>
+        </dl>
+        <section className="flow-section flow-ai" aria-label="AIの提案">
+          <h3 className="context-heading">AIの提案</h3>
+          {ai.runner.info !== null && (
+            <span className="context-faint">{ai.runner.info.task.name}</span>
+          )}
+          <QuickRun
+            runner={ai.runner}
+            scene={scene.id}
+            label={
+              ai.result?.kind === "ok" && ai.result.scene === scene.id
+                ? "別の案を出す"
+                : "分岐案を出す"
+            }
           />
-        )}
-      </section>
-      {extra}
-    </aside>
+          {ai.result?.kind === "failed" && ai.result.scene === scene.id && (
+            <p className="notice notice-warn">{ai.result.message}</p>
+          )}
+          {ai.result?.scene === scene.id && (
+            <BranchProposals
+              result={ai.result}
+              scenes={scenes}
+              hidden={ai.hidden}
+              onAdopt={ai.onAdopt}
+              onReject={ai.onReject}
+            />
+          )}
+        </section>
+        {extra}
+      </aside>
+    </>
   );
 }
 
@@ -293,147 +305,151 @@ function FlowOverview({
   const stubs = scenes.filter((s) => s.is_stub);
   const problems = structureProblems(checks);
   return (
-    <aside className="flow-panel ctx-column" aria-label="フローの概要">
-      <div className="panel-head">
-        <h2 className="h-label">フローの概要</h2>
-      </div>
-      <section className="section">
-        <p className="t-small t-2 flow-guide">
-          シーンを選ぶと、ここに入口・出口・変数が出ます。ダブルクリックで本文を開きます。
-        </p>
-      </section>
-      <section className="section" aria-label="数">
-        <h3 className="h-label">数</h3>
-        <dl className="kv">
-          <dt>シーン</dt>
-          <dd>{scenes.length}</dd>
-          <dt>スタブ</dt>
-          <dd>{counts.stubs}</dd>
-          <dt>AI下書き</dt>
-          <dd>{counts.aiDrafts}</dd>
-          {endingsKnown && (
-            <>
-              <dt>エンディング</dt>
-              <dd>{counts.endings}</dd>
-            </>
-          )}
-          <dt>開始</dt>
-          <dd>
-            {startScene === null ? (
-              "—"
-            ) : (
-              <button
-                type="button"
-                className="btn-link-inline"
-                onClick={() => onSelect(startScene.id)}
-              >
-                {startScene.id} {startScene.title}
-              </button>
+    <>
+      <PanelResizeHandle />
+      <aside className="flow-panel ctx-column" aria-label="フローの概要">
+        <PanelWidthBar />
+        <div className="panel-head">
+          <h2 className="h-label">フローの概要</h2>
+        </div>
+        <section className="section">
+          <p className="t-small t-2 flow-guide">
+            シーンを選ぶと、ここに入口・出口・変数が出ます。ダブルクリックで本文を開きます。
+          </p>
+        </section>
+        <section className="section" aria-label="数">
+          <h3 className="h-label">数</h3>
+          <dl className="kv">
+            <dt>シーン</dt>
+            <dd>{scenes.length}</dd>
+            <dt>スタブ</dt>
+            <dd>{counts.stubs}</dd>
+            <dt>AI下書き</dt>
+            <dd>{counts.aiDrafts}</dd>
+            {endingsKnown && (
+              <>
+                <dt>エンディング</dt>
+                <dd>{counts.endings}</dd>
+              </>
             )}
-          </dd>
-        </dl>
-      </section>
-      <section className="section" aria-label="ルート">
-        <h3 className="h-label">ルート</h3>
-        <ul className="flow-route-counts">
-          {routeCounts(scenes).map((r) => (
-            <li key={r.route}>
-              <span>{r.route}</span>
-              <span className="t-caption t-3">{r.count}シーン</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <section className="section" aria-label="構造の問題">
-        <h3 className="h-label">構造の問題</h3>
-        {problems.length === 0 ? (
-          <p className="empty">ありません。</p>
-        ) : (
-          problems.map((d) => {
-            const at = sceneOfDiagnostic(scenes, d);
-            const concept = d.file === "concept.md";
-            return (
-              <div
-                key={`${d.code}-${d.file}-${d.span[0]}`}
-                className="card flow-problem-card"
-              >
-                <div className="flow-problem-row">
-                  <Icon
-                    name="warning"
-                    size={14}
-                    stroke={2}
-                    className="ic-warn"
-                  />
-                  <span className="flow-problem-text">{d.message}</span>
-                  {concept ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={onOpenConcept}
-                    >
-                      企画
-                    </button>
-                  ) : (
-                    at !== null && (
+            <dt>開始</dt>
+            <dd>
+              {startScene === null ? (
+                "—"
+              ) : (
+                <button
+                  type="button"
+                  className="btn-link-inline"
+                  onClick={() => onSelect(startScene.id)}
+                >
+                  {startScene.id} {startScene.title}
+                </button>
+              )}
+            </dd>
+          </dl>
+        </section>
+        <section className="section" aria-label="ルート">
+          <h3 className="h-label">ルート</h3>
+          <ul className="flow-route-counts">
+            {routeCounts(scenes).map((r) => (
+              <li key={r.route}>
+                <span>{r.route}</span>
+                <span className="t-caption t-3">{r.count}シーン</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="section" aria-label="構造の問題">
+          <h3 className="h-label">構造の問題</h3>
+          {problems.length === 0 ? (
+            <p className="empty">ありません。</p>
+          ) : (
+            problems.map((d) => {
+              const at = sceneOfDiagnostic(scenes, d);
+              const concept = d.file === "concept.md";
+              return (
+                <div
+                  key={`${d.code}-${d.file}-${d.span[0]}`}
+                  className="card flow-problem-card"
+                >
+                  <div className="flow-problem-row">
+                    <Icon
+                      name="warning"
+                      size={14}
+                      stroke={2}
+                      className="ic-warn"
+                    />
+                    <span className="flow-problem-text">{d.message}</span>
+                    {concept ? (
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => onSelect(at.id)}
+                        onClick={onOpenConcept}
                       >
-                        選ぶ
+                        企画
                       </button>
-                    )
-                  )}
+                    ) : (
+                      at !== null && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onSelect(at.id)}
+                        >
+                          選ぶ
+                        </button>
+                      )
+                    )}
+                  </div>
+                  <span className="mono t-caption t-3">{d.code}</span>
                 </div>
-                <span className="mono t-caption t-3">{d.code}</span>
-              </div>
-            );
-          })
-        )}
-      </section>
-      <section className="section" aria-label="スタブ">
-        <h3 className="h-label">スタブ（本文なし）</h3>
-        {stubs.length === 0 ? (
-          <p className="empty">ありません。</p>
-        ) : (
-          <div className="flow-stub-chips">
-            {stubs.map((s) => (
-              <button
-                key={`${s.id}-${s.span[0]}`}
-                type="button"
-                className="chip flow-stub-chip"
-                title={`${s.title}を選ぶ`}
-                onClick={() => onSelect(s.id)}
-              >
-                {s.id}
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-      <section className="section" aria-label="操作">
-        <h3 className="h-label">操作</h3>
-        {overview.plot === true ? (
-          <dl className="kv flow-ops">
-            <dt>ダブルクリック</dt>
-            <dd>本文を開く</dd>
-            <dt>選んで題名・要約を押す</dt>
-            <dd>その場で直す（Enter で書く、Esc でやめる）</dd>
-            <dt>カードの間の「＋」</dt>
-            <dd>その位置にスタブを足す</dd>
-          </dl>
-        ) : (
-          <dl className="kv flow-ops">
-            <dt>ダブルクリック</dt>
-            <dd>本文を開く</dd>
-            <dt>ドラッグ</dt>
-            <dd>並べ替え（layout.json に保存）</dd>
-            <dt>右の点から引く</dt>
-            <dd>辺を足す</dd>
-          </dl>
-        )}
-      </section>
-      {extra}
-    </aside>
+              );
+            })
+          )}
+        </section>
+        <section className="section" aria-label="スタブ">
+          <h3 className="h-label">スタブ（本文なし）</h3>
+          {stubs.length === 0 ? (
+            <p className="empty">ありません。</p>
+          ) : (
+            <div className="flow-stub-chips">
+              {stubs.map((s) => (
+                <button
+                  key={`${s.id}-${s.span[0]}`}
+                  type="button"
+                  className="chip flow-stub-chip"
+                  title={`${s.title}を選ぶ`}
+                  onClick={() => onSelect(s.id)}
+                >
+                  {s.id}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+        <section className="section" aria-label="操作">
+          <h3 className="h-label">操作</h3>
+          {overview.plot === true ? (
+            <dl className="kv flow-ops">
+              <dt>ダブルクリック</dt>
+              <dd>本文を開く</dd>
+              <dt>選んで題名・要約を押す</dt>
+              <dd>その場で直す（Enter で書く、Esc でやめる）</dd>
+              <dt>カードの間の「＋」</dt>
+              <dd>その位置にスタブを足す</dd>
+            </dl>
+          ) : (
+            <dl className="kv flow-ops">
+              <dt>ダブルクリック</dt>
+              <dd>本文を開く</dd>
+              <dt>ドラッグ</dt>
+              <dd>並べ替え（layout.json に保存）</dd>
+              <dt>右の点から引く</dt>
+              <dd>辺を足す</dd>
+            </dl>
+          )}
+        </section>
+        {extra}
+      </aside>
+    </>
   );
 }

@@ -11,6 +11,10 @@ import type {
 } from "../core/types.ts";
 import { Icon, type IconName } from "../shell/icons.tsx";
 import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
+import {
   codeInfo,
   contextLines,
   destinationOf,
@@ -235,7 +239,9 @@ export function CheckScreen({
           )}
         </div>
       </main>
+      <PanelResizeHandle />
       <aside className="check-side ctx-column" aria-label="選んだ問題">
+        <PanelWidthBar />
         {current === null ? (
           <>
             <div className="panel-head">

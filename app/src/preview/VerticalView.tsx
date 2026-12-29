@@ -22,6 +22,10 @@ import type {
   RouteStep,
 } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { verticalStatus } from "../shell/status.ts";
 import type { PreviewLine } from "./PreviewScreen.tsx";
@@ -322,7 +326,9 @@ export function VerticalView({
           </p>
         </div>
       </main>
+      <PanelResizeHandle />
       <aside className="vertical-side ctx-column" aria-label="シーン">
+        <PanelWidthBar />
         <div className="panel-head">
           <h2 className="h-label">シーン</h2>
         </div>
