@@ -566,7 +566,8 @@ export function AiScreen({
                 task.output === "plot_candidates" ||
                 task.output === "field_candidates" ||
                 task.output === "entry_questions" ||
-                task.output === "dialogue") && (
+                task.output === "dialogue" ||
+                task.output === "impact_findings") && (
                 <p className="notice">
                   {task.output === "plot"
                     ? "あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。"
@@ -706,11 +707,17 @@ export function AiScreen({
                           confirming ||
                           (sceneNeeded && scene === null) ||
                           skeletonMissing ||
+                          task.context.some(
+                            (c) =>
+                              c.kind === "target_entry" ||
+                              c.kind === "impact_scope",
+                          ) ||
                           task.output === "plot" ||
                           task.output === "plot_candidates" ||
                           task.output === "field_candidates" ||
                           task.output === "entry_questions" ||
                           task.output === "dialogue" ||
+                          task.output === "impact_findings" ||
                           shown?.assembled.problem != null
                         }
                         title={blocked ?? undefined}
@@ -732,10 +739,15 @@ export function AiScreen({
                         choosing ||
                         preparing ||
                         (sceneNeeded && scene === null) ||
-                        task.context.some((c) => c.kind === "target_entry") ||
+                        task.context.some(
+                          (c) =>
+                            c.kind === "target_entry" ||
+                            c.kind === "impact_scope",
+                        ) ||
                         task.output === "field_candidates" ||
                         task.output === "entry_questions" ||
-                        task.output === "dialogue"
+                        task.output === "dialogue" ||
+                        task.output === "impact_findings"
                       }
                       onClick={prepare}
                     >
@@ -1022,6 +1034,27 @@ export function AiScreen({
                                 <p className="notice notice-warn">
                                   掛け合いの本文を読み取れませんでした。
                                 </p>
+                              )}
+                            </div>
+                          )}
+                          {task.output === "impact_findings" && (
+                            <div className="export-info">
+                              <p>
+                                影響範囲スキャンの指摘{" "}
+                                {(result.impactFindings ?? []).length}
+                                件。設定DBのキャラクター画面の「キャラ深掘りAI →
+                                影響確認」から該当箇所へ移動やメモ保存ができます。
+                              </p>
+                              {(result.impactFindings ?? []).length > 0 && (
+                                <ul className="ai-idea-list">
+                                  {(result.impactFindings ?? []).map((f, i) => (
+                                    // biome-ignore lint/suspicious/noArrayIndexKey: 指摘は回の中で順番が変わらない
+                                    <li key={i}>
+                                      <strong>{f.target_label}</strong>：
+                                      {f.message}
+                                    </li>
+                                  ))}
+                                </ul>
                               )}
                             </div>
                           )}

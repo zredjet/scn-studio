@@ -34,6 +34,7 @@ import type {
   AutoResult,
   AutoStages,
   BibleData,
+  BibleRestored,
   BibleWritten,
   BranchProposal,
   CatalogWritten,
@@ -44,8 +45,10 @@ import type {
   DraftWriteResult,
   EntriesDraft,
   EntriesWrittenResult,
+  EntrySnapshotResult,
   EntryUsage,
   FieldAdoptItem,
+  FieldDiffItem,
   FieldProposal,
   FieldsWrittenResult,
   FileChange,
@@ -53,6 +56,7 @@ import type {
   GraphLevel,
   Idea,
   IdeaCandidate,
+  ImpactScope,
   IrDiagnostic,
   JsonValue,
   KeptFile,
@@ -69,6 +73,7 @@ import type {
   PluginItem,
   PluginRun,
   PreviewRequest,
+  PriorFieldProvenance,
   ProjectSettings,
   ProjectSettingsWritten,
   PromotedWritten,
@@ -796,7 +801,7 @@ export function adoptFieldProposal(
   });
 }
 
-/** AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39、D095）。 */
+/** AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39・T4-40、D095・D096）。 */
 export function adoptFieldProposals(
   file: string,
   items: readonly FieldAdoptItem[],
@@ -810,6 +815,38 @@ export function adoptFieldProposals(
     seen,
     task,
     model,
+  });
+}
+
+/** 設定DBエントリ・企画書への一括採用を `FileChange` ベースで原子的に取り消し、出自も巻き戻す（T4-40、D096）。 */
+export function restoreBibleFiles(
+  changes: readonly FileChange[],
+  priorProvenance: readonly PriorFieldProvenance[],
+): Promise<BibleRestored> {
+  return invoke<BibleRestored>("restore_bible_files", {
+    changes,
+    priorProvenance,
+  });
+}
+
+/** 設定DBエントリ・企画書の現在内容をアイデアメモ（`status: 保留`、人手出自）へ退避する（T4-40、D096）。 */
+export function snapshotEntry(
+  file: string,
+  reason: string | null = null,
+): Promise<EntrySnapshotResult> {
+  return invoke<EntrySnapshotResult>("snapshot_entry", { file, reason });
+}
+
+/** エントリの影響範囲（登場シーン・関連あらすじ・他キャラ／関係／伏線・変数・差分）をコアの逆引きで求める（T4-41、D096）。 */
+export function entryImpactScope(
+  path: string,
+  beforeText: string | null = null,
+  diffs: readonly FieldDiffItem[] | null = null,
+): Promise<ImpactScope> {
+  return invoke<ImpactScope>("entry_impact_scope", {
+    path,
+    beforeText,
+    diffs,
   });
 }
 

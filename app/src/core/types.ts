@@ -462,12 +462,33 @@ export interface BibleData {
   readonly placeholders: Readonly<Record<string, readonly string[]>>;
 }
 
-/** 設定DBと変数を書いた結果（コアの `workspace::EntryEdit` と、エントリを作ったとき）。 */
+/** 設定DBと変数を書いた結果（コアの `workspace::EntryEdit`・`AdoptEdit` と、エントリを作ったとき）。 */
 export type EntryEdit =
-  | { readonly kind: "saved"; readonly text: string }
+  | {
+      readonly kind: "saved";
+      readonly text: string;
+      /** 一括採用時のファイル変更（無変更なら空。一括 Undo に渡せる。T4-40）。 */
+      readonly changes?: readonly FileChange[];
+      /** 一括採用時の項目ごとの変更前→変更後差分（影響範囲スキャンへ渡せる。T4-41）。 */
+      readonly diffs?: readonly FieldDiffItem[];
+      /** 一括採用前の項目出自（一括 Undo で出自を正確に巻き戻す。T4-40）。 */
+      readonly prior_provenance?: readonly PriorFieldProvenance[];
+    }
   | { readonly kind: "conflict"; readonly text: string }
   | { readonly kind: "unsupported"; readonly message: string }
   | { readonly kind: "created"; readonly path: string };
+
+/** 設定DBの一括 Undo 後に受け取るもの（`restore_bible_files`。T4-40、D096）。 */
+export interface BibleRestored extends SettingsWrittenExtra {
+  readonly edit: {
+    readonly kind: "restored";
+    readonly paths: readonly string[];
+  };
+  readonly bible: BibleData;
+  readonly assist: AssistData;
+  readonly summary: Summary;
+  readonly checks: readonly IrDiagnostic[];
+}
 
 /** 設定DBを書いた後に受け取るもの。 */
 export interface BibleWritten extends SettingsWrittenExtra {
@@ -871,7 +892,8 @@ export interface AiTask {
     | "plot_candidates"
     | "field_candidates"
     | "entry_questions"
-    | "dialogue";
+    | "dialogue"
+    | "impact_findings";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -1008,6 +1030,8 @@ export interface AiRunOutcome {
   readonly entry_questions: readonly EntryQuestion[];
   /** 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。 */
   readonly dialogue: string | null;
+  /** 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。 */
+  readonly impact_findings: readonly ImpactFinding[];
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -1091,6 +1115,96 @@ export interface FieldAdoptItem {
   readonly key: string;
   readonly value: JsonValue;
   readonly mode: FieldAdoptMode;
+}
+
+/** 項目採用前の出自スナップショット（一括 Undo 用。コアの `workspace::PriorFieldProvenance`。T4-40、D096）。 */
+export interface PriorFieldProvenance {
+  readonly file: string;
+  readonly key: string;
+  readonly origin: string | null;
+  readonly task: string;
+  readonly model: string;
+}
+
+/** 設定項目の「変更前 → 変更後」差分1件（コアの `ai::FieldDiffItem`。T4-41、D096）。 */
+export interface FieldDiffItem {
+  readonly key: string;
+  readonly before: JsonValue | null;
+  readonly after: JsonValue | null;
+}
+
+/** 影響先の種別（コアの `ai::ImpactTargetKind`。T4-41、D096）。 */
+export type ImpactTargetKind =
+  | "scene"
+  | "synopsis"
+  | "character"
+  | "relationship"
+  | "foreshadow"
+  | "entry";
+
+/** 影響範囲スキャンの指摘1件（コアの `ai::ImpactFinding`。T4-41、D096）。 */
+export interface ImpactFinding {
+  readonly target_kind: ImpactTargetKind;
+  readonly target_id: string | null;
+  readonly target_label: string;
+  readonly file: string | null;
+  readonly span: readonly [number, number] | null;
+  readonly line: string | null;
+  readonly severity: "error" | "warning" | "info";
+  readonly message: string;
+  readonly suggestion: string | null;
+  readonly unresolved: boolean;
+}
+
+/** コアの逆引きで求めた影響シーン1件（T4-41）。 */
+export interface ImpactSceneRef {
+  readonly scene: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly span: readonly [number, number];
+  readonly count: number;
+  readonly summary: string;
+  readonly mention_only?: boolean;
+}
+
+/** コアの逆引きで求めた影響あらすじ1件（T4-41）。 */
+export interface ImpactSynopsisRef {
+  readonly file: string;
+  readonly route: string | null;
+  readonly direct_mention: boolean;
+  readonly excerpt: string;
+}
+
+/** コアの逆引きで求めた関連エントリ1件（T4-41）。 */
+export interface ImpactEntryRef {
+  readonly target_kind: ImpactTargetKind;
+  readonly type_id: string;
+  readonly type_name: string;
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly relation: string;
+}
+
+/** コアの逆引きで求めた影響範囲の全体（コアの `ai::ImpactScope`。T4-41、D096）。 */
+export interface ImpactScope {
+  readonly entry_path: string;
+  readonly entry_id: string;
+  readonly entry_name: string;
+  readonly entry_type: string;
+  readonly scenes: readonly ImpactSceneRef[];
+  readonly synopses: readonly ImpactSynopsisRef[];
+  readonly related_entries: readonly ImpactEntryRef[];
+  readonly variables: readonly string[];
+  readonly diffs: readonly FieldDiffItem[];
+}
+
+/** スナップショット退避の結果（`snapshot_entry`。T4-40、D096）。 */
+export interface EntrySnapshotResult {
+  readonly file: string;
+  readonly text: string;
+  readonly provenance_problem: string | null;
 }
 
 /** 箱の案を出す位置（コアの `ai::PlotAt`。T4-38）：その箱の差し替え・直前・直後。 */

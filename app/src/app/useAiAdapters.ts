@@ -1,4 +1,10 @@
-import { type Dispatch, type SetStateAction, useEffect, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { resultShown } from "../ai/fields.ts";
 import {
   type AutoRun,
@@ -40,6 +46,9 @@ import { aiStatus, type TestRecord } from "../preferences/connection.ts";
 
 export interface UseAiAdaptersOptions {
   readonly hasProject: boolean;
+  /** 作品切替時にキャラ深掘りAIキャッシュ等を安全に初期化するための識別子。 */
+  readonly projectRoot: string | null;
+  readonly openSeq: number;
   readonly aiState: AiConnections | null;
   readonly aiTests: ReadonlyMap<string, TestRecord>;
   readonly aiTasks: readonly AiTaskInfo[] | null;
@@ -75,6 +84,8 @@ export interface UseAiAdaptersOptions {
 export function useAiAdapters(opts: UseAiAdaptersOptions) {
   const {
     hasProject,
+    projectRoot,
+    openSeq,
     aiState,
     aiTests,
     aiTasks,
@@ -124,6 +135,25 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     readonly task: string;
     readonly entry: string | null;
   } | null>(null);
+  /** 現在の作品セッション識別子（作品切替後に遅延解決した旧セッションのキャッシュ汚染を防ぐ）。 */
+  const sessionKey = `${projectRoot ?? ""}\u0000${openSeq}`;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
+  /** 最後に処理したセッション（作品切替直後の古い aiResults による再キャッシュを防ぐ）。 */
+  const lastResetSession = useRef(sessionKey);
+
+  // 作品を開き直したら、キャラ深掘りAIのキャッシュ・決定・保存済み印・ネタ出し印をすべて初期化する。
+  useEffect(() => {
+    void projectRoot;
+    void openSeq;
+    lastResetSession.current = `${projectRoot ?? ""}\u0000${openSeq}`;
+    setBrainstormAdded(new Set());
+    setCharDecisions(new Map());
+    setCharSavedKeys(new Set());
+    setCharOkResults(new Map());
+    setCharFailResults(new Map());
+    setCharRunningTarget(null);
+  }, [projectRoot, openSeq]);
 
   // プロットとフローへの支援（T3-10）に使うタスク。組み込みの名前のタスク、無ければ出力の形が合うもの。
   const branchTask = findTask(
@@ -402,14 +432,30 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     "field_candidates",
     "propose",
   );
+  const charOverhaulTask = findExactCharacterTask(
+    aiTasks,
+    "character_overhaul",
+    "field_candidates",
+    "propose",
+  );
+  const charImpactScanTask = findExactCharacterTask(
+    aiTasks,
+    "character_impact_scan",
+    "impact_findings",
+    "review",
+  );
 
   useEffect(() => {
+    if (aiResults.size === 0) return;
+    if (lastResetSession.current !== sessionKey) return;
     const ids = [
       "character_candidates",
       "character_questions",
       "character_from_answers",
       "character_dialogue",
       "character_dialogue_reflect",
+      "character_overhaul",
+      "character_impact_scan",
     ];
     for (const id of ids) {
       const res = aiResults.get(id);
@@ -439,7 +485,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         });
       }
     }
-  }, [aiResults]);
+  }, [aiResults, sessionKey]);
 
   useEffect(() => {
     if (aiRunState === null && charRunningTarget !== null) {
@@ -512,6 +558,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     fromAnswers: charTaskOf(charFromAnswersTask),
     dialogue: charTaskOf(charDialogueTask),
     dialogueReflect: charTaskOf(charDialogueReflectTask),
+    overhaul: charTaskOf(charOverhaulTask),
+    impactScan: charTaskOf(charImpactScanTask),
     decisions: charDecisions,
     savedKeys: charSavedKeys,
     onMarkDecision: (
@@ -530,6 +578,16 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         next.delete(decisionKey);
         return next;
       }),
+    onResetDecisions: (decisionKeys: readonly string[]) =>
+      setCharDecisions((prev) => {
+        if (decisionKeys.length === 0) return prev;
+        let changed = false;
+        const next = new Map(prev);
+        for (const key of decisionKeys) {
+          if (next.delete(key)) changed = true;
+        }
+        return changed ? next : prev;
+      }),
     onDismiss: hideResult,
     onSaveIdea: async (
       memoKey: string,
@@ -537,8 +595,12 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       task: string,
       model: string,
     ) => {
+      const startedSession = sessionKeyRef.current;
       try {
         const r = await addAiIdeas([candidate], task, model, false);
+        if (sessionKeyRef.current !== startedSession) {
+          return { saved: false, problem: "作品が切り替わりました" };
+        }
         const saved = r.added.length > 0;
         if (saved) {
           setCharSavedKeys((prev) => new Set([...prev, memoKey]));

@@ -6,12 +6,18 @@ import type {
   AiTask,
   AiTaskInfo,
   EntryQuestion,
+  FieldAdoptItem,
   FieldAdoptMode,
   FieldCandidate,
   FieldCandidateItem,
   FieldDef,
+  FieldDiffItem,
+  FileChange,
   IdeaCandidate,
+  ImpactFinding,
+  ImpactTargetKind,
   JsonValue,
+  PriorFieldProvenance,
 } from "../core/types.ts";
 import { normalizeNewlines } from "./fields.ts";
 import { BODY_KEY } from "./origin.ts";
@@ -185,8 +191,13 @@ export function isFieldCompatibleWithType(
   if (def === undefined) return false;
   switch (def.kind.kind) {
     case "list":
-    case "multiselect":
       return Array.isArray(value);
+    case "multiselect":
+      return (
+        Array.isArray(value) &&
+        (def.options.length === 0 ||
+          value.every((v) => typeof v === "string" && def.options.includes(v)))
+      );
     case "number":
       return typeof value === "number";
     case "bool":
@@ -217,9 +228,18 @@ export function adoptModesForField(
 ): readonly FieldAdoptMode[] {
   if (isEmptyFieldValue(current)) return ["replace"];
   if (key === BODY_KEY || field?.kind.kind === "longtext") {
-    return ["replace", "append"];
+    // コアは現在値が文字列のときだけ追記を許可するため、非文字列スカラー（数値等）には追記を出さない。
+    return typeof current === "string" ? ["replace", "append"] : ["replace"];
   }
   if (field?.kind.kind === "list" || field?.kind.kind === "multiselect") {
+    // コアは現在値が対応表オブジェクトのときリスト追加を拒否する。
+    if (
+      typeof current === "object" &&
+      current !== null &&
+      !Array.isArray(current)
+    ) {
+      return ["replace"];
+    }
     if (proposed !== undefined && isListSubset(current, proposed)) {
       return valuesEqual(current, proposed) ? [] : ["replace"];
     }
@@ -228,13 +248,6 @@ export function adoptModesForField(
   return ["replace"];
 }
 
-/**
- * 案ごとの「未決定項目をまとめて採用」で使う安全な既定の反映方法：
- * - 空欄 → `replace`
- * - 値ありリスト → `add_unique`（重複除去して追加）
- * - 値あり複数行（`longtext`）・本文（`#body`） → `append`（既存文を消さずに末尾に追記）
- * - 値あり単値 → `replace`
- */
 export function defaultBatchAdoptMode(
   key: string,
   field: FieldDef | undefined,
@@ -242,10 +255,17 @@ export function defaultBatchAdoptMode(
 ): FieldAdoptMode {
   if (isEmptyFieldValue(current)) return "replace";
   if (field?.kind.kind === "list" || field?.kind.kind === "multiselect") {
+    if (
+      typeof current === "object" &&
+      current !== null &&
+      !Array.isArray(current)
+    ) {
+      return "replace";
+    }
     return "add_unique";
   }
   if (key === BODY_KEY || field?.kind.kind === "longtext") {
-    return "append";
+    return typeof current === "string" ? "append" : "replace";
   }
   return "replace";
 }
@@ -523,5 +543,363 @@ export function dialogueToIdea(
     title,
     body,
     tags: ["キャラ掛け合い", characterName],
+  };
+}
+
+// ---- 第2段（T4-40）：大幅見直し・一括採用・一括 Undo ----
+
+/** 大幅見直し（`character_overhaul`）のリクエスト JSON（T4-40、D096）。 */
+export function buildOverhaulRequest(params: {
+  readonly entry: string;
+  readonly direction: string;
+  readonly keepKeys: readonly string[];
+  readonly keys?: readonly string[];
+  readonly count?: number;
+}): string {
+  return JSON.stringify({
+    kind: "overhaul",
+    entry: params.entry,
+    direction: params.direction.trim(),
+    keep_keys: params.keepKeys,
+    keys: params.keys ?? [],
+    count: params.count ?? 1,
+  });
+}
+
+/** 採用モードを現在値へ当てたときの「変更後」の予測値（採用前ドライラン差分用。T4-40・T4-41）。 */
+export function simulateAdoptValue(
+  key: string,
+  mode: FieldAdoptMode,
+  current: JsonValue | undefined,
+  proposed: JsonValue,
+): JsonValue {
+  if (mode === "replace") return proposed;
+  if (mode === "append") {
+    if (typeof proposed !== "string") return proposed;
+    const propNorm = normalizeNewlines(proposed).replace(
+      /^[\r\n]+|[\r\n]+$/g,
+      "",
+    );
+    if (typeof current !== "string" || current.trim() === "") return propNorm;
+    const curNorm = normalizeNewlines(current).replace(/\n+$/g, "");
+    if (propNorm === "") return curNorm;
+    const sep = key === BODY_KEY ? "\n\n" : "\n";
+    return `${curNorm}${sep}${propNorm}`;
+  }
+  if (mode === "add_unique") {
+    if (!Array.isArray(proposed)) return proposed;
+    const merged: JsonValue[] = Array.isArray(current)
+      ? [...current]
+      : current !== undefined &&
+          current !== null &&
+          (typeof current !== "string" || current.trim() !== "")
+        ? [current]
+        : [];
+    const seen = new Set(merged.map((v) => JSON.stringify(v)));
+    for (const v of proposed) {
+      const k = JSON.stringify(v);
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(v);
+      }
+    }
+    return merged;
+  }
+  return proposed;
+}
+
+/** 参照の安定性を保つための空配列定数（useEffect の不要な再発火を防ぐ）。 */
+export const EMPTY_DIFFS: readonly FieldDiffItem[] = [];
+export const EMPTY_UNDO: readonly EntryUndoRecord[] = [];
+
+/** チェックした採用項目群から「変更前 → 変更後」のドライラン差分を組み立てる（T4-41）。 */
+export function buildDryRunDiffs(
+  items: readonly FieldAdoptItem[],
+  currentValueOf: (key: string) => JsonValue | undefined,
+): FieldDiffItem[] {
+  const out: FieldDiffItem[] = [];
+  for (const item of items) {
+    const cur = currentValueOf(item.key);
+    // コアで拒否される非文字列への追記・オブジェクトへのリスト追加はドライランに含めない。
+    if (
+      item.mode === "append" &&
+      !isEmptyFieldValue(cur) &&
+      typeof cur !== "string"
+    ) {
+      continue;
+    }
+    if (
+      item.mode === "add_unique" &&
+      typeof cur === "object" &&
+      cur !== null &&
+      !Array.isArray(cur)
+    ) {
+      continue;
+    }
+    const next = simulateAdoptValue(item.key, item.mode, cur, item.value);
+    const before = isEmptyFieldValue(cur) ? null : (cur ?? null);
+    const after = isEmptyFieldValue(next) ? null : next;
+    if (valuesEqual(before, after)) continue;
+    out.push({ key: item.key, before, after });
+  }
+  return out;
+}
+
+/** 設定DBエントリの一括 Undo 1段分（セッション内メモリ保持。T4-40、D096）。 */
+export interface EntryUndoRecord {
+  readonly id: number;
+  readonly entryPath: string;
+  readonly label: string;
+  readonly changes: readonly FileChange[];
+  readonly priorProvenance: readonly PriorFieldProvenance[];
+  readonly diffs: readonly FieldDiffItem[];
+  readonly snapshotFile: string | null;
+  /** 採用直後のファイル全文（直後の手編集で差分が古くなったか判定する）。 */
+  readonly postText?: string | null;
+  /** 見直しタブで採用時にチェック解除したスロットキー（Undo 時にチェックを戻す）。 */
+  readonly overhaulSlotKeys?: readonly string[];
+  /** 第1段の案出し等で「採用済み」にした決定キー（Undo 時に印を戻す）。 */
+  readonly decisionKeys?: readonly string[];
+}
+
+const MAX_UNDO_PER_ENTRY = 15;
+
+export function pushEntryUndo(
+  map: Readonly<Record<string, readonly EntryUndoRecord[]>>,
+  record: EntryUndoRecord,
+): Record<string, readonly EntryUndoRecord[]> {
+  const existing = map[record.entryPath] ?? [];
+  const next = [...existing, record].slice(-MAX_UNDO_PER_ENTRY);
+  return { ...map, [record.entryPath]: next };
+}
+
+export function popEntryUndo(
+  map: Readonly<Record<string, readonly EntryUndoRecord[]>>,
+  entryPath: string,
+): {
+  readonly popped: EntryUndoRecord | null;
+  readonly next: Record<string, readonly EntryUndoRecord[]>;
+} {
+  const existing = map[entryPath] ?? [];
+  if (existing.length === 0) return { popped: null, next: { ...map } };
+  const popped = existing[existing.length - 1] ?? null;
+  const rest = existing.slice(0, -1);
+  if (rest.length === 0) {
+    const copy = { ...map };
+    delete copy[entryPath];
+    return { popped, next: copy };
+  }
+  return { popped, next: { ...map, [entryPath]: rest } };
+}
+
+/** 指定 ID の Undo 記録だけを取り除く（キュー実行中の連打・別操作で意図しない段を消さない）。 */
+export function removeEntryUndoById(
+  map: Readonly<Record<string, readonly EntryUndoRecord[]>>,
+  entryPath: string,
+  id: number,
+): Record<string, readonly EntryUndoRecord[]> {
+  const existing = map[entryPath];
+  if (existing === undefined) return { ...map };
+  const rest = existing.filter((r) => r.id !== id);
+  if (rest.length === existing.length) return { ...map };
+  if (rest.length === 0) {
+    const copy = { ...map };
+    delete copy[entryPath];
+    return copy;
+  }
+  return { ...map, [entryPath]: rest };
+}
+
+/** 削除・改名されたエントリパスを状態マップから取り除く（再作成時の古い状態引き継ぎを防ぐ）。 */
+export function pruneEntryRecordMap<T>(
+  map: Readonly<Record<string, T>>,
+  validPaths: ReadonlySet<string>,
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (validPaths.has(k)) next[k] = v;
+    else changed = true;
+  }
+  return changed ? next : (map as Record<string, T>);
+}
+
+/** 影響確認タブの比較ソース解決（参照安定・エントリ不一致ガード付き）。 */
+export function resolveImpactDiffs(params: {
+  readonly entryPath: string;
+  readonly source: "recent" | "dry_run" | "manual";
+  readonly dryRunDiffs: readonly FieldDiffItem[] | null;
+  readonly lastAdoptDiffs: readonly FieldDiffItem[];
+  readonly scopeEntryPath: string | null;
+  readonly scopeDiffs: readonly FieldDiffItem[] | null;
+}): {
+  readonly effectiveSource: "recent" | "dry_run" | "manual";
+  readonly explicitDiffs: readonly FieldDiffItem[];
+  readonly activeDiffs: readonly FieldDiffItem[];
+  readonly waitingScope: boolean;
+} {
+  const effectiveSource =
+    params.source === "dry_run" && params.dryRunDiffs === null
+      ? "recent"
+      : params.source;
+  const explicitDiffs =
+    effectiveSource === "dry_run"
+      ? (params.dryRunDiffs ?? EMPTY_DIFFS)
+      : effectiveSource === "recent"
+        ? params.lastAdoptDiffs
+        : EMPTY_DIFFS;
+  const scopeMatches =
+    params.scopeEntryPath !== null &&
+    params.scopeEntryPath === params.entryPath;
+  const waitingScope =
+    effectiveSource === "recent" && explicitDiffs.length === 0 && !scopeMatches;
+  const activeDiffs =
+    effectiveSource === "manual"
+      ? EMPTY_DIFFS
+      : explicitDiffs.length > 0
+        ? explicitDiffs
+        : scopeMatches
+          ? (params.scopeDiffs ?? EMPTY_DIFFS)
+          : EMPTY_DIFFS;
+  return { effectiveSource, explicitDiffs, activeDiffs, waitingScope };
+}
+
+/** 影響スキャン指摘の安定したメモ保存キー（絞り込み切替や同行2件でも衝突しない）。 */
+export function impactFindingMemoKey(run: number, origIndex: number): string {
+  return `imp:${run}:${origIndex}`;
+}
+
+// ---- 第3段（T4-41）：影響範囲スキャン ----
+
+/** 影響範囲スキャン（`character_impact_scan`）のリクエスト JSON（T4-41、D096）。 */
+export function buildImpactScanRequest(params: {
+  readonly entry: string;
+  readonly diffs: readonly FieldDiffItem[];
+  readonly beforeText?: string | null;
+  readonly changeSummary?: string;
+  readonly focus?: string;
+}): string {
+  const summary = params.changeSummary?.trim() ?? "";
+  const focus = params.focus?.trim() ?? "";
+  return JSON.stringify({
+    entry: params.entry,
+    diffs: params.diffs,
+    before_text:
+      params.diffs.length === 0 &&
+      params.beforeText !== undefined &&
+      params.beforeText !== null &&
+      params.beforeText.trim() !== ""
+        ? params.beforeText
+        : null,
+    change_summary: summary === "" ? null : summary,
+    focus: focus === "" ? null : focus,
+  });
+}
+
+export function impactKindLabel(kind: ImpactTargetKind): string {
+  switch (kind) {
+    case "scene":
+      return "シーン";
+    case "synopsis":
+      return "あらすじ";
+    case "character":
+      return "キャラ";
+    case "relationship":
+      return "関係";
+    case "foreshadow":
+      return "伏線";
+    case "entry":
+      return "設定";
+  }
+}
+
+export function impactSeverityLabel(
+  severity: ImpactFinding["severity"],
+): string {
+  switch (severity) {
+    case "error":
+      return "矛盾";
+    case "warning":
+      return "要確認";
+    case "info":
+      return "補足";
+  }
+}
+
+export type ImpactFilter = "all" | "error" | "scene" | "synopsis" | "bible";
+
+export function filterImpactFindings(
+  findings: readonly ImpactFinding[],
+  filter: ImpactFilter,
+): ImpactFinding[] {
+  if (filter === "all") return [...findings];
+  if (filter === "error") return findings.filter((f) => f.severity === "error");
+  if (filter === "scene") {
+    return findings.filter((f) => f.target_kind === "scene");
+  }
+  if (filter === "synopsis") {
+    return findings.filter((f) => f.target_kind === "synopsis");
+  }
+  return findings.filter(
+    (f) =>
+      f.target_kind === "character" ||
+      f.target_kind === "relationship" ||
+      f.target_kind === "foreshadow" ||
+      f.target_kind === "entry",
+  );
+}
+
+function findingLocationLabel(f: ImpactFinding): string | null {
+  if (f.file === null) {
+    return f.line !== null ? `^${f.line}（未解決）` : null;
+  }
+  if (f.line !== null) {
+    return f.unresolved
+      ? `${f.file}（行ID ^${f.line} は未解決・シーン先頭）`
+      : `${f.file}（^${f.line}）`;
+  }
+  return f.unresolved ? `${f.file}（未解決）` : f.file;
+}
+
+/** 影響範囲スキャンの指摘1件をアイデアメモ候補へ変換する。 */
+export function impactFindingToIdea(
+  characterName: string,
+  f: ImpactFinding,
+): IdeaCandidate {
+  const head = `[${impactKindLabel(f.target_kind)} / ${impactSeverityLabel(f.severity)}] ${f.target_label}`;
+  const lines = [head];
+  const loc = findingLocationLabel(f);
+  if (loc !== null) {
+    lines.push(`場所：${loc}`);
+  }
+  lines.push("", f.message);
+  if (f.suggestion !== null && f.suggestion.trim() !== "") {
+    lines.push("", `直し方のヒント：${f.suggestion.trim()}`);
+  }
+  return {
+    title: `${characterName}変更の影響：${f.target_label}`,
+    body: lines.join("\n"),
+    tags: ["影響スキャン", characterName],
+  };
+}
+
+/** 影響範囲スキャンの指摘一覧を1枚のアイデアメモ候補へまとめる。 */
+export function impactFindingsBundleToIdea(
+  characterName: string,
+  findings: readonly ImpactFinding[],
+): IdeaCandidate {
+  const lines = findings.map((f, i) => {
+    const locText = findingLocationLabel(f);
+    const loc = locText !== null ? `（${locText}）` : "";
+    const fix =
+      f.suggestion !== null && f.suggestion.trim() !== ""
+        ? `\n   ヒント：${f.suggestion.trim()}`
+        : "";
+    return `${i + 1}. [${impactKindLabel(f.target_kind)} / ${impactSeverityLabel(f.severity)}] ${f.target_label}${loc}：${f.message}${fix}`;
+  });
+  return {
+    title: `${characterName}の設定変更・影響範囲メモ（${findings.length}件）`,
+    body: lines.join("\n"),
+    tags: ["影響スキャン", characterName],
   };
 }

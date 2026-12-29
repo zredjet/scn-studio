@@ -22,6 +22,7 @@ import type {
   FieldsWritten,
   IdeaCandidate,
   IdeaSuggestion,
+  ImpactFinding,
   PlotAt,
   PlotCandidate,
   PlotDraft,
@@ -350,6 +351,8 @@ export type RunResult =
       readonly entryQuestions?: readonly EntryQuestion[];
       /** 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。 */
       readonly dialogue?: string | null;
+      /** 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。 */
+      readonly impactFindings?: readonly ImpactFinding[];
       /**
        * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
        * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
@@ -426,6 +429,15 @@ export function historyStatus(
         return result.dialogue === null || result.dialogue === undefined
           ? "掛け合いを読めません"
           : "掛け合いを生成しました";
+      }
+      if (output === "impact_findings") {
+        const n = result.impactFindings?.length ?? 0;
+        if (n === 0) {
+          return result.unread.length > 0
+            ? "影響の指摘を読めません"
+            : "影響の矛盾なし";
+        }
+        return `影響の指摘 ${n}件`;
       }
       if (output === "plot") {
         // あらすじ（T4-37）：書いたか、案か、読めないか。

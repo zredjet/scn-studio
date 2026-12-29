@@ -6541,3 +6541,253 @@ button.sb-btn:hover {
 .char-dev-panel .ai-field-proposal header {
   flex-wrap: wrap;
 }
+
+/* キャラ深掘りAI 第2段（見直し・安全網）と第3段（影響確認）（T4-40・T4-41） */
+.char-dev-safety-bar,
+.char-dev-post-adopt-actions,
+.char-dev-overhaul-actions,
+.char-dev-impact-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.char-dev-post-adopt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--ai-border);
+  border-radius: var(--r-lg);
+  background: var(--ai-tint);
+}
+
+.char-dev-post-adopt p {
+  margin: 0;
+}
+
+.char-dev-keep-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.char-dev-mode-select {
+  width: auto;
+  max-width: 100%;
+  height: var(--h-control-sm);
+  font-size: var(--fs-caption);
+}
+
+.char-dev-snapshot-opt {
+  padding-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.char-dev-scope-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg);
+}
+
+.char-dev-scope-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.char-dev-scope-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--paper);
+}
+
+.char-dev-scope-card strong {
+  font-size: var(--fs-base);
+}
+
+.char-dev-scope-card span {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.char-dev-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.char-dev-scope-list p {
+  margin: 0 0 4px;
+}
+
+.char-dev-jump-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.char-dev-jump-list .bible-ref-item {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  min-width: 0;
+}
+
+.char-dev-jump-list .bible-ref-note {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.char-dev-diff-box {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg);
+}
+
+.char-dev-diff-box p {
+  margin: 0;
+}
+
+.char-dev-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.char-dev-diff-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-small);
+}
+
+.char-dev-diff-item dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 0;
+}
+
+.char-dev-diff-item dt {
+  color: var(--text-3);
+}
+
+.char-dev-diff-item dd {
+  margin: 0;
+  max-height: 6em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.char-dev-impact-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.char-dev-impact-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.char-dev-impact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--paper);
+}
+
+.char-dev-impact-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.char-dev-impact-kind {
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--panel-bg);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+}
+
+.char-dev-impact-target {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.char-dev-impact-target > span,
+.char-dev-jump-list .bible-ref-item > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.char-dev-impact-target:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.char-dev-impact-target:disabled {
+  color: var(--text-2);
+  cursor: default;
+}
+
+.char-dev-impact-msg {
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.char-dev-impact-suggestion {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--r);
+  background: var(--panel-bg);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

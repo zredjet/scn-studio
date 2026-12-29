@@ -86,6 +86,12 @@ interface Props {
     readonly column: string;
     readonly scenes: readonly SkeletonScene[];
   } | null;
+  /** 他画面（影響スキャンのあらすじ指摘など）から該当ルートのあらすじを開いて見せる指示（T4-41）。 */
+  readonly focusSynopsis?: {
+    readonly file: string | null;
+    readonly route: string | null;
+    readonly seq: number;
+  } | null;
 }
 
 /** 動かす・置くもの：カードか、未配置のメモ。 */
@@ -127,6 +133,7 @@ export function PlotView({
   onPlaceMemo,
   notices,
   candidates,
+  focusSynopsis = null,
 }: Props) {
   /** 「動かす」「置く」を押して、置き場所の溝を選んでいるもの。 */
   const [moving, setMoving] = useState<Payload | null>(null);
@@ -297,13 +304,26 @@ export function PlotView({
               <span className="plot-col-count">{counts[i]}枚</span>
             </div>
           ))}
-          {plot.columns.map((c) => (
-            <SynopsisBox
-              key={`synopsis:${c.key}`}
-              column={c}
-              onSave={onSaveSynopsis}
-            />
-          ))}
+          {plot.columns.map((c) => {
+            const matchedFocus =
+              focusSynopsis !== null &&
+              ((focusSynopsis.file !== null &&
+                c.synopsis?.file === focusSynopsis.file) ||
+                (focusSynopsis.file === null &&
+                  c.route === focusSynopsis.route) ||
+                (focusSynopsis.route !== null &&
+                  c.route === focusSynopsis.route))
+                ? focusSynopsis.seq
+                : null;
+            return (
+              <SynopsisBox
+                key={`synopsis:${c.key}`}
+                column={c}
+                onSave={onSaveSynopsis}
+                focusSeq={matchedFocus}
+              />
+            );
+          })}
           {plot.bands.map((band) => {
             const locked = dirtyChapters.has(band.file);
             return [
@@ -804,9 +824,11 @@ export type SynopsisSave =
 function SynopsisBox({
   column,
   onSave,
+  focusSeq,
 }: {
   readonly column: PlotColumn;
   readonly onSave: Props["onSaveSynopsis"];
+  readonly focusSeq: number | null;
 }) {
   const body = column.synopsis?.body ?? "";
   const text = column.synopsis?.text ?? null;
@@ -821,12 +843,22 @@ function SynopsisBox({
   const touched = useRef(false);
   /** 打ち始めたときの中身（書くときに seen として渡す）。 */
   const seen = useRef<string | null>(text);
+  const boxRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (touched.current) return;
     setDraft(body);
     seen.current = text;
   }, [body, text]);
+  useEffect(() => {
+    if (focusSeq === null) return;
+    setOpen(true);
+    boxRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+      inline: "nearest",
+    });
+  }, [focusSeq]);
   useEffect(() => {
     if (open) ref.current?.focus();
   }, [open]);
@@ -852,7 +884,7 @@ function SynopsisBox({
   };
   const preview = firstLine(body);
   return (
-    <div className="plot-synopsis">
+    <div ref={boxRef} className="plot-synopsis">
       {open ? (
         <>
           <textarea

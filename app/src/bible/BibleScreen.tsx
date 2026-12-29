@@ -26,8 +26,10 @@ import {
   createType,
   entryUsage,
   readBible,
+  restoreBibleFiles,
   setEntryBody,
   setEntryField,
+  snapshotEntry,
   typeTemplates,
   writeEntrySource,
 } from "../core/api.ts";
@@ -40,6 +42,8 @@ import type {
   EntryRef,
   EntryUsage,
   FieldAdoptItem,
+  FieldAdoptMode,
+  FieldDiffItem,
   IrDiagnostic,
   SceneSummary,
   SettingsWrittenExtra,
@@ -57,6 +61,15 @@ import {
   type CharacterDevTab,
   type PartnerCharacter,
 } from "./CharacterDevPanel.tsx";
+import {
+  buildDryRunDiffs,
+  EMPTY_DIFFS,
+  EMPTY_UNDO,
+  type EntryUndoRecord,
+  pruneEntryRecordMap,
+  pushEntryUndo,
+  removeEntryUndoById,
+} from "./characterDev.ts";
 import {
   FieldInput,
   fieldClass,
@@ -131,8 +144,15 @@ interface Props {
   readonly aiFields: ReadonlyMap<string, FieldOrigin>;
   /** 設定の下書き（T4-5）。 */
   readonly ai: BibleAi;
-  /** キャラクター深掘りAI（T4-39、D095）。 */
+  /** キャラクター深掘りAI（T4-39〜T4-41、D095・D096）。 */
   readonly characterDev: CharacterDevAi;
+  /** プロット表示（あらすじ）を開く（影響スキャンのあらすじ指摘から移動。T4-41）。 */
+  readonly onOpenPlot?: (target?: {
+    readonly file: string | null;
+    readonly route: string | null;
+  }) => void;
+  /** アイデアメモ（スナップショット等）を追加した後に他画面へ知らせる（T4-40）。 */
+  readonly onIdeasWritten?: () => void;
 }
 
 type Status =
@@ -160,6 +180,8 @@ export function BibleScreen({
   aiFields,
   ai,
   characterDev,
+  onOpenPlot,
+  onIdeasWritten,
 }: Props) {
   const [data, setData] = useState<BibleData | null>(null);
   const [typeId, setTypeId] = useState<string | null>(null);
@@ -170,9 +192,54 @@ export function BibleScreen({
   const [rightTab, setRightTab] = useState<"usage" | "ai">("usage");
   /** キャラ深掘りAIのサブタブとエントリ別下書き（タブや他型へ移っても失わない）。 */
   const [charDevTab, setCharDevTab] = useState<CharacterDevTab>("candidates");
+  const [charDevFocusSeq, setCharDevFocusSeq] = useState(0);
   const [charDevDrafts, setCharDevDrafts] = useState<
     Readonly<Record<string, CharacterDevDraft>>
   >({});
+  /** 第2段：見直しタブのチェック選択・採用モードを親で保持（影響確認タブとの往復で失わない）。 */
+  const [overhaulUnchecked, setOverhaulUnchecked] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [overhaulModes, setOverhaulModes] = useState<
+    Readonly<Record<string, FieldAdoptMode>>
+  >({});
+  /** 第2段：退避・採用・Undo の実行中ロック（サブタブ切替をまたいで二重実行を防ぐ）。 */
+  const [charMutating, setCharMutating] = useState(false);
+  /** 第2段：エントリごとのセッション内一括 Undo スタック（T4-40、D096）。 */
+  const [undoByEntry, setUndoByEntry] = useState<
+    Readonly<Record<string, readonly EntryUndoRecord[]>>
+  >({});
+  const undoByEntryRef = useRef(undoByEntry);
+  undoByEntryRef.current = undoByEntry;
+  const undoSeq = useRef(0);
+  /** 第3段：セッションで最初に開いた時点の基準ファイル全文・直近採用差分・採用前ドライラン差分（T4-41）。 */
+  const [baselineByEntry, setBaselineByEntry] = useState<
+    Readonly<Record<string, string>>
+  >({});
+  const [lastDiffByEntry, setLastDiffByEntry] = useState<
+    Readonly<
+      Record<
+        string,
+        { readonly postText: string; readonly diffs: readonly FieldDiffItem[] }
+      >
+    >
+  >({});
+  const [dryRunByEntry, setDryRunByEntry] = useState<
+    Readonly<
+      Record<
+        string,
+        { readonly diffs: readonly FieldDiffItem[]; readonly label: string }
+      >
+    >
+  >({});
+  /** 作品切替によるアンマウント後にキュー済み書き込みが他作品へ漏れないよう監視する。 */
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   /** ソース表示に未保存の変更があるか（ある間は AI 案の採用を止めて衝突を防ぐ）。 */
   const [sourceDirty, setSourceDirty] = useState(false);
   const rightTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -375,6 +442,25 @@ export function BibleScreen({
 
   // 逆引きを取り直す（エントリを選んだとき、設定や本文が変わったとき）。
   const entryPath = entry?.path ?? null;
+  const entryText = file?.text ?? null;
+  // 削除・改名されたエントリのセッション状態（基準テキスト・Undo・差分・ドライラン・下書き）を取り除く。
+  useEffect(() => {
+    if (data === null) return;
+    const valid = new Set(data.files.map((f) => f.path));
+    setBaselineByEntry((prev) => pruneEntryRecordMap(prev, valid));
+    setUndoByEntry((prev) => pruneEntryRecordMap(prev, valid));
+    setLastDiffByEntry((prev) => pruneEntryRecordMap(prev, valid));
+    setDryRunByEntry((prev) => pruneEntryRecordMap(prev, valid));
+    setCharDevDrafts((prev) => pruneEntryRecordMap(prev, valid));
+  }, [data]);
+
+  // エントリを初めて開いた時点のテキストをセッション基準として記憶する（手編集の差分スキャン用。T4-41）。
+  useEffect(() => {
+    if (entryPath === null || entryText === null) return;
+    setBaselineByEntry((prev) =>
+      entryPath in prev ? prev : { ...prev, [entryPath]: entryText },
+    );
+  }, [entryPath, entryText]);
   useEffect(() => {
     void scenes;
     void data;
@@ -441,11 +527,31 @@ export function BibleScreen({
     [onWritten],
   );
 
+  /** 手編集や外部保存の後に古い採用差分・ドライランを無効化する。 */
+  const clearTransientDiffs = useCallback((target: string) => {
+    setLastDiffByEntry((prev) => {
+      if (!(target in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[target];
+      return copy;
+    });
+    setDryRunByEntry((prev) => {
+      if (!(target in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[target];
+      return copy;
+    });
+  }, []);
+
   /** 書き込みを順に行う。`write` は書く時点で呼ぶ（null を返せば書かない）。 */
   const enqueue = useCallback(
     (write: () => Promise<BibleWritten> | null) =>
       new Promise<EntryEdit | null>((resolve) => {
         queue.current = queue.current.then(async () => {
+          if (!mountedRef.current) {
+            resolve(null);
+            return;
+          }
           try {
             const pending = write();
             if (pending === null) {
@@ -453,9 +559,16 @@ export function BibleScreen({
               return;
             }
             setStatus({ kind: "saving" });
-            resolve(applied(await pending));
+            const written = await pending;
+            if (!mountedRef.current) {
+              resolve(null);
+              return;
+            }
+            resolve(applied(written));
           } catch (e) {
-            setStatus({ kind: "error", message: String(e) });
+            if (mountedRef.current) {
+              setStatus({ kind: "error", message: String(e) });
+            }
             resolve(null);
           }
         });
@@ -496,6 +609,9 @@ export function BibleScreen({
         return null;
       }
       return setEntryField(target, key, next.value, current.text);
+    }).then((edit) => {
+      if (edit?.kind === "saved") clearTransientDiffs(target);
+      return edit;
     });
   };
 
@@ -508,42 +624,526 @@ export function BibleScreen({
       return Promise.resolve(null);
     }
     const target = entry.path;
-    return enqueue(() => setEntryBody(target, body, seen));
+    return enqueue(() => setEntryBody(target, body, seen)).then((edit) => {
+      if (edit?.kind === "saved") clearTransientDiffs(target);
+      return edit;
+    });
   };
 
-  /** キャラ深掘りAIの案を採用する（単一・一括、置き換え・追記・リスト追加。T4-39、D095）。 */
+  /** キャラ深掘りAIの案を採用する（単一・一括、置き換え・追記・リスト追加。退避・Undo・差分も同一キューで直列化。T4-39〜T4-41）。 */
   const adoptBlockedReason =
     view === "source" && sourceDirty
       ? "ソース表示に未保存の変更があります。保存するかフォーム表示へ戻してから採用します"
       : null;
+
+  const toggleOverhaulUnchecked = useCallback((slotKey: string) => {
+    setOverhaulUnchecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(slotKey)) next.delete(slotKey);
+      else next.add(slotKey);
+      return next;
+    });
+  }, []);
+
+  const setOverhaulMode = useCallback(
+    (slotKey: string, mode: FieldAdoptMode) => {
+      setOverhaulModes((prev) => ({ ...prev, [slotKey]: mode }));
+    },
+    [],
+  );
+
+  const adoptCharacterBatch = (
+    items: readonly FieldAdoptItem[],
+    task: string,
+    model: string,
+    undoLabel: string,
+    options?: {
+      readonly snapshotReason?: string | null;
+      readonly overhaulSlotKeys?: readonly string[];
+      readonly decisionKeys?: readonly string[];
+    },
+  ): Promise<{
+    readonly error: string | null;
+    readonly changedCount: number;
+    readonly snapshotFile: string | null;
+    readonly snapshotProblem: string | null;
+  }> => {
+    if (entry === null || file === null) {
+      return Promise.resolve({
+        error: "エントリが選ばれていません",
+        changedCount: 0,
+        snapshotFile: null,
+        snapshotProblem: null,
+      });
+    }
+    if (adoptBlockedReason !== null) {
+      return Promise.resolve({
+        error: adoptBlockedReason,
+        changedCount: 0,
+        snapshotFile: null,
+        snapshotProblem: null,
+      });
+    }
+    // クリック時点で表示していたスナップショットを seen に固定する（直前の blur 保存を黙って上書きしない）。
+    const seen = file.text;
+    if (seen === null) {
+      return Promise.resolve({
+        error: "ファイルを読めません",
+        changedCount: 0,
+        snapshotFile: null,
+        snapshotProblem: null,
+      });
+    }
+    const target = entry.path;
+    const snapReason = options?.snapshotReason ?? null;
+    const overhaulSlotKeys = options?.overhaulSlotKeys;
+    const decisionKeys = options?.decisionKeys;
+
+    return new Promise((resolve) => {
+      queue.current = queue.current.then(async () => {
+        if (!mountedRef.current) {
+          resolve({
+            error: "作品が切り替わりました",
+            changedCount: 0,
+            snapshotFile: null,
+            snapshotProblem: null,
+          });
+          return;
+        }
+        setCharMutating(true);
+        let snapshotFile: string | null = null;
+        let snapshotProblem: string | null = null;
+        try {
+          // 1. 退避オプションが有効なら、先行するフォーム保存がすべて完了した直後に同一キュー内で退避する。
+          if (snapReason !== null) {
+            const cur = latestFile(target);
+            const curEntry = cur?.entry ?? null;
+            const willChange =
+              curEntry === null ||
+              buildDryRunDiffs(items, (k) =>
+                k === BODY_KEY ? curEntry.body : curEntry.fields[k],
+              ).length > 0;
+            if (willChange) {
+              try {
+                const snap = await snapshotEntry(target, snapReason);
+                if (!mountedRef.current) {
+                  resolve({
+                    error: "作品が切り替わりました",
+                    changedCount: 0,
+                    snapshotFile: null,
+                    snapshotProblem: null,
+                  });
+                  return;
+                }
+                snapshotFile = snap.file;
+                snapshotProblem = snap.provenance_problem;
+                onIdeasWritten?.();
+              } catch (e: unknown) {
+                resolve({
+                  error: `退避メモを作れなかったため一括採用を中止しました：${String(e)}`,
+                  changedCount: 0,
+                  snapshotFile: null,
+                  snapshotProblem: null,
+                });
+                return;
+              }
+            }
+          }
+
+          if (!mountedRef.current) {
+            resolve({
+              error: "作品が切り替わりました",
+              changedCount: 0,
+              snapshotFile,
+              snapshotProblem,
+            });
+            return;
+          }
+
+          // 2. 原子的な一括採用を実行する。
+          setStatus({ kind: "saving" });
+          const written = await adoptFieldProposals(
+            target,
+            items,
+            seen,
+            task,
+            model,
+          );
+          if (!mountedRef.current) {
+            resolve({
+              error: "作品が切り替わりました",
+              changedCount: 0,
+              snapshotFile,
+              snapshotProblem,
+            });
+            return;
+          }
+          const edit = applied(written);
+          if (edit.kind === "conflict") {
+            resolve({
+              error:
+                "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました",
+              changedCount: 0,
+              snapshotFile,
+              snapshotProblem,
+            });
+            return;
+          }
+          if (edit.kind === "unsupported") {
+            resolve({
+              error: edit.message,
+              changedCount: 0,
+              snapshotFile,
+              snapshotProblem,
+            });
+            return;
+          }
+          if (edit.kind === "saved") {
+            const changes = edit.changes ?? [];
+            const diffs = edit.diffs ?? [];
+            const priorProvenance = edit.prior_provenance ?? [];
+            if (changes.length > 0) {
+              undoSeq.current += 1;
+              const record: EntryUndoRecord = {
+                id: undoSeq.current,
+                entryPath: target,
+                label: undoLabel,
+                changes,
+                priorProvenance,
+                diffs,
+                snapshotFile,
+                postText: edit.text,
+                overhaulSlotKeys,
+                decisionKeys,
+              };
+              setUndoByEntry((prev) => pushEntryUndo(prev, record));
+              if (diffs.length > 0) {
+                setLastDiffByEntry((prev) => ({
+                  ...prev,
+                  [target]: { postText: edit.text, diffs },
+                }));
+              } else {
+                setLastDiffByEntry((prev) => {
+                  if (!(target in prev)) return prev;
+                  const copy = { ...prev };
+                  delete copy[target];
+                  return copy;
+                });
+              }
+              setDryRunByEntry((prev) => {
+                if (!(target in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[target];
+                return copy;
+              });
+              setCharDevDrafts((prev) => {
+                const curDraft = prev[target];
+                if (
+                  curDraft === undefined ||
+                  curDraft.impactSource !== "dry_run"
+                )
+                  return prev;
+                return {
+                  ...prev,
+                  [target]: { ...curDraft, impactSource: "recent" },
+                };
+              });
+              if (
+                overhaulSlotKeys !== undefined &&
+                overhaulSlotKeys.length > 0
+              ) {
+                setOverhaulUnchecked((prev) => {
+                  const next = new Set(prev);
+                  for (const k of overhaulSlotKeys) next.add(k);
+                  return next;
+                });
+              }
+            }
+            resolve({
+              error: null,
+              changedCount: diffs.length > 0 ? diffs.length : changes.length,
+              snapshotFile,
+              snapshotProblem,
+            });
+            return;
+          }
+          resolve({
+            error: null,
+            changedCount: 0,
+            snapshotFile,
+            snapshotProblem,
+          });
+        } catch (e: unknown) {
+          const msg = String(e);
+          if (mountedRef.current) {
+            setStatus({ kind: "error", message: msg });
+          }
+          resolve({
+            error: msg,
+            changedCount: 0,
+            snapshotFile,
+            snapshotProblem,
+          });
+        } finally {
+          if (mountedRef.current) {
+            setCharMutating(false);
+          }
+        }
+      });
+    });
+  };
+
   const adoptCharacterItems = (
     items: readonly FieldAdoptItem[],
     task: string,
     model: string,
-  ): Promise<string | null> => {
-    if (entry === null || file === null)
-      return Promise.resolve("エントリが選ばれていません");
-    if (adoptBlockedReason !== null) return Promise.resolve(adoptBlockedReason);
-    // クリック時点で表示していたスナップショットを seen に固定する（直前の blur 保存を黙って上書きしない）。
-    const seen = file.text;
-    if (seen === null) return Promise.resolve("ファイルを読めません");
+    decisionKeys?: readonly string[],
+  ): Promise<string | null> =>
+    adoptCharacterBatch(
+      items,
+      task,
+      model,
+      `AI案を採用（${items.length}項目）`,
+      {
+        decisionKeys,
+      },
+    ).then((r) => r.error);
+
+  /** 直前の一括採用を FileChange ベースで原子的に取り消し、出自・チェック状態・採用済み印も復元する（T4-40、D096）。 */
+  const undoCharacterChanges = (): Promise<{
+    readonly error: string | null;
+    readonly provenanceProblem: string | null;
+  }> => {
+    if (entry === null) {
+      return Promise.resolve({
+        error: "エントリが選ばれていません",
+        provenanceProblem: null,
+      });
+    }
+    if (adoptBlockedReason !== null) {
+      return Promise.resolve({
+        error: adoptBlockedReason,
+        provenanceProblem: null,
+      });
+    }
     const target = entry.path;
-    let failure: string | null = null;
-    return enqueue(() =>
-      adoptFieldProposals(target, items, seen, task, model).catch(
-        (e: unknown) => {
-          failure = String(e);
-          throw e;
-        },
-      ),
-    ).then((edit) => {
-      if (edit === null) return failure ?? "反映できませんでした";
-      if (edit.kind === "conflict") {
-        return "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました";
-      }
-      if (edit.kind === "unsupported") return edit.message;
-      return null;
+    return new Promise((resolve) => {
+      queue.current = queue.current.then(async () => {
+        if (!mountedRef.current) {
+          resolve({ error: "作品が切り替わりました", provenanceProblem: null });
+          return;
+        }
+        const stack = undoByEntryRef.current[target] ?? EMPTY_UNDO;
+        const top = stack.at(-1);
+        if (top === undefined) {
+          resolve({
+            error: "取り消せる変更がありません",
+            provenanceProblem: null,
+          });
+          return;
+        }
+        setCharMutating(true);
+        try {
+          setStatus({ kind: "saving" });
+          const restored = await restoreBibleFiles(
+            top.changes,
+            top.priorProvenance,
+          );
+          if (!mountedRef.current) {
+            resolve({
+              error: "作品が切り替わりました",
+              provenanceProblem: null,
+            });
+            return;
+          }
+          latest.current = restored.bible;
+          setData(restored.bible);
+          onWritten(restored);
+          setStatus({ kind: "saved" });
+
+          const nextUndo = removeEntryUndoById(
+            undoByEntryRef.current,
+            target,
+            top.id,
+          );
+          undoByEntryRef.current = nextUndo;
+          setUndoByEntry(nextUndo);
+
+          const remaining = nextUndo[target]?.at(-1);
+          const restoredText =
+            restored.bible.files.find((f) => f.path === target)?.text ?? null;
+          setLastDiffByEntry((dPrev) => {
+            if (
+              remaining !== undefined &&
+              remaining.diffs.length > 0 &&
+              restoredText !== null &&
+              remaining.postText === restoredText
+            ) {
+              return {
+                ...dPrev,
+                [target]: { postText: restoredText, diffs: remaining.diffs },
+              };
+            }
+            if (!(target in dPrev)) return dPrev;
+            const copy = { ...dPrev };
+            delete copy[target];
+            return copy;
+          });
+          setDryRunByEntry((prev) => {
+            if (!(target in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[target];
+            return copy;
+          });
+          setCharDevDrafts((prev) => {
+            const curDraft = prev[target];
+            if (curDraft === undefined || curDraft.impactSource !== "dry_run")
+              return prev;
+            return {
+              ...prev,
+              [target]: { ...curDraft, impactSource: "recent" },
+            };
+          });
+          if (
+            top.overhaulSlotKeys !== undefined &&
+            top.overhaulSlotKeys.length > 0
+          ) {
+            setOverhaulUnchecked((prev) => {
+              const next = new Set(prev);
+              for (const k of top.overhaulSlotKeys ?? []) next.delete(k);
+              return next;
+            });
+          }
+          if (top.decisionKeys !== undefined && top.decisionKeys.length > 0) {
+            characterDev.onResetDecisions(top.decisionKeys);
+          }
+          resolve({
+            error: null,
+            provenanceProblem: restored.provenance_problem ?? null,
+          });
+        } catch (e: unknown) {
+          const msg = String(e);
+          if (mountedRef.current) {
+            setStatus({ kind: "error", message: msg });
+          }
+          resolve({
+            error: `取り消せません（${top.label}）：${msg}`,
+            provenanceProblem: null,
+          });
+        } finally {
+          if (mountedRef.current) {
+            setCharMutating(false);
+          }
+        }
+      });
     });
+  };
+
+  /** 現在のキャラクター設定をアイデアメモ（状態：保留、人手出自）へ退避する（書き込みキューに直列化。T4-40、D096）。 */
+  const snapshotCharacter = (
+    reason: string | null,
+  ): Promise<{
+    readonly file: string | null;
+    readonly error: string | null;
+    readonly problem: string | null;
+  }> => {
+    if (entry === null) {
+      return Promise.resolve({
+        file: null,
+        error: "エントリが選ばれていません",
+        problem: null,
+      });
+    }
+    if (adoptBlockedReason !== null) {
+      return Promise.resolve({
+        file: null,
+        error: adoptBlockedReason,
+        problem: null,
+      });
+    }
+    const target = entry.path;
+    return new Promise((resolve) => {
+      queue.current = queue.current.then(async () => {
+        if (!mountedRef.current) {
+          resolve({
+            file: null,
+            error: "作品が切り替わりました",
+            problem: null,
+          });
+          return;
+        }
+        setCharMutating(true);
+        try {
+          const res = await snapshotEntry(target, reason);
+          if (!mountedRef.current) {
+            resolve({
+              file: null,
+              error: "作品が切り替わりました",
+              problem: null,
+            });
+            return;
+          }
+          onIdeasWritten?.();
+          resolve({
+            file: res.file,
+            error: null,
+            problem: res.provenance_problem,
+          });
+        } catch (e: unknown) {
+          resolve({ file: null, error: String(e), problem: null });
+        } finally {
+          if (mountedRef.current) {
+            setCharMutating(false);
+          }
+        }
+      });
+    });
+  };
+
+  /** 見直しタブから影響確認タブへ移る（下書き未初期化でも確実に `dry_run` / `recent` をセットしフォーカスを移す）。 */
+  const openImpactTab = (
+    fallbackDraft: CharacterDevDraft,
+    dryRun?: {
+      readonly diffs: readonly FieldDiffItem[];
+      readonly label: string;
+    },
+  ) => {
+    if (entry !== null) {
+      const target = entry.path;
+      if (dryRun !== undefined) {
+        setDryRunByEntry((prev) => ({ ...prev, [target]: dryRun }));
+        setCharDevDrafts((prev) => ({
+          ...prev,
+          [target]: {
+            ...(prev[target] ?? fallbackDraft),
+            impactSource: "dry_run",
+          },
+        }));
+      } else {
+        setCharDevDrafts((prev) => ({
+          ...prev,
+          [target]: {
+            ...(prev[target] ?? fallbackDraft),
+            impactSource: "recent",
+          },
+        }));
+      }
+    }
+    setCharDevTab("impact");
+    setCharDevFocusSeq((n) => n + 1);
+  };
+
+  /** 影響スキャンの設定DBエントリ指摘をクリックしたときに、実在確認のうえでそのエントリを開く。 */
+  const openEntryByPath = (targetPath: string): boolean => {
+    const exists = data?.files.some((f) => f.path === targetPath) ?? false;
+    if (!exists) return false;
+    guard(() => {
+      setTypeId(typeOfPath(targetPath));
+      setPath(targetPath);
+      setQuery("");
+      setEditingType(false);
+    });
+    return true;
   };
 
   const candidates = useCallback(
@@ -1052,7 +1652,13 @@ export function BibleScreen({
                 text={file.text}
                 onUnsaved={handleSourceUnsaved}
                 onSave={(text, seen) =>
-                  enqueue(() => writeEntrySource(file.path, text, seen))
+                  enqueue(() => writeEntrySource(file.path, text, seen)).then(
+                    (edit) => {
+                      if (edit?.kind === "saved")
+                        clearTransientDiffs(file.path);
+                      return edit;
+                    },
+                  )
                 }
               />
             ) : (
@@ -1320,17 +1926,41 @@ export function BibleScreen({
             >
               <CharacterDevPanel
                 entry={entry}
+                entryText={entryText}
                 characterName={entryName(entry)}
                 fields={entryType?.fields ?? []}
                 fieldLabels={fieldLabels}
                 otherCharacters={otherCharacters}
+                scenes={scenes}
+                settingsVersion={settingsVersion}
                 ai={characterDev}
                 tab={charDevTab}
+                focusTabSeq={charDevFocusSeq}
                 onTabChange={setCharDevTab}
                 draftsByEntry={charDevDrafts}
                 onPatchDraft={patchCharDevDraft}
                 adoptBlockedReason={adoptBlockedReason}
+                baselineText={baselineByEntry[entry.path] ?? null}
+                undoStack={undoByEntry[entry.path] ?? EMPTY_UNDO}
+                lastAdoptDiffs={
+                  lastDiffByEntry[entry.path]?.postText === entryText
+                    ? (lastDiffByEntry[entry.path]?.diffs ?? EMPTY_DIFFS)
+                    : EMPTY_DIFFS
+                }
+                dryRun={dryRunByEntry[entry.path] ?? null}
+                mutating={charMutating}
+                overhaulUnchecked={overhaulUnchecked}
+                onToggleOverhaulUnchecked={toggleOverhaulUnchecked}
+                overhaulModes={overhaulModes}
+                onSetOverhaulMode={setOverhaulMode}
                 onAdopt={adoptCharacterItems}
+                onAdoptBatch={adoptCharacterBatch}
+                onUndo={undoCharacterChanges}
+                onSnapshot={snapshotCharacter}
+                onOpenImpact={openImpactTab}
+                onOpenLocation={onOpenLocation}
+                onOpenEntryPath={openEntryByPath}
+                onOpenPlot={onOpenPlot}
               />
             </div>
           )}

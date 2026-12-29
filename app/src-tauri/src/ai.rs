@@ -548,7 +548,7 @@ pub(crate) fn set_ai_task_connection(
     })
 }
 
-/// タスクの定義（組み込み24タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093、D095）。
+/// タスクの定義（組み込み26タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093、D095、D096）。
 fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::AiTask, String> {
     if project.broken_ai_tasks.iter().any(|id| id == task) {
         return Err(format!(
@@ -582,12 +582,20 @@ fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::Ai
         };
         return Ok(ai::with_plot_request(definition, &request));
     }
-    // キャラクター深掘りAIなど、設定DBエントリを対象にするタスク（T4-39、D095）。
+    // キャラクター深掘りAIなど、設定DBエントリを対象にするタスク（T4-39・T4-40、D095・D096）。
     if definition.output == ai::TaskOutput::FieldCandidates {
         return match route.map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => {
                 let request: ai::FieldCandidatesRequest = serde_json::from_str(r)
                     .map_err(|e| format!("案出しの依頼を読めません：{e}"))?;
+                if definition.id == "character_overhaul"
+                    && !matches!(request, ai::FieldCandidatesRequest::Overhaul(_))
+                {
+                    return Err(
+                        "一括見直しタスク（character_overhaul）には見直し用の依頼を指定してください"
+                            .to_owned(),
+                    );
+                }
                 ai::with_field_candidates_request(definition, project, &request)
             }
             None => Ok(definition.clone()),
@@ -612,6 +620,17 @@ fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::Ai
                 let request: ai::DialogueRequest = serde_json::from_str(r)
                     .map_err(|e| format!("試し掛け合いの依頼を読めません：{e}"))?;
                 ai::with_dialogue_request(definition, project, &request)
+            }
+            None => Ok(definition.clone()),
+        };
+    }
+    // 影響範囲スキャン（T4-41、D096）。
+    if definition.output == ai::TaskOutput::ImpactFindings {
+        return match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                let request: ai::ImpactScanRequest = serde_json::from_str(r)
+                    .map_err(|e| format!("影響範囲スキャンの依頼を読めません：{e}"))?;
+                ai::with_impact_scan_request(definition, project, &request)
             }
             None => Ok(definition.clone()),
         };

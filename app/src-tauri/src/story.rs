@@ -513,6 +513,7 @@ pub(crate) fn delete_stub(
 }
 
 /// プロット表示の操作を取り消す（書いた後のままなら前の中身に戻す。T4-35）。
+/// 設定DBエントリ／企画書の取り消しは出自復元を伴う `restore_bible_files` を使う。
 #[tauri::command]
 pub(crate) fn restore_files(
     changes: Vec<FileChange>,

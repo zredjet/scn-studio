@@ -650,6 +650,8 @@ export function App() {
 
   const aiAdapters = useAiAdapters({
     hasProject: project !== null,
+    projectRoot: project?.root ?? null,
+    openSeq,
     aiState: aiConn.aiState,
     aiTests: aiConn.aiTests,
     aiTasks: aiConn.aiTasks,
@@ -733,8 +735,17 @@ export function App() {
   );
   const stage2Ctrl = useStage2(project?.summary ?? null, allDiagnostics);
 
+  /** 影響スキャンのあらすじ指摘からプロット表示の該当あらすじへ移動するための指示（T4-41）。 */
+  const [plotFocusSynopsis, setPlotFocusSynopsis] = useState<{
+    readonly file: string | null;
+    readonly route: string | null;
+    readonly seq: number;
+  } | null>(null);
+  const plotFocusSeq = useRef(0);
+
   const load = useCallback(
     (opened: OpenedProject) => {
+      setPlotFocusSynopsis(null);
       buffers.current = new Map(opened.files.map((f) => [f.path, f.text]));
       saved.current = new Map(opened.files.map((f) => [f.path, f.text]));
       const files = opened.files.map((f) => f.path);
@@ -1958,6 +1969,7 @@ export function App() {
                           plotVersion={plotVersion}
                           shown={shownCount}
                           plotAi={aiAdapters.plotAi}
+                          focusSynopsis={plotFocusSynopsis}
                           onOpen={selectScene}
                           chapters={project.files}
                           dirtyChapters={dirty}
@@ -2095,6 +2107,7 @@ export function App() {
                     >
                       <KeepAlive active={screen === "bible"}>
                         <BibleScreen
+                          key={`${project.root}\u0000${openSeq}`}
                           scenes={project.summary.scenes}
                           diagnostics={allDiagnostics}
                           settingsVersion={settingsVersion}
@@ -2139,6 +2152,21 @@ export function App() {
                             onDismiss: aiWork.hideResult,
                           }}
                           characterDev={aiAdapters.characterDevAi}
+                          onOpenPlot={(target) => {
+                            leaveSettings(() => {
+                              setFlowView("plot");
+                              if (target !== undefined) {
+                                plotFocusSeq.current += 1;
+                                setPlotFocusSynopsis({
+                                  file: target.file,
+                                  route: target.route,
+                                  seq: plotFocusSeq.current,
+                                });
+                              }
+                              setScreen("flow");
+                            });
+                          }}
+                          onIdeasWritten={() => setIdeasVersion((v) => v + 1)}
                           aiFields={aiConn.aiFieldMap}
                           onWritten={onSettingsWritten}
                           onOpenLocation={openFromSettings}

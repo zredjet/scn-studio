@@ -10,7 +10,7 @@ use scn_core::bible;
 use scn_core::concept::concept_data;
 use scn_core::ideas::{self, Promotion};
 use scn_core::typedef::TypeEdit;
-use scn_core::workspace::{AssetKey, FieldAdoptItem, FileChange, Workspace};
+use scn_core::workspace::{AssetKey, FieldAdoptItem, FileChange, PriorFieldProvenance, Workspace};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Response;
@@ -136,7 +136,7 @@ pub(crate) fn adopt_field_proposal(
     after_settings_write(workspace, to_json(&edit, "書いた結果")?)
 }
 
-/// AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39、D095）。
+/// AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39・T4-40、D095・D096）。
 #[tauri::command]
 pub(crate) fn adopt_field_proposals(
     file: String,
@@ -153,6 +153,80 @@ pub(crate) fn adopt_field_proposals(
         .adopt_field_proposals(&file, &items, &seen, &task, &model)
         .map_err(|e| e.to_string())?;
     after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// 設定DBエントリ・企画書への一括採用を `FileChange` ベースで原子的に取り消し、出自も巻き戻す（T4-40、D096）。
+#[tauri::command]
+pub(crate) fn restore_bible_files(
+    changes: Vec<FileChange>,
+    prior_provenance: Vec<PriorFieldProvenance>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    for change in &changes {
+        refuse_settings_during_auto(&state, workspace.root(), Some(&change.path))?;
+    }
+    workspace
+        .restore_entry_files(&changes, &prior_provenance)
+        .map_err(|e| e.to_string())?;
+    let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
+    after_settings_write(workspace, json!({ "kind": "restored", "paths": paths }))
+}
+
+/// 設定DBエントリ・企画書の現在内容をアイデアメモ（`ideas/idea-NNN.md`、`status: 保留`、人手出自）へ退避する（T4-40、D096）。
+#[tauri::command]
+pub(crate) fn snapshot_entry(
+    file: String,
+    reason: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let (idea_file, text) = workspace
+        .snapshot_entry(&file, reason.as_deref())
+        .map_err(|e| e.to_string())?;
+    let provenance_problem = workspace.take_field_provenance_problem();
+    json_response(&json!({
+        "file": idea_file,
+        "text": text,
+        "provenance_problem": provenance_problem,
+    }))
+}
+
+/// エントリの影響範囲（登場・言及シーン・関連あらすじ・他キャラ／関係／伏線・変数・設定差分）をコアの逆引きで求める（T4-41、D096）。
+/// ワークスペースロックはスナップショット取得直後に解放し、解析とファイル読込はバックグラウンドスレッドで行う。
+#[tauri::command(async)]
+pub(crate) fn entry_impact_scope(
+    path: String,
+    before_text: Option<String>,
+    diffs: Option<Vec<ai::FieldDiffItem>>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let (root, project) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.root().to_owned(), workspace.project().clone())
+    };
+    let entry = project
+        .bible
+        .entries
+        .iter()
+        .find(|e| e.path == path)
+        .ok_or_else(|| format!("設定DBのエントリ {path} がありません"))?;
+    let resolved_diffs = match diffs {
+        Some(list) if !list.is_empty() => ai::normalize_explicit_diffs(&project, entry, &list),
+        _ => match before_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(before) => ai::diff_entry_against_loaded(&project, &path, before)?,
+            None => Vec::new(),
+        },
+    };
+    let sources = ai::read_sources(&root);
+    let scope = with_ir(&project, |ir| {
+        let computed = ai::compute_impact_scope(&project, ir, &sources, &path, resolved_diffs)?;
+        to_json(&computed, "影響範囲")
+    })?;
+    json_response(&scope)
 }
 
 /// 設定DBの中身（設定DBの画面を開いたとき、設定が外で変わったとき）。

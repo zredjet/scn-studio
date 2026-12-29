@@ -20,9 +20,13 @@ import type {
   FieldAdoptMode,
   FieldCandidate,
   FieldDef,
+  FieldDiffItem,
   IdeaCandidate,
   JsonValue,
+  SceneSummary,
 } from "../core/types.ts";
+import { CharacterImpactTab } from "./CharacterImpactTab.tsx";
+import { CharacterOverhaulTab } from "./CharacterOverhaulTab.tsx";
 import {
   adoptModeLabel,
   adoptModesForField,
@@ -37,6 +41,7 @@ import {
   DIALOGUE_TOPICS,
   defaultBatchAdoptMode,
   dialogueToIdea,
+  type EntryUndoRecord,
   editableTypeFields,
   isEmptyFieldValue,
   isFieldCompatibleWithType,
@@ -52,8 +57,13 @@ import {
 } from "./characterDev.ts";
 import { BODY_KEY } from "./origin.ts";
 
-/** キャラ深掘りAIのサブタブ種別。 */
-export type CharacterDevTab = "candidates" | "questions" | "dialogue";
+/** キャラ深掘りAIのサブタブ種別（第1段〜第3段）。 */
+export type CharacterDevTab =
+  | "candidates"
+  | "questions"
+  | "dialogue"
+  | "overhaul"
+  | "impact";
 
 /** エントリごとの入力下書き（タブや別エントリへ移っても失わないよう親の BibleScreen が保持する）。 */
 export interface CharacterDevDraft {
@@ -67,6 +77,13 @@ export interface CharacterDevDraft {
   readonly partner: string;
   readonly customPartner: string;
   readonly topic: string;
+  readonly overhaulDirection: string;
+  readonly overhaulKeepKeys: readonly string[];
+  readonly overhaulCount: number;
+  readonly snapshotBeforeOverhaul: boolean;
+  readonly impactSource: "recent" | "dry_run" | "manual";
+  readonly impactSummary: string;
+  readonly impactFocus: string;
 }
 
 /** キャラ深掘りAIで使う1つのタスク。 */
@@ -89,6 +106,8 @@ export interface CharacterDevAi {
   readonly fromAnswers: CharacterDevTask;
   readonly dialogue: CharacterDevTask;
   readonly dialogueReflect: CharacterDevTask;
+  readonly overhaul: CharacterDevTask;
+  readonly impactScan: CharacterDevTask;
   readonly decisions: ReadonlyMap<string, "adopted" | "rejected">;
   readonly savedKeys: ReadonlySet<string>;
   readonly onMarkDecision: (
@@ -98,6 +117,7 @@ export interface CharacterDevAi {
     decision: "adopted" | "rejected",
   ) => void;
   readonly onResetDecision: (decisionKey: string) => void;
+  readonly onResetDecisions: (decisionKeys: readonly string[]) => void;
   readonly onDismiss: (run: number) => void;
   readonly onSaveIdea: (
     memoKey: string,
@@ -112,13 +132,18 @@ export type PartnerCharacter = PartnerRef;
 
 interface Props {
   readonly entry: Entry;
+  readonly entryText: string | null;
   readonly characterName: string;
   readonly fields: readonly FieldDef[];
   readonly fieldLabels: Readonly<Record<string, string>>;
   readonly otherCharacters: readonly PartnerCharacter[];
+  readonly scenes: readonly SceneSummary[];
+  readonly settingsVersion: number;
   readonly ai: CharacterDevAi;
   /** 現在のサブタブ（親で保持）。 */
   readonly tab: CharacterDevTab;
+  /** プログラム遷移時にアクティブなタブへキーボードフォーカスを移す連番。 */
+  readonly focusTabSeq: number;
   readonly onTabChange: (tab: CharacterDevTab) => void;
   /** エントリごとの入力下書き（親で保持）。 */
   readonly draftsByEntry: Readonly<Record<string, CharacterDevDraft>>;
@@ -129,12 +154,73 @@ interface Props {
   ) => void;
   /** ソース表示に未保存の変更があるなど、採用を止める理由。 */
   readonly adoptBlockedReason?: string | null;
+  /** セッション内でこのエントリを開いたときの基準ファイル全文（第3段の手編集差分用）。 */
+  readonly baselineText: string | null;
+  /** このエントリのセッション内一括 Undo スタック（第2段）。 */
+  readonly undoStack: readonly EntryUndoRecord[];
+  /** 直近の一括採用による設定差分（第3段）。 */
+  readonly lastAdoptDiffs: readonly FieldDiffItem[];
+  /** 見直しタブから渡された採用前チェック用のドライラン差分（第3段）。 */
+  readonly dryRun: {
+    readonly diffs: readonly FieldDiffItem[];
+    readonly label: string;
+  } | null;
+  /** 退避・採用・Undo の実行中ロック（親で保持）。 */
+  readonly mutating: boolean;
+  /** 見直しタブのチェック選択・採用モード（親で保持し影響確認タブとの往復で失わない）。 */
+  readonly overhaulUnchecked: ReadonlySet<string>;
+  readonly onToggleOverhaulUnchecked: (slotKey: string) => void;
+  readonly overhaulModes: Readonly<Record<string, FieldAdoptMode>>;
+  readonly onSetOverhaulMode: (slotKey: string, mode: FieldAdoptMode) => void;
   /** 1項目または複数項目をまとめて採用する（誤りの文を返す）。 */
   readonly onAdopt: (
     items: readonly FieldAdoptItem[],
     task: string,
     model: string,
+    decisionKeys?: readonly string[],
   ) => Promise<string | null>;
+  /** 見直し案の複数項目を一括採用し、Undo スタックと差分を記録する（第2段）。 */
+  readonly onAdoptBatch: (
+    items: readonly FieldAdoptItem[],
+    task: string,
+    model: string,
+    undoLabel: string,
+    options?: {
+      readonly snapshotReason?: string | null;
+      readonly overhaulSlotKeys?: readonly string[];
+      readonly decisionKeys?: readonly string[];
+    },
+  ) => Promise<{
+    readonly error: string | null;
+    readonly changedCount: number;
+    readonly snapshotFile: string | null;
+    readonly snapshotProblem: string | null;
+  }>;
+  /** 直前の一括採用を取り消す（第2段）。 */
+  readonly onUndo: () => Promise<{
+    readonly error: string | null;
+    readonly provenanceProblem: string | null;
+  }>;
+  /** 現在の設定をアイデアメモ（状態：保留）へ退避する（第2段）。 */
+  readonly onSnapshot: (reason: string | null) => Promise<{
+    readonly file: string | null;
+    readonly error: string | null;
+    readonly problem: string | null;
+  }>;
+  /** 影響確認タブへ移動する（ドライラン差分があれば添える）。 */
+  readonly onOpenImpact: (
+    fallbackDraft: CharacterDevDraft,
+    dryRun?: {
+      readonly diffs: readonly FieldDiffItem[];
+      readonly label: string;
+    },
+  ) => void;
+  readonly onOpenLocation: (file: string, offset: number) => void;
+  readonly onOpenEntryPath: (path: string) => boolean;
+  readonly onOpenPlot?: (target?: {
+    readonly file: string | null;
+    readonly route: string | null;
+  }) => void;
 }
 
 const SOLO_PARTNER = "__solo__";
@@ -142,7 +228,9 @@ const CUSTOM_PARTNER = "__custom__";
 const SUBTABS: readonly (readonly [CharacterDevTab, string])[] = [
   ["candidates", "案出し"],
   ["questions", "問い返し"],
-  ["dialogue", "試し掛け合い"],
+  ["dialogue", "掛け合い"],
+  ["overhaul", "見直し"],
+  ["impact", "影響確認"],
 ];
 
 function defaultEntryDraft(
@@ -160,6 +248,13 @@ function defaultEntryDraft(
     partner: firstPartnerPath,
     customPartner: "",
     topic: "",
+    overhaulDirection: "",
+    overhaulKeepKeys: [],
+    overhaulCount: 1,
+    snapshotBeforeOverhaul: true,
+    impactSource: "recent",
+    impactSummary: "",
+    impactFocus: "",
   };
 }
 
@@ -209,6 +304,7 @@ function CandidateCards({
     items: readonly FieldAdoptItem[],
     task: string,
     model: string,
+    decisionKeys?: readonly string[],
   ) => Promise<string | null>;
   readonly onMark: (
     run: number,
@@ -246,7 +342,10 @@ function CandidateCards({
     items: readonly FieldAdoptItem[],
   ) => {
     setBusyKey(busyId);
-    void onAdopt(items, taskId, model)
+    const dKeys = items.map((i) =>
+      candidateFieldKey(run, candidateIndex, i.key),
+    );
+    void onAdopt(items, taskId, model, dKeys)
       .then((problem) => {
         setProblems((prev) => {
           const next = new Map(prev);
@@ -513,21 +612,48 @@ function CandidateCards({
 
 export function CharacterDevPanel({
   entry,
+  entryText,
   characterName,
   fields,
   fieldLabels,
   otherCharacters,
+  scenes,
+  settingsVersion,
   ai,
   tab,
+  focusTabSeq,
   onTabChange,
   draftsByEntry,
   onPatchDraft,
   adoptBlockedReason = null,
+  baselineText,
+  undoStack,
+  lastAdoptDiffs,
+  dryRun,
+  mutating,
+  overhaulUnchecked,
+  onToggleOverhaulUnchecked,
+  overhaulModes,
+  onSetOverhaulMode,
   onAdopt,
+  onAdoptBatch,
+  onUndo,
+  onSnapshot,
+  onOpenImpact,
+  onOpenLocation,
+  onOpenEntryPath,
+  onOpenPlot,
 }: Props) {
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [savingIdea, setSavingIdea] = useState(false);
   const subtabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // プログラムによるサブタブ遷移時に新しいタブボタンへフォーカスを移す（キーボード操作保護）。
+  useEffect(() => {
+    if (focusTabSeq === 0) return;
+    const idx = SUBTABS.findIndex(([id]) => id === tab);
+    if (idx >= 0) subtabRefs.current[idx]?.focus();
+  }, [focusTabSeq, tab]);
 
   // エントリやタブを切り替えたら前のメモ保存の警告帯を消す。
   useEffect(() => {
@@ -1266,6 +1392,59 @@ export function CharacterDevPanel({
             />
           )}
         </section>
+      )}
+
+      {tab === "overhaul" && (
+        <CharacterOverhaulTab
+          entry={entry}
+          editableFields={editable}
+          fieldMap={fieldMap}
+          fieldLabels={fieldLabels}
+          task={ai.overhaul}
+          draft={draft}
+          onPatchDraft={patchDraft}
+          adoptBlockedReason={adoptBlockedReason}
+          mutating={mutating}
+          unchecked={overhaulUnchecked}
+          onToggleUnchecked={onToggleOverhaulUnchecked}
+          modeOverrides={overhaulModes}
+          onSetModeOverride={onSetOverhaulMode}
+          undoStack={undoStack}
+          onAdoptBatch={onAdoptBatch}
+          onUndo={onUndo}
+          onSnapshot={onSnapshot}
+          onOpenImpact={(d) => onOpenImpact(fallbackDraft, d)}
+          onDismiss={ai.onDismiss}
+          disabledReasonOf={(t, extra) =>
+            taskDisabledReason(t, entry.path, extra)
+          }
+        />
+      )}
+
+      {tab === "impact" && (
+        <CharacterImpactTab
+          entry={entry}
+          entryText={entryText}
+          characterName={characterName}
+          fieldLabels={fieldLabels}
+          scenes={scenes}
+          settingsVersion={settingsVersion}
+          task={ai.impactScan}
+          draft={draft}
+          onPatchDraft={patchDraft}
+          baselineText={baselineText}
+          lastAdoptDiffs={lastAdoptDiffs}
+          dryRun={dryRun}
+          savedKeys={ai.savedKeys}
+          onSaveIdea={ai.onSaveIdea}
+          onDismiss={ai.onDismiss}
+          onOpenLocation={onOpenLocation}
+          onOpenEntryPath={onOpenEntryPath}
+          onOpenPlot={onOpenPlot}
+          disabledReasonOf={(t, extra) =>
+            taskDisabledReason(t, entry.path, extra)
+          }
+        />
       )}
     </div>
   );

@@ -256,6 +256,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     setIdeaHidden(new Set());
     setDriftHidden(new Set());
     setDrift(null);
+    setFieldDecisions(new Map());
+    setHiddenResults(new Set());
   }, [projectRoot, openSeq]);
 
   // 実行の進み具合（届いた文字の数）。
@@ -713,6 +715,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               fieldCandidates: outcome.field_candidates,
               entryQuestions: outcome.entry_questions,
               dialogue: outcome.dialogue,
+              impactFindings: outcome.impact_findings,
               request: target?.route ?? null,
               preview: target?.preview === true,
               fields: written?.fields ?? [],

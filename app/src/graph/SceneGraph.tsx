@@ -130,6 +130,12 @@ interface Props {
   readonly shown: number;
   /** プロットへの AI 支援（T4-37）。 */
   readonly plotAi: PlotAi;
+  /** 他画面から特定のあらすじ欄を開いて見せる指示（T4-41）。 */
+  readonly focusSynopsis?: {
+    readonly file: string | null;
+    readonly route: string | null;
+    readonly seq: number;
+  } | null;
 }
 
 /** フロー図の AI の分岐案（T3-10）。 */
@@ -247,6 +253,7 @@ export function SceneGraph({
   plotVersion,
   shown,
   plotAi,
+  focusSynopsis = null,
 }: Props) {
   /**
    * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
@@ -963,6 +970,7 @@ export function SceneGraph({
               }
               notices={synopses?.problems ?? []}
               candidates={candidatesOf(plot.columns)}
+              focusSynopsis={focusSynopsis}
             />
           )}
           {view === "graph" && (

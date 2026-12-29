@@ -10,22 +10,39 @@ import {
   buildCandidatesRequest,
   buildDialogueReflectRequest,
   buildDialogueRequest,
+  buildDryRunDiffs,
+  buildImpactScanRequest,
+  buildOverhaulRequest,
   buildQuestionsRequest,
   candidateFieldKey,
   defaultBatchAdoptMode,
   dialogueToIdea,
+  EMPTY_DIFFS,
+  type EntryUndoRecord,
   editableTypeFields,
+  filterImpactFindings,
   findExactCharacterTask,
+  impactFindingMemoKey,
+  impactFindingsBundleToIdea,
+  impactFindingToIdea,
+  impactKindLabel,
+  impactSeverityLabel,
   isEmptyFieldValue,
   isFieldCompatibleWithType,
   isListSubset,
   parseDialogueReflectSource,
   parseDialogueRequestMeta,
   pendingCandidateFields,
+  popEntryUndo,
+  pruneEntryRecordMap,
+  pushEntryUndo,
   questionToIdea,
+  removeEntryUndoById,
   requestEntryPath,
   requestKind,
   resolveAspectKeys,
+  resolveImpactDiffs,
+  simulateAdoptValue,
   valuesEqual,
 } from "../src/bible/characterDev.ts";
 import { BODY_KEY } from "../src/bible/origin.ts";
@@ -34,6 +51,7 @@ import type {
   AiTaskInfo,
   FieldCandidate,
   FieldDef,
+  ImpactFinding,
 } from "../src/core/types.ts";
 
 const FULL_FIELDS: readonly FieldDef[] = [
@@ -535,6 +553,343 @@ describe("characterDev (T4-39 / D095 + tri-review regressions)", () => {
         "field_candidates",
       ),
       "取り消し",
+    );
+    assert.equal(
+      historyStatus({ ...okEmpty, impactFindings: [] }, 0, "impact_findings"),
+      "影響の矛盾なし",
+    );
+    assert.equal(
+      historyStatus(
+        {
+          ...okEmpty,
+          impactFindings: [
+            {
+              target_kind: "scene",
+              target_id: "s010",
+              target_label: "s010「放課後」",
+              file: "story/chapter01.scn",
+              span: [0, 10],
+              line: "k3fa",
+              severity: "error",
+              message: "一人称が矛盾",
+              suggestion: "直す",
+              unresolved: false,
+            },
+          ],
+        },
+        0,
+        "impact_findings",
+      ),
+      "影響の指摘 1件",
+    );
+  });
+
+  it("builds Stage 2 overhaul requests, simulates dry-run diffs, and manages per-entry Undo stacks", () => {
+    const req = buildOverhaulRequest({
+      entry: "bible/entries/character/akari.md",
+      direction: "  優等生から皮肉屋へ路線変更  ",
+      keepKeys: ["first_person", "role"],
+      count: 2,
+    });
+    assert.equal(requestEntryPath(req), "bible/entries/character/akari.md");
+    assert.equal(requestKind(req), "overhaul");
+    assert.deepEqual(JSON.parse(req), {
+      kind: "overhaul",
+      entry: "bible/entries/character/akari.md",
+      direction: "優等生から皮肉屋へ路線変更",
+      keep_keys: ["first_person", "role"],
+      keys: [],
+      count: 2,
+    });
+
+    assert.equal(simulateAdoptValue("want", "replace", "旧", "新"), "新");
+    assert.equal(
+      simulateAdoptValue("speech", "append", "旧口調\n", "追記口調"),
+      "旧口調\n追記口調",
+    );
+    assert.equal(
+      simulateAdoptValue(BODY_KEY, "append", "旧本文\n\n", "追記本文"),
+      "旧本文\n\n追記本文",
+    );
+    assert.deepEqual(
+      simulateAdoptValue(
+        "aliases",
+        "add_unique",
+        ["灯", "あかり"],
+        ["あかり", "アカリ"],
+      ),
+      ["灯", "あかり", "アカリ"],
+    );
+
+    const diffs = buildDryRunDiffs(
+      [
+        { key: "want", value: "同じ値", mode: "replace" },
+        { key: "conflict", value: "新しい葛藤", mode: "replace" },
+        { key: "aliases", value: ["灯"], mode: "add_unique" },
+        { key: "speech", value: "皮肉を混ぜる", mode: "append" },
+      ],
+      (k) => {
+        if (k === "want") return "同じ値";
+        if (k === "conflict") return "古い葛藤";
+        if (k === "aliases") return ["灯"];
+        if (k === "speech") return "丁寧語";
+        return undefined;
+      },
+    );
+    assert.deepEqual(diffs, [
+      { key: "conflict", before: "古い葛藤", after: "新しい葛藤" },
+      { key: "speech", before: "丁寧語", after: "丁寧語\n皮肉を混ぜる" },
+    ]);
+
+    let undoMap: Readonly<Record<string, readonly EntryUndoRecord[]>> = {};
+    for (let i = 1; i <= 17; i += 1) {
+      undoMap = pushEntryUndo(undoMap, {
+        id: i,
+        entryPath: "bible/entries/character/akari.md",
+        label: `採用 ${i}`,
+        changes: [],
+        priorProvenance: [],
+        diffs: [],
+        snapshotFile: null,
+      });
+    }
+    assert.equal(undoMap["bible/entries/character/akari.md"]?.length, 15);
+    assert.equal(undoMap["bible/entries/character/akari.md"]?.[0]?.id, 3);
+    const popped = popEntryUndo(undoMap, "bible/entries/character/akari.md");
+    assert.equal(popped.popped?.id, 17);
+    assert.equal(popped.next["bible/entries/character/akari.md"]?.length, 14);
+    const emptyPop = popEntryUndo({}, "bible/entries/character/none.md");
+    assert.equal(emptyPop.popped, null);
+  });
+
+  it("builds Stage 3 impact scan requests, filters findings, and converts findings to idea memos", () => {
+    const reqWithDiffs = buildImpactScanRequest({
+      entry: "bible/entries/character/akari.md",
+      diffs: [{ key: "first_person", before: "私", after: "僕" }],
+      beforeText: "---\nid: akari\n---\n",
+      changeSummary: "  一人称を変更  ",
+      focus: "  序盤の台詞  ",
+    });
+    assert.equal(
+      requestEntryPath(reqWithDiffs),
+      "bible/entries/character/akari.md",
+    );
+    assert.deepEqual(JSON.parse(reqWithDiffs), {
+      entry: "bible/entries/character/akari.md",
+      diffs: [{ key: "first_person", before: "私", after: "僕" }],
+      before_text: null,
+      change_summary: "一人称を変更",
+      focus: "序盤の台詞",
+    });
+
+    const firstFinding: ImpactFinding = {
+      target_kind: "scene",
+      target_id: "s010",
+      target_label: "s010「屋上」",
+      file: "story/chapter01.scn",
+      span: [10, 30],
+      line: "k3fa",
+      severity: "error",
+      message: "台詞の一人称が『私』のまま",
+      suggestion: "『僕』に直す",
+      unresolved: false,
+    };
+    const findings: readonly ImpactFinding[] = [
+      firstFinding,
+      {
+        target_kind: "synopsis",
+        target_id: "灯",
+        target_label: "あらすじ（灯）",
+        file: "plot/akari.md",
+        span: null,
+        line: null,
+        severity: "warning",
+        message: "性格描写が旧設定のまま",
+        suggestion: null,
+        unresolved: false,
+      },
+      {
+        target_kind: "foreshadow",
+        target_id: "hairpin",
+        target_label: "髪留め",
+        file: "bible/entries/foreshadow/hairpin.md",
+        span: null,
+        line: null,
+        severity: "info",
+        message: "動機の再確認が必要",
+        suggestion: "truth を見直す",
+        unresolved: false,
+      },
+    ];
+    assert.equal(impactKindLabel("foreshadow"), "伏線");
+    assert.equal(impactKindLabel("relationship"), "関係");
+    assert.equal(impactSeverityLabel("error"), "矛盾");
+    assert.equal(filterImpactFindings(findings, "all").length, 3);
+    assert.equal(filterImpactFindings(findings, "error").length, 1);
+    assert.equal(filterImpactFindings(findings, "scene").length, 1);
+    assert.equal(filterImpactFindings(findings, "synopsis").length, 1);
+    assert.equal(filterImpactFindings(findings, "bible").length, 1);
+
+    const singleIdea = impactFindingToIdea("灯", firstFinding);
+    assert.deepEqual(singleIdea.tags, ["影響スキャン", "灯"]);
+    assert.match(singleIdea.body, /story\/chapter01\.scn（\^k3fa）/);
+    assert.match(singleIdea.body, /直し方のヒント：『僕』に直す/);
+
+    const bundleIdea = impactFindingsBundleToIdea("灯", findings);
+    assert.equal(bundleIdea.title, "灯の設定変更・影響範囲メモ（3件）");
+    assert.match(bundleIdea.body, /1\. \[シーン \/ 矛盾\]/);
+    assert.match(bundleIdea.body, /3\. \[伏線 \/ 補足\]/);
+  });
+
+  it("tri-review regressions: stable diff refs, cross-entry guard, undo ID removal, type alignment, memo keys, and historyStatus", () => {
+    // 1. manual モードは毎回同一の EMPTY_DIFFS 参照を返す（無限 IPC ループ防止）。
+    const m1 = resolveImpactDiffs({
+      entryPath: "bible/entries/character/akari.md",
+      source: "manual",
+      dryRunDiffs: null,
+      lastAdoptDiffs: EMPTY_DIFFS,
+      scopeEntryPath: "bible/entries/character/akari.md",
+      scopeDiffs: [{ key: "want", before: "a", after: "b" }],
+    });
+    const m2 = resolveImpactDiffs({
+      entryPath: "bible/entries/character/akari.md",
+      source: "manual",
+      dryRunDiffs: null,
+      lastAdoptDiffs: EMPTY_DIFFS,
+      scopeEntryPath: "bible/entries/character/akari.md",
+      scopeDiffs: [{ key: "want", before: "a", after: "b" }],
+    });
+    assert.equal(m1.explicitDiffs, EMPTY_DIFFS);
+    assert.equal(m1.explicitDiffs, m2.explicitDiffs);
+    assert.equal(m1.activeDiffs, EMPTY_DIFFS);
+    assert.equal(m1.waitingScope, false);
+
+    // 2. 別キャラの古い scope は同期的に遮断し、差分取得待ち状態にする。
+    const stale = resolveImpactDiffs({
+      entryPath: "bible/entries/character/tsumugi.md",
+      source: "recent",
+      dryRunDiffs: null,
+      lastAdoptDiffs: EMPTY_DIFFS,
+      scopeEntryPath: "bible/entries/character/akari.md",
+      scopeDiffs: [{ key: "want", before: "akari-only", after: "changed" }],
+    });
+    assert.equal(stale.waitingScope, true);
+    assert.deepEqual(stale.activeDiffs, []);
+
+    // 3. 指定 ID の Undo だけを削除し、重複削除・削除済みパスの剪定を安全に行う。
+    const rec1: EntryUndoRecord = {
+      id: 1,
+      entryPath: "bible/entries/character/akari.md",
+      label: "1",
+      changes: [],
+      priorProvenance: [],
+      diffs: [],
+      snapshotFile: null,
+    };
+    const rec2: EntryUndoRecord = { ...rec1, id: 2, label: "2" };
+    let map = pushEntryUndo(pushEntryUndo({}, rec1), rec2);
+    map = removeEntryUndoById(map, "bible/entries/character/akari.md", 2);
+    assert.deepEqual(
+      map["bible/entries/character/akari.md"]?.map((r) => r.id),
+      [1],
+    );
+    // すでに消した ID を再度消しても残りの 1 を誤削除しない。
+    map = removeEntryUndoById(map, "bible/entries/character/akari.md", 2);
+    assert.deepEqual(
+      map["bible/entries/character/akari.md"]?.map((r) => r.id),
+      [1],
+    );
+    const pruned = pruneEntryRecordMap(
+      {
+        "bible/entries/character/akari.md": "keep",
+        "bible/entries/character/deleted.md": "drop",
+      },
+      new Set(["bible/entries/character/akari.md"]),
+    );
+    assert.deepEqual(pruned, { "bible/entries/character/akari.md": "keep" });
+
+    // 4. 非文字列 longtext への append 抑止・multiselect 選択肢検査・空→空ドライラン除外。
+    const longtextDef: FieldDef = {
+      key: "speech",
+      label: "口調",
+      type: "longtext",
+      kind: { kind: "longtext" },
+      options: [],
+    };
+    const multiDef: FieldDef = {
+      key: "tags",
+      label: "属性",
+      type: "multiselect",
+      kind: { kind: "multiselect" },
+      options: ["明", "暗"],
+    };
+    const fMap = new Map<string, FieldDef>([
+      [longtextDef.key, longtextDef],
+      [multiDef.key, multiDef],
+    ]);
+    assert.deepEqual(adoptModesForField("speech", longtextDef, 123, "追記"), [
+      "replace",
+    ]);
+    assert.equal(isFieldCompatibleWithType("tags", ["明"], fMap), true);
+    assert.equal(isFieldCompatibleWithType("tags", ["不正"], fMap), false);
+    const dryDiffs = buildDryRunDiffs(
+      [
+        { key: "speech", value: "追記", mode: "append" },
+        { key: BODY_KEY, value: "", mode: "replace" },
+      ],
+      (k) => (k === "speech" ? 123 : ""),
+    );
+    assert.deepEqual(dryDiffs, []);
+
+    // 5. メモ保存キーは元のインデックス基準で衝突せず、未解決行IDはメモに注記を残す。
+    assert.notEqual(impactFindingMemoKey(7, 0), impactFindingMemoKey(7, 1));
+    const unresolvedLineFinding: ImpactFinding = {
+      target_kind: "scene",
+      target_id: "s010",
+      target_label: "s010「屋上」",
+      file: "story/chapter01.scn",
+      span: [0, 10],
+      line: "zzzz99",
+      severity: "warning",
+      message: "行IDだけ見つからない",
+      suggestion: null,
+      unresolved: true,
+    };
+    const unresolvedIdea = impactFindingToIdea("灯", unresolvedLineFinding);
+    assert.match(unresolvedIdea.body, /行ID \^zzzz99 は未解決・シーン先頭/);
+
+    // 6. historyStatus は unread を持つ空結果を読取失敗として区別する。
+    const baseOk: Extract<RunResult, { readonly kind: "ok" }> = {
+      kind: "ok",
+      run: 1,
+      scene: null,
+      summary: null,
+      summaryProblem: null,
+      proposals: [],
+      written: null,
+      wroteOk: true,
+      model: "m",
+      branches: [],
+      skeleton: [],
+      ideas: [],
+      ideaCandidates: [],
+      fields: [],
+      created: [],
+      notes: [],
+      fieldCandidates: [],
+      entryQuestions: [],
+      dialogue: null,
+      impactFindings: [],
+      unread: ["壊れた応答"],
+      tokens: "100",
+    };
+    assert.equal(
+      historyStatus(baseOk, 0, "impact_findings"),
+      "影響の指摘を読めません",
+    );
+    assert.equal(
+      historyStatus({ ...baseOk, unread: [] }, 0, "impact_findings"),
+      "影響の矛盾なし",
     );
   });
 });
