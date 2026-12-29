@@ -17,6 +17,8 @@ import type {
   AutoStage,
   AutoStageName,
   BranchProposal,
+  EntryQuestion,
+  FieldCandidate,
   FieldsWritten,
   IdeaCandidate,
   IdeaSuggestion,
@@ -342,6 +344,12 @@ export type RunResult =
       readonly plotDraft?: PlotDraft | null;
       /** 箱の案（`output: plot_candidates`。T4-38）。 */
       readonly plotCandidates?: readonly PlotCandidate[];
+      /** 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。 */
+      readonly fieldCandidates?: readonly FieldCandidate[];
+      /** 設定DBエントリへの問い返し質問（`output: entry_questions`。T4-39、D095）。 */
+      readonly entryQuestions?: readonly EntryQuestion[];
+      /** 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。 */
+      readonly dialogue?: string | null;
       /**
        * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
        * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
@@ -405,6 +413,19 @@ export function historyStatus(
       if (output === "plot_candidates") {
         const n = result.plotCandidates?.length ?? 0;
         return n === 0 ? "箱の案なし" : `箱の案 ${n}件`;
+      }
+      if (output === "field_candidates") {
+        const n = result.fieldCandidates?.length ?? 0;
+        return n === 0 ? "設定の案なし" : `設定の案 ${n}件`;
+      }
+      if (output === "entry_questions") {
+        const n = result.entryQuestions?.length ?? 0;
+        return n === 0 ? "質問なし" : `質問 ${n}件`;
+      }
+      if (output === "dialogue") {
+        return result.dialogue === null || result.dialogue === undefined
+          ? "掛け合いを読めません"
+          : "掛け合いを生成しました";
       }
       if (output === "plot") {
         // あらすじ（T4-37）：書いたか、案か、読めないか。

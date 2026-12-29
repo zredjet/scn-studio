@@ -548,7 +548,7 @@ pub(crate) fn set_ai_task_connection(
     })
 }
 
-/// タスクの定義（組み込み19タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093）。
+/// タスクの定義（組み込み24タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093、D095）。
 fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::AiTask, String> {
     if project.broken_ai_tasks.iter().any(|id| id == task) {
         return Err(format!(
@@ -581,6 +581,40 @@ fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::Ai
             None => ai::PlotRequest::default(),
         };
         return Ok(ai::with_plot_request(definition, &request));
+    }
+    // キャラクター深掘りAIなど、設定DBエントリを対象にするタスク（T4-39、D095）。
+    if definition.output == ai::TaskOutput::FieldCandidates {
+        return match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                let request: ai::FieldCandidatesRequest = serde_json::from_str(r)
+                    .map_err(|e| format!("案出しの依頼を読めません：{e}"))?;
+                ai::with_field_candidates_request(definition, project, &request)
+            }
+            None => Ok(definition.clone()),
+        };
+    }
+    if definition.output == ai::TaskOutput::EntryQuestions {
+        return match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                let request: ai::EntryQuestionsRequest =
+                    serde_json::from_str(r).unwrap_or_else(|_| ai::EntryQuestionsRequest {
+                        entry: r.to_owned(),
+                        ..Default::default()
+                    });
+                ai::with_entry_questions_request(definition, project, &request)
+            }
+            None => Ok(definition.clone()),
+        };
+    }
+    if definition.output == ai::TaskOutput::Dialogue {
+        return match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                let request: ai::DialogueRequest = serde_json::from_str(r)
+                    .map_err(|e| format!("試し掛け合いの依頼を読めません：{e}"))?;
+                ai::with_dialogue_request(definition, project, &request)
+            }
+            None => Ok(definition.clone()),
+        };
     }
     Ok(match route.map(str::trim).filter(|r| !r.is_empty()) {
         Some(route) if ai::is_skeleton(definition) => ai::with_route(definition, route),

@@ -868,7 +868,10 @@ export interface AiTask {
     | "entries"
     | "idea_candidates"
     | "plot"
-    | "plot_candidates";
+    | "plot_candidates"
+    | "field_candidates"
+    | "entry_questions"
+    | "dialogue";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -999,6 +1002,12 @@ export interface AiRunOutcome {
   readonly plot: string | null;
   /** 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作。 */
   readonly plot_candidates: readonly PlotCandidate[];
+  /** 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。 */
+  readonly field_candidates: readonly FieldCandidate[];
+  /** 設定DBエントリへの問い返し質問（`output: entry_questions`。T4-39、D095）。 */
+  readonly entry_questions: readonly EntryQuestion[];
+  /** 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。 */
+  readonly dialogue: string | null;
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -1052,6 +1061,36 @@ export interface PlotCandidate {
   /** 1行の要約。 */
   readonly summary: string;
   readonly reason: string;
+}
+
+/** 設定DBエントリの1項目の更新案（コアの `ai::FieldCandidateItem`。T4-39、D095）。 */
+export interface FieldCandidateItem {
+  readonly key: string;
+  readonly value: JsonValue;
+}
+
+/** 設定DBエントリの項目群の候補1案（コアの `ai::FieldCandidate`。T4-39、D095）。 */
+export interface FieldCandidate {
+  readonly label: string;
+  readonly reason: string | null;
+  readonly fields: readonly FieldCandidateItem[];
+}
+
+/** 設定DBエントリへの問い返し質問1件（コアの `ai::EntryQuestion`。T4-39、D095）。 */
+export interface EntryQuestion {
+  readonly question: string;
+  readonly intent: string | null;
+  readonly keys: readonly string[];
+}
+
+/** AI の項目案を採用するときの反映方法（コアの `workspace::FieldAdoptMode`。T4-39、D095）。 */
+export type FieldAdoptMode = "replace" | "append" | "add_unique";
+
+/** AI の項目案の採用1件（コアの `workspace::FieldAdoptItem`。T4-39、D095）。 */
+export interface FieldAdoptItem {
+  readonly key: string;
+  readonly value: JsonValue;
+  readonly mode: FieldAdoptMode;
 }
 
 /** 箱の案を出す位置（コアの `ai::PlotAt`。T4-38）：その箱の差し替え・直前・直後。 */

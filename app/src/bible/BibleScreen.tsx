@@ -11,9 +11,17 @@
 // - 立ち絵の差分は素材カタログから。「＋ 差分を追加」はカタログに仮素材の差分を足す（T3-6。コアの
 //   `add_catalog_entries`）。AIに渡す内容は逆引きの欄に出す（T3-6）。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   addCatalogEntries,
+  adoptFieldProposals,
   createEntry,
   createType,
   entryUsage,
@@ -31,6 +39,7 @@ import type {
   EntryFile,
   EntryRef,
   EntryUsage,
+  FieldAdoptItem,
   IrDiagnostic,
   SceneSummary,
   SettingsWrittenExtra,
@@ -41,6 +50,13 @@ import { Icon } from "../shell/icons.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { bibleStatus } from "../shell/status.ts";
 import { AiDraftResult, AiDraftRun, type BibleAi } from "./AiDraftPanel.tsx";
+import {
+  type CharacterDevAi,
+  type CharacterDevDraft,
+  CharacterDevPanel,
+  type CharacterDevTab,
+  type PartnerCharacter,
+} from "./CharacterDevPanel.tsx";
 import {
   FieldInput,
   fieldClass,
@@ -115,6 +131,8 @@ interface Props {
   readonly aiFields: ReadonlyMap<string, FieldOrigin>;
   /** 設定の下書き（T4-5）。 */
   readonly ai: BibleAi;
+  /** キャラクター深掘りAI（T4-39、D095）。 */
+  readonly characterDev: CharacterDevAi;
 }
 
 type Status =
@@ -141,12 +159,23 @@ export function BibleScreen({
   onRenameEntry,
   aiFields,
   ai,
+  characterDev,
 }: Props) {
   const [data, setData] = useState<BibleData | null>(null);
   const [typeId, setTypeId] = useState<string | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"form" | "source">("form");
+  /** キャラクター表示時の右カラムのタブ（逆引き／キャラ深掘りAI。T4-39、D095）。 */
+  const [rightTab, setRightTab] = useState<"usage" | "ai">("usage");
+  /** キャラ深掘りAIのサブタブとエントリ別下書き（タブや他型へ移っても失わない）。 */
+  const [charDevTab, setCharDevTab] = useState<CharacterDevTab>("candidates");
+  const [charDevDrafts, setCharDevDrafts] = useState<
+    Readonly<Record<string, CharacterDevDraft>>
+  >({});
+  /** ソース表示に未保存の変更があるか（ある間は AI 案の採用を止めて衝突を防ぐ）。 */
+  const [sourceDirty, setSourceDirty] = useState(false);
+  const rightTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [usage, setUsage] = useState<EntryUsage | null>(null);
   const [creating, setCreating] = useState<{
@@ -187,6 +216,48 @@ export function BibleScreen({
     "ソース表示に保存していない変更があります。捨てて移りますか？",
     "bible",
   );
+  const handleSourceUnsaved = useCallback(
+    (dirty: boolean) => {
+      setSourceDirty(dirty);
+      onSourceUnsaved(dirty);
+    },
+    [onSourceUnsaved],
+  );
+  const patchCharDevDraft = useCallback(
+    (
+      entryPath: string,
+      fallback: CharacterDevDraft,
+      patch: Partial<CharacterDevDraft>,
+    ) => {
+      setCharDevDrafts((prev) => ({
+        ...prev,
+        [entryPath]: {
+          ...(prev[entryPath] ?? fallback),
+          ...patch,
+        },
+      }));
+    },
+    [],
+  );
+  const onRightTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    const order: readonly ("usage" | "ai")[] = ["usage", "ai"];
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % order.length;
+    else if (event.key === "ArrowLeft")
+      next = (index - 1 + order.length) % order.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = order.length - 1;
+    else return;
+    event.preventDefault();
+    const target = order[next];
+    if (target !== undefined) {
+      setRightTab(target);
+      rightTabRefs.current[next]?.focus();
+    }
+  };
 
   useEffect(() => {
     typeTemplates()
@@ -258,6 +329,22 @@ export function BibleScreen({
     null;
   const entry = file?.entry ?? null;
   const entryType = data?.types.find((t) => t.id === entry?.type_id);
+  const otherCharacters = useMemo<readonly PartnerCharacter[]>(() => {
+    if (data === null || entry === null) return [];
+    const charType = data.character_type;
+    return data.files
+      .filter(
+        (f) =>
+          f.entry !== null &&
+          f.entry.type_id === charType &&
+          f.entry.path !== entry.path,
+      )
+      .map((f) => ({
+        path: f.path,
+        id: f.entry?.id ?? "",
+        name: f.entry !== null ? entryName(f.entry) : f.path,
+      }));
+  }, [data, entry]);
 
   // ほかの画面からの頼み（設定DBを読み終えてから、1回だけ）。
   const handled = useRef<number | null>(null);
@@ -422,6 +509,41 @@ export function BibleScreen({
     }
     const target = entry.path;
     return enqueue(() => setEntryBody(target, body, seen));
+  };
+
+  /** キャラ深掘りAIの案を採用する（単一・一括、置き換え・追記・リスト追加。T4-39、D095）。 */
+  const adoptBlockedReason =
+    view === "source" && sourceDirty
+      ? "ソース表示に未保存の変更があります。保存するかフォーム表示へ戻してから採用します"
+      : null;
+  const adoptCharacterItems = (
+    items: readonly FieldAdoptItem[],
+    task: string,
+    model: string,
+  ): Promise<string | null> => {
+    if (entry === null || file === null)
+      return Promise.resolve("エントリが選ばれていません");
+    if (adoptBlockedReason !== null) return Promise.resolve(adoptBlockedReason);
+    // クリック時点で表示していたスナップショットを seen に固定する（直前の blur 保存を黙って上書きしない）。
+    const seen = file.text;
+    if (seen === null) return Promise.resolve("ファイルを読めません");
+    const target = entry.path;
+    let failure: string | null = null;
+    return enqueue(() =>
+      adoptFieldProposals(target, items, seen, task, model).catch(
+        (e: unknown) => {
+          failure = String(e);
+          throw e;
+        },
+      ),
+    ).then((edit) => {
+      if (edit === null) return failure ?? "反映できませんでした";
+      if (edit.kind === "conflict") {
+        return "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました";
+      }
+      if (edit.kind === "unsupported") return edit.message;
+      return null;
+    });
   };
 
   const candidates = useCallback(
@@ -928,7 +1050,7 @@ export function BibleScreen({
                 key={file.path}
                 label={file.path}
                 text={file.text}
-                onUnsaved={onSourceUnsaved}
+                onUnsaved={handleSourceUnsaved}
                 onSave={(text, seen) =>
                   enqueue(() => writeEntrySource(file.path, text, seen))
                 }
@@ -1133,12 +1255,94 @@ export function BibleScreen({
         )}
       </main>
 
-      <UsagePanel
-        usage={entry === null ? null : usage}
-        typeNames={typeNames}
-        onOpenLocation={onOpenLocation}
-        onOpenRef={openUsageRef}
-      />
+      {isCharacter && entry !== null ? (
+        <aside
+          className="bible-usage ctx-column"
+          aria-label={rightTab === "ai" ? "キャラ深掘りAI" : "逆引き"}
+        >
+          <div
+            className="bible-right-tabs"
+            role="tablist"
+            aria-label="右パネルの表示切替"
+          >
+            <button
+              ref={(el) => {
+                rightTabRefs.current[0] = el;
+              }}
+              id="bible-right-tab-usage"
+              type="button"
+              role="tab"
+              className="bible-right-tab"
+              aria-selected={rightTab === "usage"}
+              aria-controls="bible-right-panel-usage"
+              tabIndex={rightTab === "usage" ? 0 : -1}
+              onClick={() => setRightTab("usage")}
+              onKeyDown={(e) => onRightTabKeyDown(e, 0)}
+            >
+              逆引き
+            </button>
+            <button
+              ref={(el) => {
+                rightTabRefs.current[1] = el;
+              }}
+              id="bible-right-tab-ai"
+              type="button"
+              role="tab"
+              className="bible-right-tab"
+              aria-selected={rightTab === "ai"}
+              aria-controls="bible-right-panel-ai"
+              tabIndex={rightTab === "ai" ? 0 : -1}
+              onClick={() => setRightTab("ai")}
+              onKeyDown={(e) => onRightTabKeyDown(e, 1)}
+            >
+              キャラ深掘りAI
+            </button>
+          </div>
+          {rightTab === "usage" ? (
+            <div
+              id="bible-right-panel-usage"
+              role="tabpanel"
+              aria-labelledby="bible-right-tab-usage"
+            >
+              <UsagePanel
+                embedded
+                usage={usage}
+                typeNames={typeNames}
+                onOpenLocation={onOpenLocation}
+                onOpenRef={openUsageRef}
+              />
+            </div>
+          ) : (
+            <div
+              id="bible-right-panel-ai"
+              role="tabpanel"
+              aria-labelledby="bible-right-tab-ai"
+            >
+              <CharacterDevPanel
+                entry={entry}
+                characterName={entryName(entry)}
+                fields={entryType?.fields ?? []}
+                fieldLabels={fieldLabels}
+                otherCharacters={otherCharacters}
+                ai={characterDev}
+                tab={charDevTab}
+                onTabChange={setCharDevTab}
+                draftsByEntry={charDevDrafts}
+                onPatchDraft={patchCharDevDraft}
+                adoptBlockedReason={adoptBlockedReason}
+                onAdopt={adoptCharacterItems}
+              />
+            </div>
+          )}
+        </aside>
+      ) : (
+        <UsagePanel
+          usage={entry === null ? null : usage}
+          typeNames={typeNames}
+          onOpenLocation={onOpenLocation}
+          onOpenRef={openUsageRef}
+        />
+      )}
     </div>
   );
 }

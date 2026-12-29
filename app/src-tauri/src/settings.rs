@@ -10,7 +10,7 @@ use scn_core::bible;
 use scn_core::concept::concept_data;
 use scn_core::ideas::{self, Promotion};
 use scn_core::typedef::TypeEdit;
-use scn_core::workspace::{AssetKey, FileChange, Workspace};
+use scn_core::workspace::{AssetKey, FieldAdoptItem, FileChange, Workspace};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Response;
@@ -132,6 +132,25 @@ pub(crate) fn adopt_field_proposal(
     refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
     let edit = workspace
         .adopt_field_proposal(&file, &key, &value, &seen, &task, &model)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39、D095）。
+#[tauri::command]
+pub(crate) fn adopt_field_proposals(
+    file: String,
+    items: Vec<FieldAdoptItem>,
+    seen: String,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
+    let edit = workspace
+        .adopt_field_proposals(&file, &items, &seen, &task, &model)
         .map_err(|e| e.to_string())?;
     after_settings_write(workspace, to_json(&edit, "書いた結果")?)
 }

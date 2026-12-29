@@ -614,6 +614,7 @@ pub fn run() {
             settings::write_concept_draft,
             settings::write_entries_draft,
             settings::adopt_field_proposal,
+            settings::adopt_field_proposals,
             ai::set_ai_cloud_allowed,
             ai::set_ai_cloud_confirm,
             ai::set_ai_key,

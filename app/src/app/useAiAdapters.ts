@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useState } from "react";
+import { type Dispatch, type SetStateAction, useEffect, useState } from "react";
 import { resultShown } from "../ai/fields.ts";
 import {
   type AutoRun,
@@ -13,6 +13,15 @@ import {
   type SummarizeRun,
   type TaskRunner,
 } from "../ai/model.ts";
+import type {
+  CharacterDevAi,
+  CharacterDevTask,
+} from "../bible/CharacterDevPanel.tsx";
+import {
+  applyCandidateDecisions,
+  findExactCharacterTask,
+  requestEntryPath,
+} from "../bible/characterDev.ts";
 import { type FieldOrigin, fieldOrigins } from "../bible/origin.ts";
 import {
   brainstormKey,
@@ -23,6 +32,8 @@ import type {
   AiConnectionChoice,
   AiConnections,
   AiTaskInfo,
+  FieldAdoptMode,
+  IdeaCandidate,
 } from "../core/types.ts";
 import type { PlotAi } from "../graph/PlotAiPanel.tsx";
 import { aiStatus, type TestRecord } from "../preferences/connection.ts";
@@ -89,6 +100,30 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   const [brainstormAdded, setBrainstormAdded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  /** キャラ深掘りAIの採用・却下の決定（タブやエントリを切り替えても保持する。T4-39）。 */
+  const [charDecisions, setCharDecisions] = useState<
+    ReadonlyMap<string, "adopted" | "rejected">
+  >(() => new Map());
+  /** キャラ深掘りAIでアイデアメモへ保存済みのキー（重複作成を防ぐ。T4-39）。 */
+  const [charSavedKeys, setCharSavedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  /**
+   * キャラ深掘りAIの「最後に成功した結果」（`taskId\0entryPath` ごと。別キャラで実行したり再実行を
+   * 失敗・取り消ししても前の質問や回答欄・案を失わない。T4-39）。
+   */
+  const [charOkResults, setCharOkResults] = useState<
+    ReadonlyMap<string, Extract<RunResult, { readonly kind: "ok" }>>
+  >(() => new Map());
+  /** キャラ深掘りAIの直近の失敗（`taskId\0entryPath` ごと）。 */
+  const [charFailResults, setCharFailResults] = useState<
+    ReadonlyMap<string, Extract<RunResult, { readonly kind: "failed" }>>
+  >(() => new Map());
+  /** キャラ深掘りAIの実行中タスクの対象エントリ（別キャラ画面への実行中表示漏れを防ぐ）。 */
+  const [charRunningTarget, setCharRunningTarget] = useState<{
+    readonly task: string;
+    readonly entry: string | null;
+  } | null>(null);
 
   // プロットとフローへの支援（T3-10）に使うタスク。組み込みの名前のタスク、無ければ出力の形が合うもの。
   const branchTask = findTask(
@@ -336,6 +371,187 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     ? entriesAll
     : undefined;
 
+  /** キャラクター深掘りAI（T4-39、D095）：ID・output・level の厳密一致（破損時の別タスク誤遷移を防ぐ）。 */
+  const charCandidatesTask = findExactCharacterTask(
+    aiTasks,
+    "character_candidates",
+    "field_candidates",
+    "propose",
+  );
+  const charQuestionsTask = findExactCharacterTask(
+    aiTasks,
+    "character_questions",
+    "entry_questions",
+    "review",
+  );
+  const charFromAnswersTask = findExactCharacterTask(
+    aiTasks,
+    "character_from_answers",
+    "field_candidates",
+    "propose",
+  );
+  const charDialogueTask = findExactCharacterTask(
+    aiTasks,
+    "character_dialogue",
+    "dialogue",
+    "propose",
+  );
+  const charDialogueReflectTask = findExactCharacterTask(
+    aiTasks,
+    "character_dialogue_reflect",
+    "field_candidates",
+    "propose",
+  );
+
+  useEffect(() => {
+    const ids = [
+      "character_candidates",
+      "character_questions",
+      "character_from_answers",
+      "character_dialogue",
+      "character_dialogue_reflect",
+    ];
+    for (const id of ids) {
+      const res = aiResults.get(id);
+      if (res === undefined || res.kind === "cancelled") continue;
+      const entry = requestEntryPath(res.request);
+      if (entry === null) continue;
+      const cacheKey = `${id}\u0000${entry}`;
+      if (res.kind === "ok") {
+        setCharOkResults((prev) => {
+          if (prev.get(cacheKey)?.run === res.run) return prev;
+          const next = new Map(prev);
+          next.set(cacheKey, res);
+          return next;
+        });
+        setCharFailResults((prev) => {
+          if (!prev.has(cacheKey)) return prev;
+          const next = new Map(prev);
+          next.delete(cacheKey);
+          return next;
+        });
+      } else {
+        setCharFailResults((prev) => {
+          if (prev.get(cacheKey)?.run === res.run) return prev;
+          const next = new Map(prev);
+          next.set(cacheKey, res);
+          return next;
+        });
+      }
+    }
+  }, [aiResults]);
+
+  useEffect(() => {
+    if (aiRunState === null && charRunningTarget !== null) {
+      setCharRunningTarget(null);
+    }
+  }, [aiRunState, charRunningTarget]);
+
+  const charTaskOf = (info: AiTaskInfo | null): CharacterDevTask => ({
+    id: info?.task.id ?? null,
+    runner: (request) => ({
+      info,
+      running:
+        aiRunState !== null &&
+        info !== null &&
+        aiRunState.task === info.task.id &&
+        charRunningTarget !== null &&
+        charRunningTarget.task === info.task.id &&
+        charRunningTarget.entry !== requestEntryPath(request)
+          ? null
+          : aiRunState,
+      connections: aiTaskConnections,
+      activeConnection: aiActiveConnection,
+      onChooseConnection: chooseTaskConnection,
+      onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+      onRun: (i, scene, digest) => {
+        setCharRunningTarget({
+          task: i.task.id,
+          entry: requestEntryPath(request),
+        });
+        runTask(i, scene, digest, {
+          route: request,
+          file: null,
+          newChapter: null,
+          preview: false,
+        });
+      },
+      onCancel: cancelTaskRun,
+    }),
+    resultFor: (entryPath: string) => {
+      if (info === null) return { ok: null, failed: null };
+      const cacheKey = `${info.task.id}\u0000${entryPath}`;
+      const okRaw = charOkResults.get(cacheKey);
+      const failRaw = charFailResults.get(cacheKey);
+      return {
+        ok:
+          okRaw !== undefined && resultShown(okRaw.run, hiddenResults)
+            ? okRaw
+            : null,
+        failed:
+          failRaw !== undefined && resultShown(failRaw.run, hiddenResults)
+            ? failRaw
+            : null,
+      };
+    },
+    runningForOtherEntry: (entryPath: string) =>
+      aiRunState !== null &&
+      info !== null &&
+      aiRunState.task === info.task.id &&
+      charRunningTarget !== null &&
+      charRunningTarget.task === info.task.id &&
+      charRunningTarget.entry !== entryPath,
+    otherTaskRunning:
+      aiRunState !== null &&
+      (info === null || aiRunState.task !== info.task.id),
+  });
+
+  const characterDevAi: CharacterDevAi = {
+    candidates: charTaskOf(charCandidatesTask),
+    questions: charTaskOf(charQuestionsTask),
+    fromAnswers: charTaskOf(charFromAnswersTask),
+    dialogue: charTaskOf(charDialogueTask),
+    dialogueReflect: charTaskOf(charDialogueReflectTask),
+    decisions: charDecisions,
+    savedKeys: charSavedKeys,
+    onMarkDecision: (
+      run: number,
+      candidateIndex: number,
+      items: readonly { readonly key: string; readonly mode: FieldAdoptMode }[],
+      decision: "adopted" | "rejected",
+    ) =>
+      setCharDecisions((prev) =>
+        applyCandidateDecisions(prev, run, candidateIndex, items, decision),
+      ),
+    onResetDecision: (decisionKey: string) =>
+      setCharDecisions((prev) => {
+        if (!prev.has(decisionKey)) return prev;
+        const next = new Map(prev);
+        next.delete(decisionKey);
+        return next;
+      }),
+    onDismiss: hideResult,
+    onSaveIdea: async (
+      memoKey: string,
+      candidate: IdeaCandidate,
+      task: string,
+      model: string,
+    ) => {
+      try {
+        const r = await addAiIdeas([candidate], task, model, false);
+        const saved = r.added.length > 0;
+        if (saved) {
+          setCharSavedKeys((prev) => new Set([...prev, memoKey]));
+          setIdeasVersion((n) => n + 1);
+          setAiFieldMap(fieldOrigins(r.ai_fields));
+        }
+        return { saved, problem: r.provenance_problem };
+      } catch (e) {
+        return { saved: false, problem: String(e) };
+      }
+    },
+  };
+
   /** 設定の下書き（T4-5）：対象のエントリ（null ならまとめて）で実行する。 */
   const entriesRunner = (target: string | null): TaskRunner => ({
     info: entriesTask,
@@ -407,6 +623,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     entriesResult,
     brainstormAiFor,
     plotAi,
+    characterDevAi,
     entriesRunner,
     runnerOf,
     ideaSuggestions,

@@ -27,27 +27,46 @@ interface Props {
   readonly label: string;
   /** ほかの実行が走っているなど、押せないわけ。 */
   readonly disabledReason?: string | null;
+  /** 依頼の中身（方向性・対象など）が変わったら、下見したクラウド確認を捨てる（T4-39）。 */
+  readonly requestKey?: string;
 }
 
-export function QuickRun({ runner, scene, label, disabledReason }: Props) {
+export function QuickRun({
+  runner,
+  scene,
+  label,
+  disabledReason,
+  requestKey,
+}: Props) {
   const { info, running } = runner;
-  const [prepared, setPrepared] = useState<AiPrepared | null>(null);
+  const [prepared, setPrepared] = useState<{
+    readonly data: AiPrepared;
+    readonly requestKey: string | undefined;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const prepareSeq = useRef(0);
   const currentDestination = info?.connection?.destination ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // タスク・シーン・接続先・確認設定が変わったら、見た中身と進行中の下見を捨てる（D093）。
+  // タスク・シーン・接続先・確認設定・依頼内容が変わったら、見た中身・進行中の下見・古い誤りを捨てる（D093・T4-39）。
   useEffect(() => {
     void info?.task.id;
     void scene;
     void currentDestination;
     void currentMustConfirm;
+    void requestKey;
     prepareSeq.current += 1;
     setPrepared(null);
     setPreparing(false);
-  }, [info?.task.id, scene, currentDestination, currentMustConfirm]);
+    setError(null);
+  }, [
+    info?.task.id,
+    scene,
+    currentDestination,
+    currentMustConfirm,
+    requestKey,
+  ]);
   if (info === null) {
     return (
       <p className="context-faint">
@@ -63,10 +82,13 @@ export function QuickRun({ runner, scene, label, disabledReason }: Props) {
     runner.connections !== undefined &&
     runner.connections.length > 0 &&
     runner.onChooseConnection !== undefined;
-  // 対象や接続先が変わった後の見た中身は使わない。
-  const shown = preparedFor(prepared, info.task.id, scene, currentDestination)
-    ? prepared
-    : null;
+  // 対象・接続先・依頼内容が変わった後の見た中身は同期的に無効化する（1フレーム残り防止）。
+  const shown =
+    prepared !== null &&
+    prepared.requestKey === requestKey &&
+    preparedFor(prepared.data, info.task.id, scene, currentDestination)
+      ? prepared.data
+      : null;
   const start = () => {
     setError(null);
     if (!mustConfirm) {
@@ -74,11 +96,13 @@ export function QuickRun({ runner, scene, label, disabledReason }: Props) {
       return;
     }
     const seq = ++prepareSeq.current;
+    const reqKeyAtStart = requestKey;
     setPreparing(true);
     runner
       .onPrepare(info.task.id, scene)
       .then((p) => {
-        if (seq === prepareSeq.current) setPrepared(p);
+        if (seq === prepareSeq.current)
+          setPrepared({ data: p, requestKey: reqKeyAtStart });
       })
       .catch((e: unknown) => {
         if (seq === prepareSeq.current) setError(String(e));

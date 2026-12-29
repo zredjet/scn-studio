@@ -2138,6 +2138,7 @@ export function App() {
                             onReject: aiWork.rejectField,
                             onDismiss: aiWork.hideResult,
                           }}
+                          characterDev={aiAdapters.characterDevAi}
                           aiFields={aiConn.aiFieldMap}
                           onWritten={onSettingsWritten}
                           onOpenLocation={openFromSettings}

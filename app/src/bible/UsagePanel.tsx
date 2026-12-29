@@ -14,6 +14,8 @@ interface Props {
   readonly onOpenLocation: (file: string, offset: number) => void;
   /** 参照先（エントリかシーン）を開く。 */
   readonly onOpenRef: (ref: EntryRef) => void;
+  /** 親のタブ欄の中に埋め込む（外枠の aside と見出しを省く。T4-39）。 */
+  readonly embedded?: boolean;
 }
 
 /** 最初に見せる登場シーンの数。 */
@@ -50,15 +52,23 @@ export function UsagePanel({
   typeNames,
   onOpenLocation,
   onOpenRef,
+  embedded = false,
 }: Props) {
   const [all, setAll] = useState(false);
   if (usage === null) {
-    return (
-      <aside className="bible-usage ctx-column" aria-label="逆引き">
-        <h2 className="bible-usage-heading">逆引き</h2>
+    const empty = (
+      <>
+        {!embedded && <h2 className="bible-usage-heading">逆引き</h2>}
         <p className="context-empty">
           エントリを選ぶと、使われている場所が出ます。
         </p>
+      </>
+    );
+    return embedded ? (
+      <div className="bible-usage-body">{empty}</div>
+    ) : (
+      <aside className="bible-usage ctx-column" aria-label="逆引き">
+        {empty}
       </aside>
     );
   }
@@ -68,9 +78,9 @@ export function UsagePanel({
     r.kind === "scene"
       ? "シーン"
       : (typeNames.get(r.type_id ?? "") ?? r.type_id ?? "");
-  return (
-    <aside className="bible-usage ctx-column" aria-label="逆引き">
-      <h2 className="bible-usage-heading">逆引き</h2>
+  const body = (
+    <>
+      {!embedded && <h2 className="bible-usage-heading">逆引き</h2>}
       <div className="bible-usage-cards">
         <div className="bible-usage-card">
           <strong>{usage.scenes.length}</strong>
@@ -168,6 +178,13 @@ export function UsagePanel({
           </ul>
         </>
       )}
+    </>
+  );
+  return embedded ? (
+    <div className="bible-usage-body">{body}</div>
+  ) : (
+    <aside className="bible-usage ctx-column" aria-label="逆引き">
+      {body}
     </aside>
   );
 }

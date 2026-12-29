@@ -563,11 +563,16 @@ export function AiScreen({
                 <p className="notice notice-warn">{taskBlocked}</p>
               )}
               {(task.output === "plot" ||
-                task.output === "plot_candidates") && (
+                task.output === "plot_candidates" ||
+                task.output === "field_candidates" ||
+                task.output === "entry_questions" ||
+                task.output === "dialogue") && (
                 <p className="notice">
                   {task.output === "plot"
                     ? "あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。"
-                    : "箱の案のタスクは、フローの画面のプロット表示でカードを選び、右の欄（プロットのAI）で頼みます。"}
+                    : task.output === "plot_candidates"
+                      ? "箱の案のタスクは、フローの画面のプロット表示でカードを選び、右の欄（プロットのAI）で頼みます。"
+                      : "キャラクター深掘りのタスクは、設定DBのキャラクター画面の右の欄（キャラ深掘りAI）で、キャラクターを選んで頼みます。"}
                 </p>
               )}
               {task.level === "auto" ? (
@@ -703,6 +708,9 @@ export function AiScreen({
                           skeletonMissing ||
                           task.output === "plot" ||
                           task.output === "plot_candidates" ||
+                          task.output === "field_candidates" ||
+                          task.output === "entry_questions" ||
+                          task.output === "dialogue" ||
                           shown?.assembled.problem != null
                         }
                         title={blocked ?? undefined}
@@ -721,7 +729,13 @@ export function AiScreen({
                       type="button"
                       className="btn btn-sm"
                       disabled={
-                        choosing || preparing || (sceneNeeded && scene === null)
+                        choosing ||
+                        preparing ||
+                        (sceneNeeded && scene === null) ||
+                        task.context.some((c) => c.kind === "target_entry") ||
+                        task.output === "field_candidates" ||
+                        task.output === "entry_questions" ||
+                        task.output === "dialogue"
                       }
                       onClick={prepare}
                     >
@@ -959,6 +973,56 @@ export function AiScreen({
                                   </li>
                                 ))}
                               </ul>
+                            </div>
+                          )}
+                          {task.output === "field_candidates" && (
+                            <div className="export-info">
+                              <p>
+                                設定の案 {(result.fieldCandidates ?? []).length}
+                                件。設定DBのキャラクター画面の「キャラ深掘りAI」から項目ごとに採用できます。
+                              </p>
+                              <ul className="ai-idea-list">
+                                {(result.fieldCandidates ?? []).map((c, i) => (
+                                  // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順番が変わらない
+                                  <li key={i}>
+                                    <strong>{c.label}</strong>（
+                                    {c.fields.map((f) => f.key).join("・")}）
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {task.output === "entry_questions" && (
+                            <div className="export-info">
+                              <p>
+                                質問 {(result.entryQuestions ?? []).length}
+                                問。設定DBのキャラクター画面の「キャラ深掘りAI」で回答して更新案を作れます。
+                              </p>
+                              <ul className="ai-idea-list">
+                                {(result.entryQuestions ?? []).map((q, i) => (
+                                  // biome-ignore lint/suspicious/noArrayIndexKey: 質問は回の中で順番が変わらない
+                                  <li key={i}>{q.question}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {task.output === "dialogue" && (
+                            <div className="export-info">
+                              {result.dialogue !== null &&
+                              result.dialogue !== undefined ? (
+                                <>
+                                  <p>
+                                    試し掛け合い。設定DBのキャラクター画面の「キャラ深掘りAI」から口調・口癖への抽出やメモ保存ができます。
+                                  </p>
+                                  <pre className="char-dev-dialogue-text">
+                                    {result.dialogue}
+                                  </pre>
+                                </>
+                              ) : (
+                                <p className="notice notice-warn">
+                                  掛け合いの本文を読み取れませんでした。
+                                </p>
+                              )}
                             </div>
                           )}
                           {task.output === "findings" &&

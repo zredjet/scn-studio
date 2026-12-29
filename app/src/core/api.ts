@@ -45,6 +45,7 @@ import type {
   EntriesDraft,
   EntriesWrittenResult,
   EntryUsage,
+  FieldAdoptItem,
   FieldProposal,
   FieldsWrittenResult,
   FileChange,
@@ -789,6 +790,23 @@ export function adoptFieldProposal(
     file: proposal.file,
     key: proposal.key,
     value: proposal.proposed,
+    seen,
+    task,
+    model,
+  });
+}
+
+/** AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39、D095）。 */
+export function adoptFieldProposals(
+  file: string,
+  items: readonly FieldAdoptItem[],
+  seen: string,
+  task: string,
+  model: string,
+): Promise<BibleWritten> {
+  return invoke<BibleWritten>("adopt_field_proposals", {
+    file,
+    items,
     seen,
     task,
     model,
