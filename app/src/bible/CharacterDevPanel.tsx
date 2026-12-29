@@ -51,10 +51,14 @@ import {
   parseDialogueRequestMeta,
   pendingCandidateFields,
   questionToIdea,
+  RELATIONSHIP_REFLECT_KEYS,
+  relationshipCharactersOf,
   requestKind,
   resolveAspectKeys,
+  supportsDialogue,
   valuesEqual,
 } from "./characterDev.ts";
+import type { ImpactFixAi } from "./ImpactFixDrawer.tsx";
 import { BODY_KEY } from "./origin.ts";
 
 /** キャラ深掘りAIのサブタブ種別（第1段〜第3段）。 */
@@ -108,6 +112,8 @@ export interface CharacterDevAi {
   readonly dialogueReflect: CharacterDevTask;
   readonly overhaul: CharacterDevTask;
   readonly impactScan: CharacterDevTask;
+  /** 影響確認の指摘カードから修正案を生成・採用・Undo する接続（T5-05）。 */
+  readonly impactFix?: ImpactFixAi;
   readonly decisions: ReadonlyMap<string, "adopted" | "rejected">;
   readonly savedKeys: ReadonlySet<string>;
   readonly onMarkDecision: (
@@ -134,6 +140,10 @@ interface Props {
   readonly entry: Entry;
   readonly entryText: string | null;
   readonly characterName: string;
+  /** 作品のキャラクター型ID（既定 `"character"`。T5-06）。 */
+  readonly characterType?: string;
+  /** 対象エントリの型表示名（例：`キャラクター`・`伏線`・`関係`）。 */
+  readonly typeName?: string;
   readonly fields: readonly FieldDef[];
   readonly fieldLabels: Readonly<Record<string, string>>;
   readonly otherCharacters: readonly PartnerCharacter[];
@@ -265,7 +275,7 @@ function taskDisabledReason(
 ): string | null {
   if (extraReason !== null) return extraReason;
   if (task.runningForOtherEntry(entryPath)) {
-    return "別のキャラクターでこのタスクを実行しています";
+    return "別のエントリでこのタスクを実行しています";
   }
   if (task.otherTaskRunning) return "ほかのタスクを実行しています";
   return null;
@@ -624,6 +634,8 @@ export function CharacterDevPanel({
   entry,
   entryText,
   characterName,
+  characterType = "character",
+  typeName = "キャラクター",
   fields,
   fieldLabels,
   otherCharacters,
@@ -658,28 +670,67 @@ export function CharacterDevPanel({
   const [savingIdea, setSavingIdea] = useState(false);
   const subtabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
+  const isCharacter = entry.type_id === characterType;
+  const isRelationship = entry.type_id === "relationship";
+  const canDialogue = supportsDialogue(entry.type_id, characterType);
+  const visibleSubtabs = useMemo(
+    () => (canDialogue ? SUBTABS : SUBTABS.filter(([id]) => id !== "dialogue")),
+    [canDialogue],
+  );
+  const activeTab: CharacterDevTab =
+    !canDialogue && tab === "dialogue" ? "candidates" : tab;
+
   // プログラムによるサブタブ遷移時に新しいタブボタンへフォーカスを移す（キーボード操作保護）。
+  // focusTabSeq が実際に増えたときだけ移動し、エントリ切替時の visibleSubtabs 再計算でフォーカスを奪わない。
+  const lastFocusSeqRef = useRef(focusTabSeq);
   useEffect(() => {
-    if (focusTabSeq === 0) return;
-    const idx = SUBTABS.findIndex(([id]) => id === tab);
+    if (focusTabSeq === 0 || focusTabSeq <= lastFocusSeqRef.current) return;
+    lastFocusSeqRef.current = focusTabSeq;
+    const idx = visibleSubtabs.findIndex(([id]) => id === activeTab);
     if (idx >= 0) subtabRefs.current[idx]?.focus();
-  }, [focusTabSeq, tab]);
+  }, [focusTabSeq, activeTab, visibleSubtabs]);
 
   // エントリやタブを切り替えたら前のメモ保存の警告帯を消す。
   useEffect(() => {
     void entry.path;
-    void tab;
+    void activeTab;
     setSaveNotice(null);
-  }, [entry.path, tab]);
+  }, [entry.path, activeTab]);
 
   const editable = useMemo(() => editableTypeFields(fields), [fields]);
   const fieldMap = useMemo(
     () => new Map(editable.map((f) => [f.key, f])),
     [editable],
   );
-  const aspects = useMemo(() => availableAspects(fields), [fields]);
+  const aspects = useMemo(
+    () => availableAspects(fields, entry.type_id, characterType),
+    [fields, entry.type_id, characterType],
+  );
+  const relChars = useMemo(
+    () =>
+      isRelationship
+        ? relationshipCharactersOf(
+            fields,
+            entry.fields,
+            otherCharacters,
+            characterType,
+          )
+        : [],
+    [isRelationship, fields, entry.fields, otherCharacters, characterType],
+  );
+  const relFirst = relChars[0] ?? null;
+  const relSecond = relChars[1] ?? null;
+  const relPartnerCandidates = useMemo(
+    () =>
+      relFirst === null
+        ? otherCharacters
+        : otherCharacters.filter((c) => c.path !== relFirst.path),
+    [otherCharacters, relFirst],
+  );
   const defaultAspectId = aspects[0]?.id ?? "custom";
-  const defaultPartner = otherCharacters[0]?.path ?? SOLO_PARTNER;
+  const defaultPartner = isRelationship
+    ? (relSecond?.path ?? relPartnerCandidates[0]?.path ?? SOLO_PARTNER)
+    : (otherCharacters[0]?.path ?? SOLO_PARTNER);
   const fallbackDraft = defaultEntryDraft(defaultAspectId, defaultPartner);
   const draft = draftsByEntry[entry.path] ?? fallbackDraft;
 
@@ -691,14 +742,14 @@ export function CharacterDevPanel({
     index: number,
   ) => {
     let next = index;
-    if (event.key === "ArrowRight") next = (index + 1) % SUBTABS.length;
+    if (event.key === "ArrowRight") next = (index + 1) % visibleSubtabs.length;
     else if (event.key === "ArrowLeft")
-      next = (index - 1 + SUBTABS.length) % SUBTABS.length;
+      next = (index - 1 + visibleSubtabs.length) % visibleSubtabs.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = SUBTABS.length - 1;
+    else if (event.key === "End") next = visibleSubtabs.length - 1;
     else return;
     event.preventDefault();
-    const target = SUBTABS[next];
+    const target = visibleSubtabs[next];
     if (target !== undefined) {
       onTabChange(target[0]);
       subtabRefs.current[next]?.focus();
@@ -774,35 +825,93 @@ export function CharacterDevPanel({
       : null;
 
   // ---- 3. 試し掛け合い ----
+  const partnerPool = isRelationship ? relPartnerCandidates : otherCharacters;
   const partnerMissing =
     draft.partner !== SOLO_PARTNER &&
     draft.partner !== CUSTOM_PARTNER &&
-    !otherCharacters.some((c) => c.path === draft.partner);
-  const resolvedPartner = partnerMissing ? defaultPartner : draft.partner;
+    !partnerPool.some((c) => c.path === draft.partner);
+  const resolvedPartner =
+    isRelationship && relSecond !== null
+      ? relSecond.path
+      : partnerMissing
+        ? defaultPartner
+        : draft.partner;
   const selectedPartnerObj =
-    otherCharacters.find((c) => c.path === resolvedPartner) ?? null;
+    partnerPool.find((c) => c.path === resolvedPartner) ?? null;
   const customPartnerEmpty =
-    resolvedPartner === CUSTOM_PARTNER && draft.customPartner.trim() === "";
+    !(isRelationship && relSecond !== null) &&
+    resolvedPartner === CUSTOM_PARTNER &&
+    draft.customPartner.trim() === "";
+  const relMissingSpeaker = isRelationship && relFirst === null;
   const dialogueReq = buildDialogueRequest({
     entry: entry.path,
-    partnerEntry: selectedPartnerObj?.path ?? null,
+    partnerEntry:
+      isRelationship && relSecond !== null
+        ? null
+        : (selectedPartnerObj?.path ?? null),
     partnerName:
-      resolvedPartner === CUSTOM_PARTNER ? draft.customPartner : null,
+      !(isRelationship && relSecond !== null) &&
+      resolvedPartner === CUSTOM_PARTNER
+        ? draft.customPartner
+        : null,
     topic: draft.topic,
   });
-  const dialogueRunner = ai.dialogue.runner(dialogueReq);
-  const { ok: dialogueOk, failed: dialogueFailed } = ai.dialogue.resultFor(
+  const relSpeakerSig = isRelationship
+    ? `${relFirst?.path ?? ""}\u0000${relSecond?.path ?? ""}`
+    : null;
+  const relSpeakersByRunRef = useRef<Map<number, string>>(new Map());
+  const dialogueRunnerBase = ai.dialogue.runner(dialogueReq);
+  const dialogueRunner = useMemo(
+    () => ({
+      ...dialogueRunnerBase,
+      onRun: (
+        info: Parameters<TaskRunner["onRun"]>[0],
+        scene: string | null,
+        digest: string | null,
+      ) => {
+        if (relSpeakerSig !== null) {
+          relSpeakersByRunRef.current.set(-1, relSpeakerSig);
+        }
+        dialogueRunnerBase.onRun(info, scene, digest);
+      },
+    }),
+    [dialogueRunnerBase, relSpeakerSig],
+  );
+  const { ok: dialogueOkRaw, failed: dialogueFailed } = ai.dialogue.resultFor(
     entry.path,
   );
+  // 関係エントリで話者（from/to 等）が変わったときは、前の2キャラで生成した掛け合い・反映案を無効化する。
+  const dialogueOk = useMemo(() => {
+    if (dialogueOkRaw === null) return null;
+    if (relSpeakerSig !== null) {
+      const recorded = relSpeakersByRunRef.current.get(dialogueOkRaw.run);
+      if (recorded === undefined) {
+        const pending = relSpeakersByRunRef.current.get(-1);
+        relSpeakersByRunRef.current.set(
+          dialogueOkRaw.run,
+          pending ?? relSpeakerSig,
+        );
+      } else if (recorded !== relSpeakerSig) {
+        return null;
+      }
+    }
+    return dialogueOkRaw;
+  }, [dialogueOkRaw, relSpeakerSig]);
   const generatedDialogue = dialogueOk?.dialogue ?? null;
   const dialogueMeta = useMemo(
     () => parseDialogueRequestMeta(dialogueOk?.request, otherCharacters),
     [dialogueOk?.request, otherCharacters],
   );
-  const reflectKeys = useMemo(
-    () => resolveAspectKeys(DIALOGUE_REFLECT_KEYS, fields),
-    [fields],
-  );
+  const reflectKeys = useMemo(() => {
+    const base = isRelationship
+      ? RELATIONSHIP_REFLECT_KEYS
+      : DIALOGUE_REFLECT_KEYS;
+    // `#body` 以外のプリセットキーが1つも無い独自スキーマの型では、全編集可能項目＋本文を対象にする。
+    const nonBodyBase = base.filter((k) => k !== BODY_KEY);
+    const matchedNonBody = resolveAspectKeys(nonBodyBase, fields);
+    if (matchedNonBody.length > 0) return [...matchedNonBody, BODY_KEY];
+    return [...editable.map((f) => f.key), BODY_KEY];
+  }, [isRelationship, fields, editable]);
   const reflectReq = buildDialogueReflectRequest({
     entry: entry.path,
     dialogue: generatedDialogue ?? "",
@@ -846,9 +955,9 @@ export function CharacterDevPanel({
       <div
         className="char-dev-subtabs"
         role="tablist"
-        aria-label="キャラ深掘りAIの機能"
+        aria-label={`${typeName}の深掘りAI機能`}
       >
-        {SUBTABS.map(([id, label], idx) => (
+        {visibleSubtabs.map(([id, label], idx) => (
           <button
             key={id}
             ref={(el) => {
@@ -858,9 +967,9 @@ export function CharacterDevPanel({
             type="button"
             role="tab"
             className="char-dev-subtab"
-            aria-selected={tab === id}
+            aria-selected={activeTab === id}
             aria-controls={`char-dev-panel-${id}`}
-            tabIndex={tab === id ? 0 : -1}
+            tabIndex={activeTab === id ? 0 : -1}
             onClick={() => onTabChange(id)}
             onKeyDown={(e) => onSubtabKeyDown(e, idx)}
           >
@@ -882,7 +991,7 @@ export function CharacterDevPanel({
         </div>
       )}
 
-      {tab === "candidates" && (
+      {activeTab === "candidates" && (
         <section
           id="char-dev-panel-candidates"
           role="tabpanel"
@@ -1025,7 +1134,7 @@ export function CharacterDevPanel({
         </section>
       )}
 
-      {tab === "questions" && (
+      {activeTab === "questions" && (
         <section
           id="char-dev-panel-questions"
           role="tabpanel"
@@ -1210,7 +1319,7 @@ export function CharacterDevPanel({
         </section>
       )}
 
-      {tab === "dialogue" && (
+      {activeTab === "dialogue" && canDialogue && (
         <section
           id="char-dev-panel-dialogue"
           role="tabpanel"
@@ -1218,36 +1327,77 @@ export function CharacterDevPanel({
           className="char-dev-body"
         >
           <p className="t-small t-2">
-            今の設定で 5〜10
-            行の試し掛け合いを生成し、声の感触確認や口調・口癖への反映につなげます。
+            {isRelationship
+              ? "この関係に紐づく2人のキャラクターで 5〜10 行の試し掛け合いを生成し、距離感の確認や関係性項目の更新案につなげます。"
+              : "今の設定で 5〜10 行の試し掛け合いを生成し、声の感触確認や口調・口癖への反映につなげます。"}
           </p>
-          <label className="char-dev-field">
-            <span>相手キャラクター</span>
-            <select
-              className="select"
-              value={resolvedPartner}
-              onChange={(e) => patchDraft({ partner: e.target.value })}
-            >
-              {otherCharacters.map((c) => (
-                <option key={c.path} value={c.path}>
-                  {c.name}（{c.id}）
-                </option>
-              ))}
-              <option value={SOLO_PARTNER}>相手なし（独白・語りかけ）</option>
-              <option value={CUSTOM_PARTNER}>仮の相手名を入力…</option>
-            </select>
-          </label>
-          {resolvedPartner === CUSTOM_PARTNER && (
+          {isRelationship ? (
+            relFirst === null ? (
+              <p className="notice notice-warn">
+                この関係エントリにキャラクター参照（人物・相手）が設定されていません。フォームでキャラクターを選ぶと掛け合いを試せます。
+              </p>
+            ) : relSecond !== null ? (
+              <p className="t-caption t-2">
+                話者：{relFirst.name}（{relFirst.id}） × {relSecond.name}（
+                {relSecond.id}）
+              </p>
+            ) : (
+              <>
+                <p className="t-caption t-2">
+                  話者1：{relFirst.name}（{relFirst.id}）
+                </p>
+                <label className="char-dev-field">
+                  <span>話者2（相手キャラクター）</span>
+                  <select
+                    className="select"
+                    value={resolvedPartner}
+                    onChange={(e) => patchDraft({ partner: e.target.value })}
+                  >
+                    {relPartnerCandidates.map((c) => (
+                      <option key={c.path} value={c.path}>
+                        {c.name}（{c.id}）
+                      </option>
+                    ))}
+                    <option value={SOLO_PARTNER}>
+                      相手なし（独白・語りかけ）
+                    </option>
+                    <option value={CUSTOM_PARTNER}>仮の相手名を入力…</option>
+                  </select>
+                </label>
+              </>
+            )
+          ) : (
             <label className="char-dev-field">
-              <span>仮の相手の名前</span>
-              <input
-                type="text"
-                value={draft.customPartner}
-                placeholder="例：担任の先生、見知らぬ後輩"
-                onChange={(e) => patchDraft({ customPartner: e.target.value })}
-              />
+              <span>相手キャラクター</span>
+              <select
+                className="select"
+                value={resolvedPartner}
+                onChange={(e) => patchDraft({ partner: e.target.value })}
+              >
+                {otherCharacters.map((c) => (
+                  <option key={c.path} value={c.path}>
+                    {c.name}（{c.id}）
+                  </option>
+                ))}
+                <option value={SOLO_PARTNER}>相手なし（独白・語りかけ）</option>
+                <option value={CUSTOM_PARTNER}>仮の相手名を入力…</option>
+              </select>
             </label>
           )}
+          {!(isRelationship && relSecond !== null) &&
+            resolvedPartner === CUSTOM_PARTNER && (
+              <label className="char-dev-field">
+                <span>仮の相手の名前</span>
+                <input
+                  type="text"
+                  value={draft.customPartner}
+                  placeholder="例：担任の先生、見知らぬ後輩"
+                  onChange={(e) =>
+                    patchDraft({ customPartner: e.target.value })
+                  }
+                />
+              </label>
+            )}
           <label className="char-dev-field">
             <span>短いお題・状況（任意）</span>
             <input
@@ -1279,7 +1429,11 @@ export function CharacterDevPanel({
             disabledReason={taskDisabledReason(
               ai.dialogue,
               entry.path,
-              customPartnerEmpty ? "仮の相手の名前を入力します" : null,
+              relMissingSpeaker
+                ? "関係エントリにキャラクター参照を設定します"
+                : customPartnerEmpty
+                  ? "仮の相手の名前を入力します"
+                  : null,
             )}
             requestKey={dialogueReq}
           />
@@ -1337,7 +1491,11 @@ export function CharacterDevPanel({
                     <QuickRun
                       runner={reflectRunner}
                       scene={null}
-                      label="口調・口癖の更新案を抽出"
+                      label={
+                        isCharacter
+                          ? "口調・口癖の更新案を抽出"
+                          : "関係性の更新案を抽出"
+                      }
                       disabledReason={taskDisabledReason(
                         ai.dialogueReflect,
                         entry.path,
@@ -1410,7 +1568,7 @@ export function CharacterDevPanel({
         </section>
       )}
 
-      {tab === "overhaul" && (
+      {activeTab === "overhaul" && (
         <CharacterOverhaulTab
           entry={entry}
           editableFields={editable}
@@ -1437,7 +1595,7 @@ export function CharacterDevPanel({
         />
       )}
 
-      {tab === "impact" && (
+      {activeTab === "impact" && (
         <CharacterImpactTab
           entry={entry}
           entryText={entryText}
@@ -1446,6 +1604,7 @@ export function CharacterDevPanel({
           scenes={scenes}
           settingsVersion={settingsVersion}
           task={ai.impactScan}
+          impactFix={ai.impactFix}
           draft={draft}
           onPatchDraft={patchDraft}
           baselineText={baselineText}

@@ -140,6 +140,7 @@ pub(super) fn task_for(
     project: &Project,
     task: &str,
     route: Option<&str>,
+    scene: Option<&str>,
 ) -> Result<ai::AiTask, String> {
     if project.broken_ai_tasks.iter().any(|id| id == task) {
         return Err(format!(
@@ -226,6 +227,55 @@ pub(super) fn task_for(
             None => Ok(definition.clone()),
         };
     }
+    // カーソル位置の続き 3 方向数行提案（T5-07、D098）。
+    if definition.output == ai::TaskOutput::ContinuationCandidates {
+        return match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                let request: ai::ContinueSceneRequest = serde_json::from_str(r)
+                    .map_err(|e| format!("続き提案の依頼を読めません：{e}"))?;
+                ai::with_continue_scene_request(definition, &request)
+            }
+            None => Ok(definition.clone()),
+        };
+    }
+    // 影響確認のシーン修正案や選択範囲の言い換えなど、diff タスクへの構造化依頼（T5-05・T5-07、D098）。
+    if definition.output == ai::TaskOutput::Diff {
+        if let Some(r) = route.map(str::trim).filter(|r| !r.is_empty()) {
+            let parsed_val = serde_json::from_str::<Value>(r)
+                .map_err(|e| format!("差分タスクの依頼を読めません：{e}"))?;
+            let kind = parsed_val.get("kind").and_then(Value::as_str);
+            if definition.id == "impact_fix_scene" || kind == Some("impact_fix_scene") {
+                if definition.id != "impact_fix_scene"
+                    && !definition.context.contains(&ai::ContextItem::TargetEntry)
+                {
+                    return Err(format!(
+                        "{} は変更元エントリを文脈に持たないためシーン修正案として実行できません",
+                        definition.id
+                    ));
+                }
+                let request: ai::ImpactFixSceneRequest = serde_json::from_value(parsed_val)
+                    .map_err(|e| format!("シーン修正案の依頼を読めません：{e}"))?;
+                if let Some(sc) = scene.map(str::trim).filter(|s| !s.is_empty())
+                    && request.scene.trim() != sc
+                {
+                    return Err(format!(
+                        "実行対象のシーン（{sc}）と依頼のシーン（{}）が一致しません",
+                        request.scene.trim()
+                    ));
+                }
+                return ai::with_impact_fix_scene_request(definition, project, &request);
+            }
+            if kind == Some("rephrase_selection") {
+                let request: ai::RephraseSelectionRequest = serde_json::from_value(parsed_val)
+                    .map_err(|e| format!("言い換えの依頼を読めません：{e}"))?;
+                return ai::with_rephrase_selection_request(definition, &request);
+            }
+            return Err("差分タスクの依頼種別が正しくありません".to_owned());
+        }
+        if definition.id == "impact_fix_scene" {
+            return Err("シーン修正案の依頼を指定してください".to_owned());
+        }
+    }
     Ok(match route.map(str::trim).filter(|r| !r.is_empty()) {
         Some(route) if ai::is_skeleton(definition) => ai::with_route(definition, route),
         // 設定の下書きでは、対象のエントリのパス（T4-5）。
@@ -251,7 +301,7 @@ pub(crate) fn ai_prepare(
         (workspace.project().clone(), workspace.root().to_owned())
     };
     let machine = read_machine_settings_strict(&app)?;
-    let definition = task_for(&project, &task, route.as_deref())?;
+    let definition = task_for(&project, &task, route.as_deref(), scene.as_deref())?;
     let definition = &definition;
     let conn = task_connection(&project, &machine, definition)?;
     let sources = ai::read_sources(&root);
@@ -312,7 +362,7 @@ pub(crate) async fn ai_run(
         (workspace.project().clone(), workspace.root().to_owned())
     };
     let machine = read_machine_settings_strict(&app)?;
-    let definition = task_for(&project, &task, route.as_deref())?;
+    let definition = task_for(&project, &task, route.as_deref(), scene.as_deref())?;
     let emitter = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let conn = task_connection(&project, &machine, &definition)?;

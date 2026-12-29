@@ -11,6 +11,9 @@ import {
   buildDialogueReflectRequest,
   buildDialogueRequest,
   buildDryRunDiffs,
+  buildImpactFixEntryRequest,
+  buildImpactFixSceneRequest,
+  buildImpactFixSynopsisRequest,
   buildImpactScanRequest,
   buildOverhaulRequest,
   buildQuestionsRequest,
@@ -25,24 +28,31 @@ import {
   impactFindingMemoKey,
   impactFindingsBundleToIdea,
   impactFindingToIdea,
+  impactFixKindOf,
   impactKindLabel,
   impactSeverityLabel,
   isEmptyFieldValue,
   isFieldCompatibleWithType,
+  isImpactFixOverhaulRequest,
+  isImpactFixPlotRequest,
   isListSubset,
+  mergeStoryUndoSteps,
   parseDialogueReflectSource,
   parseDialogueRequestMeta,
+  parseImpactScanRequest,
   pendingCandidateFields,
   popEntryUndo,
   pruneEntryRecordMap,
   pushEntryUndo,
   questionToIdea,
+  relationshipCharactersOf,
   removeEntryUndoById,
   requestEntryPath,
   requestKind,
   resolveAspectKeys,
   resolveImpactDiffs,
   simulateAdoptValue,
+  supportsDialogue,
   valuesEqual,
 } from "../src/bible/characterDev.ts";
 import { BODY_KEY } from "../src/bible/origin.ts";
@@ -891,5 +901,308 @@ describe("characterDev (T4-39 / D095 + tri-review regressions)", () => {
       historyStatus({ ...baseOk, unread: [] }, 0, "impact_findings"),
       "影響の矛盾なし",
     );
+  });
+
+  it("supports T5-06 multi-type aspect presets, custom fallback, dialogue gating, and relationship speaker resolution", () => {
+    assert.equal(supportsDialogue("character", "character"), true);
+    assert.equal(supportsDialogue("relationship", "character"), true);
+    assert.equal(supportsDialogue("foreshadow", "character"), false);
+    assert.equal(supportsDialogue("world_rule", "character"), false);
+    assert.equal(supportsDialogue("actor", "actor"), true);
+
+    // 伏線（foreshadow）の型別プリセット。
+    const fsFields: FieldDef[] = [
+      {
+        key: "setup",
+        label: "仕込み",
+        type: "list<ref<scene>>",
+        kind: { kind: "list", item: { kind: "ref", target: "scene" } },
+        options: [],
+      },
+      {
+        key: "payoff",
+        label: "回収",
+        type: "ref<scene>",
+        kind: { kind: "ref", target: "scene" },
+        options: [],
+      },
+      {
+        key: "hint",
+        label: "仕込む中身",
+        type: "longtext",
+        kind: { kind: "longtext" },
+        options: [],
+      },
+      {
+        key: "truth",
+        label: "明かすこと",
+        type: "longtext",
+        kind: { kind: "longtext" },
+        options: [],
+      },
+    ];
+    const fsAspects = availableAspects(fsFields, "foreshadow");
+    assert.deepEqual(
+      fsAspects.map((a) => a.id),
+      ["core", "placement"],
+    );
+    assert.deepEqual(fsAspects[0]?.matchedKeys, ["hint", "truth"]);
+
+    // ユーザー独自型でも自動プリセット（主な項目・詳細・本文）を生成する。
+    const customFields: FieldDef[] = [
+      {
+        key: "rank",
+        label: "階級",
+        type: "text",
+        kind: { kind: "text" },
+        options: [],
+      },
+      {
+        key: "lore",
+        label: "伝承",
+        type: "longtext",
+        kind: { kind: "longtext" },
+        options: [],
+      },
+    ];
+    const customAspects = availableAspects(customFields, "magic_guild");
+    assert.deepEqual(
+      customAspects.map((a) => a.id),
+      ["main", "details"],
+    );
+    assert.deepEqual(customAspects[0]?.matchedKeys, ["rank"]);
+    assert.deepEqual(customAspects[1]?.matchedKeys, ["lore", BODY_KEY]);
+
+    // 関係エントリ（relationship）から参照キャラクターを定義順に抽出・重複除去する。
+    const relFields: FieldDef[] = [
+      {
+        key: "from",
+        label: "人物",
+        type: "ref<character>",
+        kind: { kind: "ref", target: "character" },
+        options: [],
+      },
+      {
+        key: "to",
+        label: "相手",
+        type: "ref<character>",
+        kind: { kind: "ref", target: "character" },
+        options: [],
+      },
+    ];
+    const chars = [
+      { id: "akari", name: "灯", path: "bible/entries/character/akari.md" },
+      { id: "minato", name: "湊", path: "bible/entries/character/minato.md" },
+    ];
+    const resolved = relationshipCharactersOf(
+      relFields,
+      { from: "akari", to: "minato" },
+      chars,
+    );
+    assert.deepEqual(
+      resolved.map((c) => c.id),
+      ["akari", "minato"],
+    );
+    const sameRef = relationshipCharactersOf(
+      relFields,
+      { from: "akari", to: "akari" },
+      chars,
+    );
+    assert.deepEqual(
+      sameRef.map((c) => c.id),
+      ["akari"],
+    );
+  });
+
+  it("builds T5-05 impact-to-fix requests for scene, entry, and synopsis findings and isolates caches", () => {
+    const diffs = [
+      { key: "first_person", before: "わたし", after: "ぼく" },
+    ] as const;
+
+    const sceneFinding: ImpactFinding = {
+      target_kind: "scene",
+      target_id: "s010",
+      target_label: "s010「放課後」",
+      file: "story/chapter01.scn",
+      span: [0, 20],
+      line: "a1b5",
+      severity: "error",
+      message: "一人称が旧設定のまま",
+      suggestion: "ぼくへ変える",
+      unresolved: false,
+    };
+    assert.equal(impactFixKindOf(sceneFinding), "scene");
+    const sceneReq = buildImpactFixSceneRequest({
+      entry: "bible/entries/character/akari.md",
+      diffs,
+      changeSummary: "一人称変更",
+      finding: sceneFinding,
+    });
+    assert.deepEqual(JSON.parse(sceneReq), {
+      kind: "impact_fix_scene",
+      entry: "bible/entries/character/akari.md",
+      diffs: [{ key: "first_person", before: "わたし", after: "ぼく" }],
+      change_summary: "一人称変更",
+      scene: "s010",
+      line: "a1b5",
+      message: "一人称が旧設定のまま",
+      suggestion: "ぼくへ変える",
+    });
+
+    // 未解決（unresolved: true）のシーン指摘も含め、未解決指摘は誤修正防止のため fail-closed で拒否する。
+    const lineUnresolvedScene: ImpactFinding = {
+      ...sceneFinding,
+      line: "zzzz",
+      unresolved: true,
+    };
+    assert.equal(impactFixKindOf(lineUnresolvedScene), null);
+    assert.equal(
+      JSON.parse(
+        buildImpactFixSceneRequest({
+          entry: "bible/entries/character/akari.md",
+          diffs,
+          changeSummary: "",
+          finding: lineUnresolvedScene,
+        }),
+      ).line,
+      null,
+    );
+
+    // 未解決の非シーン指摘は修正案を作れない（fail-closed）。
+    const unresolvedEntry: ImpactFinding = {
+      target_kind: "foreshadow",
+      target_id: "missing",
+      target_label: "不明",
+      file: null,
+      span: null,
+      line: null,
+      severity: "warning",
+      message: "未解決",
+      suggestion: null,
+      unresolved: true,
+    };
+    assert.equal(impactFixKindOf(unresolvedEntry), null);
+
+    // 他エントリ指摘は source_entry 付きの overhaul リクエストになり通常キャッシュと分離される。
+    const entryFinding: ImpactFinding = {
+      target_kind: "foreshadow",
+      target_id: "hairpin",
+      target_label: "髪留め",
+      file: "bible/entries/foreshadow/hairpin.md",
+      span: null,
+      line: null,
+      severity: "warning",
+      message: "持ち主の設定とずれている",
+      suggestion: "真相を合わせる",
+      unresolved: false,
+    };
+    assert.equal(impactFixKindOf(entryFinding), "entry");
+    const entryReq = buildImpactFixEntryRequest({
+      sourceEntry: "bible/entries/character/akari.md",
+      sourceName: "灯",
+      diffs,
+      changeSummary: "設定変更",
+      finding: entryFinding,
+    });
+    assert.equal(isImpactFixOverhaulRequest(entryReq), true);
+    assert.equal(
+      isImpactFixOverhaulRequest(
+        buildOverhaulRequest({
+          entry: "bible/entries/character/akari.md",
+          direction: "通常見直し",
+          keepKeys: [],
+        }),
+      ),
+      false,
+    );
+
+    // あらすじ指摘は impact_fix: true 付きの plot_sync リクエストになりプロット画面と分離される。
+    const synFinding: ImpactFinding = {
+      target_kind: "synopsis",
+      target_id: "akari",
+      target_label: "灯ルート",
+      file: "plot/akari.md",
+      span: null,
+      line: null,
+      severity: "warning",
+      message: "あらすじの動機が古い",
+      suggestion: "新しい葛藤に書き直す",
+      unresolved: false,
+    };
+    assert.equal(impactFixKindOf(synFinding), "synopsis");
+    const synReq = buildImpactFixSynopsisRequest({
+      sourceName: "灯",
+      diffs,
+      changeSummary: "一人称と動機を変更",
+      finding: synFinding,
+      fieldLabels: { first_person: "一人称" },
+    });
+    assert.equal(isImpactFixPlotRequest(synReq), true);
+    assert.equal(
+      isImpactFixPlotRequest(JSON.stringify({ route: "akari", direction: "" })),
+      false,
+    );
+
+    // tri-review 回帰：Object.prototype 名の独自型でも availableAspects がクラッシュしないこと。
+    const protoAspects = availableAspects(
+      [
+        {
+          key: "summary",
+          label: "概要",
+          type: "text",
+          kind: { kind: "text" },
+          options: [],
+        },
+      ],
+      "constructor",
+    );
+    assert.ok(protoAspects.length > 0);
+
+    // tri-review 回帰：parseImpactScanRequest で凍結差分・補足を復元できること。
+    const parsedScan = parseImpactScanRequest(
+      JSON.stringify({
+        entry: "bible/entries/character/akari.md",
+        diffs,
+        change_summary: "一人称を変更",
+      }),
+    );
+    assert.deepEqual(parsedScan, { diffs, changeSummary: "一人称を変更" });
+    assert.equal(parseImpactScanRequest("invalid json"), null);
+
+    // tri-review 回帰：複数ステップで採用したシーン修正の Undo を 1 回の原子的復元へ合成し、最古の出自を保持すること。
+    const mergedUndo = mergeStoryUndoSteps([
+      {
+        changes: [
+          {
+            path: "story/01.scn",
+            before: "T0",
+            after: "T1",
+          },
+        ],
+        priorLineProvenance: [
+          { line: "a1b3", origin: null, task: "", model: "" },
+        ],
+      },
+      {
+        changes: [
+          {
+            path: "story/01.scn",
+            before: "T1",
+            after: "T2",
+          },
+        ],
+        priorLineProvenance: [
+          { line: "a1b3", origin: "ai", task: "impact_fix_scene", model: "m" },
+          { line: "a1b4", origin: "ai-edited", task: "rephrase", model: "m0" },
+        ],
+      },
+    ]);
+    assert.deepEqual(mergedUndo.changes, [
+      { path: "story/01.scn", before: "T0", after: "T2" },
+    ]);
+    assert.deepEqual(mergedUndo.priorLineProvenance, [
+      { line: "a1b3", origin: null, task: "", model: "" },
+      { line: "a1b4", origin: "ai-edited", task: "rephrase", model: "m0" },
+    ]);
   });
 });

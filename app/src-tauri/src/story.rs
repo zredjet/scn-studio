@@ -21,7 +21,9 @@ use scn_core::preview;
 use scn_core::rename::{self, RenameTarget};
 use scn_core::route;
 use scn_core::scaffold::create_project as scaffold_project;
-use scn_core::workspace::{Change, FileChange, SaveOutcome, Workspace};
+use scn_core::workspace::{
+    Change, FileChange, PriorFieldProvenance, PriorLineProvenance, SaveOutcome, Workspace,
+};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -519,6 +521,8 @@ pub(crate) fn delete_stub(
 #[tauri::command]
 pub(crate) fn restore_files(
     changes: Vec<FileChange>,
+    prior_line_provenance: Option<Vec<PriorLineProvenance>>,
+    prior_field_provenance: Option<Vec<PriorFieldProvenance>>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -528,8 +532,10 @@ pub(crate) fn restore_files(
             refuse_during_auto(&state, workspace.root(), Some(&change.path))?;
         }
     }
+    let prior_lines = prior_line_provenance.unwrap_or_default();
+    let prior_fields = prior_field_provenance.unwrap_or_default();
     let written = workspace
-        .restore_files(&changes)
+        .restore_files_with_provenance(&changes, &prior_lines, &prior_fields)
         .map_err(|e| e.to_string())?;
     plot_edited(workspace, &written, &[], None, None)
 }

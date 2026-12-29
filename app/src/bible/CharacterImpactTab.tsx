@@ -28,8 +28,10 @@ import {
   impactFindingToIdea,
   impactKindLabel,
   impactSeverityLabel,
+  parseImpactScanRequest,
   resolveImpactDiffs,
 } from "./characterDev.ts";
+import { type ImpactFixAi, ImpactFixDrawer } from "./ImpactFixDrawer.tsx";
 
 interface Props {
   readonly entry: Entry;
@@ -39,6 +41,7 @@ interface Props {
   readonly scenes: readonly SceneSummary[];
   readonly settingsVersion: number;
   readonly task: CharacterDevTask;
+  readonly impactFix?: ImpactFixAi;
   readonly draft: CharacterDevDraft;
   readonly onPatchDraft: (patch: Partial<CharacterDevDraft>) => void;
   /** このセッションで最初にこのエントリを開いたときのファイル全文（手編集の差分検出に使う）。 */
@@ -88,6 +91,7 @@ export function CharacterImpactTab({
   scenes,
   settingsVersion,
   task,
+  impactFix,
   draft,
   onPatchDraft,
   baselineText,
@@ -704,6 +708,26 @@ export function CharacterImpactTab({
                             </button>
                           )}
                         </div>
+                        {impactFix !== undefined && (
+                          <ImpactFixDrawer
+                            findingKey={memoKey}
+                            finding={f}
+                            sourceEntryPath={entry.path}
+                            sourceName={characterName}
+                            activeDiffs={
+                              parseImpactScanRequest(scanOk.request)?.diffs ??
+                              activeDiffs
+                            }
+                            changeSummary={
+                              parseImpactScanRequest(scanOk.request)
+                                ?.changeSummary ?? draft.impactSummary
+                            }
+                            fieldLabels={fieldLabels}
+                            settingsVersion={settingsVersion}
+                            staleScan={staleScan}
+                            fixAi={impactFix}
+                          />
+                        )}
                       </article>
                     );
                   })}

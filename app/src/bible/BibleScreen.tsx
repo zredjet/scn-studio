@@ -1417,12 +1417,18 @@ export function BibleScreen({
         )}
       </main>
 
-      {isCharacter && entry !== null ? (
+      {entry !== null ? (
         <>
           <PanelResizeHandle />
           <aside
             className="bible-usage ctx-column"
-            aria-label={rightTab === "ai" ? "キャラ深掘りAI" : "逆引き"}
+            aria-label={
+              rightTab === "ai"
+                ? isCharacter
+                  ? "キャラ深掘りAI"
+                  : "深掘りAI"
+                : "逆引き"
+            }
           >
             <PanelWidthBar />
             <div
@@ -1460,7 +1466,7 @@ export function BibleScreen({
                 onClick={() => setRightTab("ai")}
                 onKeyDown={(e) => onRightTabKeyDown(e, 1)}
               >
-                キャラ深掘りAI
+                {isCharacter ? "キャラ深掘りAI" : "深掘りAI"}
               </button>
             </div>
             {rightTab === "usage" ? (
@@ -1487,8 +1493,17 @@ export function BibleScreen({
                   entry={entry}
                   entryText={entryText}
                   characterName={entryName(entry)}
+                  characterType={data.character_type}
+                  typeName={entryType?.name ?? entry.type_id}
                   fields={entryType?.fields ?? []}
-                  fieldLabels={fieldLabels}
+                  fieldLabels={{
+                    ...fieldLabels,
+                    ...Object.fromEntries(
+                      (entryType?.fields ?? []).map(
+                        (f) => [f.key, f.label] as const,
+                      ),
+                    ),
+                  }}
                   otherCharacters={otherCharacters}
                   scenes={scenes}
                   settingsVersion={settingsVersion}

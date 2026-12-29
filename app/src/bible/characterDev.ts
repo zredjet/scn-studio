@@ -18,6 +18,7 @@ import type {
   ImpactTargetKind,
   JsonValue,
   PriorFieldProvenance,
+  PriorLineProvenance,
 } from "../core/types.ts";
 import { normalizeNewlines } from "./fields.ts";
 import { BODY_KEY } from "./origin.ts";
@@ -65,7 +66,225 @@ export const CHARACTER_ASPECTS: readonly CharacterAspect[] = [
   },
 ];
 
-/** 掛け合いから口調・口癖を抽出するときの既定の対象キー。 */
+/** 設定DBの全組み込み型ごとの深掘り観点プリセット（T5-06、D098）。 */
+export const TYPE_ASPECTS: Readonly<
+  Record<string, readonly CharacterAspect[]>
+> = {
+  character: CHARACTER_ASPECTS,
+  relationship: [
+    {
+      id: "views",
+      label: "互いの見方",
+      description: "関係の種類・人物から見た相手・相手から見た人物",
+      keys: ["kind", "from_view", "to_view"],
+    },
+    {
+      id: "arc",
+      label: "始まりと変化",
+      description: "始まり・物語での変化・隠していること",
+      keys: ["start", "change", "secret"],
+    },
+    {
+      id: "scenes",
+      label: "大事な場面・本文",
+      description: "大事なシーン・本文メモ",
+      keys: ["scenes", BODY_KEY],
+    },
+  ],
+  foreshadow: [
+    {
+      id: "core",
+      label: "仕込みと真相",
+      description: "仕込む中身・明かすこと",
+      keys: ["hint", "truth"],
+    },
+    {
+      id: "placement",
+      label: "配置と関係者",
+      description: "仕込み・回収・関わる人物・本文メモ",
+      keys: ["setup", "payoff", "related", BODY_KEY],
+    },
+  ],
+  world_rule: [
+    {
+      id: "mechanism",
+      label: "仕組みと代償",
+      description: "分野・決まり・できないこと／代償",
+      keys: ["category", "rule", "limits"],
+    },
+    {
+      id: "impact",
+      label: "例外と物語への影響",
+      description: "例外・物語への影響・知っている人物・本文",
+      keys: ["exceptions", "consequences", "known_by", "reveal", BODY_KEY],
+    },
+  ],
+  organization: [
+    {
+      id: "core",
+      label: "目的と決まり",
+      description: "種類・目的・決まり・印／制服",
+      keys: ["kind", "purpose", "rules", "symbol"],
+    },
+    {
+      id: "history",
+      label: "成り立ちと関係",
+      description: "成り立ち・ほかの組織との関係・本文",
+      keys: ["history", "relations", BODY_KEY],
+    },
+    {
+      id: "members",
+      label: "体制と拠点",
+      description: "長・主な人・拠点・上の組織",
+      keys: ["leader", "members", "base", "parent"],
+    },
+  ],
+  place: [
+    {
+      id: "atmosphere",
+      label: "空気感と描写",
+      description: "雰囲気・様子・音／匂い／光・時間帯の違い",
+      keys: ["atmosphere", "description", "senses", "times"],
+    },
+    {
+      id: "context",
+      label: "役割とつながり",
+      description: "種類・上の場所・いる人物・ある組織・本文",
+      keys: ["kind", "parent", "residents", "orgs", "scenes", BODY_KEY],
+    },
+  ],
+  item: [
+    {
+      id: "spec",
+      label: "見た目とはたらき",
+      description: "種類・見た目・はたらき",
+      keys: ["kind", "appearance", "function"],
+    },
+    {
+      id: "story",
+      label: "由来と物語の意味",
+      description: "由来・物語での意味・持ち主・ある場所・本文",
+      keys: ["origin", "meaning", "owner", "location", BODY_KEY],
+    },
+  ],
+  term: [
+    {
+      id: "definition",
+      label: "意味と使い方",
+      description: "読み・分類・意味・使い方／例文",
+      keys: ["reading", "category", "meaning", "usage"],
+    },
+    {
+      id: "style",
+      label: "表記と注意",
+      description: "呼び名・避ける書き方・関わる用語・書くときの注意・本文",
+      keys: ["aliases", "variants", "related", "note", BODY_KEY],
+    },
+  ],
+  event: [
+    {
+      id: "flow",
+      label: "因果とあらまし",
+      description: "あらまし・きっかけ・結果",
+      keys: ["summary", "cause", "result"],
+    },
+    {
+      id: "who",
+      label: "時期と関係者",
+      description:
+        "いつ・本編との前後・場所・関わった人物／組織・知っている人物",
+      keys: [
+        "when",
+        "timing",
+        "place",
+        "people",
+        "orgs",
+        "known_by",
+        "scenes",
+        BODY_KEY,
+      ],
+    },
+  ],
+  species: [
+    {
+      id: "traits",
+      label: "見た目と性質",
+      description: "見た目・寿命・性質・弱み",
+      keys: ["appearance", "lifespan", "traits", "weaknesses"],
+    },
+    {
+      id: "society",
+      label: "暮らしと関係",
+      description: "力・住むところ・文化・ほかの種族との関係・数・本文",
+      keys: [
+        "abilities",
+        "habitat",
+        "cultures",
+        "relations",
+        "population",
+        BODY_KEY,
+      ],
+    },
+  ],
+  ability: [
+    {
+      id: "mechanism",
+      label: "効果と代償",
+      description: "種類・効果・代償／条件・限界",
+      keys: ["kind", "effect", "cost", "limits"],
+    },
+    {
+      id: "origin",
+      label: "由来と使い手",
+      description: "由来・使い手・本文",
+      keys: ["origin", "users", BODY_KEY],
+    },
+  ],
+  culture: [
+    {
+      id: "content",
+      label: "中身と時期",
+      description: "種類・中身・時期・場所",
+      keys: ["kind", "description", "when", "place"],
+    },
+    {
+      id: "meaning",
+      label: "担い手と意味",
+      description: "担う人々・物語での意味・出てくるシーン・本文",
+      keys: ["groups", "meaning", "scenes", BODY_KEY],
+    },
+  ],
+  motif: [
+    {
+      id: "symbol",
+      label: "象徴と現れ方",
+      description: "象徴するもの・現れ方・物語での変化",
+      keys: ["meaning", "appearances", "change"],
+    },
+    {
+      id: "links",
+      label: "関わる人物と場面",
+      description: "関わる人物・出てくるシーン・本文",
+      keys: ["people", "scenes", BODY_KEY],
+    },
+  ],
+  generic: [
+    {
+      id: "overview",
+      label: "概要と詳細",
+      description: "分類・概要・詳細",
+      keys: ["category", "summary", "details"],
+    },
+    {
+      id: "notes",
+      label: "関わりとメモ",
+      description: "関わるもの・タグ・メモ・本文",
+      keys: ["related", "tags", "note", BODY_KEY],
+    },
+  ],
+};
+
+/** 掛け合いから口調・口癖を抽出するときの既定の対象キー（キャラクター型）。 */
 export const DIALOGUE_REFLECT_KEYS: readonly string[] = [
   "first_person",
   "second_person",
@@ -74,6 +293,61 @@ export const DIALOGUE_REFLECT_KEYS: readonly string[] = [
   "personality",
   BODY_KEY,
 ];
+
+/** 掛け合いから関係性の変化・見方を抽出するときの既定の対象キー（関係型。T5-06）。 */
+export const RELATIONSHIP_REFLECT_KEYS: readonly string[] = [
+  "from_view",
+  "to_view",
+  "start",
+  "change",
+  "secret",
+  BODY_KEY,
+];
+
+/** 試し掛け合いを使える型か（キャラクター型または関係型。T5-06、D098）。 */
+export function supportsDialogue(
+  typeId: string,
+  characterType = "character",
+): boolean {
+  return typeId === characterType || typeId === "relationship";
+}
+
+/** 関係エントリ等から参照しているキャラクターを型定義順に最大2名まで取り出す（T5-06）。 */
+export function relationshipCharactersOf(
+  fields: readonly FieldDef[],
+  entryFields: Readonly<Record<string, JsonValue>>,
+  allCharacters: readonly PartnerRef[],
+  characterType = "character",
+): readonly PartnerRef[] {
+  const byId = new Map(allCharacters.map((c) => [c.id, c]));
+  const out: PartnerRef[] = [];
+  const seen = new Set<string>();
+  const pushId = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const id = raw.trim();
+    if (id === "") return;
+    const hit = byId.get(id);
+    if (hit !== undefined && !seen.has(hit.path)) {
+      seen.add(hit.path);
+      out.push(hit);
+    }
+  };
+  for (const def of editableTypeFields(fields)) {
+    const val = entryFields[def.key];
+    if (val === undefined) continue;
+    if (def.kind.kind === "ref" && def.kind.target === characterType) {
+      pushId(val);
+    } else if (
+      def.kind.kind === "list" &&
+      def.kind.item.kind === "ref" &&
+      def.kind.item.target === characterType &&
+      Array.isArray(val)
+    ) {
+      for (const item of val) pushId(item);
+    }
+  }
+  return out;
+}
 
 /** 試し掛け合いの定番お題チップ。 */
 export const DIALOGUE_TOPICS: readonly string[] = [
@@ -130,14 +404,63 @@ export function resolveAspectKeys(
   return aspectKeys.filter((k) => k === BODY_KEY || valid.has(k));
 }
 
-/** この作品の型定義で使える観点プリセット（存在する項目が1つ以上あるもの）。 */
+/** この作品の型定義で使える観点プリセット（存在する項目が1つ以上あるもの。未定義の独自型には自動生成する。T5-06）。 */
 export function availableAspects(
   fields: readonly FieldDef[],
+  typeId?: string,
+  characterType = "character",
 ): (CharacterAspect & { readonly matchedKeys: readonly string[] })[] {
-  return CHARACTER_ASPECTS.map((a) => ({
-    ...a,
-    matchedKeys: resolveAspectKeys(a.keys, fields),
-  })).filter((a) => a.matchedKeys.length > 0);
+  const presetKey =
+    typeId === undefined || typeId === characterType ? "character" : typeId;
+  const presets = Object.hasOwn(TYPE_ASPECTS, presetKey)
+    ? TYPE_ASPECTS[presetKey]
+    : undefined;
+  if (presets !== undefined) {
+    const matched = presets
+      .map((a) => ({
+        ...a,
+        matchedKeys: resolveAspectKeys(a.keys, fields),
+      }))
+      .filter((a) => a.matchedKeys.length > 0);
+    if (matched.length > 0) return matched;
+  }
+  const editable = editableTypeFields(fields);
+  const longKeys = editable
+    .filter((f) => f.kind.kind === "longtext")
+    .map((f) => f.key);
+  const otherKeys = editable
+    .filter((f) => f.kind.kind !== "longtext")
+    .map((f) => f.key);
+  const fallback: (CharacterAspect & {
+    readonly matchedKeys: readonly string[];
+  })[] = [];
+  if (otherKeys.length > 0) {
+    fallback.push({
+      id: "main",
+      label: "主な項目",
+      description: editable
+        .filter((f) => f.kind.kind !== "longtext")
+        .map((f) => f.label)
+        .join("・"),
+      keys: otherKeys,
+      matchedKeys: otherKeys,
+    });
+  }
+  const detailKeys = [...longKeys, BODY_KEY];
+  fallback.push({
+    id: "details",
+    label: longKeys.length > 0 ? "詳細・本文" : "本文",
+    description:
+      longKeys.length > 0
+        ? `${editable
+            .filter((f) => f.kind.kind === "longtext")
+            .map((f) => f.label)
+            .join("・")}・本文`
+        : "本文メモ",
+    keys: detailKeys,
+    matchedKeys: detailKeys,
+  });
+  return fallback;
 }
 
 /** 項目の値が空か（フロントマター未設定・null・空文字・空配列）。 */
@@ -548,14 +871,19 @@ export function dialogueToIdea(
 
 // ---- 第2段（T4-40）：大幅見直し・一括採用・一括 Undo ----
 
-/** 大幅見直し（`character_overhaul`）のリクエスト JSON（T4-40、D096）。 */
+/** 大幅見直し（`character_overhaul`）のリクエスト JSON（T4-40・T5-05・T5-06、D096・D098）。 */
 export function buildOverhaulRequest(params: {
   readonly entry: string;
   readonly direction: string;
   readonly keepKeys: readonly string[];
   readonly keys?: readonly string[];
   readonly count?: number;
+  readonly sourceEntry?: string | null;
+  readonly sourceDiffs?: readonly FieldDiffItem[];
+  readonly sourceChangeSummary?: string | null;
 }): string {
+  const srcEntry = params.sourceEntry?.trim() ?? "";
+  const srcSummary = params.sourceChangeSummary?.trim() ?? "";
   return JSON.stringify({
     kind: "overhaul",
     entry: params.entry,
@@ -563,6 +891,11 @@ export function buildOverhaulRequest(params: {
     keep_keys: params.keepKeys,
     keys: params.keys ?? [],
     count: params.count ?? 1,
+    ...(srcEntry !== "" ? { source_entry: srcEntry } : {}),
+    ...(params.sourceDiffs && params.sourceDiffs.length > 0
+      ? { source_diffs: params.sourceDiffs }
+      : {}),
+    ...(srcSummary !== "" ? { source_change_summary: srcSummary } : {}),
   });
 }
 
@@ -902,4 +1235,220 @@ export function impactFindingsBundleToIdea(
     body: lines.join("\n"),
     tags: ["影響スキャン", characterName],
   };
+}
+
+// ---- T5-05（D098）：影響確認の指摘カードから修正案生成へ直接接続 ----
+
+/** 影響確認の指摘から直接生成できる修正案の種別。 */
+export type ImpactFixKind = "scene" | "entry" | "synopsis";
+
+/**
+ * 影響確認の指摘1件が直接修正案生成に対応できるか判定する（T5-05）。
+ * 未解決（`unresolved === true`）または実在ファイル不明（`file === null`）の指摘は誤修正防止のため fail-closed で拒否する。
+ */
+export function impactFixKindOf(f: ImpactFinding): ImpactFixKind | null {
+  if (f.unresolved || f.file === null) return null;
+  if (f.target_kind === "scene") {
+    return f.target_id !== null ? "scene" : null;
+  }
+  if (f.target_kind === "synopsis") return "synopsis";
+  return "entry";
+}
+
+/** 影響スキャンのリクエスト JSON から、そのスキャン実行時に使われた差分・変更補足を読み戻す。 */
+export function parseImpactScanRequest(request: string | null | undefined): {
+  readonly diffs: readonly FieldDiffItem[];
+  readonly changeSummary: string;
+} | null {
+  if (request === undefined || request === null || request.trim() === "")
+    return null;
+  try {
+    const parsed: unknown = JSON.parse(request);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const obj = parsed as {
+      readonly diffs?: unknown;
+      readonly change_summary?: unknown;
+    };
+    const diffs = Array.isArray(obj.diffs)
+      ? obj.diffs.filter(
+          (d): d is FieldDiffItem =>
+            typeof d === "object" &&
+            d !== null &&
+            typeof (d as { readonly key?: unknown }).key === "string",
+        )
+      : [];
+    const changeSummary =
+      typeof obj.change_summary === "string" ? obj.change_summary : "";
+    return { diffs, changeSummary };
+  } catch {
+    return null;
+  }
+}
+
+/** 複数回に分けて採用したシーン修正の FileChange 群と行出自スナップショットを 1 回の原子的 Undo へ合成する。 */
+export function mergeStoryUndoSteps(
+  steps: readonly {
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+  }[],
+): {
+  readonly changes: readonly FileChange[];
+  readonly priorLineProvenance: readonly PriorLineProvenance[];
+} {
+  const byPath = new Map<
+    string,
+    { before: string | null; after: string | null }
+  >();
+  const priorByLine = new Map<string, PriorLineProvenance>();
+  for (const step of steps) {
+    for (const c of step.changes) {
+      const existing = byPath.get(c.path);
+      if (existing === undefined) {
+        byPath.set(c.path, { before: c.before, after: c.after });
+      } else {
+        existing.after = c.after;
+      }
+    }
+    for (const p of step.priorLineProvenance) {
+      if (!priorByLine.has(p.line)) {
+        priorByLine.set(p.line, p);
+      }
+    }
+  }
+  const changes: FileChange[] = [];
+  for (const [path, range] of byPath) {
+    if (range.before !== range.after) {
+      changes.push({ path, before: range.before, after: range.after });
+    }
+  }
+  return {
+    changes,
+    priorLineProvenance: [...priorByLine.values()],
+  };
+}
+
+/** 影響指摘のシーン修正案（`impact_fix_scene`・`output: diff`）用リクエスト JSON。 */
+export function buildImpactFixSceneRequest(params: {
+  readonly entry: string;
+  readonly diffs: readonly FieldDiffItem[];
+  readonly changeSummary: string;
+  readonly finding: ImpactFinding;
+}): string {
+  const summary = params.changeSummary.trim();
+  const line =
+    params.finding.unresolved || params.finding.line === null
+      ? null
+      : params.finding.line;
+  return JSON.stringify({
+    kind: "impact_fix_scene",
+    entry: params.entry,
+    diffs: params.diffs,
+    change_summary: summary === "" ? null : summary,
+    scene: params.finding.target_id ?? "",
+    line,
+    message: params.finding.message,
+    suggestion: params.finding.suggestion,
+  });
+}
+
+/** 影響指摘の他設定DBエントリ修正案（`character_overhaul`・`output: field_candidates`）用リクエスト JSON。 */
+export function buildImpactFixEntryRequest(params: {
+  readonly sourceEntry: string;
+  readonly sourceName: string;
+  readonly diffs: readonly FieldDiffItem[];
+  readonly changeSummary: string;
+  readonly finding: ImpactFinding;
+}): string {
+  const parts = [
+    `設定「${params.sourceName}」の変更に伴う整合修正：${params.finding.message}`,
+  ];
+  if (
+    params.finding.suggestion !== null &&
+    params.finding.suggestion.trim() !== ""
+  ) {
+    parts.push(`修正ヒント：${params.finding.suggestion.trim()}`);
+  }
+  return buildOverhaulRequest({
+    entry: params.finding.file ?? "",
+    direction: parts.join("\n"),
+    keepKeys: [],
+    count: 1,
+    sourceEntry: params.sourceEntry,
+    sourceDiffs: params.diffs,
+    sourceChangeSummary: params.changeSummary,
+  });
+}
+
+/** 影響指摘のあらすじ修正案（`plot_sync`・`output: plot`）用リクエスト JSON。 */
+export function buildImpactFixSynopsisRequest(params: {
+  readonly sourceName: string;
+  readonly diffs: readonly FieldDiffItem[];
+  readonly changeSummary: string;
+  readonly finding: ImpactFinding;
+  readonly fieldLabels: Readonly<Record<string, string>>;
+}): string {
+  const lines = [
+    `設定「${params.sourceName}」の変更に伴い、以下の影響指摘を解消するようあらすじを整合させてください。`,
+    `指摘：${params.finding.message}`,
+  ];
+  if (
+    params.finding.suggestion !== null &&
+    params.finding.suggestion.trim() !== ""
+  ) {
+    lines.push(`修正ヒント：${params.finding.suggestion.trim()}`);
+  }
+  if (params.diffs.length > 0) {
+    const keys = params.diffs
+      .map((d) => params.fieldLabels[d.key] ?? d.key)
+      .join("・");
+    lines.push(`変更された設定項目：${keys}`);
+  }
+  if (params.changeSummary.trim() !== "") {
+    lines.push(`変更の補足：${params.changeSummary.trim()}`);
+  }
+  return JSON.stringify({
+    route: params.finding.target_id,
+    direction: lines.join("\n"),
+    impact_fix: true,
+  });
+}
+
+/** `character_overhaul` のリクエストが影響確認の他エントリ修正由来か（通常の見直しキャッシュ汚染を防ぐ）。 */
+export function isImpactFixOverhaulRequest(
+  request: string | null | undefined,
+): boolean {
+  if (request === undefined || request === null || request.trim() === "")
+    return false;
+  try {
+    const parsed: unknown = JSON.parse(request);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "source_entry" in parsed
+    ) {
+      const val = (parsed as { readonly source_entry?: unknown }).source_entry;
+      return typeof val === "string" && val.trim() !== "";
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** `plot_sync` のリクエストが影響確認のあらすじ修正由来か（プロット画面キャッシュ汚染を防ぐ）。 */
+export function isImpactFixPlotRequest(
+  request: string | null | undefined,
+): boolean {
+  if (request === undefined || request === null || request.trim() === "")
+    return false;
+  try {
+    const parsed: unknown = JSON.parse(request);
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as { readonly impact_fix?: unknown }).impact_fix === true
+    );
+  } catch {
+    return false;
+  }
 }

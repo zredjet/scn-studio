@@ -76,6 +76,7 @@ import type {
   PluginRun,
   PreviewRequest,
   PriorFieldProvenance,
+  PriorLineProvenance,
   ProjectSettings,
   ProjectSettingsWritten,
   PromotedWritten,
@@ -298,11 +299,23 @@ export function deleteStub(
   return invoke<PlotEditedResult>("delete_stub", { scene, keepMemo });
 }
 
-/** プロット表示の操作を取り消す（書いた後のままなら前の中身に戻す。T4-35）。 */
+/** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の中身と出自に戻す。T4-35・T5-05）。 */
 export function restoreFiles(
   changes: readonly FileChange[],
+  priorLineProvenance?: readonly PriorLineProvenance[],
+  priorFieldProvenance?: readonly PriorFieldProvenance[],
 ): Promise<PlotEditedResult> {
-  return invoke<PlotEditedResult>("restore_files", { changes });
+  return invoke<PlotEditedResult>("restore_files", {
+    changes,
+    priorLineProvenance:
+      priorLineProvenance !== undefined && priorLineProvenance.length > 0
+        ? priorLineProvenance
+        : null,
+    priorFieldProvenance:
+      priorFieldProvenance !== undefined && priorFieldProvenance.length > 0
+        ? priorFieldProvenance
+        : null,
+  });
 }
 
 /** 章ごとの検索の範囲（本文と行ID。バイト位置。保存していない本文も。作品全体の検索。T4-22）。 */

@@ -123,6 +123,7 @@ export type SynopsisWritten =
       readonly file: string;
       readonly before: string | null;
       readonly text: string;
+      readonly prior_provenance?: PriorFieldProvenance | null;
     }
   | {
       readonly kind: "conflict";
@@ -893,7 +894,8 @@ export interface AiTask {
     | "field_candidates"
     | "entry_questions"
     | "dialogue"
-    | "impact_findings";
+    | "impact_findings"
+    | "continuation_candidates";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -1032,6 +1034,8 @@ export interface AiRunOutcome {
   readonly dialogue: string | null;
   /** 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。 */
   readonly impact_findings: readonly ImpactFinding[];
+  /** カーソル位置の続き複数方向提案（`output: continuation_candidates`。T5-07、D098）。 */
+  readonly continuation_candidates: readonly ContinuationCandidate[];
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -1115,6 +1119,14 @@ export interface FieldAdoptItem {
   readonly key: string;
   readonly value: JsonValue;
   readonly mode: FieldAdoptMode;
+}
+
+/** 本文の行採用前の出自スナップショット（シーン修正 Undo 用。T5-05）。 */
+export interface PriorLineProvenance {
+  readonly line: string;
+  readonly origin: string | null;
+  readonly task: string;
+  readonly model: string;
 }
 
 /** 項目採用前の出自スナップショット（一括 Undo 用。コアの `workspace::PriorFieldProvenance`。T4-40、D096）。 */
@@ -1353,6 +1365,7 @@ export type AdoptResult =
         readonly line: string;
         readonly reason: string;
       }[];
+      readonly prior_provenance?: readonly PriorLineProvenance[];
       readonly provenance_problem: string | null;
       readonly summary: Summary;
       readonly checks: readonly IrDiagnostic[];
@@ -2038,3 +2051,10 @@ export type DefinitionTarget =
       readonly symbol: string;
       readonly message: string;
     };
+
+/** カーソル位置の続き提案 1 案（`output: continuation_candidates`。T5-07、D098）。 */
+export interface ContinuationCandidate {
+  readonly label: string;
+  readonly reason: string | null;
+  readonly text: string;
+}

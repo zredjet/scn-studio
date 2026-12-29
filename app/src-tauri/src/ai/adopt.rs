@@ -102,6 +102,7 @@ pub(crate) fn adopt_proposals(
         "text": saved.text,
         "applied": adopted.applied,
         "skipped": skipped,
+        "prior_provenance": adopted.prior_provenance,
         "provenance_problem": saved.provenance_problem,
         "summary": summary,
         "checks": checks,
@@ -455,7 +456,7 @@ pub(crate) async fn ai_summarize(
     };
     let settings_path = ai_settings_file(&app)?;
     let machine = read_machine_settings_strict_at(&settings_path)?;
-    let definition = task_for(&project, &task, None)?;
+    let definition = task_for(&project, &task, None, None)?;
     if definition.output != ai::TaskOutput::Summary {
         return Err(format!(
             "{} はシーン要約のタスクではありません",
