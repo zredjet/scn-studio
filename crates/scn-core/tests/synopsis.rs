@@ -115,7 +115,10 @@ fn write_synopsis_keeps_front_matter() {
     let written = ws
         .write_synopsis(None, Some("紬"), None, "紬の筋。")
         .unwrap();
-    let SynopsisWritten::Saved { file, before, text } = written else {
+    let SynopsisWritten::Saved {
+        file, before, text, ..
+    } = written
+    else {
         panic!("書けない");
     };
     assert_eq!((file.as_str(), before), ("plot/紬.md", None));

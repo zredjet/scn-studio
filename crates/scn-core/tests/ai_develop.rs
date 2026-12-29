@@ -970,7 +970,7 @@ fn overhaul_mock_server_and_keep_keys_enforcement() {
     let base = task_of(&project, "character_overhaul");
     assert_eq!(base.output, TaskOutput::FieldCandidates);
 
-    // 方針転換の指示が空なら拒否、非キャラクターエントリも拒否。
+    // 方針転換の指示が空なら拒否、非キャラクターエントリ（伏線など）も T5-06 以降は受け入れる。
     assert!(
         ai::with_field_candidates_request(
             &base,
@@ -993,7 +993,7 @@ fn overhaul_mock_server_and_keep_keys_enforcement() {
                 ..Default::default()
             }),
         )
-        .is_err()
+        .is_ok()
     );
 
     // keep_keys で守った項目（first_person）はプロンプトにも明記され、応答に含まれても強制除外される。
@@ -1006,6 +1006,7 @@ fn overhaul_mock_server_and_keep_keys_enforcement() {
             keep_keys: vec!["first_person".to_owned()],
             keys: Vec::new(),
             count: Some(1),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1833,6 +1834,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
             keep_keys: vec!["no_such_key".to_owned()],
             keys: Vec::new(),
             count: Some(1),
+            ..Default::default()
         }),
     );
     assert!(unknown_keep.is_err(), "unknown keep_key must be rejected");
@@ -1858,6 +1860,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
             keep_keys: vec!["同じ表示名".to_owned()],
             keys: Vec::new(),
             count: Some(1),
+            ..Default::default()
         }),
     );
     assert!(
@@ -2066,4 +2069,872 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&outside);
+}
+
+/// T5-06（D098）：キャラクター以外の設定DB型（関係・伏線・場所・用語・組織）でも
+/// 案出し・問い返し・一括見直し・影響確認（および関係エントリの2キャラ試し掛け合い）が動く。
+#[test]
+fn non_character_types_support_dev_overhaul_dialogue_and_impact() {
+    let dir = std::env::temp_dir().join(format!("scn_t5_06_multi_type_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir_all(&houkago_dir(), &dir);
+    // 関係・場所・用語の型定義テンプレートとエントリをコピーへ追加する。
+    for ty_id in ["relationship", "place", "term"] {
+        let tpl = scn_core::scaffold::type_template(ty_id).unwrap();
+        fs::write(dir.join(format!("bible/types/{ty_id}.yaml")), tpl.text).unwrap();
+    }
+    // 関係エントリ2件（灯×湊＝共演あり、灯×紬＝片方が登場してもう片方に言及）と用語・場所を追加する。
+    let rel_path = "bible/entries/relationship/akari_tsumugi.md";
+    let rel_co_path = "bible/entries/relationship/akari_minato.md";
+    fs::create_dir_all(dir.join("bible/entries/relationship")).unwrap();
+    fs::write(
+        dir.join(rel_path),
+        "---\nid: akari_tsumugi\nname: 灯と紬の関係\nfrom: akari\nto: tsumugi\nkind: 幼なじみ\nfrom_view: 放っておけない\nto_view: いつも助けてくれる\n---\n\n夕暮れの屋上で距離が近づく。\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(rel_co_path),
+        "---\nid: akari_minato\nname: 灯と湊の関係\nfrom: akari\nto: minato\nkind: 幼なじみ\n---\n",
+    )
+    .unwrap();
+    let term_path = "bible/entries/term/lantern.md";
+    fs::create_dir_all(dir.join("bible/entries/term")).unwrap();
+    fs::write(
+        dir.join(term_path),
+        "---\nid: lantern\nname: 放課後の灯\nmeaning: 部室の明かり\nvariants:\n  - 屋上\n---\n",
+    )
+    .unwrap();
+    let place_path = "bible/entries/place/rooftop_test.md";
+    fs::create_dir_all(dir.join("bible/entries/place")).unwrap();
+    fs::write(
+        dir.join(place_path),
+        "---\nid: rooftop_test\nname: 秘密の場所\nbackgrounds:\n  - 屋上/夕方\n---\n",
+    )
+    .unwrap();
+
+    let project = scn_core::load_project(&dir).unwrap();
+    let ir = scn_core::analyze(&project);
+    let sources = ai::read_sources(&dir);
+
+    // 1. 伏線（foreshadow）：一括見直し・影響確認を受け入れ、setup/payoff のシーンを直接影響範囲へ取り込む。
+    let fs_path = "bible/entries/foreshadow/hairpin.md";
+    let overhaul_base = task_of(&project, "character_overhaul");
+    let fs_overhaul = ai::with_field_candidates_request(
+        &overhaul_base,
+        &project,
+        &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+            entry: fs_path.to_owned(),
+            direction: "回収の意味を切ない別れから再会の約束へ変える".to_owned(),
+            keep_keys: vec!["setup".to_owned()],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        fs_overhaul
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("設定DBの「伏線」"),
+        "{:?}",
+        fs_overhaul.prompt
+    );
+    let fs_scope = ai::compute_impact_scope(&project, &ir, &sources, fs_path, Vec::new()).unwrap();
+    assert!(
+        !fs_scope.scenes.is_empty(),
+        "foreshadow setup/payoff scenes must be included in impact scope"
+    );
+    assert!(
+        fs_scope
+            .scenes
+            .iter()
+            .all(|s| !s.mention_only || s.count > 0),
+        "{:?}",
+        fs_scope.scenes
+    );
+    let impact_base = task_of(&project, "character_impact_scan");
+    let fs_impact = ai::with_impact_scan_request(
+        &impact_base,
+        &project,
+        &ImpactScanRequest {
+            entry: fs_path.to_owned(),
+            change_summary: Some("髪留めの持ち主を変える".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        fs_impact
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("設定DBの「伏線」")
+    );
+
+    // 2. 関係（relationship）：2キャラ間の試し掛け合いと関係項目への反映案、共演シーンの影響範囲。
+    let dlg_base = task_of(&project, "character_dialogue");
+    let rel_dlg = ai::with_dialogue_request(
+        &dlg_base,
+        &project,
+        &DialogueRequest {
+            entry: rel_path.to_owned(),
+            topic: Some("屋上で秘密を打ち明ける".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rel_target = rel_dlg.target_entry.as_ref().unwrap();
+    assert_eq!(rel_target.path, rel_path);
+    assert_eq!(
+        rel_target.partner.as_deref(),
+        Some("bible/entries/character/tsumugi.md")
+    );
+    assert!(
+        rel_target
+            .extra
+            .iter()
+            .any(|(_, p)| p == "bible/entries/character/akari.md"),
+        "{:?}",
+        rel_target.extra
+    );
+    let asm = ai::assemble(&project, &ir, &sources, &rel_dlg, None, 16_384);
+    let target_sec = asm
+        .sections
+        .iter()
+        .find(|s| s.item == "target_entry")
+        .unwrap();
+    assert!(
+        target_sec.text.contains("灯") && target_sec.text.contains("紬"),
+        "both relationship participants must be inside protected target_entry: {}",
+        target_sec.text
+    );
+    let reflect_base = task_of(&project, "character_dialogue_reflect");
+    let rel_reflect = ai::with_field_candidates_request(
+        &reflect_base,
+        &project,
+        &FieldCandidatesRequest::DialogueReflect(DialogueReflectRequest {
+            entry: rel_path.to_owned(),
+            dialogue: "灯「ねえ、ずっと言えなかったことがあるんだ」\n紬「……聞くよ」".to_owned(),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rel_reflect
+            .target_keys
+            .as_ref()
+            .unwrap()
+            .contains(&"from_view".to_owned()),
+        "{:?}",
+        rel_reflect.target_keys
+    );
+    let rel_scope =
+        ai::compute_impact_scope(&project, &ir, &sources, rel_path, Vec::new()).unwrap();
+    assert!(
+        rel_scope.scenes.iter().any(|s| s.mention_only),
+        "relationship scene where one character mentions the other must be detected: {:?}",
+        rel_scope.scenes
+    );
+    let rel_co_scope =
+        ai::compute_impact_scope(&project, &ir, &sources, rel_co_path, Vec::new()).unwrap();
+    assert!(
+        rel_co_scope.scenes.iter().any(|s| !s.mention_only),
+        "relationship co-appear scenes must be detected: {:?}",
+        rel_co_scope.scenes
+    );
+
+    // 3. 場所（asset 紐づけ）と用語（variants 言及）の影響範囲。
+    let place_scope =
+        ai::compute_impact_scope(&project, &ir, &sources, place_path, Vec::new()).unwrap();
+    assert!(
+        place_scope.scenes.iter().any(|s| !s.mention_only),
+        "place background asset must link to scenes using @背景 屋上/夕方: {:?}",
+        place_scope.scenes
+    );
+    let term_scope =
+        ai::compute_impact_scope(&project, &ir, &sources, term_path, Vec::new()).unwrap();
+    assert!(
+        !term_scope.scenes.is_empty(),
+        "term variants must match scenes mentioning 屋上"
+    );
+
+    // 4. 組織（非キャラ・非関係）：掛け合い／反映は拒否しつつ、一括見直し・影響確認は許可し entry_context に開示。
+    let org_path = "bible/entries/organization/kitakaze_high.md";
+    assert!(
+        ai::with_dialogue_request(
+            &dlg_base,
+            &project,
+            &DialogueRequest {
+                entry: org_path.to_owned(),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        ai::with_field_candidates_request(
+            &reflect_base,
+            &project,
+            &FieldCandidatesRequest::DialogueReflect(DialogueReflectRequest {
+                entry: org_path.to_owned(),
+                dialogue: "テスト".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .is_err()
+    );
+    let org_ctx = ai::entry_context(&project, org_path).unwrap();
+    let ids: Vec<&str> = org_ctx.tasks.iter().map(|t| t.id.as_str()).collect();
+    assert!(ids.contains(&"character_overhaul"), "{ids:?}");
+    assert!(ids.contains(&"character_impact_scan"), "{ids:?}");
+    // キャラクターに参照されない用語エントリは掛け合いタスクには渡らないが、深掘り・見直し・影響確認には渡る。
+    let term_ctx = ai::entry_context(&project, term_path).unwrap();
+    let term_ids: Vec<&str> = term_ctx.tasks.iter().map(|t| t.id.as_str()).collect();
+    assert!(term_ids.contains(&"character_candidates"), "{term_ids:?}");
+    assert!(term_ids.contains(&"character_overhaul"), "{term_ids:?}");
+    assert!(term_ids.contains(&"character_impact_scan"), "{term_ids:?}");
+    assert!(!term_ids.contains(&"character_dialogue"), "{term_ids:?}");
+    let rel_ctx = ai::entry_context(&project, rel_path).unwrap();
+    assert!(
+        rel_ctx.tasks.iter().any(|t| t.id == "character_dialogue"),
+        "{:?}",
+        rel_ctx.tasks
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T5-05（D098）：影響確認の指摘からシーン修正案（`impact_fix_scene`・`diff`）と
+/// 他エントリ修正案（`character_overhaul`＋`source_entry`/`source_diffs`）を文脈構築・実行できる。
+#[test]
+fn impact_fix_scene_and_other_entry_source_context() {
+    let project = load_project(&houkago_dir()).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&houkago_dir());
+    let akari = "bible/entries/character/akari.md";
+    let diffs = vec![ai::FieldDiffItem {
+        key: "first_person".to_owned(),
+        before: Some(json!("わたし")),
+        after: Some(json!("ぼく")),
+    }];
+
+    // 1. impact_fix_scene のバリデーションと文脈組み立て（target_entry＋変更差分＋シーン本文）。
+    let fix_base = task_of(&project, "impact_fix_scene");
+    assert_eq!(fix_base.output, TaskOutput::Diff);
+    assert!(
+        ai::with_impact_fix_scene_request(
+            &fix_base,
+            &project,
+            &ai::ImpactFixSceneRequest {
+                entry: akari.to_owned(),
+                scene: "s010".to_owned(),
+                message: "   ".to_owned(),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    let fix_task = ai::with_impact_fix_scene_request(
+        &fix_base,
+        &project,
+        &ai::ImpactFixSceneRequest {
+            entry: akari.to_owned(),
+            diffs: diffs.clone(),
+            change_summary: Some("一人称をぼくへ変更".to_owned()),
+            scene: "s010".to_owned(),
+            line: Some("^a1b5".to_owned()),
+            message: "一人称が旧設定「わたし」のままです".to_owned(),
+            suggestion: Some("「わたし」を「ぼく」に言い換える".to_owned()),
+        },
+    )
+    .unwrap();
+    let asm = ai::assemble(&project, &ir, &sources, &fix_task, Some("s010"), 16_384);
+    assert!(asm.problem.is_none(), "{:?}", asm.problem);
+    let target_sec = asm
+        .sections
+        .iter()
+        .find(|s| s.item == "target_entry")
+        .unwrap();
+    assert!(
+        target_sec.text.contains("設定の変更差分"),
+        "{}",
+        target_sec.text
+    );
+    assert!(target_sec.text.contains("ぼく"), "{}", target_sec.text);
+    assert!(
+        asm.user.contains("指摘された行：^a1b5")
+            && asm.user.contains("一人称が旧設定「わたし」のままです"),
+        "{}",
+        asm.user
+    );
+
+    // 模擬サーバーで diff（Proposal）として返ってくること。
+    let mock_diff = r#"{"line":"a1b5","before":"灯「ひどいなあ。元気なのは、わたしの数少ない取り柄なのに」","after":"灯「ひどいなあ。元気なのは、ぼくの数少ない取り柄なのに」","reason":"一人称変更に合わせる"}"#;
+    let (url, handle) = start_mock_openai_server(mock_diff);
+    let conn = local_conn(&url);
+    let res = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &fix_task,
+        Some("s010"),
+        &conn,
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = handle.join();
+    assert_eq!(res.proposals.len(), 1);
+    assert_eq!(res.proposals[0].line, "a1b5");
+    assert!(res.proposals[0].after.contains("ぼく"));
+
+    // 2. 他エントリへの修正案（character_overhaul に source_entry + source_diffs を添付）。
+    let overhaul_base = task_of(&project, "character_overhaul");
+    let entry_fix = ai::with_field_candidates_request(
+        &overhaul_base,
+        &project,
+        &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+            entry: "bible/entries/foreshadow/hairpin.md".to_owned(),
+            direction: "指摘：灯の設定変更に合わせて伏線の真相を調整する".to_owned(),
+            source_entry: Some(akari.to_owned()),
+            source_diffs: diffs,
+            source_change_summary: Some("一人称・背景を変更".to_owned()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let entry_asm = ai::assemble(&project, &ir, &sources, &entry_fix, None, 16_384);
+    assert!(entry_asm.problem.is_none(), "{:?}", entry_asm.problem);
+    let entry_target = entry_asm
+        .sections
+        .iter()
+        .find(|s| s.item == "target_entry")
+        .unwrap();
+    assert!(
+        entry_target.text.contains("変更元の設定エントリ：灯"),
+        "{}",
+        entry_target.text
+    );
+    assert!(
+        entry_asm.user.contains("変更元エントリ：灯"),
+        "{}",
+        entry_asm.user
+    );
+}
+
+/// T5-07（D098）：カーソル位置の続き 3 方向提案（`continue_scene`）と選択範囲言い換え（`rephrase`）。
+#[test]
+fn continue_scene_and_rephrase_selection_requests_schemas_and_parsing() {
+    let project = load_project(&houkago_dir()).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&houkago_dir());
+
+    // 1. continuation_candidates スキーマが OpenAI / Codex strict・AGY 互換であること。
+    let schema = ai::output_schema(TaskOutput::ContinuationCandidates).unwrap();
+    let strict = ai::codex_strict_schema(&schema.schema).unwrap();
+    assert_eq!(strict["additionalProperties"], false);
+
+    // 2. continue_scene の文脈構築と模擬サーバー実行（行ID誤混入の自動除去も含む）。
+    let cont_base = task_of(&project, "continue_scene");
+    assert_eq!(cont_base.output, TaskOutput::ContinuationCandidates);
+    let cont_task = ai::with_continue_scene_request(
+        &cont_base,
+        &ai::ContinueSceneRequest {
+            before_cursor: "灯「おはよ、湊。今日も眠そうだね」".to_owned(),
+            after_cursor: Some("廊下の向こうからチャイムが鳴った。".to_owned()),
+            direction: Some("少し照れた雰囲気".to_owned()),
+            count: Some(3),
+        },
+    )
+    .unwrap();
+    let asm = ai::assemble(&project, &ir, &sources, &cont_task, Some("s010"), 16_384);
+    assert!(asm.problem.is_none(), "{:?}", asm.problem);
+    assert!(asm.user.contains("カーソル直前の本文"));
+    assert!(asm.user.contains("カーソル直後に続く既存の本文"));
+    assert!(asm.user.contains("少し照れた雰囲気"));
+
+    let mock_json = json!({
+        "candidates": [
+            {
+                "label": "感情を深める",
+                "reason": "照れをほぐすやり取り",
+                "text": "湊「……そんなに眠そうに見えるか」 ^ab12\n灯「うん、髪もちょっと跳ねてるよ」"
+            },
+            {
+                "label": "展開を動かす",
+                "reason": "放課後の約束へつなぐ",
+                "text": "灯「ねえ、今日の放課後って空いてる？」\n湊「部室なら顔を出すつもりだけど」"
+            },
+            {
+                "label": "余韻を置く",
+                "reason": "朝の光を描写",
+                "text": "窓から差し込む光が、灯の横顔を淡く照らしていた。"
+            }
+        ]
+    })
+    .to_string();
+    let (url, handle) = start_mock_openai_server(&mock_json);
+    let conn = local_conn(&url);
+    let res = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &cont_task,
+        Some("s010"),
+        &conn,
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = handle.join();
+    assert_eq!(res.continuation_candidates.len(), 3);
+    assert!(
+        !res.continuation_candidates[0].text.contains("^ab12"),
+        "accidental trailing line ID must be stripped: {}",
+        res.continuation_candidates[0].text
+    );
+    assert!(res.unread.is_empty(), "{:?}", res.unread);
+
+    // 3. rephrase_selection の空拒否・行IDあり／なし分岐。
+    let rephrase_base = task_of(&project, "rephrase");
+    assert!(
+        ai::with_rephrase_selection_request(
+            &rephrase_base,
+            &ai::RephraseSelectionRequest {
+                selection: "   ".to_owned(),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    let with_ids = ai::with_rephrase_selection_request(
+        &rephrase_base,
+        &ai::RephraseSelectionRequest {
+            selection: "灯「おはよ、湊」 ^a1b3".to_owned(),
+            line_ids: vec!["^a1b3".to_owned()],
+            direction: Some("もっと元気よく".to_owned()),
+        },
+    )
+    .unwrap();
+    assert!(with_ids.prompt.as_deref().unwrap().contains("^a1b3"));
+    assert!(
+        with_ids
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("もっと元気よく")
+    );
+
+    let without_ids = ai::with_rephrase_selection_request(
+        &rephrase_base,
+        &ai::RephraseSelectionRequest {
+            selection: "まだ保存していない台詞".to_owned(),
+            line_ids: Vec::new(),
+            direction: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        without_ids
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("\"selection\"")
+    );
+}
+
+/// Wave 1 `/tri-review` Rust 回帰テスト（R1〜R9 + シーン／あらすじ出自復元 Undo）。
+#[test]
+fn tri_review_wave1_rust_regressions() {
+    let dir = std::env::temp_dir().join(format!("scn_tri_review_w1_rust_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir_all(&houkago_dir(), &dir);
+    for ty in ["relationship", "place", "term"] {
+        let tmpl = scn_core::scaffold::type_template(ty).unwrap();
+        fs::write(dir.join(format!("bible/types/{ty}.yaml")), tmpl.text).unwrap();
+    }
+    // 1. R6: 作品フォルダ外を指すシンボリックリンクの Bible エントリは読み飛ばして E801（漏洩防止）。
+    #[cfg(unix)]
+    {
+        let outside =
+            std::env::temp_dir().join(format!("scn_tri_review_w1_outside_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.md");
+        fs::write(
+            &secret,
+            "---\nid: leak\nname: 秘密\n---\n外部ファイル中身\n",
+        )
+        .unwrap();
+        let term_dir = dir.join("bible/entries/term");
+        fs::create_dir_all(&term_dir).unwrap();
+        std::os::unix::fs::symlink(&secret, term_dir.join("leak.md")).unwrap();
+        let proj = load_project(&dir).unwrap();
+        assert!(
+            !proj.bible.entries.iter().any(|e| e.id == "leak"),
+            "symlink outside project root must not be loaded into Bible"
+        );
+        assert!(
+            proj.load_diagnostics
+                .iter()
+                .any(|d| d.file.contains("leak.md")),
+            "E801 diagnostic should be emitted for escaping symlink"
+        );
+        let _ = fs::remove_file(term_dir.join("leak.md"));
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    // 2. R1 & R5: 非キャラエントリの ID 衝突防止・1文字漢字の境界判定・背景種別一致・関係ペア分離・抜粋生成。
+    fs::create_dir_all(dir.join("bible/entries/term")).unwrap();
+    fs::create_dir_all(dir.join("bible/entries/place")).unwrap();
+    fs::create_dir_all(dir.join("bible/entries/relationship")).unwrap();
+    // ID がキャラ `akari` と衝突し、1文字漢字名「力」を持つ用語（本文の「努力」で誤爆してはいけない）。
+    fs::write(
+        dir.join("bible/entries/term/akari.md"),
+        "---\nid: akari\nname: 力\n---\n特殊な力の用語。\n",
+    )
+    .unwrap();
+    // 背景名と立ち絵差分名の衝突テスト用：場所の backgrounds は background 種別のみ一致。
+    fs::write(
+        dir.join("bible/entries/place/club.md"),
+        "---\nid: club\nname: 化学準備室\nbackgrounds:\n  - 屋上_夕方\n  - 笑顔\n---\n古い準備室。\n",
+    )
+    .unwrap();
+    // 関係エントリ（akari <-> ren）。変更後差分（before/after）で ren -> minato にしても (ren, minato) を誤検知しない。
+    fs::write(
+        dir.join("bible/entries/relationship/akari_ren.md"),
+        "---\nid: akari_ren\nname: 秘密の約束\nfrom: akari\nto: ren\n---\n昔からの約束。\n",
+    )
+    .unwrap();
+    // テスト用シーンを追加（努力を含むシーン、立ち絵「笑顔」のみのシーン、ren+minato 共演シーン）。
+    let extra_story = r#"## 準備室の噂 #s901
+---
+route: 共通
+summary: 努力と笑顔のシーン
+---
+@立ち絵 蓮 笑顔 ^zz11
+蓮「努力すれば届くはずさ」 ^zz12
+湊「そうだな」 ^zz13
+"#;
+    fs::write(dir.join("story/99_extra.scn"), extra_story).unwrap();
+
+    let project = load_project(&dir).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&dir);
+
+    // R1+R5: 用語 `term/akari.md`（名前「力」）はキャラ `akari` の台詞を漏らさず、「努力」にも誤爆しない。
+    let term_scope = ai::compute_impact_scope(
+        &project,
+        &ir,
+        &sources,
+        "bible/entries/term/akari.md",
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        !term_scope.scenes.iter().any(|s| s.scene == "s901"),
+        "1-char CJK term '力' must not false-match '努力': {:?}",
+        term_scope.scenes
+    );
+    let term_scan = ai::with_impact_scan_request(
+        &task_of(&project, "character_impact_scan"),
+        &project,
+        &ai::ImpactScanRequest {
+            entry: "bible/entries/term/akari.md".to_owned(),
+            change_summary: Some("定義変更".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let term_asm = ai::assemble(&project, &ir, &sources, &term_scan, None, 16_384);
+    assert!(
+        !term_asm
+            .sections
+            .iter()
+            .any(|s| s.item == "impact_excerpts" && s.text.contains("灯「")),
+        "term with id 'akari' must not leak character 'akari' excerpts"
+    );
+
+    // R5: 場所 `place/club.md` の `backgrounds: [屋上_夕方, 笑顔]` は立ち絵差分 `笑顔` のみの s901 を拾わない。
+    let place_scope = ai::compute_impact_scope(
+        &project,
+        &ir,
+        &sources,
+        "bible/entries/place/club.md",
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        !place_scope.scenes.iter().any(|s| s.scene == "s901"),
+        "backgrounds field must not match expression asset '笑顔': {:?}",
+        place_scope.scenes
+    );
+    // 直接参照している伏線（hairpin）は、本文に名前が出なくても impact_excerpts にシーン抜粋を載せる（R1）。
+    let f_scan = ai::with_impact_scan_request(
+        &task_of(&project, "character_impact_scan"),
+        &project,
+        &ai::ImpactScanRequest {
+            entry: "bible/entries/foreshadow/hairpin.md".to_owned(),
+            diffs: vec![ai::FieldDiffItem {
+                key: "payoff".to_owned(),
+                before: None,
+                after: Some(json!(["s901"])),
+            }],
+            change_summary: Some("回収先を追加".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f_asm = ai::assemble(&project, &ir, &sources, &f_scan, None, 16_384);
+    assert!(
+        f_asm
+            .sections
+            .iter()
+            .any(|s| s.item == "impact_excerpts" && s.text.contains("s901")),
+        "foreshadow with after array payoff must produce scene excerpts: {:?}",
+        f_asm.sections.iter().map(|s| s.item).collect::<Vec<_>>()
+    );
+
+    // R5: 関係 `akari_ren` で to: ren -> minato の差分を出しても、akari 不在の (ren, minato) 共演シーン s901 を誤検知しない。
+    let rel_scope = ai::compute_impact_scope(
+        &project,
+        &ir,
+        &sources,
+        "bible/entries/relationship/akari_ren.md",
+        vec![ai::FieldDiffItem {
+            key: "to".to_owned(),
+            before: Some(json!("ren")),
+            after: Some(json!("minato")),
+        }],
+    )
+    .unwrap();
+    assert!(
+        !rel_scope.scenes.iter().any(|s| s.scene == "s901"),
+        "relationship pair change (akari,ren)->(akari,minato) must not falsely match (ren,minato) scene s901: {:?}",
+        rel_scope.scenes
+    );
+
+    // 3. R2: rephrase_selection の 4,000 文字超拒否・全角字下げ保持・専用システム指示・スコープ外フィルタ。
+    let rephrase_base = task_of(&project, "rephrase");
+    assert!(
+        ai::with_rephrase_selection_request(
+            &rephrase_base,
+            &ai::RephraseSelectionRequest {
+                selection: "あ".repeat(4_001),
+                ..Default::default()
+            },
+        )
+        .is_err(),
+        "selections >4000 chars must fail closed instead of silently truncating"
+    );
+    let indented = ai::with_rephrase_selection_request(
+        &rephrase_base,
+        &ai::RephraseSelectionRequest {
+            selection: "\n　夕日が差し込む。\n".to_owned(),
+            line_ids: Vec::new(),
+            direction: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        indented
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("【言い換え対象の選択範囲】\n　夕日が差し込む。"),
+        "leading full-width indent must be preserved"
+    );
+    let sel_asm = ai::assemble(&project, &ir, &sources, &indented, Some("s010"), 16_384);
+    assert!(
+        sel_asm.system.contains("\"selection\"")
+            && !sel_asm.system.contains("行IDのある行だけを対象にし"),
+        "selection diff mode must emit dedicated non-contradictory system prompt: {}",
+        sel_asm.system
+    );
+    // Selection mode filters out non-"selection" proposals & structural headings into unread.
+    let bad_sel_resp = json!({
+        "proposals": [
+            {"line": "a1b3", "before": "x", "after": "y", "reason": "wrong line"},
+            {"line": "selection", "before": "x", "after": "## 勝手に新シーン #bad\n地の文", "reason": "bad heading"},
+            {"line": "selection", "before": "x", "after": "　夕焼けが差し込む。 ^a1b3", "reason": "ok"}
+        ]
+    })
+    .to_string();
+    let (url, handle) = start_mock_openai_server(&bad_sel_resp);
+    let res = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &indented,
+        Some("s010"),
+        &local_conn(&url),
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = handle.join();
+    assert_eq!(res.proposals.len(), 1);
+    assert_eq!(res.proposals[0].line, "selection");
+    assert_eq!(res.proposals[0].after, "　夕焼けが差し込む。");
+    assert_eq!(res.unread.len(), 2, "{:?}", res.unread);
+
+    // 4. R3: impact_fix_scene のシーン不一致・行ID不在・他シーン提案の遮断。
+    let fix_base = task_of(&project, "impact_fix_scene");
+    let fix_task = ai::with_impact_fix_scene_request(
+        &fix_base,
+        &project,
+        &ai::ImpactFixSceneRequest {
+            entry: "bible/entries/character/akari.md".to_owned(),
+            scene: "s010".to_owned(),
+            line: Some("a1b5".to_owned()),
+            message: "一人称修正".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mismatch_asm = ai::assemble(&project, &ir, &sources, &fix_task, Some("s901"), 16_384);
+    assert!(
+        mismatch_asm.problem.is_some(),
+        "mismatched scene between IPC param and request must be refused"
+    );
+    let cross_scene_resp = json!({
+        "proposals": [
+            {"line": "zz12", "before": "蓮「努力すれば届くはずさ」", "after": "蓮「改ざん」", "reason": "other scene"},
+            {"line": "a1b5", "before": "わたし", "after": "ぼく", "reason": "target scene"}
+        ]
+    })
+    .to_string();
+    let (url2, handle2) = start_mock_openai_server(&cross_scene_resp);
+    let fix_res = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &fix_task,
+        Some("s010"),
+        &local_conn(&url2),
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = handle2.join();
+    assert_eq!(fix_res.proposals.len(), 1);
+    assert_eq!(fix_res.proposals[0].line, "a1b5");
+    assert!(
+        fix_res.unread.iter().any(|u| u.contains("^zz12")),
+        "cross-scene proposal must be moved to unread: {:?}",
+        fix_res.unread
+    );
+
+    // 5. R4: continuation_candidates の閉じたスキーマ・見出し/メタ情報拒否・大文字/タブ行ID除去・空応答unread。
+    let schema = ai::continuation_candidates_schema();
+    assert_eq!(schema.schema["additionalProperties"], false);
+    assert_eq!(
+        schema.schema["properties"]["candidates"]["items"]["additionalProperties"],
+        false
+    );
+    let (cands, unread) = ai::parse_continuation_candidates(
+        &json!({
+            "candidates": [
+                {"label": "見出し混入", "reason": null, "text": "## 新シーン #s999\n灯「やあ」"},
+                {"label": "正常", "reason": "自然につなぐ", "text": "灯「行こうか」\t^AB12\n湊「うん」 ^abc"}
+            ]
+        })
+        .to_string(),
+    );
+    assert_eq!(cands.len(), 1);
+    assert_eq!(cands[0].text, "灯「行こうか」\n湊「うん」");
+    assert_eq!(unread.len(), 1);
+    let (empty_c, empty_u) = ai::parse_continuation_candidates("{\"candidates\": []}");
+    assert!(empty_c.is_empty());
+    assert!(
+        !empty_u.is_empty(),
+        "empty candidates array must explain in unread"
+    );
+
+    // 6. R8: 独自項目の relationship 型でも DialogueReflect が #body だけに閉じない。
+    let custom_rel_yaml = "name: 関係\nfields:\n  - key: person_a\n    label: 人物A\n    type: ref<character>\n  - key: person_b\n    label: 人物B\n    type: ref<character>\n  - key: vibe\n    label: 距離感\n    type: text\n";
+    fs::write(dir.join("bible/types/relationship.yaml"), custom_rel_yaml).unwrap();
+    let proj_custom = load_project(&dir).unwrap();
+    let refl = ai::with_field_candidates_request(
+        &task_of(&proj_custom, "character_dialogue_reflect"),
+        &proj_custom,
+        &FieldCandidatesRequest::DialogueReflect(ai::DialogueReflectRequest {
+            entry: "bible/entries/relationship/akari_ren.md".to_owned(),
+            dialogue: "灯「元気？」\n蓮「まあな」".to_owned(),
+            keys: Vec::new(),
+            direction: None,
+        }),
+    )
+    .unwrap();
+    assert!(
+        refl.target_keys
+            .as_ref()
+            .is_some_and(|ks| ks.iter().any(|k| k == "vibe")),
+        "custom relationship field 'vibe' must be included in DialogueReflect target_keys: {:?}",
+        refl.target_keys
+    );
+
+    // 7. シーン修正採用＋出自復元付き Undo（ai/provenance.jsonl が human に戻ること）。
+    let mut ws = scn_core::workspace::Workspace::open(&dir).unwrap();
+    let before_story = ws.text("story/99_extra.scn").unwrap().to_owned();
+    let mut id_gen = scn_core::line_id::LineIdGenerator::new();
+    let adopted = ws
+        .adopt_proposals(
+            "story/99_extra.scn",
+            &[ai::Proposal {
+                line: "zz12".to_owned(),
+                before: Some("蓮「努力すれば届くはずさ」".to_owned()),
+                after: "蓮「きっと届くはずさ」".to_owned(),
+                reason: Some("調整".to_owned()),
+            }],
+            "impact_fix_scene",
+            "mock",
+            Some(&before_story),
+            &mut id_gen,
+        )
+        .unwrap();
+    let saved = adopted.saved.unwrap();
+    assert_eq!(adopted.prior_provenance.len(), 1);
+    assert_eq!(adopted.prior_provenance[0].origin, None);
+    let prov_after_adopt = scn_core::provenance::read_provenance(&dir).unwrap();
+    assert_eq!(
+        prov_after_adopt
+            .latest()
+            .get("zz12")
+            .map(|r| r.origin.as_str()),
+        Some("ai")
+    );
+    ws.restore_files_with_provenance(
+        &[scn_core::workspace::FileChange {
+            path: "story/99_extra.scn".to_owned(),
+            before: Some(before_story.clone()),
+            after: Some(saved.text.clone()),
+        }],
+        &adopted.prior_provenance,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(ws.text("story/99_extra.scn"), Some(before_story.as_str()));
+    let prov_after_undo = scn_core::provenance::read_provenance(&dir).unwrap();
+    assert_eq!(
+        prov_after_undo
+            .latest()
+            .get("zz12")
+            .map(|r| r.origin.as_str()),
+        Some("human")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

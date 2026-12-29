@@ -1889,6 +1889,29 @@ fn ai_context() {
         out.stderr
     );
     let _ = fs::remove_dir_all(&broken_dir);
+
+    // T5-05: `scn ai context impact_fix_scene` が --entry / --scene / --change で文脈を組めること（R10）。
+    let fix_ctx = scn(
+        &[
+            "ai",
+            "context",
+            "impact_fix_scene",
+            "--entry",
+            "bible/entries/character/akari.md",
+            "--scene",
+            "s010",
+            "--change",
+            "一人称を「わたし」から「ぼく」に変えた",
+            ".",
+        ],
+        &repo_root().join("samples/houkago"),
+    );
+    assert_eq!(fix_ctx.code, SUCCESS, "{}", fix_ctx.stderr);
+    assert!(
+        fix_ctx.stdout.contains("対象エントリ") && fix_ctx.stdout.contains("s010"),
+        "{}",
+        fix_ctx.stdout
+    );
 }
 
 /// `--no-ai-drafts`（T3-9）：AI下書きのシーンの台詞と地の文を省く（台本の行、通読の本文）。

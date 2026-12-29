@@ -1645,6 +1645,22 @@ fn run_ai_context(
                 },
             )
             .map_err(CliError::Refused)?,
+            ai::TaskOutput::Diff
+                if task.id == "impact_fix_scene"
+                    || task.context.contains(&ai::ContextItem::TargetEntry) =>
+            {
+                ai::with_impact_fix_scene_request(
+                    task,
+                    &project,
+                    &ai::ImpactFixSceneRequest {
+                        entry: entry_path.to_owned(),
+                        scene: scene.unwrap_or_default().to_owned(),
+                        message: change.unwrap_or_default().to_owned(),
+                        ..Default::default()
+                    },
+                )
+                .map_err(CliError::Refused)?
+            }
             ai::TaskOutput::Entries => {
                 if change.is_some() {
                     eprintln!("{} では --change を使いません", task.id);
