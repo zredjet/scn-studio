@@ -10,7 +10,11 @@ import {
   type CharacterDevTab,
   type PartnerCharacter,
 } from "../bible/CharacterDevPanel.tsx";
-import { EMPTY_DIFFS, EMPTY_UNDO } from "../bible/characterDev.ts";
+import {
+  EMPTY_DIFFS,
+  EMPTY_UNDO,
+  supportsDialogue,
+} from "../bible/characterDev.ts";
 import { entryName, formFields } from "../bible/fields.ts";
 import { BODY_KEY } from "../bible/origin.ts";
 import { readBible } from "../core/api.ts";
@@ -83,7 +87,10 @@ export function CharacterWorkbench({
       });
   }, [settingsVersion, syncFromBible]);
 
-  const characters = useMemo(
+  const isDialogueTask =
+    task.output === "dialogue" || task.id === "character_dialogue_reflect";
+
+  const allCharacters = useMemo(
     () =>
       (data?.files ?? []).filter(
         (
@@ -95,22 +102,81 @@ export function CharacterWorkbench({
     [data],
   );
 
-  const activePath = resolveTargetKey(characters, selectedPath, (f) => f.path);
+  // 対象エントリ一覧：掛け合いタスクはキャラ／関係のみ、それ以外は全設定DB型（キャラ先頭＋型定義順。T5-06）。
+  const entries = useMemo(() => {
+    if (data === null) return [];
+    const charType = data.character_type;
+    const typeOrder = new Map<string, number>();
+    typeOrder.set(charType, 0);
+    let idx = 1;
+    for (const t of data.types) {
+      if (!typeOrder.has(t.id)) typeOrder.set(t.id, idx++);
+    }
+    const valid = data.files.filter(
+      (
+        f,
+      ): f is EntryFile & {
+        readonly entry: NonNullable<EntryFile["entry"]>;
+      } =>
+        f.entry !== null &&
+        (!isDialogueTask || supportsDialogue(f.entry.type_id, charType)),
+    );
+    return [...valid].sort((a, b) => {
+      const ta = typeOrder.get(a.entry.type_id) ?? 999;
+      const tb = typeOrder.get(b.entry.type_id) ?? 999;
+      if (ta !== tb) return ta - tb;
+      return a.path.localeCompare(b.path);
+    });
+  }, [data, isDialogueTask]);
+
+  const entryGroups = useMemo(() => {
+    if (data === null) return [];
+    const names = new Map(data.types.map((t) => [t.id, t.name]));
+    const map = new Map<
+      string,
+      {
+        readonly typeId: string;
+        readonly typeName: string;
+        readonly items: (EntryFile & {
+          readonly entry: NonNullable<EntryFile["entry"]>;
+        })[];
+      }
+    >();
+    for (const f of entries) {
+      const tid = f.entry.type_id;
+      let group = map.get(tid);
+      if (group === undefined) {
+        group = {
+          typeId: tid,
+          typeName: names.get(tid) ?? tid,
+          items: [],
+        };
+        map.set(tid, group);
+      }
+      group.items.push(f);
+    }
+    return [...map.values()];
+  }, [data, entries]);
+
+  const activePath = resolveTargetKey(entries, selectedPath, (f) => f.path);
   const activeFile =
     activePath === null
       ? null
-      : (characters.find((f) => f.path === activePath) ?? null);
+      : (entries.find((f) => f.path === activePath) ?? null);
   const entry = activeFile?.entry ?? null;
   const entryText = activeFile?.text ?? null;
 
-  const charType = useMemo(
-    () => data?.types.find((t) => t.id === data.character_type) ?? null,
-    [data],
+  const entryType = useMemo(
+    () =>
+      entry === null
+        ? null
+        : (data?.types.find((t) => t.id === entry.type_id) ?? null),
+    [data, entry],
   );
   const fields = useMemo(
     () =>
-      entry === null ? [] : formFields(charType ?? undefined, entry).fields,
-    [charType, entry],
+      entry === null ? [] : formFields(entryType ?? undefined, entry).fields,
+    [entryType, entry],
   );
   const fieldLabels = useMemo(
     () =>
@@ -122,14 +188,14 @@ export function CharacterWorkbench({
   );
   const otherCharacters = useMemo<readonly PartnerCharacter[]>(
     () =>
-      characters
+      allCharacters
         .filter((f) => f.path !== activePath)
         .map((f) => ({
           id: f.entry.id,
           name: entryName(f.entry),
           path: f.path,
         })),
-    [characters, activePath],
+    [allCharacters, activePath],
   );
 
   const adoptBatch = (
@@ -145,7 +211,7 @@ export function CharacterWorkbench({
   ) => {
     if (entry === null || entryText === null) {
       return Promise.resolve({
-        error: "キャラクターが選ばれていません",
+        error: "設定エントリが選ばれていません",
         changedCount: 0,
         snapshotFile: null,
         snapshotProblem: null,
@@ -183,7 +249,7 @@ export function CharacterWorkbench({
   const undoChanges = () => {
     if (entry === null) {
       return Promise.resolve({
-        error: "キャラクターが選ばれていません",
+        error: "設定エントリが選ばれていません",
         provenanceProblem: null,
       });
     }
@@ -200,7 +266,7 @@ export function CharacterWorkbench({
     if (entry === null) {
       return Promise.resolve({
         file: null,
-        error: "キャラクターが選ばれていません",
+        error: "設定エントリが選ばれていません",
         problem: null,
       });
     }
@@ -237,11 +303,13 @@ export function CharacterWorkbench({
   if (data === null) {
     return <p className="context-empty">設定DBを読み込んでいます…</p>;
   }
-  if (characters.length === 0 || entry === null) {
+  if (entries.length === 0 || entry === null) {
     return (
       <div className="ai-workbench-empty">
         <p className="context-empty">
-          キャラクターのエントリがありません。設定DBの画面でキャラクターを作成すると、ここから深掘り・見直し・影響確認を行えます。
+          {isDialogueTask
+            ? "試し掛け合いの対象（キャラクターまたは関係）がありません。設定DBの画面で作成すると、ここから実行できます。"
+            : "設定DBのエントリがありません。設定DBの画面でエントリを作成すると、ここから深掘り・見直し・影響確認を行えます。"}
         </p>
         <button
           type="button"
@@ -279,16 +347,22 @@ export function CharacterWorkbench({
     <div className="ai-workbench">
       <div className="ai-workbench-target">
         <label className="ai-scene-select">
-          <span>対象のキャラクター</span>
+          <span>
+            {isDialogueTask ? "対象のキャラ／関係" : "対象の設定エントリ"}
+          </span>
           <select
             className="select"
             value={entry.path}
             onChange={(e) => setSelectedPath(e.target.value)}
           >
-            {characters.map((f) => (
-              <option key={f.path} value={f.path}>
-                {entryName(f.entry)}（{f.entry.id}）
-              </option>
+            {entryGroups.map((group) => (
+              <optgroup key={group.typeId} label={group.typeName}>
+                {group.items.map((f) => (
+                  <option key={f.path} value={f.path}>
+                    {entryName(f.entry)}（{f.entry.id}）
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
@@ -303,7 +377,8 @@ export function CharacterWorkbench({
 
       <details className="ai-workbench-summary">
         <summary>
-          現在の設定（{entryName(entry)} · 入力済み {filledFields.length}項目
+          現在の設定（{entryType?.name ?? entry.type_id}：{entryName(entry)} ·
+          入力済み {filledFields.length}項目
           {entry.body.trim() !== "" ? "＋本文" : ""}）
         </summary>
         <dl className="kv ai-workbench-kv">
@@ -327,6 +402,8 @@ export function CharacterWorkbench({
           entry={entry}
           entryText={entryText}
           characterName={entryName(entry)}
+          characterType={data.character_type}
+          typeName={entryType?.name ?? entry.type_id}
           fields={fields}
           fieldLabels={fieldLabels}
           otherCharacters={otherCharacters}

@@ -31,7 +31,7 @@ import {
   Compartment,
   type Extension,
   Prec,
-  type Text,
+  Text,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { scn } from "@scn-studio/lezer-scn";
@@ -45,6 +45,11 @@ import type {
 } from "../core/types.ts";
 import { IS_MAC } from "../shell/palette.ts";
 import { type AssistEnv, assistEnv, completion } from "./complete.ts";
+import {
+  applyLineIdInlinePatch,
+  buildContinuationInsert,
+  buildReplaceRangePatch,
+} from "./editorAi.ts";
 import { aiFindingLines, aiFindingMarks } from "./findings.ts";
 import {
   type FindContext,
@@ -94,6 +99,41 @@ export interface Focus {
   readonly seq: number;
   /** カーソルだけを動かし、エディタにフォーカスを入れない（ほかの画面で選んだシーン。T4-34）。 */
   readonly quiet?: boolean;
+}
+
+/** エディタの選択範囲・カーソル前後文脈スナップショット（T5-07 右パネル AI 支援用）。 */
+export interface EditorSelectionSnapshot {
+  readonly file: string;
+  readonly from: number;
+  readonly to: number;
+  readonly head: number;
+  readonly hasSelection: boolean;
+  /** 選択範囲の本文（未選択時はカーソル行の本文）。 */
+  readonly selectedText: string;
+  readonly rangeFrom: number;
+  readonly rangeTo: number;
+  /** カーソル行の行末オフセット（続き挿入の基準）。 */
+  readonly lineEnd: number;
+  readonly lineNumber: number;
+  /** カーソル直前までの本文抜粋。 */
+  readonly beforeCursor: string;
+  /** カーソル直後の本文抜粋。 */
+  readonly afterCursor: string;
+}
+
+/** エディタへのインライン編集（言い換え反映・続き挿入。通常の `⌘Z` Undo 履歴へ積む。T5-07）。 */
+export interface EditorInlineEdit {
+  readonly file: string;
+  readonly seq: number;
+  readonly openSeq: number;
+  readonly mode: "replace_range" | "replace_line_id" | "insert_continuation";
+  readonly from: number;
+  readonly to: number;
+  readonly expected: string | null;
+  readonly lineId?: string | null;
+  readonly expectedBefore?: string | null;
+  readonly appliedKey?: string;
+  readonly insert: string;
 }
 
 /** 本文の置き換え（外部の変更の読み込み直し）。 */
@@ -156,6 +196,18 @@ interface Props {
   readonly onToggleView: (file: string) => void;
   /** カーソルが止まった（エディタの位置）。変換中は知らせない。 */
   readonly onCursor: (file: string, offset: number) => void;
+  /** 選択範囲・カーソル前後文脈の通知（T5-07 右パネル AI 支援用。変換中は知らせない）。 */
+  readonly onSelection?: (snapshot: EditorSelectionSnapshot | null) => void;
+  /** 作品セッションの通し番号（作品切替後の古いインライン編集再生を防ぐ）。 */
+  readonly openSeq?: number;
+  /** 右パネル AI 支援からのインライン編集（言い換え反映・続き挿入。T5-07）。 */
+  readonly inlineEdit?: EditorInlineEdit | null;
+  readonly onInlineEditResult?: (
+    seq: number,
+    ok: boolean,
+    message: string,
+    appliedKey?: string,
+  ) => void;
   /** 定義へ移る（F12、Mod-クリック）。 */
   readonly onDefinition: (definition: Definition) => void;
   /** クイックオープンのキー（Mod-P）が押された。 */
@@ -225,6 +277,10 @@ export function Editor({
   onReplaceSkipped,
   onToggleView,
   onCursor,
+  onSelection,
+  openSeq = 0,
+  inlineEdit = null,
+  onInlineEditResult,
   onDefinition,
   onQuickOpen,
   onPlayHere,
@@ -283,6 +339,9 @@ export function Editor({
     onReplaceSkipped,
     onToggleView,
     onCursor,
+    onSelection,
+    openSeq,
+    onInlineEditResult,
     onDefinition,
     onQuickOpen,
     onPlayHere,
@@ -309,6 +368,9 @@ export function Editor({
     onReplaceSkipped,
     onToggleView,
     onCursor,
+    onSelection,
+    openSeq,
+    onInlineEditResult,
     onDefinition,
     onQuickOpen,
     onPlayHere,
@@ -381,7 +443,7 @@ export function Editor({
     editor: props.current.editorSettings,
   });
 
-  /** カーソルが止まったら、その位置を知らせる。変換中は知らせない。 */
+  /** カーソルが止まったら、その位置と選択スナップショットを知らせる。変換中は知らせない。 */
   const scheduleCursor = () => {
     if (cursorTimer.current !== null) clearTimeout(cursorTimer.current);
     cursorTimer.current = setTimeout(() => {
@@ -389,7 +451,46 @@ export function Editor({
       const v = view.current;
       const current = loaded.current;
       if (v === null || current === null || isComposing(v)) return;
-      props.current.onCursor(current.file, v.state.selection.main.head);
+      const sel = v.state.selection.main;
+      props.current.onCursor(current.file, sel.head);
+      if (props.current.onSelection !== undefined) {
+        const doc = v.state.doc;
+        const headLine = doc.lineAt(sel.head);
+        const hasSelection = sel.from !== sel.to;
+        const rangeFrom = hasSelection ? sel.from : headLine.from;
+        let rangeTo = hasSelection ? sel.to : headLine.to;
+        // 執筆表示では clampSelection が末尾の隠し行ID（` ^xxxx`）の手前で選択終端を止める。
+        // 終端行の残りが末尾の行IDだけなら行末まで含め、行IDの取りこぼし・二重付与を防ぐ。
+        if (hasSelection) {
+          const rawEndLine = doc.lineAt(sel.to);
+          const endLine =
+            sel.to > sel.from && sel.to === rawEndLine.from
+              ? doc.line(rawEndLine.number - 1)
+              : rawEndLine;
+          if (sel.to <= endLine.to) {
+            const trailing = endLine.text.slice(sel.to - endLine.from);
+            if (/^[\t ]+\^[a-z0-9]{4,12}[\t ]*$/.test(trailing)) {
+              rangeTo = endLine.to;
+            }
+          }
+        }
+        const beforeStart = Math.max(0, headLine.to - 1400);
+        const afterEnd = Math.min(doc.length, headLine.to + 500);
+        props.current.onSelection({
+          file: current.file,
+          from: sel.from,
+          to: sel.to,
+          head: sel.head,
+          hasSelection,
+          selectedText: doc.sliceString(rangeFrom, rangeTo),
+          rangeFrom,
+          rangeTo,
+          lineEnd: headLine.to,
+          lineNumber: headLine.number,
+          beforeCursor: doc.sliceString(beforeStart, headLine.to),
+          afterCursor: doc.sliceString(headLine.to, afterEnd),
+        });
+      }
     }, CURSOR_DELAY_MS);
   };
 
@@ -729,6 +830,11 @@ export function Editor({
     save: () => startSave(),
     compositionStarted: () => {
       defSeq.current += 1;
+      if (cursorTimer.current !== null) {
+        clearTimeout(cursorTimer.current);
+        cursorTimer.current = null;
+      }
+      props.current.onSelection?.(null);
       const v = view.current;
       if (v !== null) {
         // 変換中は補完の窓を出さない（.claude/rules/frontend.md）。
@@ -745,6 +851,7 @@ export function Editor({
       composed.current = null;
       // 変換中に止めていた解析の依頼、診断の反映、本文の置き換え、保存を、変換が終わってから行う。
       schedule();
+      scheduleCursor();
       setTimeout(() => {
         // 変換中に見送った執筆表示の飾りを作り直す。
         view.current?.dispatch({ effects: refreshWriting.of(null) });
@@ -933,6 +1040,133 @@ export function Editor({
   useEffect(() => {
     if (replace !== null) replaceRef.current(replace);
   }, [replace]);
+
+  // T5-07：右パネル AI 支援からのインライン編集（通常トランザクションで適用し ⌘Z Undo 可能にする）。
+  // マウント時の古い inlineEdit（作品切替等）は再生しない。
+  const inlineSeen = useRef(inlineEdit?.seq ?? 0);
+  useEffect(() => {
+    if (inlineEdit === null || inlineEdit.seq === inlineSeen.current) return;
+    inlineSeen.current = inlineEdit.seq;
+    const v = view.current;
+    const current = loaded.current;
+    const report = props.current.onInlineEditResult;
+    const key = inlineEdit.appliedKey;
+    if (inlineEdit.openSeq !== (props.current.openSeq ?? 0)) {
+      return;
+    }
+    if (v === null || current === null || current.file !== inlineEdit.file) {
+      report?.(
+        inlineEdit.seq,
+        false,
+        "別の章が開かれているため反映できませんでした。",
+        key,
+      );
+      return;
+    }
+    if (isComposing(v)) {
+      report?.(
+        inlineEdit.seq,
+        false,
+        "日本語入力の変換中は本文へ反映できません。確定してからもう一度押してください。",
+        key,
+      );
+      return;
+    }
+    const docText = v.state.doc.toString();
+    if (inlineEdit.mode === "replace_line_id") {
+      const patch =
+        inlineEdit.lineId != null
+          ? applyLineIdInlinePatch(
+              docText,
+              inlineEdit.lineId,
+              inlineEdit.insert,
+              inlineEdit.expectedBefore,
+            )
+          : null;
+      if (patch === null) {
+        report?.(
+          inlineEdit.seq,
+          false,
+          `対象の行（^${inlineEdit.lineId ?? ""}）が変わっているか見つからないため反映できませんでした。`,
+          key,
+        );
+        return;
+      }
+      v.dispatch({
+        changes: { from: patch.from, to: patch.to, insert: patch.insert },
+        // 執筆表示でも隠し行ID（` ^xxxx`）の手前にカーソルを置く。
+        selection: { anchor: patch.cursorPos },
+        effects: EditorView.scrollIntoView(patch.from, { y: "center" }),
+      });
+      v.focus();
+      report?.(
+        inlineEdit.seq,
+        true,
+        "本文へ反映しました（⌘Z で元に戻せます）",
+        key,
+      );
+      return;
+    }
+    if (inlineEdit.mode === "replace_range") {
+      const patch = buildReplaceRangePatch(
+        docText,
+        inlineEdit.from,
+        inlineEdit.to,
+        inlineEdit.expected,
+        inlineEdit.insert,
+      );
+      if (patch === null) {
+        report?.(
+          inlineEdit.seq,
+          false,
+          "選択範囲の本文が変更されているか、反映できない形式のため反映できませんでした。",
+          key,
+        );
+        return;
+      }
+      // CRLF ファイル（lineSeparator="\r\n"）でも複数行を正しく改行分割するため Text.of を渡す。
+      const insertText = Text.of(patch.lines);
+      v.dispatch({
+        changes: { from: patch.from, to: patch.to, insert: insertText },
+        selection: { anchor: patch.from + insertText.length },
+        effects: EditorView.scrollIntoView(patch.from, { y: "center" }),
+      });
+      v.focus();
+      report?.(
+        inlineEdit.seq,
+        true,
+        "選択範囲を言い換えました（⌘Z で元に戻せます）",
+        key,
+      );
+      return;
+    }
+    // 続き挿入は常に現在のライブカーソル行末へ差し込み、行や行IDの途中を割らない。
+    const liveHead = v.state.selection.main.head;
+    const patch = buildContinuationInsert(docText, liveHead, inlineEdit.insert);
+    if (patch === null) {
+      report?.(
+        inlineEdit.seq,
+        false,
+        "挿入できる本文が空か、見出し・メタ情報が含まれているため挿入できませんでした。",
+        key,
+      );
+      return;
+    }
+    const insertText = Text.of(patch.lines);
+    const endPos = patch.from + insertText.length;
+    v.dispatch({
+      changes: { from: patch.from, to: patch.to, insert: insertText },
+      selection: { anchor: endPos },
+      effects: EditorView.scrollIntoView(endPos, { y: "center" }),
+    });
+    v.focus();
+    report?.(
+      inlineEdit.seq,
+      true,
+      "カーソル位置へ挿入しました（⌘Z で元に戻せます）",
+      key,
+    );
+  }, [inlineEdit]);
 
   useEffect(() => {
     const v = view.current;

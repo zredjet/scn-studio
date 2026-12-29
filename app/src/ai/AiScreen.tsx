@@ -25,6 +25,7 @@ import type {
   SceneSummary,
   Summary,
 } from "../core/types.ts";
+import { isRephraseSelectionRequest } from "../editor/editorAi.ts";
 import type { PlotAi as PlotPanelAi } from "../graph/PlotAiPanel.tsx";
 import { AiMark } from "../shell/AiMark.tsx";
 import { Icon } from "../shell/icons.tsx";
@@ -350,7 +351,15 @@ export function AiScreen({
   const connectionBlocked = connectionBlocker(info);
   const isRunning = running !== null;
   const thisRunning = running?.task === task.id;
-  const result = results.get(task.id);
+  const rawResult = results.get(task.id);
+  // エディタ右パネルの選択範囲言い換え（line:"selection" 等）は AI 画面のシーン全体 ProposalPanel へ混ぜない。
+  const result =
+    task.output === "diff" &&
+    rawResult !== undefined &&
+    rawResult.kind !== "cancelled" &&
+    isRephraseSelectionRequest(rawResult.request)
+      ? undefined
+      : rawResult;
   const cloud = info.connection?.cloud === true;
   const mustConfirm = currentMustConfirm;
   const prepare = () => {
@@ -1229,8 +1238,8 @@ export function AiScreen({
                             <p>
                               影響範囲スキャンの指摘{" "}
                               {(result.impactFindings ?? []).length}
-                              件。設定DBのキャラクター画面の「キャラ深掘りAI →
-                              影響確認」から該当箇所へ移動やメモ保存ができます。
+                              件。設定DBの「深掘りAI →
+                              影響確認」から修正案生成・該当箇所への移動・メモ保存ができます。
                             </p>
                             {(result.impactFindings ?? []).length > 0 && (
                               <ul className="ai-idea-list">
@@ -1242,6 +1251,40 @@ export function AiScreen({
                                   </li>
                                 ))}
                               </ul>
+                            )}
+                          </div>
+                        )}
+                        {task.output === "continuation_candidates" && (
+                          <div className="export-info">
+                            <p>
+                              続きの候補{" "}
+                              {(result.continuationCandidates ?? []).length}
+                              方向。本文画面の右パネル「AI
+                              支援」からカーソル位置へそのまま挿入できます。
+                            </p>
+                            {(result.continuationCandidates ?? []).length >
+                              0 && (
+                              <div className="char-dev-cards-grid">
+                                {(result.continuationCandidates ?? []).map(
+                                  (c, i) => (
+                                    <article
+                                      // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順番が変わらない
+                                      key={i}
+                                      className="char-dev-candidate"
+                                    >
+                                      <strong>{c.label}</strong>
+                                      {c.reason !== null && (
+                                        <p className="t-caption t-2">
+                                          {c.reason}
+                                        </p>
+                                      )}
+                                      <pre className="char-dev-dialogue-text">
+                                        {c.text}
+                                      </pre>
+                                    </article>
+                                  ),
+                                )}
+                              </div>
                             )}
                           </div>
                         )}

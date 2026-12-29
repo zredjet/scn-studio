@@ -228,7 +228,12 @@ export function QuickRun({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={shown.assembled.problem !== null || running !== null}
+              disabled={
+                shown.assembled.problem !== null ||
+                running !== null ||
+                blocked !== null ||
+                (disabledReason ?? null) !== null
+              }
               onClick={() => {
                 setPrepared(null);
                 runner.onRun(info, scene, shown.digest);

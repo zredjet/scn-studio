@@ -2,16 +2,35 @@
 // 読み書きした変数、使った素材と、このファイルの問題、今のシーンの AI の指摘（T3-7）。データはコアの
 // assist::scene_info（T1-8、D047）。検索の欄で「すべての章」を探している間は、検索の結果（見本 02b。T4-22）。
 
+import {
+  type KeyboardEvent,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { type FindingRecord, SEVERITY_LABEL } from "../ai/model.ts";
 import { CheckList } from "../check/CheckList.tsx";
 import type { IrDiagnostic, SceneInfo, SceneSummary } from "../core/types.ts";
+import type {
+  EditorInlineEdit,
+  EditorSelectionSnapshot,
+} from "../editor/Editor.tsx";
+import {
+  type EditorAiAdapter,
+  EditorAiPanel,
+} from "../editor/EditorAiPanel.tsx";
 import {
   type FoundAll,
   type FoundMatch,
   sceneAt,
 } from "../editor/projectSearch.ts";
 import { Icon } from "./icons.tsx";
-import { PanelResizeHandle, PanelWidthBar } from "./PanelLayoutContext.tsx";
+import {
+  PanelLayoutContext,
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "./PanelLayoutContext.tsx";
 
 interface Props {
   /** すべての章の検索の結果（探していなければ null。T4-22）。 */
@@ -37,6 +56,30 @@ interface Props {
   readonly onGoToFinding: (record: FindingRecord) => void;
   /** 指摘を閉じる（一覧と行の印から消す）。 */
   readonly onDismissFinding: (id: string) => void;
+  /** T5-07：本文右パネルの 1 クリック AI 支援。 */
+  readonly visible?: boolean;
+  readonly currentFile?: string | null;
+  readonly currentSceneSummary?: SceneSummary | null;
+  readonly selection?: EditorSelectionSnapshot | null;
+  readonly editorAi?: EditorAiAdapter;
+  readonly onApplyInlineEdit?: (
+    edit: Omit<EditorInlineEdit, "seq" | "openSeq">,
+  ) => void;
+  readonly onRememberSelection?: (
+    reqKey: string,
+    snap: EditorSelectionSnapshot,
+  ) => void;
+  readonly getSelectionSnapshot?: (
+    reqKey: string,
+  ) => EditorSelectionSnapshot | null;
+  readonly appliedInlineKeys?: ReadonlySet<string>;
+  readonly inlineFeedback?: {
+    readonly ok: boolean;
+    readonly message: string;
+  } | null;
+  readonly onSetInlineFeedback?: (
+    feedback: { readonly ok: boolean; readonly message: string } | null,
+  ) => void;
 }
 
 const ASSET_KIND = {
@@ -69,7 +112,53 @@ export function ContextPanel({
   findings,
   onGoToFinding,
   onDismissFinding,
+  currentFile = null,
+  currentSceneSummary = null,
+  selection = null,
+  editorAi,
+  onApplyInlineEdit,
+  visible = true,
+  onRememberSelection,
+  getSelectionSnapshot,
+  appliedInlineKeys,
+  inlineFeedback = null,
+  onSetInlineFeedback,
 }: Props) {
+  const [tab, setTab] = useState<"scene" | "ai">("scene");
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const layout = useContext(PanelLayoutContext);
+  const prevAiFocusRef = useRef((layout?.aiFocus ?? false) && visible);
+
+  // 本文画面が表示されているときに AI フォーカス（⌥⌘A）を有効化したら自動で「AI 支援」タブを開く（T5-07）。
+  // 全章検索結果が開いている場合は閉じて AI 支援パネルが見えるようにする。
+  useEffect(() => {
+    const now = (layout?.aiFocus ?? false) && visible;
+    if (now && !prevAiFocusRef.current && editorAi !== undefined) {
+      setTab("ai");
+      if (found !== null) onCloseFound();
+    }
+    prevAiFocusRef.current = now;
+  }, [layout?.aiFocus, visible, editorAi, found, onCloseFound]);
+
+  const onTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let next = index;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      next = index === 0 ? 1 : 0;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    setTab(next === 0 ? "scene" : "ai");
+    tabRefs.current[next]?.focus();
+  };
+
   // 素材は種類ごとに1行にまとめる（立ち絵は「灯/笑顔・灯/真顔」）。カタログに無いものは仮素材。
   const assets = new Map<string, { name: string; registered: boolean }[]>();
   for (const a of scene?.assets ?? []) {
@@ -92,170 +181,249 @@ export function ContextPanel({
     );
   }
 
-  return (
+  const activeTab = editorAi === undefined ? "scene" : tab;
+  const sceneBody = (
     <>
-      <PanelResizeHandle />
-      <aside className="context-panel ctx-column" aria-label="このシーン">
-        <PanelWidthBar />
-        <div className="panel-head">
-          <h2 className="h-label">
-            {scene === null ? "このファイル" : "このシーン"}
-          </h2>
-        </div>
-        {scene !== null && (
-          <>
-            <section className="section" aria-label="登場キャラ">
-              <h3 className="h-label">登場キャラ</h3>
-              {scene.characters.length === 0 && (
-                <p className="empty">このシーンには出ていません。</p>
-              )}
-              {scene.characters.map((c) => (
-                <div key={c.id} className="card character-card">
-                  <div className="character-head">
-                    <span className="character-initial" aria-hidden="true">
-                      {[...c.name][0] ?? ""}
-                    </span>
-                    <div className="character-name">
-                      <strong>{c.name}</strong>
-                      <span className="t-caption t-3">
-                        {c.id} · このシーンの台詞 {c.lines}行
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-link btn-sm"
-                      title="設定DBで開く"
-                      onClick={() => onOpenCharacter(c.id)}
-                    >
-                      設定
-                    </button>
-                  </div>
-                  {(c.first_person !== null || c.speech !== null) && (
-                    <dl className="kv">
-                      {c.first_person !== null && (
-                        <>
-                          <dt>一人称</dt>
-                          <dd>{c.first_person}</dd>
-                        </>
-                      )}
-                      {c.speech !== null && (
-                        <>
-                          <dt>口調</dt>
-                          <dd>{c.speech}</dd>
-                        </>
-                      )}
-                    </dl>
-                  )}
-                </div>
-              ))}
-            </section>
-            <section className="section" aria-label="変数">
-              <h3 className="h-label">変数</h3>
-              {scene.variables.length === 0 ? (
-                <p className="empty">読み書きしていません。</p>
-              ) : (
-                <ul className="context-rows">
-                  {scene.variables.map((v) => (
-                    <li key={v.key}>
-                      <span className="mono context-var">{v.key}</span>
-                      {v.type === null && (
-                        <span className="tag tag-warn">宣言なし</span>
-                      )}
-                      <span className="context-right">
-                        {usage(v.reads, v.writes)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-            <section className="section" aria-label="素材">
-              <h3 className="h-label">素材</h3>
-              {assets.size === 0 ? (
-                <p className="empty">使っていません。</p>
-              ) : (
-                <dl className="kv">
-                  {[...assets].map(([kind, list]) => (
-                    <div key={kind} className="kv-row">
-                      <dt>{kind}</dt>
-                      <dd>
-                        {list.map((a, i) => (
-                          <span key={a.name}>
-                            {i > 0 && "・"}
-                            {a.name}
-                            {!a.registered && (
-                              <span className="tag tag-ph context-ph">
-                                仮素材
-                              </span>
-                            )}
-                          </span>
-                        ))}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </section>
-          </>
-        )}
-        <div className="section context-problems">
-          <CheckList
-            heading={scene === null ? "このファイルの問題" : "このシーンの問題"}
-            diagnostics={diagnostics}
-            files={files}
-            onSelect={onSelectDiagnostic}
-            onRegister={onRegister}
-            textOf={textOf}
-            scenes={scenes}
-          />
-        </div>
-        {findings.length > 0 && (
-          <section
-            className="section context-ai-findings"
-            aria-label="AIの指摘"
-          >
-            <h3 className="h-label">AIの指摘</h3>
-            {findings.map((r) => (
-              <div key={r.id} className="ai-finding-card">
-                <span className="ai-finding-source">
-                  {r.taskName} · {r.source}
-                </span>
-                <span>
-                  <span className={`ai-severity ${r.finding.severity}`}>
-                    {SEVERITY_LABEL[r.finding.severity]}
+      {scene !== null && (
+        <>
+          <section className="section" aria-label="登場キャラ">
+            <h3 className="h-label">登場キャラ</h3>
+            {scene.characters.length === 0 && (
+              <p className="empty">このシーンには出ていません。</p>
+            )}
+            {scene.characters.map((c) => (
+              <div key={c.id} className="card character-card">
+                <div className="character-head">
+                  <span className="character-initial" aria-hidden="true">
+                    {[...c.name][0] ?? ""}
                   </span>
-                  {r.finding.line !== null && (
-                    <span className="context-mono"> ^{r.finding.line} </span>
-                  )}
-                  {r.finding.message}
-                  {r.finding.unresolved && (
-                    <span className="context-faint">
-                      （行が見つかりません）
+                  <div className="character-name">
+                    <strong>{c.name}</strong>
+                    <span className="t-caption t-3">
+                      {c.id} · このシーンの台詞 {c.lines}行
                     </span>
-                  )}
-                </span>
-                <div className="ai-finding-actions">
+                  </div>
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    disabled={
-                      r.finding.file === null || r.finding.span === null
-                    }
-                    onClick={() => onGoToFinding(r)}
+                    className="btn btn-link btn-sm"
+                    title="設定DBで開く"
+                    onClick={() => onOpenCharacter(c.id)}
                   >
-                    行へ移動
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onDismissFinding(r.id)}
-                  >
-                    閉じる
+                    設定
                   </button>
                 </div>
+                {(c.first_person !== null || c.speech !== null) && (
+                  <dl className="kv">
+                    {c.first_person !== null && (
+                      <>
+                        <dt>一人称</dt>
+                        <dd>{c.first_person}</dd>
+                      </>
+                    )}
+                    {c.speech !== null && (
+                      <>
+                        <dt>口調</dt>
+                        <dd>{c.speech}</dd>
+                      </>
+                    )}
+                  </dl>
+                )}
               </div>
             ))}
           </section>
+          <section className="section" aria-label="変数">
+            <h3 className="h-label">変数</h3>
+            {scene.variables.length === 0 ? (
+              <p className="empty">読み書きしていません。</p>
+            ) : (
+              <ul className="context-rows">
+                {scene.variables.map((v) => (
+                  <li key={v.key}>
+                    <span className="mono context-var">{v.key}</span>
+                    {v.type === null && (
+                      <span className="tag tag-warn">宣言なし</span>
+                    )}
+                    <span className="context-right">
+                      {usage(v.reads, v.writes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          <section className="section" aria-label="素材">
+            <h3 className="h-label">素材</h3>
+            {assets.size === 0 ? (
+              <p className="empty">使っていません。</p>
+            ) : (
+              <dl className="kv">
+                {[...assets].map(([kind, list]) => (
+                  <div key={kind} className="kv-row">
+                    <dt>{kind}</dt>
+                    <dd>
+                      {list.map((a, i) => (
+                        <span key={a.name}>
+                          {i > 0 && "・"}
+                          {a.name}
+                          {!a.registered && (
+                            <span className="tag tag-ph context-ph">
+                              仮素材
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </section>
+        </>
+      )}
+      <div className="section context-problems">
+        <CheckList
+          heading={scene === null ? "このファイルの問題" : "このシーンの問題"}
+          diagnostics={diagnostics}
+          files={files}
+          onSelect={onSelectDiagnostic}
+          onRegister={onRegister}
+          textOf={textOf}
+          scenes={scenes}
+        />
+      </div>
+      {findings.length > 0 && (
+        <section className="section context-ai-findings" aria-label="AIの指摘">
+          <h3 className="h-label">AIの指摘</h3>
+          {findings.map((r) => (
+            <div key={r.id} className="ai-finding-card">
+              <span className="ai-finding-source">
+                {r.taskName} · {r.source}
+              </span>
+              <span>
+                <span className={`ai-severity ${r.finding.severity}`}>
+                  {SEVERITY_LABEL[r.finding.severity]}
+                </span>
+                {r.finding.line !== null && (
+                  <span className="context-mono"> ^{r.finding.line} </span>
+                )}
+                {r.finding.message}
+                {r.finding.unresolved && (
+                  <span className="context-faint">（行が見つかりません）</span>
+                )}
+              </span>
+              <div className="ai-finding-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={r.finding.file === null || r.finding.span === null}
+                  onClick={() => onGoToFinding(r)}
+                >
+                  行へ移動
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onDismissFinding(r.id)}
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+
+  return (
+    <>
+      <PanelResizeHandle />
+      <aside
+        className="context-panel ctx-column"
+        aria-label={activeTab === "ai" ? "本文AI支援" : "このシーン"}
+      >
+        <PanelWidthBar />
+        {editorAi !== undefined ? (
+          <div
+            className="bible-right-tabs"
+            role="tablist"
+            aria-label="右パネルの表示切替"
+          >
+            <button
+              ref={(el) => {
+                tabRefs.current[0] = el;
+              }}
+              id="editor-right-tab-scene"
+              type="button"
+              role="tab"
+              className="bible-right-tab"
+              aria-selected={activeTab === "scene"}
+              aria-controls="editor-right-panel-scene"
+              tabIndex={activeTab === "scene" ? 0 : -1}
+              onClick={() => setTab("scene")}
+              onKeyDown={(e) => onTabKeyDown(e, 0)}
+            >
+              {scene === null ? "このファイル" : "このシーン"}
+            </button>
+            <button
+              ref={(el) => {
+                tabRefs.current[1] = el;
+              }}
+              id="editor-right-tab-ai"
+              type="button"
+              role="tab"
+              className="bible-right-tab"
+              aria-selected={activeTab === "ai"}
+              aria-controls="editor-right-panel-ai"
+              tabIndex={activeTab === "ai" ? 0 : -1}
+              onClick={() => setTab("ai")}
+              onKeyDown={(e) => onTabKeyDown(e, 1)}
+            >
+              AI 支援
+              {findings.length > 0 ? `（${findings.length}）` : ""}
+            </button>
+          </div>
+        ) : (
+          <div className="panel-head">
+            <h2 className="h-label">
+              {scene === null ? "このファイル" : "このシーン"}
+            </h2>
+          </div>
+        )}
+        {activeTab === "ai" &&
+        editorAi !== undefined &&
+        onApplyInlineEdit !== undefined ? (
+          <div
+            id="editor-right-panel-ai"
+            role="tabpanel"
+            aria-labelledby="editor-right-tab-ai"
+          >
+            <EditorAiPanel
+              currentFile={currentFile}
+              currentScene={currentSceneSummary}
+              selection={selection}
+              findings={findings}
+              onGoToFinding={onGoToFinding}
+              onDismissFinding={onDismissFinding}
+              ai={editorAi}
+              onApplyInlineEdit={onApplyInlineEdit}
+              onRememberSelection={onRememberSelection}
+              getSelectionSnapshot={getSelectionSnapshot}
+              appliedKeys={appliedInlineKeys}
+              editFeedback={inlineFeedback}
+              onSetEditFeedback={onSetInlineFeedback}
+            />
+          </div>
+        ) : editorAi !== undefined ? (
+          <div
+            id="editor-right-panel-scene"
+            role="tabpanel"
+            aria-labelledby="editor-right-tab-scene"
+          >
+            {sceneBody}
+          </div>
+        ) : (
+          sceneBody
         )}
       </aside>
     </>

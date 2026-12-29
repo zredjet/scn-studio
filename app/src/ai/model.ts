@@ -17,6 +17,7 @@ import type {
   AutoStage,
   AutoStageName,
   BranchProposal,
+  ContinuationCandidate,
   EntryQuestion,
   FieldCandidate,
   FieldsWritten,
@@ -353,12 +354,15 @@ export type RunResult =
       readonly dialogue?: string | null;
       /** 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。 */
       readonly impactFindings?: readonly ImpactFinding[];
+      /** カーソル位置の続き複数方向提案（`output: continuation_candidates`。T5-07、D098）。 */
+      readonly continuationCandidates?: readonly ContinuationCandidate[];
       /**
        * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
        * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
        */
       readonly request?: string | null;
       readonly preview?: boolean;
+      readonly sessionKey?: string;
       readonly unread: readonly string[];
       readonly tokens: string;
     }
@@ -369,11 +373,13 @@ export type RunResult =
       readonly message: string;
       /** 頼んだ対象（`ok` と同じ。ネタ出しの結果をどちらの画面に見せるかに使う。T4-38）。 */
       readonly request?: string | null;
+      readonly sessionKey?: string;
     }
   | {
       readonly kind: "cancelled";
       readonly run: number;
       readonly scene: string | null;
+      readonly sessionKey?: string;
     };
 
 /** 実行の履歴（この画面を開いている間だけ）。 */
@@ -438,6 +444,15 @@ export function historyStatus(
             : "影響の矛盾なし";
         }
         return `影響の指摘 ${n}件`;
+      }
+      if (output === "continuation_candidates") {
+        const n = result.continuationCandidates?.length ?? 0;
+        if (n === 0) {
+          return result.unread.length > 0
+            ? "続きの案を読めません"
+            : "続きの案なし";
+        }
+        return `続きの案 ${n}件`;
       }
       if (output === "plot") {
         // あらすじ（T4-37）：書いたか、案か、読めないか。

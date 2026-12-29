@@ -1,5 +1,6 @@
 // 本文画面（左：シーン一覧・中央：モード帯／競合帯／エディタ・右：文脈パネル）。
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FindingRecord } from "../ai/model.ts";
 import type {
   AssistData,
@@ -14,9 +15,12 @@ import { ConflictBar } from "../editor/ConflictBar.tsx";
 import {
   type Analysis,
   Editor,
+  type EditorInlineEdit,
+  type EditorSelectionSnapshot,
   type Focus,
   type Replace,
 } from "../editor/Editor.tsx";
+import type { EditorAiAdapter } from "../editor/EditorAiPanel.tsx";
 import { LineBreakBar } from "../editor/LineBreakBar.tsx";
 import { MergePanel } from "../editor/MergePanel.tsx";
 import { ModeBar } from "../editor/ModeBar.tsx";
@@ -112,6 +116,8 @@ export interface EditorWorkspaceProps {
   readonly onOpenCharacter: (id: string) => void;
   readonly onGoToFinding: (record: FindingRecord) => void;
   readonly onDismissFinding: (id: string) => void;
+  /** T5-07：本文右パネルの 1 クリック AI 支援アダプタ。 */
+  readonly editorAi?: EditorAiAdapter;
 }
 
 export function EditorWorkspace({
@@ -174,7 +180,76 @@ export function EditorWorkspace({
   onOpenCharacter,
   onGoToFinding,
   onDismissFinding,
+  editorAi,
 }: EditorWorkspaceProps) {
+  const [selection, setSelection] = useState<EditorSelectionSnapshot | null>(
+    null,
+  );
+  const inlineSeqRef = useRef(0);
+  const [inlineEdit, setInlineEdit] = useState<EditorInlineEdit | null>(null);
+  // タブ切替で EditorAiPanel がアンマウントされても選択スナップショット・反映済み印・通知状態を保持する（openSeq で初期化）。
+  const selectionByReqRef = useRef<Map<string, EditorSelectionSnapshot>>(
+    new Map(),
+  );
+  const [appliedInlineKeys, setAppliedInlineKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [inlineFeedback, setInlineFeedback] = useState<{
+    readonly ok: boolean;
+    readonly message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    void openSeq;
+    setSelection(null);
+    setInlineEdit(null);
+    selectionByReqRef.current = new Map();
+    setAppliedInlineKeys(new Set());
+    setInlineFeedback(null);
+  }, [openSeq]);
+
+  useEffect(() => {
+    void currentFile;
+    setInlineFeedback(null);
+  }, [currentFile]);
+
+  const handleRememberSelection = useCallback(
+    (reqKey: string, snap: EditorSelectionSnapshot) => {
+      selectionByReqRef.current.set(reqKey, snap);
+    },
+    [],
+  );
+
+  const handleGetSelectionSnapshot = useCallback(
+    (reqKey: string): EditorSelectionSnapshot | null =>
+      selectionByReqRef.current.get(reqKey) ?? null,
+    [],
+  );
+
+  const handleApplyInlineEdit = useCallback(
+    (edit: Omit<EditorInlineEdit, "seq" | "openSeq">) => {
+      const seq = ++inlineSeqRef.current;
+      setInlineEdit({ ...edit, seq, openSeq });
+    },
+    [openSeq],
+  );
+
+  const handleInlineEditResult = useCallback(
+    (seq: number, ok: boolean, message: string, appliedKey?: string) => {
+      setInlineEdit((cur) => (cur?.seq === seq ? null : cur));
+      setInlineFeedback({ ok, message });
+      if (ok && appliedKey !== undefined) {
+        setAppliedInlineKeys((prev) => {
+          if (prev.has(appliedKey)) return prev;
+          const next = new Set(prev);
+          next.add(appliedKey);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
   return (
     <section className="screen text-screen" hidden={!visible} aria-label="本文">
       {!viewPrefs.focus && (
@@ -256,6 +331,7 @@ export function EditorWorkspace({
         {currentFile !== null ? (
           <Editor
             key={openSeq}
+            openSeq={openSeq}
             visible={visible}
             saveRequest={saveRequest}
             file={currentFile}
@@ -276,6 +352,9 @@ export function EditorWorkspace({
             assist={assist}
             editorSettings={editorSettings}
             onCursor={onCursor}
+            onSelection={setSelection}
+            inlineEdit={inlineEdit}
+            onInlineEditResult={handleInlineEditResult}
             onDefinition={onDefinition}
             onQuickOpen={onQuickOpen}
             onPlayHere={onPlayHere}
@@ -315,6 +394,21 @@ export function EditorWorkspace({
           findings={sceneFindings}
           onGoToFinding={onGoToFinding}
           onDismissFinding={onDismissFinding}
+          visible={visible}
+          currentFile={currentFile}
+          currentSceneSummary={
+            currentSceneSummary?.file === currentFile
+              ? currentSceneSummary
+              : null
+          }
+          selection={selection}
+          editorAi={editorAi}
+          onApplyInlineEdit={handleApplyInlineEdit}
+          onRememberSelection={handleRememberSelection}
+          getSelectionSnapshot={handleGetSelectionSnapshot}
+          appliedInlineKeys={appliedInlineKeys}
+          inlineFeedback={inlineFeedback}
+          onSetInlineFeedback={setInlineFeedback}
         />
       )}
     </section>

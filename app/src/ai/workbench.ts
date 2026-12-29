@@ -18,7 +18,7 @@ export interface BoundWorkbenchTasks {
   readonly brainstorm: string | null;
 }
 
-/** 既定の組み込みキャラ深掘りタスク ID。 */
+/** 既定の組み込みキャラ・設定深掘りタスク ID。 */
 export const DEFAULT_CHARACTER_WORKBENCH_IDS: ReadonlySet<string> = new Set([
   "character_candidates",
   "character_questions",
@@ -27,6 +27,7 @@ export const DEFAULT_CHARACTER_WORKBENCH_IDS: ReadonlySet<string> = new Set([
   "character_dialogue_reflect",
   "character_overhaul",
   "character_impact_scan",
+  "impact_fix_scene",
 ]);
 
 /** 既定の組み込みプロットワークベンチタスク ID。 */
@@ -65,6 +66,7 @@ export function characterTabForTask(task: AiTask): CharacterDevTab {
   if (task.id === "character_overhaul") return "overhaul";
   if (
     task.id === "character_impact_scan" ||
+    task.id === "impact_fix_scene" ||
     task.output === "impact_findings"
   ) {
     return "impact";
