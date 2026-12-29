@@ -20,9 +20,17 @@ use scn_core::ai::{
 type Case = (&'static str, fn(&Path));
 
 fn main() {
+    let argv0 = std::env::args_os().next().map(PathBuf::from);
     let exe = std::env::current_exe().unwrap();
-    if exe.file_stem().and_then(|s| s.to_str()) == Some("claude") {
-        fake(exe.parent().unwrap());
+    // Unix ではシンボリックリンク経由で起動するため argv[0] のファイル名で判定する（macOS の新規バイナリ走査を避ける）。
+    let invoked = argv0
+        .as_deref()
+        .filter(|p| p.file_stem().and_then(|s| s.to_str()) == Some("claude"))
+        .or_else(|| {
+            (exe.file_stem().and_then(|s| s.to_str()) == Some("claude")).then_some(exe.as_path())
+        });
+    if let Some(path) = invoked {
+        fake(path.parent().unwrap());
         return;
     }
     let tests: [Case; 10] = [
@@ -44,7 +52,11 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let cli = dir.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
-    if fs::hard_link(&exe, &cli).is_err() {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&exe, &cli);
+    #[cfg(not(unix))]
+    let linked = fs::hard_link(&exe, &cli);
+    if linked.is_err() {
         fs::copy(&exe, &cli).unwrap();
     }
     for (name, test) in tests {

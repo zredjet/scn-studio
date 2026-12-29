@@ -537,8 +537,8 @@ fn fetch_models(
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !conn.cloud {
-        // ローカルの行き先は、OS のプロキシを通さない。
+    if !conn.cloud || base_url.host().is_some_and(|h| super::is_local_host(&h)) {
+        // ローカルの行き先（ループバック・LAN 内）は、OS のプロキシを通さない。
         builder = builder.no_proxy();
     }
     let client = builder
@@ -673,8 +673,8 @@ fn call(
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !conn.cloud {
-        // ローカルの行き先は、OS のプロキシを通さない。
+    if !conn.cloud || url.host().is_some_and(|h| super::is_local_host(&h)) {
+        // ローカルの行き先（ループバック・LAN 内）は、OS のプロキシを通さない。
         builder = builder.no_proxy();
     }
     let client = builder

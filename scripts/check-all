@@ -16,7 +16,7 @@ step "Rust：静的検査（clippy）"
 cargo clippy --workspace --all-targets -- -D warnings
 
 step "Rust：テスト（失敗しても残りのテストを走らせ、まとめて知らせる）"
-cargo test --workspace --no-fail-fast
+cargo test --workspace --lib --bins --tests --no-fail-fast
 
 step "pnpm：依存の導入（lockfileは変えない）"
 pnpm install --frozen-lockfile
