@@ -29,6 +29,23 @@ pub enum CompletionKind {
     Keyword,
 }
 
+/// 補完候補を選んだときの動作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompletionAction {
+    /// 通常の文字挿入（`insert` と `cursor` を使う）。
+    Insert,
+    /// 存在しないシーンIDへのジャンプ後に、章の末尾へスタブを足す（アプリのエディタ専用）。
+    CreateStub { scene_id: String },
+}
+
+/// 補完の動作オプション。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompleteOptions {
+    /// `->` の後ろに実在しないシーンIDを打ったとき、章の末尾へスタブを作る候補を出すか（アプリのみ `true`）。
+    pub allow_create_stub: bool,
+}
+
 /// 補完の候補。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Completion {
@@ -40,6 +57,31 @@ pub struct Completion {
     /// 入れる文字。`cursor` は入れた後のカーソルの位置（入れる文字の頭からのバイト数。無ければ末尾）。
     pub insert: String,
     pub cursor: Option<usize>,
+    /// 選んだときの追加動作。
+    pub action: CompletionAction,
+}
+
+/// 文字列内の UTF-8 バイト位置を UTF-16 コード単位位置へ変換する（境界外は末尾に丸める）。
+pub fn utf8_to_utf16(text: &str, byte: usize) -> usize {
+    let clamped = byte.min(text.len());
+    let mut end = clamped;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).map_or(0, |s| s.encode_utf16().count())
+}
+
+/// 文字列内の UTF-16 コード単位位置を UTF-8 バイト位置へ変換する（サロゲートペア途中は文字先頭に丸め、境界外は末尾）。
+pub fn utf16_to_utf8(text: &str, utf16: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > utf16 {
+            return byte;
+        }
+        units = next;
+    }
+    text.len()
 }
 
 /// 前方一致（英字の大文字と小文字は区別しない）。
@@ -68,19 +110,18 @@ fn rest_empty(after: &str) -> bool {
 }
 
 /// 空いているシーンIDの提案（アプリの `suggestSceneIds` と同じ）。
+/// `format!("{n:0width$}")` のパニックを防ぐため、0 埋めの幅は上限 20 桁に制限し、`u64::MAX` 超過時は提案しない。
 pub fn suggest_scene_ids(used: &BTreeSet<&str>, base: Option<&str>) -> Vec<String> {
-    let next = |prefix: &str, from: u64, width: usize| -> String {
-        let mut n = from;
+    const MAX_WIDTH: usize = 20;
+    let next = |prefix: &str, from: Option<u64>, width: usize| -> Option<String> {
+        let width = width.min(MAX_WIDTH);
+        let mut n = from?;
         loop {
             let id = format!("{prefix}{n:0width$}");
             if !used.contains(id.as_str()) {
-                return id;
+                return Some(id);
             }
-            // 数があふれるほど大きい番号は、そのまま返す（起こりにくい）。
-            match n.checked_add(1) {
-                Some(next) => n = next,
-                None => return id,
-            }
+            n = n.checked_add(1)?;
         }
     };
     let mut out = Vec::new();
@@ -91,26 +132,33 @@ pub fn suggest_scene_ids(used: &BTreeSet<&str>, base: Option<&str>) -> Vec<Strin
             base.get(..cut).unwrap_or_default(),
             base.get(cut..).unwrap_or_default(),
         );
-        if digits > 0
+        if (1..=MAX_WIDTH).contains(&digits)
             && prefix.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
             && let Ok(n) = number.parse::<u64>()
+            && let Some(candidate) = next(prefix, n.checked_add(1), digits)
         {
-            out.push(next(prefix, n.saturating_add(1), digits));
+            out.push(candidate);
         }
     }
     let numbered: Vec<&str> = used
         .iter()
         .filter_map(|id| id.strip_prefix('s'))
-        .filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+        .filter(|d| !d.is_empty() && d.len() <= MAX_WIDTH && d.chars().all(|c| c.is_ascii_digit()))
         .collect();
     let max = numbered
         .iter()
         .filter_map(|d| d.parse::<u64>().ok())
         .max()
         .unwrap_or(0);
-    let width = numbered.iter().map(|d| d.len()).max().unwrap_or(3).max(3);
-    let fallback = next("s", max.saturating_add(1), width);
-    if !out.contains(&fallback) {
+    let width = numbered
+        .iter()
+        .map(|d| d.len())
+        .max()
+        .unwrap_or(3)
+        .clamp(3, MAX_WIDTH);
+    if let Some(fallback) = next("s", max.checked_add(1), width)
+        && !out.contains(&fallback)
+    {
         out.push(fallback);
     }
     out
@@ -130,24 +178,24 @@ fn variable_label(project: &Project, key: &str) -> String {
     }
 }
 
-/// キャラクターを ID・名前・呼び名の順で引く（話者の解決と同じ順）。
+/// キャラクターを一意に解決する（曖昧な呼び名は `None` として別キャラの差分を出さない）。
 fn find_character<'p>(project: &'p Project, text: &str) -> Option<&'p crate::project::Character> {
-    project
-        .characters
-        .iter()
-        .find(|c| c.id == text)
-        .or_else(|| project.characters.iter().find(|c| c.name == text))
-        .or_else(|| {
-            project
-                .characters
-                .iter()
-                .find(|c| c.aliases.iter().any(|a| a == text))
-        })
+    match crate::sema::resolve_character_in(&project.characters, text) {
+        crate::sema::Resolution::Found(id) => project.characters.iter().find(|c| c.id == id),
+        crate::sema::Resolution::NotFound | crate::sema::Resolution::Ambiguous(_) => None,
+    }
 }
 
 /// 補完の候補を作る。`text` は本文のファイルの今の中身、`offset` はカーソル（バイト位置）。
 pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec<Completion> {
     let offset = offset.min(text.len());
+    // CRLF（`\r\n`）の途中にカーソルがあるときは補完を出さない（`span.end == offset` の不変条件を保つ）。
+    if offset > 0
+        && text.as_bytes().get(offset - 1) == Some(&b'\r')
+        && text.as_bytes().get(offset) == Some(&b'\n')
+    {
+        return Vec::new();
+    }
     let Some(before_all) = text.get(..offset) else {
         return Vec::new();
     };
@@ -160,6 +208,34 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
         .next()
         .unwrap_or_default()
         .trim_end_matches('\r');
+    let scenes: Vec<(&str, &str)> = ir
+        .scenes
+        .iter()
+        .map(|s| (s.id.as_str(), s.title.as_str()))
+        .collect();
+    complete_line(
+        project,
+        &scenes,
+        before,
+        after,
+        line_start,
+        CompleteOptions::default(),
+    )
+}
+
+/// 現在行のカーソル前後文字列（`before`・`after`）だけから補完の候補を作る（アプリのエディタの軽量 IPC と
+/// `complete_at` の共通実装。T5-02、X11）。`line_start` を 0 にすると `span` は行頭からのバイト位置になる。
+pub fn complete_line(
+    project: &Project,
+    scenes: &[(&str, &str)],
+    before: &str,
+    after: &str,
+    line_start: usize,
+    opts: CompleteOptions,
+) -> Vec<Completion> {
+    let before = before.strip_suffix('\r').unwrap_or(before);
+    let after = after.strip_suffix('\r').unwrap_or(after);
+    let offset = line_start + before.len();
     let mut out = Vec::new();
     let mut push = |label: String,
                     detail: String,
@@ -174,6 +250,7 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
             span: Span::new(from, offset),
             insert,
             cursor,
+            action: CompletionAction::Insert,
         });
     };
     let trimmed = before.trim_start_matches([' ', '\t']);
@@ -188,7 +265,7 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
             if !rest_empty(after) {
                 return out;
             }
-            let used: BTreeSet<&str> = ir.scenes.iter().map(|s| s.id.as_str()).collect();
+            let used: BTreeSet<&str> = scenes.iter().map(|(id, _)| *id).collect();
             let base = (!typed.is_empty()).then_some(typed);
             for id in suggest_scene_ids(&used, base) {
                 if matches(&id, typed) {
@@ -205,24 +282,50 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
         }
     }
 
-    // `->` の後ろ：シーンID。
-    if let Some(arrow) = before.rfind("->") {
+    // `->` の後ろ：シーンID（コメント行は対象外。単独ジャンプまたは選択肢行だけを対象とする）。
+    if !trimmed.starts_with("//")
+        && let Some(arrow) = before.rfind("->")
+    {
         let head = before.get(..arrow).unwrap_or_default();
         let tail = before.get(arrow + 2..).unwrap_or_default();
-        let typed = tail.trim_start_matches([' ', '\t']);
-        let head_ok =
-            head.trim_start_matches([' ', '\t']).is_empty() || head.ends_with([' ', '\t']);
-        if head_ok && typed.chars().all(is_id_char) {
-            for scene in ir.scenes.iter().filter(|s| !s.id.starts_with("_anon_")) {
-                if matches(&scene.id, typed) {
+        let typed = tail.trim_start_matches([' ', '\t', '　']);
+        let head_trimmed = head.trim_start_matches([' ', '\t']);
+        let standalone = head_trimmed.is_empty();
+        let choice = (head_trimmed.starts_with('-') || head_trimmed.starts_with('・'))
+            && head.ends_with([' ', '\t', '　']);
+        if (standalone || choice) && typed.chars().all(is_id_char) {
+            for &(id, title) in scenes.iter().filter(|(id, _)| !id.starts_with("_anon_")) {
+                if matches(id, typed) {
                     push(
-                        scene.id.clone(),
-                        scene.title.clone(),
+                        id.to_owned(),
+                        title.to_owned(),
                         CompletionKind::Scene,
                         offset - typed.len(),
                         None,
                     );
                 }
+            }
+            // 打ったIDで始まるシーンが1つも無く、予約接頭辞や既存IDと重ならず、後ろに未消費の語が無いときだけ
+            // スタブ作成候補を出す（アプリのみ。D047）。
+            let exists_exact = scenes.iter().any(|(id, _)| *id == typed);
+            if opts.allow_create_stub
+                && !typed.is_empty()
+                && !typed.starts_with("_anon_")
+                && !exists_exact
+                && rest_empty(after)
+                && out.is_empty()
+            {
+                out.push(Completion {
+                    label: typed.to_owned(),
+                    detail: "新しいスタブを章の終わりに作る".to_owned(),
+                    kind: CompletionKind::Scene,
+                    span: Span::new(offset - typed.len(), offset),
+                    insert: typed.to_owned(),
+                    cursor: None,
+                    action: CompletionAction::CreateStub {
+                        scene_id: typed.to_owned(),
+                    },
+                });
             }
             return out;
         }
@@ -344,10 +447,10 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
                 CompletionKind::Asset,
             ),
             ("call", 0) => pick(
-                ir.scenes
+                scenes
                     .iter()
-                    .filter(|s| !s.id.starts_with("_anon_"))
-                    .map(|s| s.id.clone())
+                    .filter(|(id, _)| !id.starts_with("_anon_"))
+                    .map(|(id, _)| (*id).to_owned())
                     .collect(),
                 "シーンID",
                 CompletionKind::Scene,

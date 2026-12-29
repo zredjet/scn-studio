@@ -9,12 +9,14 @@ use std::time::Duration;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use scn_core::analyze;
 use scn_core::assist::completion_data;
+use scn_core::complete::{self, CompleteOptions, utf8_to_utf16};
 use scn_core::flowedit::{FlowEdge, StubMeta, StubPlace};
 use scn_core::graph::{Level, build_graph};
 use scn_core::index::build_index;
 use scn_core::layout::{Point, read_layout as read_layout_file};
 use scn_core::line_id::LineIdGenerator;
 use scn_core::merge::{Choice, merge_text};
+use scn_core::navigate;
 use scn_core::preview;
 use scn_core::rename::{self, RenameTarget};
 use scn_core::route;
@@ -628,6 +630,76 @@ pub(crate) fn symbol_at(
         &rename::symbol_at(project, &file, offset),
         "名前",
     )?)
+}
+
+/// エディタの現在行に対する補完候補（`scn-core::complete::complete_line` へ一本化。T5-02、X11）。
+/// 現在行のカーソル前後文字列だけを受け取り、UTF-16 単位の置換開始位置・カーソル位置へ変換して返す。
+#[tauri::command]
+pub(crate) fn editor_complete(
+    before: String,
+    after: String,
+    scenes: Vec<(String, String)>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let project = open_workspace(&mut guard)?.project();
+    let scene_refs: Vec<(&str, &str)> = scenes
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str()))
+        .collect();
+    let items = complete::complete_line(
+        project,
+        &scene_refs,
+        &before,
+        &after,
+        0,
+        CompleteOptions {
+            allow_create_stub: true,
+        },
+    );
+    let payload: Vec<_> = items
+        .into_iter()
+        .map(|item| {
+            let replace_from_utf16 = utf8_to_utf16(&before, item.span.start);
+            let cursor_utf16 = item.cursor.map(|b| utf8_to_utf16(&item.insert, b));
+            json!({
+                "label": item.label,
+                "detail": item.detail,
+                "kind": item.kind,
+                "replace_from_utf16": replace_from_utf16,
+                "insert": item.insert,
+                "cursor_utf16": cursor_utf16,
+                "action": item.action,
+            })
+        })
+        .collect();
+    json_response(&json!(payload))
+}
+
+/// エディタの定義へ移動（F12・Mod-クリック、`scn-core::navigate` へ一本化。T5-02、X11）。
+/// 未保存の編集を含む現在章のテキストと UTF-8 バイト位置（`PositionMap.utf16ToByte` で変換済み）を受け取り、型付き定義先を返す。
+#[tauri::command]
+pub(crate) fn editor_definition(
+    file: String,
+    text: String,
+    offset: usize,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut project = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.project().clone()
+    };
+    let Some(slot) = project.files.iter_mut().find(|f| f.path == file) else {
+        return json_response(&serde_json::Value::Null);
+    };
+    slot.text = text.clone();
+    let target = with_ir(&project, |ir| {
+        to_json(
+            &navigate::definition_target_in_source(&project, ir, &text, offset),
+            "定義先",
+        )
+    })?;
+    json_response(&target)
 }
 
 /// 名前の変更の見積もり（変わる本文の数と、ファイル）。名前が正しくなければ誤りの文。

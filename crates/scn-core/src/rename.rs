@@ -333,15 +333,33 @@ fn var_key(project: &Project, var: &VarRef) -> String {
     format!("{namespace}.{}", var.name)
 }
 
+/// 任意の本文バッファに対するカーソル位置の名前解決結果（`symbol_at` と `navigate` で共用。1回の走査で済ませる）。
+pub(crate) enum SourceLookup {
+    Symbol(Symbol),
+    UnregisteredCharacter(String),
+    AmbiguousCharacter { name: String, ids: Vec<String> },
+    None,
+}
+
 /// カーソルのところ（バイト位置）の、名前を変えられるもの。
 pub fn symbol_at(project: &Project, file: &str, offset: usize) -> Option<Symbol> {
     let source = &project.files.iter().find(|f| f.path == file)?.text;
+    match lookup_at_source(project, source, offset) {
+        SourceLookup::Symbol(symbol) => Some(symbol),
+        _ => None,
+    }
+}
+
+/// 任意の本文バッファ（未保存の編集を含む）に対するカーソル位置のシンボル・未登録／曖昧キャラ解決（T5-02）。
+pub(crate) fn lookup_at_source(project: &Project, source: &str, offset: usize) -> SourceLookup {
     let inside = |span: Span| span.start <= offset && offset <= span.end;
-    let site = sites(project, source)
+    let Some(site) = sites(project, source)
         .into_iter()
-        .find(|s| inside(s.span()))?;
-    let character = |text: &str, span: Span| -> Option<Symbol> {
-        let id = character_of(project, text)?;
+        .find(|s| inside(s.span()))
+    else {
+        return SourceLookup::None;
+    };
+    let character_symbol = |id: &str, text: &str, span: Span| -> Option<Symbol> {
         let entry = project.characters.iter().find(|c| c.id == id)?;
         if text == id {
             let type_id = project.bible.character_type().to_owned();
@@ -364,23 +382,33 @@ pub fn symbol_at(project: &Project, file: &str, offset: usize) -> Option<Symbol>
         }
     };
     match site {
-        Site::SceneId(id, span) | Site::SceneRef(id, span) => Some(Symbol {
+        Site::SceneId(id, span) | Site::SceneRef(id, span) => SourceLookup::Symbol(Symbol {
             label: "シーンID".to_owned(),
             current: id.clone(),
             target: RenameTarget::Scene { id },
             span,
         }),
-        Site::Character(text, span) => character(&text, span),
-        Site::Raw(..) => None,
+        Site::Character(text, span) => match resolve_character_in(&project.characters, &text) {
+            Resolution::Found(id) => {
+                character_symbol(id, &text, span).map_or(SourceLookup::None, SourceLookup::Symbol)
+            }
+            Resolution::Ambiguous(ids) => SourceLookup::AmbiguousCharacter {
+                name: text,
+                ids: ids.into_iter().map(str::to_owned).collect(),
+            },
+            Resolution::NotFound => SourceLookup::UnregisteredCharacter(text),
+        },
+        Site::Raw(..) => SourceLookup::None,
         Site::Var { var, namespace, .. } => {
             if let (Some(ns_span), Some(ns)) = (namespace, &var.namespace)
                 && inside(ns_span)
-                && let Some(symbol) = character(ns, ns_span)
+                && let Resolution::Found(id) = resolve_character_in(&project.characters, ns)
+                && let Some(symbol) = character_symbol(id, ns, ns_span)
             {
-                return Some(symbol);
+                return SourceLookup::Symbol(symbol);
             }
             let key = var_key(project, &var);
-            Some(Symbol {
+            SourceLookup::Symbol(Symbol {
                 label: "変数".to_owned(),
                 current: key.clone(),
                 target: RenameTarget::Variable { key },

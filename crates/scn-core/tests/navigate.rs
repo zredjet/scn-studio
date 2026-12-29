@@ -3,8 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
-use scn_core::complete::{CompletionKind, complete_at, suggest_scene_ids};
-use scn_core::navigate::{Place, definition, hover, references};
+use scn_core::complete::{
+    CompleteOptions, CompletionAction, CompletionKind, complete_at, complete_line,
+    suggest_scene_ids, utf8_to_utf16, utf16_to_utf8,
+};
+use scn_core::navigate::{
+    DefinitionTarget, Place, definition, definition_target_in_source, hover, references,
+};
 use scn_core::{Ir, Project, analyze, load_project};
 
 fn sample(name: &str) -> PathBuf {
@@ -204,4 +209,201 @@ fn scene_id_suggestions() {
     assert_eq!(suggest_scene_ids(&used, Some("s011")), ["s013"]);
     assert_eq!(suggest_scene_ids(&used, None), ["s013"]);
     assert_eq!(suggest_scene_ids(&used, Some("a7")), ["a8", "s013"]);
+}
+
+#[test]
+fn complete_line_create_stub_and_utf16_offsets() {
+    let (project, ir) = houkago();
+    let scenes: Vec<(&str, &str)> = ir
+        .scenes
+        .iter()
+        .map(|s| (s.id.as_str(), s.title.as_str()))
+        .collect();
+    // LSP 既定（allow_create_stub = false）では無いシーンIDにスタブ候補を出さない。
+    let lsp_missing = complete_line(
+        &project,
+        &scenes,
+        "-> s999",
+        "",
+        0,
+        CompleteOptions {
+            allow_create_stub: false,
+        },
+    );
+    assert!(lsp_missing.is_empty());
+    // アプリ（allow_create_stub = true）では章末尾スタブ作成候補を出す。
+    let app_missing = complete_line(
+        &project,
+        &scenes,
+        "-> s999",
+        "",
+        0,
+        CompleteOptions {
+            allow_create_stub: true,
+        },
+    );
+    assert_eq!(app_missing.len(), 1);
+    assert_eq!(app_missing[0].label, "s999");
+    assert_eq!(
+        app_missing[0].action,
+        CompletionAction::CreateStub {
+            scene_id: "s999".to_owned()
+        }
+    );
+    // 既存シーンIDに前方一致する途中入力ではスタブ作成候補を出さない。
+    let partial = complete_line(
+        &project,
+        &scenes,
+        "-> s01",
+        "",
+        0,
+        CompleteOptions {
+            allow_create_stub: true,
+        },
+    );
+    assert!(partial.iter().all(|c| c.action == CompletionAction::Insert));
+    // UTF-8 ↔ UTF-16 変換（日本語＋サロゲートペア絵文字を含む行）。
+    let sample_line = "🌸灯「テスト」";
+    let byte_after_akari = "🌸灯".len();
+    assert_eq!(utf8_to_utf16(sample_line, byte_after_akari), 3);
+    assert_eq!(utf16_to_utf8(sample_line, 3), byte_after_akari);
+}
+
+#[test]
+fn definition_target_covers_scene_entry_variable_and_unresolved() {
+    let (project, ir) = houkago();
+    let source = text(&project, CHAPTER);
+    // シーン参照
+    let target =
+        definition_target_in_source(&project, &ir, source, at(&project, "-> s013a", 4)).unwrap();
+    assert!(matches!(
+        target,
+        DefinitionTarget::Scene { ref id, .. } if id == "s013a"
+    ));
+    // 話者（キャラクター）
+    let target =
+        definition_target_in_source(&project, &ir, source, at(&project, "灯「やっと来た", 0))
+            .unwrap();
+    assert!(matches!(
+        target,
+        DefinitionTarget::Entry { ref id, ref path, .. }
+            if id == "akari" && path == "bible/entries/character/akari.md"
+    ));
+    // @立ち絵 のキャラクター引数（T5-02 でアプリ側も対応）
+    let target =
+        definition_target_in_source(&project, &ir, source, at(&project, "@立ち絵 灯 ", 5)).unwrap();
+    assert!(matches!(
+        target,
+        DefinitionTarget::Entry { ref id, .. } if id == "akari"
+    ));
+    // 宣言済み変数
+    let target =
+        definition_target_in_source(&project, &ir, source, at(&project, "灯.好感度 >= 3", 3))
+            .unwrap();
+    assert!(matches!(
+        target,
+        DefinitionTarget::Variable { ref key, declared: true, .. } if key == "akari.好感度"
+    ));
+    // 未保存バッファ上の未宣言変数・存在しないシーン・未登録キャラ
+    let draft = "## テスト #s_tmp\n@設定 未知フラグ = 1\n未登録「こんにちは」\n-> s_missing\n";
+    let var_off = draft.find("未知フラグ").unwrap();
+    assert!(matches!(
+        definition_target_in_source(&project, &ir, draft, var_off),
+        Some(DefinitionTarget::Variable {
+            ref key,
+            declared: false,
+            ..
+        }) if key == "flag.未知フラグ"
+    ));
+    let char_off = draft.find("未登録").unwrap();
+    assert!(matches!(
+        definition_target_in_source(&project, &ir, draft, char_off),
+        Some(DefinitionTarget::Unresolved { ref symbol, .. }) if symbol == "未登録"
+    ));
+    let miss_off = draft.find("s_missing").unwrap();
+    assert!(matches!(
+        definition_target_in_source(&project, &ir, draft, miss_off),
+        Some(DefinitionTarget::Unresolved { ref symbol, .. }) if symbol == "s_missing"
+    ));
+    // キャラクター以外の設定DBエントリ（伏線「髪留め」）も F12 で設定DBへ移動できる（D097）。
+    let ch2 = text(&project, "story/chapter02.scn");
+    let hairpin_off = ch2.find("髪留め").unwrap();
+    assert!(matches!(
+        definition_target_in_source(&project, &ir, ch2, hairpin_off),
+        Some(DefinitionTarget::Entry { ref type_id, ref id, ref path, .. })
+            if type_id == "foreshadow" && id == "hairpin" && path == "bible/entries/foreshadow/hairpin.md"
+    ));
+}
+
+#[test]
+fn complete_and_navigate_regression_edge_cases() {
+    use scn_core::complete::suggest_scene_ids;
+    use std::collections::BTreeSet;
+
+    let (mut project, ir) = houkago();
+    let scenes: Vec<(&str, &str)> = ir
+        .scenes
+        .iter()
+        .map(|s| (s.id.as_str(), s.title.as_str()))
+        .collect();
+
+    // 1. 巨大な0埋め幅のシーンIDや u64::MAX でもパニックせず占有IDを返さない。
+    let giant = format!("s{}", "0".repeat(70_000));
+    let mut used = BTreeSet::new();
+    used.insert(giant.as_str());
+    let ids = suggest_scene_ids(&used, Some(&giant));
+    assert!(ids.iter().all(|id| !used.contains(id.as_str())));
+
+    let max_id = format!("s{}", u64::MAX);
+    let mut max_used = BTreeSet::new();
+    max_used.insert(max_id.as_str());
+    let max_ids = suggest_scene_ids(&max_used, Some(&max_id));
+    assert!(max_ids.iter().all(|id| id != &max_id));
+
+    // 2. CRLF（\r\n）の途中への complete_at は空を返し span.end == offset を破らない。
+    let crlf = "@end\r\n";
+    let mid_crlf = complete_at(&project, &ir, crlf, 5);
+    assert!(mid_crlf.is_empty());
+
+    // 3. utf16_to_utf8 はサロゲートペアの途中位置を文字の先頭へ丸める。
+    assert_eq!(utf16_to_utf8("🌸灯", 1), 0);
+    assert_eq!(utf16_to_utf8("🌸", 1), 0);
+    assert_eq!(utf16_to_utf8("🌸灯", 2), "🌸".len());
+
+    // 4. コメント行・未消費の後続語・_anon_ 予約IDでは CreateStub を出さず、全角空白ジャンプは補完できる。
+    let opts = CompleteOptions {
+        allow_create_stub: true,
+    };
+    assert!(complete_line(&project, &scenes, "// -> new_scene", "", 0, opts).is_empty());
+    assert!(complete_line(&project, &scenes, "-> new_scene", "tail", 0, opts).is_empty());
+    assert!(complete_line(&project, &scenes, "-> _anon_test", "", 0, opts).is_empty());
+    let fullwidth = complete_line(&project, &scenes, "->　s01", "", 0, opts);
+    assert!(fullwidth.iter().any(|c| c.label == "s010"));
+
+    // 5. 曖昧なキャラ呼び名では @立ち絵 差分補完を抑止し、F12 では未登録でなく曖昧メッセージを出す。
+    for c in &mut project.characters {
+        c.aliases.push("共通呼び名".to_owned());
+    }
+    let exprs = complete_line(&project, &scenes, "@立ち絵 共通呼び名 ", "", 0, opts);
+    assert!(exprs.is_empty());
+    let ambig_doc = "## テスト #s_amb\n共通呼び名「やあ」\n";
+    let ambig_off = ambig_doc.find("共通呼び名").unwrap();
+    let ambig_target = definition_target_in_source(&project, &ir, ambig_doc, ambig_off).unwrap();
+    assert!(matches!(
+        ambig_target,
+        DefinitionTarget::Unresolved { ref message, .. } if message.contains("2人以上")
+    ));
+
+    // 6. 生成された無名シーンIDへのジャンプは Unresolved になる（明示 #_anon_... は別扱い）。
+    let mut anon_proj = project.clone();
+    anon_proj.files[0].text = "## 無名シーン\n-> _anon_chapter01_1\n".to_owned();
+    let anon_ir = analyze(&anon_proj);
+    let jump_off = anon_proj.files[0].text.find("_anon_chapter01_1").unwrap();
+    let anon_target =
+        definition_target_in_source(&anon_proj, &anon_ir, &anon_proj.files[0].text, jump_off)
+            .unwrap();
+    assert!(matches!(
+        anon_target,
+        DefinitionTarget::Unresolved { ref symbol, .. } if symbol == "_anon_chapter01_1"
+    ));
 }

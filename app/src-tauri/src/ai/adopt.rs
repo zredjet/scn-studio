@@ -1,0 +1,597 @@
+//! AI の提案採用・下書き書き込み・分岐／骨格／あらすじ採用・シーン要約同期の Tauri コマンド。
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::thread;
+
+use scn_core::ai;
+use scn_core::analyze;
+use scn_core::line_id::LineIdGenerator;
+use scn_core::workspace::{FileChange, Workspace};
+use serde_json::{Value, json};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, State};
+
+use super::tasks::task_for;
+use super::{
+    ai_settings_file, key_for, read_machine_settings_strict_at, register_ai_run, task_connection,
+};
+use crate::{
+    ANALYZE_STACK_SIZE, Analyzed, AppState, analyze_summary, json_response, locked, open_workspace,
+    refuse_during_auto, to_json,
+};
+
+/// 外部のAIエージェントが置いた提案（`ai/proposals/*.md`。T3-8）。
+#[tauri::command]
+pub(crate) fn proposal_files(state: State<'_, AppState>) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    json_response(&to_json(&ai::read_proposal_files(&root), "提案")?)
+}
+
+/// 提案を今の本文（保存していない本文も）と照らす：ファイル、シーン、今の文、採用できるか、差分。
+#[tauri::command(async)]
+pub(crate) fn view_proposals(
+    proposals: Vec<ai::Proposal>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let project = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.project().clone()
+    };
+    let views = thread::scope(|scope| {
+        thread::Builder::new()
+            .name("proposals".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                let ir = analyze(&project);
+                ai::view_proposals(&project, &ir, &proposals)
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "提案の照らし合わせが途中で止まりました".to_owned())
+    })?;
+    json_response(&to_json(&views, "提案")?)
+}
+
+/// 提案を採用する（人の操作。T3-8）：`text` を今の本文にして、採用できる行だけを置き換えて保存し、採用した行の
+/// 出自を `ai` として書き足す。`disk` はフロントが知っているディスクの中身（外部の変更を見分ける）。
+#[tauri::command]
+pub(crate) fn adopt_proposals(
+    file: String,
+    text: String,
+    disk: Option<String>,
+    proposals: Vec<ai::Proposal>,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    if !workspace.set_buffer(&file, &text) {
+        return Err(format!("作品フォルダに無いファイルです：{file}"));
+    }
+    let adopted = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace
+            .adopt_proposals(&file, &proposals, &task, &model, disk.as_deref(), generator)
+            .map_err(|e| e.to_string())?
+    };
+    let skipped: Vec<Value> = adopted
+        .skipped
+        .iter()
+        .map(|(line, reason)| json!({ "line": line, "reason": reason }))
+        .collect();
+    if let Some(deleted) = adopted.conflict {
+        return json_response(
+            &json!({ "kind": "conflict", "deleted": deleted, "skipped": skipped }),
+        );
+    }
+    let Some(saved) = adopted.saved else {
+        return json_response(&json!({ "kind": "none", "skipped": skipped }));
+    };
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "text": saved.text,
+        "applied": adopted.applied,
+        "skipped": skipped,
+        "provenance_problem": saved.provenance_problem,
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// 生成の下書きをスタブのシーンに書き込む（T3-9）：`text` を今の本文にして、本文の行を差し込み、`ai-draft` にして
+/// 保存し、差し込んだ行の出自を `ai` として書き足す。`disk` はフロントが知っているディスクの中身。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_ai_draft(
+    file: String,
+    scene: String,
+    body: Vec<String>,
+    task: String,
+    model: String,
+    text: String,
+    disk: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    if !workspace.set_buffer(&file, &text) {
+        return Err(format!("作品フォルダに無いファイルです：{file}"));
+    }
+    let written = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace
+            .write_draft(
+                &file,
+                &scene,
+                &body,
+                &task,
+                &model,
+                disk.as_deref(),
+                generator,
+            )
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(reason) = written.refused {
+        return json_response(&json!({ "kind": "refused", "reason": reason }));
+    }
+    if let Some(deleted) = written.conflict {
+        return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
+    }
+    let Some(saved) = written.saved else {
+        return json_response(&json!({ "kind": "refused", "reason": "書き込めませんでした" }));
+    };
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "text": saved.text,
+        "ids": written.ids,
+        "provenance_problem": saved.provenance_problem,
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// AI が書いた結果（T3-10）を、フロントの形にする：保存した本文、行ID、書いた後の検証、表示に要る分。
+fn plot_response(
+    workspace: &Workspace,
+    written: &scn_core::workspace::PlotWritten,
+) -> Result<Response, String> {
+    plot_response_with(workspace, written, &[])
+}
+
+/// [`plot_response`] に、書いた章の前と後（プロット表示の取り消し。T4-37）を添える。
+fn plot_response_with(
+    workspace: &Workspace,
+    written: &scn_core::workspace::PlotWritten,
+    changes: &[FileChange],
+) -> Result<Response, String> {
+    if let Some(reason) = &written.written.refused {
+        return json_response(&json!({ "kind": "refused", "reason": reason }));
+    }
+    if let Some(deleted) = written.written.conflict {
+        return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
+    }
+    let Some(saved) = &written.written.saved else {
+        return json_response(&json!({ "kind": "refused", "reason": "書けませんでした" }));
+    };
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "file": written.file,
+        "text": saved.text,
+        "ids": written.written.ids,
+        "verification": written.checks,
+        "provenance_problem": saved.provenance_problem,
+        "summary": summary,
+        "checks": checks,
+        "changes": changes,
+    }))
+}
+
+/// 提案ノードを採用する（人の操作。T3-10）：スタブを足し、選択肢を書き足して保存し、出自を記録して検証する。
+#[tauri::command]
+pub(crate) fn adopt_branch_proposal(
+    proposal: ai::BranchProposal,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let file = analyze(workspace.project())
+        .scenes
+        .iter()
+        .find(|s| s.id == proposal.from)
+        .map(|s| s.file.clone());
+    refuse_during_auto(&state, workspace.root(), file.as_deref())?;
+    let written = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace
+            .adopt_branch(&proposal, &task, &model, generator)
+            .map_err(|e| e.to_string())?
+    };
+    plot_response(workspace, &written)
+}
+
+/// ルートの骨格を書く（T3-10）：`file` の章（`new_chapter` なら、その名前の新しい章を作って）の末尾に、スタブの
+/// シーンを足して保存する。新しい章に書けなければ、作った章を消す。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_ai_skeleton(
+    file: Option<String>,
+    new_chapter: Option<String>,
+    scenes: Vec<ai::SkeletonScene>,
+    route: Option<String>,
+    task: String,
+    model: String,
+    adopted: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), file.as_deref())?;
+    // プロット表示で選んだ候補だけを書く（T4-37）：採用しなかった候補へのジャンプは除く。
+    let scenes = if adopted == Some(true) {
+        let mut known: std::collections::BTreeSet<String> = analyze(workspace.project())
+            .scenes
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        known.extend(scenes.iter().map(|s| s.id.clone()));
+        ai::adopted_skeleton(&scenes, &known)
+    } else {
+        scenes
+    };
+    let before = file
+        .as_deref()
+        .and_then(|f| workspace.text(f))
+        .map(str::to_owned);
+    let (file, created) = match (file, new_chapter) {
+        (_, Some(name)) => (
+            workspace.add_chapter(&name).map_err(|e| e.to_string())?,
+            true,
+        ),
+        (Some(file), None) => (file, false),
+        (None, None) => return Err("書く章を選びます".to_owned()),
+    };
+    let route = route.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let written = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace.write_skeleton(&file, &scenes, route, &task, &model, generator)
+    };
+    // 新しい章に書けなかったら（断った・入出力の誤り）、作った章を消す。
+    if created && !written.as_ref().is_ok_and(|w| w.written.saved.is_some()) {
+        let _ = workspace.delete_chapter(&file);
+    }
+    let written = written.map_err(|e| e.to_string())?;
+    // 今ある章に書いたら、前と後（プロット表示の取り消し。T4-37）。
+    let changes = match (&written.written.saved, before) {
+        (Some(saved), Some(before)) if !created => vec![FileChange {
+            path: written.file.clone(),
+            before: Some(before),
+            after: Some(saved.text.clone()),
+        }],
+        _ => Vec::new(),
+    };
+    plot_response_with(workspace, &written, &changes)
+}
+
+/// あらすじの下書き（AI の応答。T4-37）：空いていれば書き（`propose_only` なら書かない）、あれば案を返す。
+#[tauri::command]
+pub(crate) fn write_plot_draft(
+    route: Option<String>,
+    body: String,
+    propose_only: bool,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let draft = workspace
+        .write_plot_draft(route.as_deref(), &body, propose_only, &task, &model)
+        .map_err(|e| e.to_string())?;
+    json_response(&json!({
+        "draft": draft,
+        "provenance_problem": workspace.take_field_provenance_problem(),
+    }))
+}
+
+/// あらすじの案を採用する（人の操作。T4-37）。
+#[tauri::command]
+pub(crate) fn adopt_plot_draft(
+    route: Option<String>,
+    file: Option<String>,
+    seen: Option<String>,
+    body: String,
+    task: String,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let written = workspace
+        .adopt_plot_draft(
+            route.as_deref(),
+            file.as_deref(),
+            seen.as_deref(),
+            &body,
+            &task,
+            &model,
+        )
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&written, "あらすじ")?)
+}
+
+/// 要約のずれ（T3-10）：シーン要約（`.cache/summaries.json` の、本文の変わっていないもの）とメタ情報の summary が
+/// 違うシーン。
+#[tauri::command(async)]
+pub(crate) fn summary_drift(state: State<'_, AppState>) -> Result<Response, String> {
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let cache = ai::read_sources(&root).summaries;
+    let ir = analyze(&project);
+    // 章ごとの、要約を作り直すシーンの数（まとめて作り直すときに、送る回数として見せる）。
+    let pending: BTreeMap<String, usize> = project
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.path.clone(),
+                ai::summaries_to_refresh(&project, &ir, &cache, Some(&f.path)).len(),
+            )
+        })
+        .collect();
+    json_response(&json!({
+        "drift": to_json(&ai::summary_drift(&project, &ir, &cache), "要約のずれ")?,
+        "pending": pending,
+    }))
+}
+
+/// シーンのメタ情報の summary を書く（同期のずれの採用。T3-10）：`text` を今の本文にして summary の1行を書き換え、
+/// 保存する。書く前のシーンの本文が要約を作った本文と同じなら、書いた後の本文で要約のキャッシュを書き直す（元の
+/// 要約のまま。summary を書いただけで、作り直す要約にならないように）。違えば書き直さない（作り直すよう知らせる）。
+#[tauri::command]
+pub(crate) fn set_scene_summary(
+    file: String,
+    scene: String,
+    summary: String,
+    text: String,
+    disk: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    if !workspace.set_buffer(&file, &text) {
+        return Err(format!("作品フォルダに無いファイルです：{file}"));
+    }
+    let root = workspace.root().to_owned();
+    // 書く前の本文で作った要約か（キャッシュの要約と、その本文のハッシュ）。
+    let fresh = ai::fresh_summary(
+        workspace.project(),
+        &analyze(workspace.project()),
+        &ai::read_sources(&root).summaries,
+        &scene,
+    );
+    let written = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace
+            .set_scene_summary(&file, &scene, &summary, disk.as_deref(), generator)
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(reason) = written.refused {
+        return json_response(&json!({ "kind": "refused", "reason": reason }));
+    }
+    if let Some(deleted) = written.conflict {
+        return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
+    }
+    let Some(saved) = written.saved else {
+        return json_response(&json!({ "kind": "refused", "reason": "書けませんでした" }));
+    };
+    let ir = analyze(workspace.project());
+    let cache_problem = match (fresh, ai::scene_source(workspace.project(), &ir, &scene)) {
+        (Some(cached), Some(source)) => {
+            let mut cache = ai::read_sources(&root).summaries;
+            ai::store_summary(&root, &mut cache, &scene, source, &cached).err()
+        }
+        _ => Some(
+            "要約を作った後に本文が変わっていたので、要約のキャッシュは書き直しません（要約を作り直します）"
+                .to_owned(),
+        ),
+    };
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "text": saved.text,
+        "summary": summary,
+        "checks": checks,
+        "cache_problem": cache_problem,
+    }))
+}
+
+/// 章のシーンの要約をまとめて作り直す（同期。T3-10）：要約のキャッシュが無いか、本文が変わったシーンを本文の順に、
+/// シーン要約のタスク（`task`）で要約してキャッシュに入れる。シーンごとに `ai-summarize-progress` で知らせる。
+/// クラウドの接続先では、`confirmed_cloud`（人が送る中身を確かめた送り先。`Connection::destination`）に、その
+/// 送り先が要る（確かめた後に接続先を選び直していれば断る。T4-1）。取り消しと端末設定の変更はシーンの合間で効く。
+#[tauri::command]
+pub(crate) async fn ai_summarize(
+    task: String,
+    file: String,
+    run: u64,
+    confirmed_cloud: Vec<String>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Response, String> {
+    let (cancel, _registered) = register_ai_run(&state, run)?;
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let settings_path = ai_settings_file(&app)?;
+    let machine = read_machine_settings_strict_at(&settings_path)?;
+    let definition = task_for(&project, &task, None)?;
+    if definition.output != ai::TaskOutput::Summary {
+        return Err(format!(
+            "{} はシーン要約のタスクではありません",
+            definition.name
+        ));
+    }
+    let emitter = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let conn = task_connection(&project, &machine, &definition)?;
+        if conn.cloud && !conn.allowed {
+            return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
+        }
+        if conn.cloud && conn.confirm_before_send && !confirmed_cloud.contains(&conn.destination()) {
+            return Err(format!(
+                "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                definition.name, conn.name
+            ));
+        }
+        let expected_dest = conn.destination();
+        let key = key_for(&conn)?;
+        thread::Builder::new()
+            .name("ai-summarize".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn(move || {
+                let ir = analyze(&project);
+                let sources = ai::read_sources(&root);
+                let targets =
+                    ai::summaries_to_refresh(&project, &ir, &sources.summaries, Some(&file));
+                let total = targets.len();
+                let mut done = Vec::new();
+                let mut problems = Vec::new();
+                let mut stopped = None;
+                for (i, scene) in targets.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        stopped = Some("取り消しました".to_owned());
+                        break;
+                    }
+                    // 実行の途中で端末設定（クラウド許可・接続先・確認設定など）が変わっていれば止める（D093）。
+                    let cur_machine = match read_machine_settings_strict_at(&settings_path) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            stopped = Some(e);
+                            break;
+                        }
+                    };
+                    let cur_conn = match task_connection(&project, &cur_machine, &definition) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            stopped = Some(e);
+                            break;
+                        }
+                    };
+                    if cur_conn.cloud && !cur_conn.allowed {
+                        stopped = Some(ai::AiError::CloudNotAllowed(cur_conn.name).to_string());
+                        break;
+                    }
+                    if cur_conn.cloud
+                        && cur_conn.confirm_before_send
+                        && !confirmed_cloud.contains(&cur_conn.destination())
+                    {
+                        stopped = Some(format!(
+                            "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                            cur_conn.name,
+                            cur_conn.model_label()
+                        ));
+                        break;
+                    }
+                    if cur_conn.destination() != expected_dest {
+                        stopped = Some(format!(
+                            "実行の途中で接続先が変わりました（{} · {}）。設定を確かめてからやり直します",
+                            cur_conn.name,
+                            cur_conn.model_label()
+                        ));
+                        break;
+                    }
+                    let _ = emitter.emit_to(
+                        "main",
+                        "ai-summarize-progress",
+                        json!({ "run": run, "scene": scene, "done": i, "total": total }),
+                    );
+                    // クラウドでは、人が確かめた（まとめて送る）ので、組み立てた中身の要約値を添える。
+                    let assembled = ai::assemble(
+                        &project,
+                        &ir,
+                        &sources,
+                        &definition,
+                        Some(scene),
+                        conn.budget(),
+                    );
+                    let digest = ai::content_digest(&conn, &assembled);
+                    match ai::run_task(
+                        &project,
+                        &ir,
+                        &sources,
+                        &definition,
+                        Some(scene),
+                        &conn,
+                        key.as_deref(),
+                        Some(&digest),
+                        &ai::CallOptions::default(),
+                        &cancel,
+                        &mut |_| {},
+                    ) {
+                        Ok(outcome) if cancel.load(Ordering::Relaxed) => {
+                            let _ = outcome;
+                            stopped = Some("取り消しました".to_owned());
+                            break;
+                        }
+                        Ok(outcome) => {
+                            match (outcome.summary, ai::scene_source(&project, &ir, scene)) {
+                                (Some(summary), Some(source)) => {
+                                    let mut fresh = ai::read_sources(&root).summaries;
+                                    match ai::store_summary(
+                                        &root, &mut fresh, scene, source, &summary,
+                                    ) {
+                                        Ok(()) => done.push(scene.clone()),
+                                        Err(e) => problems.push(format!("{scene}：{e}")),
+                                    }
+                                }
+                                _ => problems.push(format!("{scene}：要約を読めませんでした")),
+                            }
+                        }
+                        Err(ai::RunError::Ai(ai::AiError::Cancelled)) => {
+                            stopped = Some("取り消しました".to_owned());
+                            break;
+                        }
+                        Err(e) => problems.push(format!("{scene}：{e}")),
+                    }
+                }
+                json!({ "done": done, "problems": problems, "stopped": stopped, "total": total })
+            })
+            .map_err(|e| format!("実行のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "要約の作り直しが途中で止まりました".to_owned())
+    })
+    .await
+    .map_err(|e| format!("要約を作り直せません：{e}"))??;
+    json_response(&result)
+}
