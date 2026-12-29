@@ -26,6 +26,10 @@ import type {
   VariablesWritten,
 } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { variablesStatus } from "../shell/status.ts";
 import {
@@ -84,6 +88,9 @@ interface Props {
   readonly stage2: Stage2State;
   /** 検証の画面を開く（段階2を調べる・道を見る）。 */
   readonly onOpenCheck: () => void;
+  /** エディタ等からの変数指定（T5-02：定義へ移動で変数を選ぶ）。 */
+  readonly request?: { readonly key: string; readonly seq: number } | null;
+  readonly onRequestHandled?: () => void;
 }
 
 const FILE = "variables.yaml";
@@ -100,6 +107,8 @@ export function VariablesScreen({
   onOpenCharacter,
   stage2,
   onOpenCheck,
+  request = null,
+  onRequestHandled,
 }: Props) {
   const [data, setData] = useState<VariablesData | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -133,6 +142,32 @@ export function VariablesScreen({
     `${FILE} に保存していない変更があります。捨てて移りますか？`,
     "variables",
   );
+
+  const handledSeq = useRef(0);
+  const rowButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [scrollToKey, setScrollToKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (request === null || request.seq === handledSeq.current || data === null)
+      return;
+    handledSeq.current = request.seq;
+    setView("table");
+    setNamespace(null);
+    setProblem(null);
+    setQuery("");
+    setSelected(request.key);
+    setScrollToKey(request.key);
+    onRequestHandled?.();
+  }, [request, data, onRequestHandled]);
+
+  useEffect(() => {
+    if (scrollToKey === null || view !== "table" || data === null) return;
+    const btn = rowButtonRefs.current.get(scrollToKey);
+    if (btn !== undefined) {
+      btn.scrollIntoView({ block: "nearest" });
+      btn.focus({ preventScroll: true });
+      setScrollToKey(null);
+    }
+  }, [scrollToKey, view, data]);
 
   // 読む（開いたとき、設定が外で変わったとき、本文が変わったとき）。
   useEffect(() => {
@@ -587,6 +622,13 @@ export function VariablesScreen({
                               >
                                 <td>
                                   <button
+                                    ref={(el) => {
+                                      if (el !== null) {
+                                        rowButtonRefs.current.set(r.key, el);
+                                      } else {
+                                        rowButtonRefs.current.delete(r.key);
+                                      }
+                                    }}
                                     type="button"
                                     className="variables-name mono"
                                     onClick={() => setSelected(r.key)}
@@ -637,7 +679,9 @@ export function VariablesScreen({
           </div>
         )}
       </main>
+      <PanelResizeHandle />
       <aside className="variables-side ctx-column" aria-label="選んだ変数">
+        <PanelWidthBar />
         {row === null ? (
           <>
             <div className="panel-head">

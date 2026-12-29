@@ -1,53 +1,46 @@
-// 定義へ移る（T1-8、D047）：F12 と Mod-クリック。シーンID（`-> s013`、選択肢の `->`、`@呼出` の引数）から
-// そのシーンへ、話者名から設定DBの画面のそのキャラクターへ（T1-10、D049）。
-// どこへ移るかは Lezer の構文木で決める（見た目のための文法。移る先の解決はアプリがシーンの一覧で行う）。
+// 定義へ移る（T1-8、D047、T5-02 / X11）：F12 と Mod-クリック。
+// 定義先の解決は `scn-core::navigate`（`editor_definition` IPC）へ一本化し、シーン・キャラクター
+// （話者・`@立ち絵`・`@退場`・変数の名前空間）・設定DBエントリ・変数宣言のすべてを共通規則で解決する。
+// CodeMirror の位置（CRLF を 1 と数える）と UTF-8 バイト位置の変換は `PositionMap` に一本化する。
 
-import { syntaxTree } from "@codemirror/language";
-import type { EditorState } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import { editorDefinition } from "../core/api.ts";
+import { PositionMap } from "../core/position.ts";
+import type { DefinitionTarget } from "../core/types.ts";
 
+/** アプリ側が受け取る定義ジャンプ先（執筆表示のシーン札クリック・同一ファイルのライブ UTF-16 位置を含む）。 */
 export type Definition =
-  | { readonly kind: "scene"; readonly id: string }
-  | { readonly kind: "character"; readonly name: string };
+  | (DefinitionTarget & {
+      /** 送信した未保存バッファ自身へのシーン移動で、200ms デバウンス前の最新位置をそのまま使うための UTF-16 位置。 */
+      readonly resolvedUtf16?: number;
+    })
+  | { readonly kind: "scene_ref"; readonly id: string };
 
-function fromNode(state: EditorState, node: SyntaxNode): Definition | null {
-  const text = state.sliceDoc(node.from, node.to).trim();
-  switch (node.name) {
-    case "SceneRef":
-      return text === "" ? null : { kind: "scene", id: text };
-    case "Speaker":
-      return text === "" ? null : { kind: "character", name: text };
-    case "Argument": {
-      const directive = node.parent;
-      const name = directive?.getChild("DirectiveName");
-      const command =
-        name === null || name === undefined
-          ? ""
-          : state.sliceDoc(name.from, name.to).trim();
-      return command === "@呼出" || command === "@call"
-        ? { kind: "scene", id: text }
-        : null;
-    }
-    default:
-      return null;
-  }
-}
+export type DefinitionProvider = (
+  file: string,
+  text: string,
+  offsetBytes: number,
+) => Promise<DefinitionTarget | null>;
 
-/** その位置の定義先。無ければ null。テストから直接使う。 */
-export function definitionAt(
-  state: EditorState,
-  pos: number,
-): Definition | null {
-  const tree = syntaxTree(state);
-  for (const side of [1, -1] as const) {
-    for (
-      let node: SyntaxNode | null = tree.resolveInner(pos, side);
-      node !== null;
-      node = node.parent
-    ) {
-      const found = fromNode(state, node);
-      if (found !== null) return found;
+/** その位置（CodeMirror の文字位置）の定義先をコアへ問い合わせる。無ければ null。 */
+export async function definitionAt(
+  file: string,
+  text: string,
+  offsetUtf16: number,
+  provider: DefinitionProvider = editorDefinition,
+): Promise<Definition | null> {
+  const map = new PositionMap(text);
+  const offsetBytes = map.utf16ToByte(offsetUtf16);
+  try {
+    const found = await provider(file, text, offsetBytes);
+    if (found === null) return null;
+    if (found.kind === "scene" && found.file === file) {
+      return {
+        ...found,
+        resolvedUtf16: map.byteToUtf16(Math.min(found.span[0], map.byteLength)),
+      };
     }
+    return found;
+  } catch {
+    return null;
   }
-  return null;
 }

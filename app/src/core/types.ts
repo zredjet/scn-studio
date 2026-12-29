@@ -1986,3 +1986,55 @@ export interface PluginRun {
   readonly stdout?: string;
   readonly stderr?: string;
 }
+
+/** 補完候補の追加動作（コアの `complete::CompletionAction`。T5-02、X11）。 */
+export type EditorCompletionAction =
+  | { readonly kind: "insert" }
+  | { readonly kind: "create_stub"; readonly scene_id: string };
+
+/** コアの `editor_complete` が返す補完候補（UTF-16 単位。T5-02、X11）。 */
+export interface EditorCompletion {
+  readonly label: string;
+  readonly detail: string;
+  readonly kind:
+    | "scene"
+    | "character"
+    | "variable"
+    | "asset"
+    | "directive"
+    | "keyword";
+  /** 行頭からの置換開始位置（UTF-16 コード単位）。 */
+  readonly replace_from_utf16: number;
+  readonly insert: string;
+  /** 挿入文字列の先頭からのカーソル位置（UTF-16 コード単位。無ければ末尾）。 */
+  readonly cursor_utf16: number | null;
+  readonly action: EditorCompletionAction;
+}
+
+/** コアの `editor_definition` が返す型付き定義先（コアの `navigate::DefinitionTarget`。T5-02、X11）。 */
+export type DefinitionTarget =
+  | {
+      readonly kind: "scene";
+      readonly id: string;
+      readonly file: string;
+      readonly span: readonly [number, number];
+    }
+  | {
+      readonly kind: "entry";
+      readonly type_id: string;
+      readonly id: string;
+      readonly path: string;
+      readonly span: readonly [number, number];
+    }
+  | {
+      readonly kind: "variable";
+      readonly key: string;
+      readonly file: string;
+      readonly span: readonly [number, number];
+      readonly declared: boolean;
+    }
+  | {
+      readonly kind: "unresolved";
+      readonly symbol: string;
+      readonly message: string;
+    };

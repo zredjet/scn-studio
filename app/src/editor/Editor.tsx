@@ -43,6 +43,7 @@ import type {
   EditorSettings,
   IrDiagnostic,
 } from "../core/types.ts";
+import { IS_MAC } from "../shell/palette.ts";
 import { type AssistEnv, assistEnv, completion } from "./complete.ts";
 import { aiFindingLines, aiFindingMarks } from "./findings.ts";
 import {
@@ -178,6 +179,8 @@ interface Props {
   readonly openSearch?: number;
   /** 保存を頼む（変わったら今のファイルを保存する。保存の確認の「保存する」。T4-20）。 */
   readonly saveRequest?: number;
+  /** このエディタが画面に表示されているか（非表示中に戻ってきた古い定義移動応答を抑止する）。 */
+  readonly visible?: boolean;
   /**
    * 検索の欄の「本文だけ」と「このシーン」と「すべての章」（T4-22）。範囲はこの章のバイト位置で、ここでエディタの
    * 位置にする。
@@ -232,6 +235,7 @@ export function Editor({
   previewLine: preview = null,
   openSearch = 0,
   saveRequest = 0,
+  visible = true,
   find,
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -286,6 +290,7 @@ export function Editor({
     typewriter,
     aiLineMap,
     aiFindingMap,
+    visible,
     find,
   });
   props.current = {
@@ -311,6 +316,7 @@ export function Editor({
     typewriter,
     aiLineMap,
     aiFindingMap,
+    visible,
     find,
   };
 
@@ -366,6 +372,7 @@ export function Editor({
   /** 補完に要るもの。 */
   const assistEnvOf = (): AssistEnv => ({
     data: props.current.assist,
+    file: props.current.file,
     scenes: [...props.current.titles].map(([id, title]) => ({ id, title })),
     brackets: props.current.brackets,
   });
@@ -386,11 +393,38 @@ export function Editor({
     }, CURSOR_DELAY_MS);
   };
 
-  /** 定義へ移る。移る先が無ければ false。 */
+  /** 定義へ移る（非同期 IPC の古い応答を捨てるための通し番号）。 */
+  const defSeq = useRef(0);
+  // 画面を離れたら進行中の定義移動リクエストを無効化する。
+  useEffect(() => {
+    if (!visible) defSeq.current += 1;
+  }, [visible]);
+
+  /** 定義へ移る（変換中は動かさない。T5-02 で scn-core::navigate へ一本化）。 */
   const goToDefinition = (v: EditorView, pos: number): boolean => {
-    const found = definitionAt(v.state, pos);
-    if (found === null) return false;
-    props.current.onDefinition(found);
+    const current = loaded.current;
+    if (current === null || isComposing(v) || !props.current.visible)
+      return false;
+    const seq = ++defSeq.current;
+    const filePath = current.file;
+    const textNow = v.state.sliceDoc();
+    void definitionAt(filePath, textNow, pos).then((found) => {
+      if (
+        found === null ||
+        seq !== defSeq.current ||
+        !props.current.visible ||
+        loaded.current?.file !== filePath
+      )
+        return;
+      const curView = view.current;
+      if (
+        curView === null ||
+        isComposing(curView) ||
+        curView.state.sliceDoc() !== textNow
+      )
+        return;
+      props.current.onDefinition(found);
+    });
     return true;
   };
 
@@ -454,24 +488,35 @@ export function Editor({
     ),
     EditorView.domEventHandlers({
       mousedown: (event, v) => {
-        if (!(event.metaKey || event.ctrlKey)) return false;
+        if (event.button !== 0) return false;
+        // macOS は ⌘+クリックだけ（Ctrl+クリックのコンテキストメニューを奪わない）。他 OS は Ctrl+クリック。
+        const modClick = IS_MAC
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey;
+        if (!modClick || event.altKey || event.shiftKey) return false;
+        if (isComposing(v) || !props.current.visible) return false;
         // 執筆表示のジャンプの札（シーンIDの印がある）。
         const target = event.target as HTMLElement | null;
         const ref =
           target?.closest<HTMLElement>("[data-scene-ref]")?.dataset.sceneRef;
         if (ref !== undefined) {
-          props.current.onDefinition({ kind: "scene", id: ref });
+          defSeq.current += 1;
+          props.current.onDefinition({ kind: "scene_ref", id: ref });
           event.preventDefault();
           return true;
         }
         const pos = v.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos === null || !goToDefinition(v, pos)) return false;
-        event.preventDefault();
-        return true;
+        if (pos === null) return false;
+        // 地の文など定義の無い場所のクリックを握りつぶさないよう、既定のカーソル移動は止めずに問い合わせる。
+        void goToDefinition(v, pos);
+        return false;
       },
     }),
     EditorView.updateListener.of((update) => {
-      if (update.selectionSet || update.docChanged) scheduleCursor();
+      if (update.selectionSet || update.docChanged) {
+        defSeq.current += 1;
+        scheduleCursor();
+      }
     }),
   ];
 
@@ -683,6 +728,7 @@ export function Editor({
     },
     save: () => startSave(),
     compositionStarted: () => {
+      defSeq.current += 1;
       const v = view.current;
       if (v !== null) {
         // 変換中は補完の窓を出さない（.claude/rules/frontend.md）。
@@ -764,6 +810,7 @@ export function Editor({
   useEffect(() => {
     const v = view.current;
     if (v === null || loaded.current?.file === file) return;
+    defSeq.current += 1;
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
     if (loaded.current !== null && v.state.sliceDoc() !== loaded.current.sent) {
@@ -857,6 +904,7 @@ export function Editor({
   const assistEnvRef = useRef(assistEnvOf);
   assistEnvRef.current = assistEnvOf;
   useEffect(() => {
+    void file;
     void assist;
     void titles;
     void brackets;
@@ -865,7 +913,7 @@ export function Editor({
         assistEnv.of(assistEnvRef.current()),
       ),
     });
-  }, [assist, titles, brackets]);
+  }, [file, assist, titles, brackets]);
 
   // 括弧の設定が変わったら、言語を入れ替える。
   useEffect(() => {

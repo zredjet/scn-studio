@@ -40,9 +40,11 @@ import type {
   CatalogWritten,
   ConceptData,
   ConceptDraft,
+  DefinitionTarget,
   DeletePreview,
   DevSettings,
   DraftWriteResult,
+  EditorCompletion,
   EntriesDraft,
   EntriesWrittenResult,
   EntrySnapshotResult,
@@ -1613,4 +1615,30 @@ export function exportText(
   aiDrafts = true,
 ): Promise<{ path: string }> {
   return invoke<{ path: string }>("export_text", { target, notes, aiDrafts });
+}
+
+/** エディタの現在行に対する補完候補をコア（`scn-core::complete`）から取得する（T5-02、X11）。 */
+export function editorComplete(
+  before: string,
+  after: string,
+  scenes: readonly (readonly [string, string])[],
+): Promise<EditorCompletion[]> {
+  return invoke<EditorCompletion[]>("editor_complete", {
+    before,
+    after,
+    scenes,
+  });
+}
+
+/** エディタの定義へ移動（F12・Mod-クリック）の解決先をコア（`scn-core::navigate`）から取得する（T5-02、X11）。 */
+export function editorDefinition(
+  file: string,
+  text: string,
+  offset: number,
+): Promise<DefinitionTarget | null> {
+  return invoke<DefinitionTarget | null>("editor_definition", {
+    file,
+    text,
+    offset,
+  });
 }

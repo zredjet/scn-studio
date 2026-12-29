@@ -3,21 +3,24 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { completionStatus } from "@codemirror/autocomplete";
+import { CompletionContext, completionStatus } from "@codemirror/autocomplete";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { scn } from "@scn-studio/lezer-scn";
 import { unregisteredSpeaker } from "../src/check/group.ts";
-import type { AssistData } from "../src/core/types.ts";
+import type {
+  AssistData,
+  DefinitionTarget,
+  EditorCompletion,
+} from "../src/core/types.ts";
 import {
   type AssistEnv,
   assistEnv,
-  completeAt,
   completion,
-  speakerInsertion,
+  scnCompletions,
   stubText,
-  suggestSceneIds,
+  toCompletionResult,
 } from "../src/editor/complete.ts";
 import { lineIdGuard } from "../src/editor/lineid.ts";
 import { definitionAt } from "../src/editor/navigate.ts";
@@ -74,12 +77,6 @@ const ENV: AssistEnv = {
   brackets: BRACKETS,
 };
 
-/** カーソルの前（行の頭から）だけの行で、補完の候補の名前を返す。 */
-function labels(before: string, after = ""): string[] | null {
-  const result = completeAt(ENV, 0, before, after, before.length);
-  return result === null ? null : result.options.map((o) => o.label);
-}
-
 const OPTIONS: TypingOptions = {
   brackets: BRACKETS,
   editor: { normalize_ellipsis: true, indent_narration: true },
@@ -109,50 +106,54 @@ function fakeView(s: EditorState, composing: boolean) {
   return { view: view as unknown as EditorView, after: () => result };
 }
 
-// ---- 補完 ----
+// ---- 補完（コア一本化アダプタ。規則本体は crates/scn-core/tests/navigate.rs で検証） ----
 
-test("補完：行頭のキャラ名（名前、ID、呼び名で引く）", () => {
-  assert.deepEqual(labels("灯"), ["灯"]);
-  assert.deepEqual(labels("あか"), ["灯"]);
-  assert.deepEqual(labels("mi"), ["湊"]);
-  // 後ろに文字があれば出さない（行の途中）。キャラ名でない語では出さない。
-  assert.equal(labels("灯", "は"), null);
-  assert.equal(labels("坂道"), null);
-  // 選ぶと `名前「」` にし、カーソルを括弧の中へ置く。
-  assert.deepEqual(speakerInsertion("灯", BRACKETS), {
+test("補完アダプタ：コアの応答を CodeMirror 候補に変換し、括弧内カーソルとスタブ作成を適用する", () => {
+  const speakerItem: EditorCompletion = {
+    label: "灯",
+    detail: "akari",
+    kind: "character",
+    replace_from_utf16: 0,
     insert: "灯「」",
-    cursor: 2,
-  });
-});
+    cursor_utf16: 2,
+    action: { kind: "insert" },
+  };
+  const res = toCompletionResult(10, [speakerItem]);
+  assert.equal(res?.from, 10);
+  assert.equal(res?.filter, false);
+  const opt = res?.options[0];
+  assert.equal(opt?.label, "灯");
+  assert.equal(typeof opt?.apply, "function");
+  if (typeof opt?.apply === "function") {
+    const s = state("灯");
+    const fake = fakeView(s, false);
+    opt.apply(fake.view, opt, 0, 1);
+    assert.equal(fake.after().sliceDoc(), "灯「」");
+    assert.equal(fake.after().selection.main.head, 2);
+  }
 
-test("補完：@ と全角の ＠ で命令、命令の後ろで引数", () => {
-  assert.deepEqual(labels("@背"), ["@背景"]);
-  assert.deepEqual(labels("＠b"), ["@背景", "@BGM"]);
-  assert.deepEqual(labels("@背景 屋"), ["屋上/夕方"]);
-  assert.deepEqual(labels("@立ち絵 "), ["灯", "湊"]);
-  assert.deepEqual(labels("@立ち絵 灯 "), ["笑顔", "真顔"]);
-  assert.deepEqual(labels("@立ち絵 あかり 笑顔 "), ["左", "中", "右"]);
-  assert.deepEqual(labels("@BGM "), ["切ない", "日常", "停止"]);
-  assert.deepEqual(labels("@設定 "), ["灯.好感度", "勇気"]);
-  assert.deepEqual(labels("@if 灯.好感度 >= 3 && 勇"), ["勇気"]);
-  assert.deepEqual(labels("@呼出 s01"), ["s010", "s011", "s013a"]);
-  // 選んだ命令は、全角の ＠ でも `@` にする。
-  const result = completeAt(ENV, 0, "＠背", "", 2);
-  assert.equal(result?.from, 0);
-  assert.equal(result?.options[0]?.apply, "@背景 ");
-});
-
-test("補完：-> のシーンID。無いIDならスタブを作る候補", () => {
-  assert.deepEqual(labels("-> s01"), ["s010", "s011", "s013a"]);
-  // IDの無い見出しの仮のIDは、飛び先に出さない（言語サーバーの補完と同じ）。
-  assert.ok(!(labels("-> _anon") ?? []).includes("_anon_chapter01_1"));
-  assert.deepEqual(labels("@呼出 _"), null);
-  assert.deepEqual(labels("- 行く -> s013"), ["s013a"]);
-  const missing = completeAt(ENV, 0, "-> s099", "", 7);
-  assert.deepEqual(
-    missing?.options.map((o) => [o.label, o.detail]),
-    [["s099", "新しいスタブを章の終わりに作る"]],
-  );
+  const stubItem: EditorCompletion = {
+    label: "s099",
+    detail: "新しいスタブを章の終わりに作る",
+    kind: "scene",
+    replace_from_utf16: 3,
+    insert: "s099",
+    cursor_utf16: null,
+    action: { kind: "create_stub", scene_id: "s099" },
+  };
+  const stubRes = toCompletionResult(0, [stubItem]);
+  assert.equal(stubRes?.from, 3);
+  const stubOpt = stubRes?.options[0];
+  assert.equal(typeof stubOpt?.apply, "function");
+  if (typeof stubOpt?.apply === "function") {
+    const s = state("-> s099");
+    const fake = fakeView(s, false);
+    stubOpt.apply(fake.view, stubOpt, 3, 7);
+    assert.equal(
+      fake.after().sliceDoc(),
+      "-> s099\n\n## （未定） #s099\n---\nstatus: draft\n---\n",
+    );
+  }
   assert.equal(
     stubText("s099", true, "\n"),
     "\n## （未定） #s099\n---\nstatus: draft\n---\n",
@@ -163,18 +164,133 @@ test("補完：-> のシーンID。無いIDならスタブを作る候補", () =
   );
 });
 
-test("補完：シーン見出しの ` #` の後ろで、空いているシーンID", () => {
-  assert.deepEqual(suggestSceneIds(["s010", "s011", "s013a"], "s011"), [
-    "s012",
-  ]);
-  assert.deepEqual(suggestSceneIds(["s010", "s011", "s012"], null), ["s013"]);
-  assert.deepEqual(suggestSceneIds([], null), ["s001"]);
-  assert.deepEqual(labels("## 新しいシーン #"), ["s012"]);
-  assert.deepEqual(labels("## 新しいシーン #s01"), ["s012"]);
-});
+test("補完アダプタ：現在行の before/after とシーン一覧だけをコアへ渡し、aborted なら破棄する", async () => {
+  const calls: { before: string; after: string; scenes: number }[] = [];
+  const doc = "## 第1場 #s010\n@背景 屋 ^abcd\n次の行";
+  const cursor = doc.indexOf(" ^abcd");
+  const s = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(cursor),
+    extensions: [
+      assistEnv.of({
+        ...ENV,
+        complete: async (before, after, scenes) => {
+          calls.push({ before, after, scenes: scenes.length });
+          return [
+            {
+              label: "屋上/夕方",
+              detail: "背景",
+              kind: "asset",
+              replace_from_utf16: "@背景 ".length,
+              insert: "屋上/夕方",
+              cursor_utf16: null,
+              action: { kind: "insert" },
+            },
+          ];
+        },
+      }),
+    ],
+  });
+  const ctx = new CompletionContext(s, cursor, true);
+  const result = await scnCompletions(ctx);
+  assert.deepEqual(calls, [{ before: "@背景 屋", after: " ^abcd", scenes: 4 }]);
+  assert.equal(result?.from, doc.indexOf("屋"));
+  assert.equal(result?.options[0]?.label, "屋上/夕方");
+  assert.equal(result?.options[0]?.apply, "屋上/夕方");
 
-test("補完：文中の {se の後ろで効果音", () => {
-  assert.deepEqual(labels("　ドアが{se チ"), ["チャイム"]);
+  // aborted なリクエストは結果を捨てる。
+  const abortedCtx = new CompletionContext(s, cursor, true);
+  Object.defineProperty(abortedCtx, "aborted", { value: true });
+  assert.equal(await scnCompletions(abortedCtx), null);
+
+  // 非同期応答の待機中に別の章へ差し替わった（view.state.doc や file が変わった）場合は結果を捨てる。
+  let resolveSlow!: (items: readonly EditorCompletion[]) => void;
+  const slowState = EditorState.create({
+    doc: "-> s",
+    selection: EditorSelection.cursor(4),
+    extensions: [
+      assistEnv.of({
+        ...ENV,
+        file: "story/ch1.scn",
+        complete: () =>
+          new Promise((r) => {
+            resolveSlow = r;
+          }),
+      }),
+    ],
+  });
+  const otherState = EditorState.create({
+    doc: "ABCDEFG",
+    selection: EditorSelection.cursor(3),
+    extensions: [assistEnv.of({ ...ENV, file: "story/ch2.scn" })],
+  });
+  const switchingView = { state: slowState, composing: false };
+  const raceCtx = new CompletionContext(
+    slowState,
+    4,
+    true,
+    switchingView as unknown as EditorView,
+  );
+  const pending = scnCompletions(raceCtx);
+  switchingView.state = otherState;
+  resolveSlow([
+    {
+      label: "s123",
+      detail: "シーン",
+      kind: "scene",
+      replace_from_utf16: 3,
+      insert: "s123",
+      cursor_utf16: null,
+      action: { kind: "insert" },
+    },
+  ]);
+  assert.equal(await pending, null);
+
+  // IME 変換中の明示的 Ctrl+Space 呼び出しはプロバイダを呼ばずに null を返す。
+  let calledWhileComposing = false;
+  const composingState = EditorState.create({
+    doc: "灯",
+    selection: EditorSelection.cursor(1),
+    extensions: [
+      assistEnv.of({
+        ...ENV,
+        complete: async () => {
+          calledWhileComposing = true;
+          return [];
+        },
+      }),
+    ],
+  });
+  const composingCtx = new CompletionContext(composingState, 1, true, {
+    state: composingState,
+    composing: true,
+  } as unknown as EditorView);
+  assert.equal(await scnCompletions(composingCtx), null);
+  assert.equal(calledWhileComposing, false);
+
+  // すでに現在の本文に同じシーンID見出しが存在すれば、create_stub でも重複スタブを足さない。
+  const dupDoc = "## 既存 #s999\n-> s999";
+  const dupState = EditorState.create({
+    doc: dupDoc,
+    selection: EditorSelection.cursor(dupDoc.length),
+    extensions: [assistEnv.of(ENV)],
+  });
+  const dupRes = toCompletionResult(dupDoc.indexOf("->"), [
+    {
+      label: "s999",
+      detail: "新しいスタブを章の終わりに作る",
+      kind: "scene",
+      replace_from_utf16: 3,
+      insert: "s999",
+      cursor_utf16: null,
+      action: { kind: "create_stub", scene_id: "s999" },
+    },
+  ]);
+  const dupView = fakeView(dupState, false);
+  const dupOpt = dupRes?.options[0];
+  assert.ok(dupOpt !== undefined && typeof dupOpt.apply === "function");
+  dupOpt.apply(dupView.view, dupOpt, dupRes?.from ?? 0, dupDoc.length);
+  assert.equal(dupView.after().sliceDoc(), dupDoc);
 });
 
 test("補完の窓は、変換中は開かない（確定した後に開く）", () => {
@@ -298,26 +414,65 @@ test("字下げ：設定で切ってあれば何もしない。変換中は何�
   assert.equal(composing.after().sliceDoc(), "坂道の途中で");
 });
 
-// ---- 定義へ移る ----
+// ---- 定義へ移る（コア一本化アダプタ。規則本体は crates/scn-core/tests/navigate.rs で検証） ----
 
-test("定義へ移る：-> のシーンID、選択肢の ->、@呼出 の引数、話者名", () => {
-  const doc =
-    "灯「やあ」\n-> s011\n@選択 q\n- 行く -> s013a\n@end\n@呼出 s010\n";
-  const s = state(doc);
-  assert.deepEqual(definitionAt(s, doc.indexOf("s011") + 1), {
-    kind: "scene",
-    id: "s011",
+test("定義へ移るアダプタ：PositionMap で UTF-8 バイト位置へ変換して渡し（CRLF・絵文字対応）、同一ファイルはライブ位置を添える", async () => {
+  const sample: DefinitionTarget = {
+    kind: "variable",
+    key: "akari.好感度",
+    file: "variables.yaml",
+    span: [10, 20],
+    declared: true,
+  };
+  let seen: [string, string, number] | null = null;
+  const line = "@設定 灯.好感度 += 1";
+  const resolved = await definitionAt(
+    "story/chapter01.scn",
+    line,
+    6,
+    async (f, t, o) => {
+      seen = [f, t, o];
+      return sample;
+    },
+  );
+  // UTF-16 index 6 ("@設定 灯.") -> UTF-8 bytes: "@" (1) + "設定" (6) + " " (1) + "灯" (3) + "." (1) = 12
+  assert.deepEqual(seen, ["story/chapter01.scn", line, 12]);
+  assert.deepEqual(resolved, sample);
+
+  // CRLF 本文（CodeMirror は \r\n を 1 単位と数える）＋サロゲートペア絵文字でも 2 行目以降がずれない。
+  const crlfDoc =
+    "## 🌸 #base\r\n-> fresh\r\n## 日本 #fresh\r\n灯「こんにちは」\r\n";
+  // Line 1 "## 🌸 #base" = 11 UTF-16 units + 1 newline unit = 12; "-> " = 3 -> CodeMirror pos 15 = "fresh"
+  const cmPosFresh = 15;
+  const expectedByteFresh = Buffer.byteLength("## 🌸 #base\r\n-> ", "utf8");
+  const targetHeadingByte = Buffer.byteLength(
+    "## 🌸 #base\r\n-> fresh\r\n",
+    "utf8",
+  );
+  let crlfByte: number | null = null;
+  const sameFile = await definitionAt(
+    "story/chapter01.scn",
+    crlfDoc,
+    cmPosFresh,
+    async (_f, _t, o) => {
+      crlfByte = o;
+      return {
+        kind: "scene",
+        id: "fresh",
+        file: "story/chapter01.scn",
+        span: [targetHeadingByte, targetHeadingByte + 15],
+      };
+    },
+  );
+  assert.equal(crlfByte, expectedByteFresh);
+  assert.equal(sameFile?.kind, "scene");
+  // CodeMirror 位置: line1 (11) + \n (1) + "-> fresh" (8) + \n (1) = 21
+  assert.equal(sameFile.resolvedUtf16, 21);
+
+  const failed = await definitionAt("story/chapter01.scn", "", 0, async () => {
+    throw new Error("boom");
   });
-  assert.deepEqual(definitionAt(s, doc.indexOf("s013a") + 2), {
-    kind: "scene",
-    id: "s013a",
-  });
-  assert.deepEqual(definitionAt(s, doc.indexOf("s010") + 1), {
-    kind: "scene",
-    id: "s010",
-  });
-  assert.deepEqual(definitionAt(s, 0), { kind: "character", name: "灯" });
-  assert.equal(definitionAt(s, doc.indexOf("やあ") + 1), null);
+  assert.equal(failed, null);
 });
 
 // ---- レビューで直した点（T1-8） ----
@@ -418,10 +573,20 @@ test("変換を使わずに打った文字の入力補助は、変換中は Code
   assert.equal(composing.after().sliceDoc(), "灯");
 });
 
-test("補完：1文字の前方一致ではキャラ名の候補を出さない（ちょうど同じなら出す）", () => {
-  assert.equal(labels("あ"), null);
-  assert.deepEqual(labels("灯"), ["灯"]);
-  assert.deepEqual(labels("あか"), ["灯"]);
+test("補完アダプタ：空配列・プロバイダ例外では null を返す", async () => {
+  assert.equal(toCompletionResult(0, []), null);
+  const s = EditorState.create({
+    doc: "あ",
+    extensions: [
+      assistEnv.of({
+        ...ENV,
+        complete: async () => {
+          throw new Error("disconnected");
+        },
+      }),
+    ],
+  });
+  assert.equal(await scnCompletions(new CompletionContext(s, 1, true)), null);
 });
 
 test("未登録の話者の登録は、設定DBに無い話者だけ（2人以上に当てはまるものは除く）", () => {
