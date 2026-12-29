@@ -44,6 +44,19 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-29 キャラクター深掘りAI（第1段：T4-39、D095、人の頼み）
+
+- 設定DBのキャラクター画面の右カラムに「逆引き」／「キャラ深掘りAI」のタブ切替を新設し、3つの深掘り機能（観点別・項目別の複数案出し、問い返し→ラフ回答→更新案の1往復フロー、試し掛け合い→口調・口癖への反映案抽出＆アイデアメモ保存）を実装した
+- 主な変更：
+  - コア（`crates/scn-core`）・CLI（`crates/scn-cli`）：保護された文脈項目 `target_entry`（対象エントリ全文・型の項目定義・相手キャラ。`TRIM_ORDER` で削らない）と、予算超過時に削れる直接関連エントリ節 `target_related`（最大12件、`characters`・`terms` と重複除去）、出力形式3種（`field_candidates`・`entry_questions`・`dialogue`）、閉じた配列 JSON Schema（OpenAI/Codex strict JSON Schema・AGY・ローカル構造化出力対応）、ローカル LLM 出力の柔軟な正規化・カスタム最小型での検証（`ai/develop.rs`）、組み込み5タスク（`character_candidates`・`character_questions`・`character_from_answers`・`character_dialogue`・`character_dialogue_reflect`、全24タスクに拡張・サンプルは無変更）、原子的なモード付き採用 `Workspace::adopt_field_proposals`（置き換え・追記・リスト重複除去・衝突時は無変更・出自 `ai` 記録）、`scn ai context --entry / --partner` 対応
+  - Tauri 層（`app/src-tauri`）：`task_for` のリクエスト JSON ルーティング、`adopt_field_proposals` IPC コマンド
+  - フロント UI（`app/src`）：`bible/characterDev.ts`（観点プリセットと作品型定義の自動積集合・型別採用モード・リクエスト組み立て・メモ変換）、`bible/CharacterDevPanel.tsx`（3サブタブ・`QuickRun` の `requestKey` によるクラウド下見失効・項目別＆案単位まとめて採用・折りたたみ）、`BibleScreen.tsx` の右カラムタブ切替、`AiScreen.tsx` の案内と履歴表示、トークン準拠 CSS
+  - テスト：`crates/scn-core/tests/ai_develop.rs`（模擬サーバー5タスク・strict スキーマ・8K 文脈保護・カスタム型正規化・原子的バッチ採用と衝突）、`crates/scn-cli/tests/cli.rs`（`ai context --entry / --partner`）、`app/test/character_dev.test.ts`
+  - 品質レビュー（`/tri-review`：Rust / フロントの2バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の3者並列）：全6レビューが品質ゲートを通過。精査した有効指摘を全件修正し回帰テストを追加：
+    - **Rust / CLI**：`target_entry`（保護）と `target_related`（トリム可能）の分離と `characters`・`terms` との重複除去、`entry_context` の関連エントリ開示、`set_body` の未終端フロントマター保護、`adopt_field_proposals` のシンボリックリンク脱出防止・不正YAML/ID変更衝突検知・改行コード正規化比較・空白保持追記・無変更時の書込/出自抑止・書込直前ディスク再照合と適用後フロントマター健全性検証・重複/別名衝突・`foreshadow.payoff` 等の型規則、`parse_field_candidates` の単一候補JSON/JSON配列文字列/負数/中黒人名/`/`区切り/カスタム`body`キー優先/確認済み参照解決、`EntryQuestions` の `unread` 二重計上修正、同一キャラ掛け合い拒否、`scn ai context --entry / --partner` 追加
+    - **フロント UI**：`useAiAdapters` のタスク厳密一致（誤フォールバック防止）・`(taskId, entryPath)` 別結果キャッシュ（キャラ切替や再実行キャンセルで既存の質問・回答を失わない）・決定/保存状態のリフトと `onSaveIdea` 保存結果分離、`QuickRun` の同期的な `requestKey` 下見失効、`BibleScreen` のソース未保存時採用ブロックとクリック時同期 `seen` 取得（`onBlur` 黙殺上書き防止）、`CharacterDevPanel` の WAI-ARIA タブ＋キーボード操作・`longtext` 非破壊追記既定・競合採用クリア・`選び直す`・掛け合い更新時の古い抽出結果抑止・300px幅折り返し調整、`AiScreen` の非対象タスクの下見ボタン無効化と空掛け合い警告
+  - 確かめたこと：`analyze__settings__ai_task_items` スナップショット（E802 の `output`・`context` 一覧更新）を受け入れ、`scripts/check-all` 成功（23 秒、Rust 557 件・app 319 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-29 Codex CLI・AGY CLI 統合対応（D094、人の頼み）
 
 - 実バイナリ（`codex-cli 0.180.0`・`agy 1.6.5`）のフラグ・JSONL/NDJSON 出力・構造化出力・ログイン確認・モデル一覧を実測したうえで、D093 の定義ファイル不要化・既定有効化方針と統合実装した

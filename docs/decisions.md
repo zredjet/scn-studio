@@ -1040,3 +1040,22 @@
     - **仕様上の制限の明記**：3 CLI とも `max_tokens`・`temperature` は渡せないこと、Codex・AGY は指示専用引数がないため標準入力にまとめること、AGY にはツール一覧・MCP・個人設定・会話履歴の完全遮断フラグがなく（空フォルダ・`--sandbox`・`--disable-slash-commands`・承認必須モードで隔離）`agy conversations` に履歴が残る場合があることを UI と仕様書に明記する。
 - 理由：人の頼み（2026-12-29）。API キーを持たない環境でも、既にログイン済みの Claude Code・Codex・AGY の各 CLI を定義ファイルの書き換え無しで統一的に使えるようにするため。
 - 影響：`crates/scn-core/src/ai/`（`cli_common.rs`・`codex.rs`・`agy.rs`・`claude_code.rs`・`connection.rs`・`client.rs`・`run.rs`・`auto.rs`・`fielddraft.rs`・`mod.rs`）、`crates/scn-core/tests/`（`codex_cli.rs`・`agy_cli.rs`・`claude_code.rs`・`ai.rs`・`integration.rs`）、`app/src-tauri/src/`（`ai.rs`・`ai_auto.rs`）、`app/src/`（`core/{types,api}.ts`・`preferences/{connection.ts,PreferencesScreen.tsx}`）、`app/test/preferences.test.ts`、`docs/spec/project-files.md`、`docs/guide/app.md`、`CLAUDE.md`、`docs/progress.md`。
+
+## D095 キャラクター深掘りAI（第1段：案出し・問い返し・試し掛け合い）（2026-12-29）
+
+- 決定：
+  - **段階的な進め方**：キャラクター深掘り強化を3段階（第1段：深掘りの核、第2段：大幅見直しの安全網、第3段：作品全体との整合スキャン）に分け、まずは第1段をキャラクターに集中して作り切る。先回りの過剰な抽象化は避けつつ、コアの文脈・出力形式・採用処理は将来の他型（関係性・組織・世界観等）や企画・プロットへ素直に広げられる形にする。
+  - **保護された文脈項目 `target_entry`**：対象エントリの全項目・本文・対象型の定義・掛け合い相手キャラを1節にまとめ、`scene` と同じく `TRIM_ORDER` で絶対に削らない保護節にする（8K 程度のローカル LLM でも対象キャラの設定が落ちないようにするため）。直接関連するエントリ（参照先・被参照・`relationship`、最大12件）は別節 `target_related` として文脈に入れ、予算超過時は対象本体を守るため先に削れるようにし、`characters`・`terms` とは重複させない。
+  - **出力形式3種と組み込みタスク5種**：
+    - `field_candidates`（閉じた配列スキーマ `{"candidates":[{"label","reason","fields":[{"key","value"}]}]}`）：OpenAI / Codex strict JSON Schema・AGY `--json-schema`・ローカル構造化出力のすべてにネイティブ対応させ、パーサは配列・改行区切り文字列の両方を対象 `TypeDef` の型に合わせて正規化・検証する。自動書き込みはせず、空欄・既存値あり問わず `FieldProposal` として提示する。
+    - `entry_questions`（`{"questions":[{"question","intent","keys"}]}`）：`question` のみ必須とし、ローカルモデルでも欠落に耐える。
+    - `dialogue`（自由テキスト `.scn` 風）：5〜10行の試し掛け合い。自然な日本語台詞を損なわないよう構造化出力を強制しない。
+    - 組み込みタスクは `character_candidates`・`character_questions`・`character_from_answers`・`character_dialogue`・`character_dialogue_reflect` の5種を `crates/scn-core/templates/ai/` に追加し、D093 の自動補完で既存作品（サンプルを含む）でも `ai/*.yaml` の複製・編集なしに有効化する。
+  - **型定義の扱いとカスタム型対応**：組み込みの `character.yaml`（30項目）は変えず、観点プリセット（核・人となり・話し方・関係と立ち位置）はその作品の実際の `TypeDef.fields` と積集合で絞り込む。個別選択で独自項目と本文（`__body__`）も対象にできる。
+  - **画面配置と採用・反映操作（人の判断）**：
+    - 設定DBのキャラクター画面の右カラムを「逆引き」／「キャラ深掘りAI」のタブ切替とし、中央フォームを見比べながら操作する。
+    - 提案の採用は型に応じて使い分ける（単値は置き換え、複数行と本文 `#body` は置き換え／末尾に追記、リスト項目は追加［重複除去］／置き換え）とともに、案ごとの「未決定項目をまとめて採用」（既定は非破壊：既存リストは追加、既存 `longtext`/`#body` は追記、単値・空欄は置き換え）をコアの原子的バッチ採用（`adopt_field_proposals`、衝突検証と出自 `ai` 記録つき）で提供する。
+    - 試し掛け合いの下に「掛け合いから口調・口癖の更新案を抽出（2回目のAI呼び出し）」と「アイデアメモに残す」の両方を置く。
+    - 重い独自チャットDBは持たず、案・質問・ラフ回答・掛け合いは画面メモリ上の一時状態とし、確定したものだけをキャラファイルまたは `ideas/` メモ（テキスト正本）に保存する。
+- 理由：人の頼みと判断（2026-12-29。4点の設計判断はすべて推奨案を採用）。ローカル LLM とクラウド・外部 CLI のいずれでも破綻しにくい構造化設計と、既存のテキスト正本・共作者・出自記録の原則を両立するため。
+- 影響：`docs/plan/phase4.md`（T4-39）、`crates/scn-core/src/ai/`（`develop.rs`・`task.rs`・`context.rs`・`run.rs`・`mod.rs`）・`scaffold.rs`・`workspace.rs`・`templates/ai/character_*.yaml`、`app/src-tauri/src/`（`ai.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`bible/characterDev.ts`・`bible/CharacterDevPanel.tsx`・`bible/BibleScreen.tsx`・`ai/`・`core/`・`App.tsx`・`styles/app.css`）、仕様とガイド（`docs/spec/project-files.md`・`docs/guide/app.md`・`docs/progress.md`）。
