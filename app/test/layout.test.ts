@@ -2,15 +2,28 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { keyGroups } from "../src/preferences/keys.ts";
 import {
+  AI_FOCUS_SCREENS,
+  activePreset,
+  aiFocusDefaultWidth,
+  clampContextWidth,
   closeDrawer,
+  DEFAULT_CONTEXT_WIDTH,
+  exitAiFocus,
+  isAiFocusActive,
   isNarrow,
+  MIN_CONTEXT_WIDTH,
+  maxContextWidth,
   NARROW_WIDTH,
   type PanelState,
   panelMode,
   parseClosedPanels,
+  parsePanelWidths,
+  presetWidth,
   resized,
   showPanel,
+  toggleAiFocus,
   togglePanel,
 } from "../src/shell/layout.ts";
 import {
@@ -50,10 +63,12 @@ test("広い窓：右の欄は並べて出し、開け閉めを画面ごとに�
     panelMode("text", false, togglePanel(closedText, "text", false)),
     "docked",
   );
-  // 右の欄の無い画面では、ボタンを押しても何も変えない。
+  // 右の欄の無い画面（環境設定・2 カラム統合ワークベンチの AI 実行）では、ボタンを押しても何も変えない。
   assert.equal(togglePanel(open, "preferences", false), open);
+  assert.equal(togglePanel(open, "ai", false), open);
   assert.equal(panelMode("check", false, open), "docked");
   assert.equal(panelMode("preferences", false, open), "hidden");
+  assert.equal(panelMode("ai", false, open), "hidden");
 });
 
 test("狭い窓：閉じて始め、開くと重ねる。重ねた欄は覚えない", () => {
@@ -304,4 +319,99 @@ test("右の欄を出す（出力の画面でカードを選んだとき）", ()
   );
   assert.equal(showPanel(open, "export", false), open);
   assert.equal(showPanel(open, "preferences", false), open);
+});
+
+test("右パネルの幅の上限・クランプ・プリセット（T5-03）", () => {
+  // 1440px の bible（一覧 248px あり）：usable=1128、上限=min(936, 788)=788。
+  assert.equal(maxContextWidth(1440, "bible", false), 788);
+  assert.equal(clampContextWidth(100, 1440, "bible", false), MIN_CONTEXT_WIDTH);
+  assert.equal(clampContextWidth(1200, 1440, "bible", false), 788);
+  assert.equal(
+    clampContextWidth(Number.NaN, 1440, "bible", false),
+    DEFAULT_CONTEXT_WIDTH,
+  );
+  assert.equal(
+    presetWidth("standard", 1440, "bible", false),
+    DEFAULT_CONTEXT_WIDTH,
+  );
+  assert.equal(presetWidth("half", 1440, "bible", false), 564);
+  assert.equal(presetWidth("wide", 1440, "bible", false), 699);
+
+  // プリセット近傍の判定。
+  assert.equal(activePreset(300, 1440, "bible", false), "standard");
+  assert.equal(activePreset(560, 1440, "bible", false), "half");
+  assert.equal(activePreset(700, 1440, "bible", false), "wide");
+  assert.equal(activePreset(430, 1440, "bible", false), null);
+
+  // AI フォーカス時は左一覧が消えるので、対象 40% : AI 60% になる（狭い窓でも有効）。
+  assert.equal(aiFocusDefaultWidth(1440, "bible"), 826);
+  assert.equal(aiFocusDefaultWidth(1024, "bible"), 576);
+});
+
+test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭い窓でも2ペイン、右パネル閉じで同時解除", () => {
+  assert.deepEqual([...AI_FOCUS_SCREENS].sort(), [
+    "bible",
+    "concept",
+    "flow",
+    "text",
+  ]);
+  // 対象外画面では無視される。
+  assert.equal(toggleAiFocus(open, "variables"), open);
+  assert.equal(toggleAiFocus(open, "preferences"), open);
+
+  // 対象画面では、狭い窓・閉じた状態からでも docked（2 ペイン）に入る。
+  const closedBible: PanelState = {
+    closed: new Set(["bible"]),
+    drawer: true,
+  };
+  const focused = toggleAiFocus(closedBible, "bible");
+  assert.equal(isAiFocusActive("bible", focused), true);
+  assert.equal(focused.drawer, false);
+  assert.equal(panelMode("bible", false, focused), "docked");
+  assert.equal(panelMode("bible", true, focused), "docked");
+  // 窓リサイズ中も AI フォーカスは維持する。
+  assert.equal(resized(focused, "bible", false, true), focused);
+  // 終了すると元の開閉状態に戻る。
+  const exited = exitAiFocus(focused);
+  assert.equal(isAiFocusActive("bible", exited), false);
+  assert.equal(panelMode("bible", false, exited), "hidden");
+  // AI フォーカス中に右パネルを閉じる（⌥⌘B）と AI フォーカスも解除して閉じる。
+  const closedFromFocus = togglePanel(
+    toggleAiFocus(open, "bible"),
+    "bible",
+    false,
+  );
+  assert.equal(isAiFocusActive("bible", closedFromFocus), false);
+  assert.equal(panelMode("bible", false, closedFromFocus), "hidden");
+  const narrowClosedFromFocus = togglePanel(
+    toggleAiFocus(open, "bible"),
+    "bible",
+    true,
+  );
+  assert.equal(isAiFocusActive("bible", narrowClosedFromFocus), false);
+  assert.equal(panelMode("bible", true, narrowClosedFromFocus), "hidden");
+});
+
+test("画面ごとの右パネル幅の永続化パース：不正値・範囲外・非対象画面を弾く", () => {
+  assert.deepEqual(parsePanelWidths(null), {});
+  assert.deepEqual(parsePanelWidths("bad"), {});
+  assert.deepEqual(parsePanelWidths("[300]"), {});
+  assert.deepEqual(
+    parsePanelWidths(
+      JSON.stringify({
+        bible: 540.4,
+        text: 299,
+        flow: 9999,
+        preferences: 500,
+        unknown: 420,
+        concept: "wide",
+      }),
+    ),
+    { bible: 540 },
+  );
+});
+
+test("環境設定のキー一覧に AI フォーカス（Alt-Mod-A）が含まれる", () => {
+  const all = keyGroups().flatMap((g) => g.rows);
+  assert.ok(all.some((r) => r.keys === "Alt-Mod-A"));
 });

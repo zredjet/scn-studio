@@ -94,6 +94,7 @@
   --w-list: 248px;
   --w-list-narrow: 220px;
   --w-context: 300px;
+  --ctx-width: var(--w-context);
   --w-drawer: 320px;
 
   /* アプリだけの追加：プレビューの舞台（作品側の見た目の仮置き。T1-11、D050。地と操作は v1 の明るい面。T4-19） */

@@ -24,6 +24,9 @@ export interface BuildCommandsOptions {
   ) => Promise<void>;
   readonly toggleMode: (file: string) => void;
   readonly onDeleteChapter: (file: string) => Promise<void>;
+  readonly aiFocus: boolean;
+  readonly canAiFocus: boolean;
+  readonly toggleAiFocus: () => void;
 }
 
 /** コマンドパレット（Mod-K / Mod-Shift-P）に並べる操作一覧を組み立てる。 */
@@ -41,6 +44,9 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     onRename,
     toggleMode,
     onDeleteChapter,
+    aiFocus,
+    canAiFocus,
+    toggleAiFocus,
   } = opts;
   const go = (target: Screen, label: string, keywords: string): Command => ({
     id: `screen-${target}`,
@@ -88,6 +94,20 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
       keywords: "play preview",
       run: () => sendPreview((seq) => ({ seq, kind: "start" })),
     },
+    ...(canAiFocus
+      ? [
+          {
+            id: "ai-focus",
+            label: aiFocus
+              ? "AI フォーカスをやめる"
+              : "AI フォーカス（右パネルを主役にする）",
+            keywords: "ai focus wide panel ワイド フォーカス",
+            keys: "Alt-Mod-A",
+            screens: ["concept", "flow", "bible", "text"],
+            run: toggleAiFocus,
+          } satisfies Command,
+        ]
+      : []),
   ];
   // 表示の切り替え（本文の画面で、書く操作の後に並べる）。
   const view: Command[] = [

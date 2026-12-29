@@ -495,189 +495,205 @@ export function CharacterOverhaulTab({
               採用できる見直し案を読み取れませんでした。指示を変えて試してください。
             </p>
           )}
-          {candidates.map((cand, ci) => {
-            // 現在の「守る項目」に入ったキーは案の再生成前でも採用対象・ドライランから必ず除外する。
-            const selectable = cand.fields.filter((f) => {
-              if (keepKeySet.has(f.key)) return false;
-              const cur = currentValueOf(entry, f.key);
-              return (
-                isFieldCompatibleWithType(f.key, f.value, fieldMap) &&
-                !valuesEqual(cur, f.value)
-              );
-            });
-            const selectedItems: FieldAdoptItem[] = selectable
-              .filter((f) => !unchecked.has(`${overhaulOk.run}:${ci}:${f.key}`))
-              .map((f) => {
-                const slotKey = `${overhaulOk.run}:${ci}:${f.key}`;
-                const cur = currentValueOf(entry, f.key);
-                const modes = adoptModesForField(
-                  f.key,
-                  fieldMap.get(f.key),
-                  cur,
-                  f.value,
-                );
-                const preferred = modeOverrides[slotKey] ?? "replace";
-                const mode: FieldAdoptMode = modes.includes(preferred)
-                  ? preferred
-                  : (modes[0] ?? "replace");
-                return { key: f.key, value: f.value, mode };
-              });
-            const dryRunDiffs = buildDryRunDiffs(selectedItems, (k) =>
-              currentValueOf(entry, k),
-            );
-
-            return (
-              <section
-                // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順序が変わらない
-                key={`${overhaulOk.run}-ov-${ci}`}
-                className="char-dev-candidate"
-              >
-                <header className="char-dev-candidate-head">
-                  <strong className="char-dev-candidate-title">
-                    {cand.label}
-                  </strong>
-                  <span className="t-caption t-2">
-                    選択 {selectedItems.length}/{selectable.length}件
-                  </span>
-                </header>
-                {cand.reason !== null && (
-                  <p className="char-dev-reason">{cand.reason}</p>
-                )}
-                <div className="char-dev-fields">
-                  {cand.fields.map((f) => {
+          {candidates.length > 0 && (
+            <div className="char-dev-cards-grid">
+              {candidates.map((cand, ci) => {
+                // 現在の「守る項目」に入ったキーは案の再生成前でも採用対象・ドライランから必ず除外する。
+                const selectable = cand.fields.filter((f) => {
+                  if (keepKeySet.has(f.key)) return false;
+                  const cur = currentValueOf(entry, f.key);
+                  return (
+                    isFieldCompatibleWithType(f.key, f.value, fieldMap) &&
+                    !valuesEqual(cur, f.value)
+                  );
+                });
+                const selectedItems: FieldAdoptItem[] = selectable
+                  .filter(
+                    (f) => !unchecked.has(`${overhaulOk.run}:${ci}:${f.key}`),
+                  )
+                  .map((f) => {
                     const slotKey = `${overhaulOk.run}:${ci}:${f.key}`;
                     const cur = currentValueOf(entry, f.key);
-                    const kept = keepKeySet.has(f.key);
-                    const compatible = isFieldCompatibleWithType(
-                      f.key,
-                      f.value,
-                      fieldMap,
-                    );
-                    const same = valuesEqual(cur, f.value);
                     const modes = adoptModesForField(
                       f.key,
                       fieldMap.get(f.key),
                       cur,
                       f.value,
                     );
-                    const currentMode: FieldAdoptMode = modes.includes(
-                      modeOverrides[slotKey] ?? "replace",
-                    )
-                      ? (modeOverrides[slotKey] ?? "replace")
+                    const preferred = modeOverrides[slotKey] ?? "replace";
+                    const mode: FieldAdoptMode = modes.includes(preferred)
+                      ? preferred
                       : (modes[0] ?? "replace");
-                    const isChecked =
-                      !kept && compatible && !same && !unchecked.has(slotKey);
-                    const label = fieldLabel(f.key, fieldLabels);
+                    return { key: f.key, value: f.value, mode };
+                  });
+                const dryRunDiffs = buildDryRunDiffs(selectedItems, (k) =>
+                  currentValueOf(entry, k),
+                );
 
-                    return (
-                      <div key={f.key} className="ai-field-proposal">
-                        <header>
-                          <label className="char-dev-check">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              disabled={kept || !compatible || same || mutating}
-                              onChange={() => onToggleUnchecked(slotKey)}
-                            />
-                            <strong>{label}</strong>
-                          </label>
-                          {kept ? (
-                            <span className="t-caption t-2">守る項目</span>
-                          ) : !compatible ? (
-                            <span className="t-caption t-2">
-                              現在の型と不一致
-                            </span>
-                          ) : same ? (
-                            <span className="t-caption t-2">変更なし</span>
-                          ) : (
-                            modes.length > 1 && (
-                              <select
-                                className="select char-dev-mode-select"
-                                aria-label={`${label} の採用方法`}
-                                value={currentMode}
-                                disabled={!isChecked || mutating}
-                                onChange={(e) =>
-                                  onSetModeOverride(
-                                    slotKey,
-                                    e.target.value as FieldAdoptMode,
-                                  )
-                                }
-                              >
-                                {modes.map((m) => (
-                                  <option key={m} value={m}>
-                                    {adoptModeLabel(m, isEmptyFieldValue(cur))}
-                                  </option>
-                                ))}
-                              </select>
-                            )
-                          )}
-                        </header>
-                        <dl>
-                          {!isEmptyFieldValue(cur) && (
-                            <>
-                              <dt>今</dt>
-                              <dd>{proposalValueText(cur ?? null)}</dd>
-                            </>
-                          )}
-                          <dt>案</dt>
-                          <dd>{proposalValueText(f.value)}</dd>
-                        </dl>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <label className="char-dev-check char-dev-snapshot-opt">
-                  <input
-                    type="checkbox"
-                    checked={draft.snapshotBeforeOverhaul}
-                    disabled={mutating}
-                    onChange={(e) =>
-                      onPatchDraft({ snapshotBeforeOverhaul: e.target.checked })
-                    }
-                  />
-                  <span>採用前に今の設定をアイデアメモへ退避する</span>
-                </label>
-
-                <div className="char-dev-overhaul-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={
-                      mutating ||
-                      adoptBlockedReason !== null ||
-                      selectedItems.length === 0
-                    }
-                    title={adoptBlockedReason ?? undefined}
-                    onClick={() =>
-                      void handleAdoptCandidate(
-                        overhaulOk.run,
-                        ci,
-                        cand,
-                        selectedItems,
-                        overhaulOk.model,
-                      )
-                    }
+                return (
+                  <section
+                    // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順序が変わらない
+                    key={`${overhaulOk.run}-ov-${ci}`}
+                    className="char-dev-candidate"
                   >
-                    選んだ {selectedItems.length} 項目を一括採用
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={dryRunDiffs.length === 0}
-                    onClick={() =>
-                      onOpenImpact({
-                        diffs: dryRunDiffs,
-                        label: `見直し案「${cand.label}」の採用前チェック`,
-                      })
-                    }
-                  >
-                    採用前に影響を確認 →
-                  </button>
-                </div>
-              </section>
-            );
-          })}
+                    <header className="char-dev-candidate-head">
+                      <strong className="char-dev-candidate-title">
+                        {cand.label}
+                      </strong>
+                      <span className="t-caption t-2">
+                        選択 {selectedItems.length}/{selectable.length}件
+                      </span>
+                    </header>
+                    {cand.reason !== null && (
+                      <p className="char-dev-reason">{cand.reason}</p>
+                    )}
+                    <div className="char-dev-fields">
+                      {cand.fields.map((f) => {
+                        const slotKey = `${overhaulOk.run}:${ci}:${f.key}`;
+                        const cur = currentValueOf(entry, f.key);
+                        const kept = keepKeySet.has(f.key);
+                        const compatible = isFieldCompatibleWithType(
+                          f.key,
+                          f.value,
+                          fieldMap,
+                        );
+                        const same = valuesEqual(cur, f.value);
+                        const modes = adoptModesForField(
+                          f.key,
+                          fieldMap.get(f.key),
+                          cur,
+                          f.value,
+                        );
+                        const currentMode: FieldAdoptMode = modes.includes(
+                          modeOverrides[slotKey] ?? "replace",
+                        )
+                          ? (modeOverrides[slotKey] ?? "replace")
+                          : (modes[0] ?? "replace");
+                        const isChecked =
+                          !kept &&
+                          compatible &&
+                          !same &&
+                          !unchecked.has(slotKey);
+                        const label = fieldLabel(f.key, fieldLabels);
+
+                        return (
+                          <div key={f.key} className="ai-field-proposal">
+                            <header>
+                              <label className="char-dev-check">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  disabled={
+                                    kept || !compatible || same || mutating
+                                  }
+                                  onChange={() => onToggleUnchecked(slotKey)}
+                                />
+                                <strong>{label}</strong>
+                              </label>
+                              {kept ? (
+                                <span className="t-caption t-2">守る項目</span>
+                              ) : !compatible ? (
+                                <span className="t-caption t-2">
+                                  現在の型と不一致
+                                </span>
+                              ) : same ? (
+                                <span className="t-caption t-2">変更なし</span>
+                              ) : (
+                                modes.length > 1 && (
+                                  <select
+                                    className="select char-dev-mode-select"
+                                    aria-label={`${label} の採用方法`}
+                                    value={currentMode}
+                                    disabled={!isChecked || mutating}
+                                    onChange={(e) =>
+                                      onSetModeOverride(
+                                        slotKey,
+                                        e.target.value as FieldAdoptMode,
+                                      )
+                                    }
+                                  >
+                                    {modes.map((m) => (
+                                      <option key={m} value={m}>
+                                        {adoptModeLabel(
+                                          m,
+                                          isEmptyFieldValue(cur),
+                                        )}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )
+                              )}
+                            </header>
+                            <dl>
+                              {!isEmptyFieldValue(cur) && (
+                                <>
+                                  <dt>今</dt>
+                                  <dd>{proposalValueText(cur ?? null)}</dd>
+                                </>
+                              )}
+                              <dt>案</dt>
+                              <dd>{proposalValueText(f.value)}</dd>
+                            </dl>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <label className="char-dev-check char-dev-snapshot-opt">
+                      <input
+                        type="checkbox"
+                        checked={draft.snapshotBeforeOverhaul}
+                        disabled={mutating}
+                        onChange={(e) =>
+                          onPatchDraft({
+                            snapshotBeforeOverhaul: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>採用前に今の設定をアイデアメモへ退避する</span>
+                    </label>
+
+                    <div className="char-dev-overhaul-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={
+                          mutating ||
+                          adoptBlockedReason !== null ||
+                          selectedItems.length === 0
+                        }
+                        title={adoptBlockedReason ?? undefined}
+                        onClick={() =>
+                          void handleAdoptCandidate(
+                            overhaulOk.run,
+                            ci,
+                            cand,
+                            selectedItems,
+                            overhaulOk.model,
+                          )
+                        }
+                      >
+                        選んだ {selectedItems.length} 項目を一括採用
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={dryRunDiffs.length === 0}
+                        onClick={() =>
+                          onOpenImpact({
+                            diffs: dryRunDiffs,
+                            label: `見直し案「${cand.label}」の採用前チェック`,
+                          })
+                        }
+                      >
+                        採用前に影響を確認 →
+                      </button>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -577,14 +577,51 @@ body {
   max-width: none;
 }
 
-.app .ctx-column {
-  flex: 0 0 var(--w-context);
-  width: var(--w-context);
-  min-width: 0;
-  max-width: none;
+/* 右パネル左端のドラッグリサイズハンドル（T5-03） */
+.panel-resize-handle {
+  position: relative;
+  flex: 0 0 6px;
+  align-self: stretch;
+  width: 6px;
+  margin-left: -3px;
+  margin-right: -3px;
+  z-index: 4;
+  cursor: col-resize;
+  background: transparent;
 }
 
-.app[data-panel="hidden"] .ctx-column {
+.panel-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.panel-resize-handle:hover::after,
+.panel-resize-handle:focus-visible::after,
+.panel-resize-handle.is-resizing::after {
+  background: var(--accent);
+}
+
+.panel-resize-handle:focus-visible {
+  outline: none;
+}
+
+.app .ctx-column {
+  flex: 0 0 var(--ctx-width);
+  width: var(--ctx-width);
+  min-width: 0;
+  max-width: none;
+  container-type: inline-size;
+  container-name: ctx-panel;
+}
+
+.app[data-panel="hidden"] .ctx-column,
+.app[data-panel="hidden"] .panel-resize-handle {
   display: none;
 }
 
@@ -601,6 +638,90 @@ body {
   z-index: 12;
   width: var(--w-drawer);
   border-left: 1px solid var(--border-strong);
+}
+
+.app.is-narrow[data-panel="drawer"] .panel-resize-handle {
+  display: none;
+}
+
+.app[data-resizing="on"] {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 右パネル上部の幅プリセット（標準／半々／ワイド）＋ AI フォーカスバー（T5-03） */
+.panel-width-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel-bg);
+}
+
+.panel-width-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--paper);
+}
+
+.panel-width-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.panel-width-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.panel-width-btn[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.panel-ai-focus-btn {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ai-border);
+  background: var(--paper);
+  color: var(--ai);
+  font-weight: 600;
+}
+
+.panel-ai-focus-btn:hover {
+  background: var(--ai-tint);
+  color: var(--ai);
+}
+
+.panel-ai-focus-btn.is-active,
+.panel-ai-focus-btn[aria-pressed="true"] {
+  border-color: var(--ai-line);
+  background: var(--ai);
+  color: #ffffff;
 }
 
 .app.is-narrow .hide-narrow {
@@ -5503,6 +5624,8 @@ button.sb-btn:hover {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container-type: inline-size;
+  container-name: ctx-panel;
 }
 
 .ai-run-head {
@@ -5541,7 +5664,99 @@ button.sb-btn:hover {
 }
 
 .ai-run-scroll > * {
-  max-width: 860px;
+  max-width: 1120px;
+}
+
+/* AI 実行画面の 2 カラム統合ワークベンチ（T5-04・D097） */
+.ai-task-meta-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 24px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+
+.ai-task-meta-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+}
+
+.ai-task-meta-kv .kv-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ai-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ai-workbench-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg);
+}
+
+.ai-workbench-summary {
+  padding: 8px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-lg);
+  background: var(--paper);
+  font-size: var(--fs-small);
+}
+
+.ai-workbench-summary > summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.ai-workbench-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 16px;
+  margin: 10px 0 0;
+}
+
+.ai-workbench-kv .kv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-workbench-synopsis {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  line-height: 1.7;
+  color: var(--ink);
+}
+
+.ai-workbench-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg-2);
+}
+
+.ai-workbench-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-bg);
 }
 
 .ai-connection-choice {
@@ -6790,4 +7005,176 @@ button.sb-btn:hover {
   font-size: var(--fs-small);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+/* AI フォーカス（T5-03・D097）：左一覧を自動折りたたみ、「対象 40% : AI パネル 60%」の 2 ペインへ（狭い窓でも同じ）。 */
+.app[data-ai-focus="on"] .list-column,
+.app[data-ai-focus="on"] .ideas-main {
+  display: none;
+}
+
+.app[data-ai-focus="on"] .editor-pane,
+.app[data-ai-focus="on"] .flow-main,
+.app[data-ai-focus="on"] .bible-main,
+.app[data-ai-focus="on"] .concept-panel {
+  flex: 1 1 0;
+  min-width: 0;
+  border-left: 0;
+}
+
+.app[data-panel="docked"][data-ai-focus="on"] .ctx-column,
+.app.is-narrow[data-ai-focus="on"] .ctx-column {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 var(--ctx-width);
+  width: var(--ctx-width);
+  border-left: 1px solid var(--border);
+}
+
+/* 広幅レイアウト用のカードコンテナと Container Queries（T5-03） */
+.ai-workbench > .ai-workbench-panel > .plot-ai,
+.ai-workbench > .ai-workbench-panel > .concept-ai-task {
+  border-top: 0;
+}
+.char-dev-cards-grid,
+.char-dev-questions-grid,
+.idea-candidates-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-field-proposal,
+.char-dev-diff-item,
+.ai-proposal {
+  container-type: inline-size;
+  container-name: ai-card;
+}
+
+/* 520px 以上：複数案・質問・ネタ出し・プロット箱案の 2 列グリッド、影響範囲カード 4 列 */
+@container ctx-panel (min-width: 520px) {
+  .char-dev-cards-grid:has(> :nth-child(2)),
+  .char-dev-questions-grid:has(> :nth-child(2)),
+  .idea-candidates-grid:has(> :nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 10px;
+  }
+
+  .plot-ai-candidates:has(.plot-ai-candidate:nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .char-dev-subtabs {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .char-dev-scope-cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .char-dev-key-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .char-dev-dialogue-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+}
+
+@container ctx-panel (min-width: 640px) {
+  .char-dev-impact-findings:has(> .char-dev-impact-card:nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 10px;
+  }
+}
+
+@container ctx-panel (min-width: 720px) {
+  .char-dev-key-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* カード実幅が 420px 以上なら「今／案」「前／後」を左右 2 列の比較差分に切り替える */
+@container ai-card (min-width: 420px) {
+  .ai-field-proposal dl:has(> dt:nth-of-type(2)),
+  .char-dev-diff-item dl:has(> dt:nth-of-type(2)) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 12px;
+  }
+
+  .ai-field-proposal dl:has(> dt:nth-of-type(2)) > dt:nth-of-type(1),
+  .char-dev-diff-item dl:has(> dt:nth-of-type(2)) > dt:nth-of-type(1) {
+    grid-column: 1;
+    grid-row: 1;
+    font-size: var(--fs-caption);
+    font-weight: 600;
+  }
+
+  .ai-field-proposal dl:has(> dt:nth-of-type(2)) > dd:nth-of-type(1),
+  .char-dev-diff-item dl:has(> dt:nth-of-type(2)) > dd:nth-of-type(1) {
+    grid-column: 1;
+    grid-row: 2;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    background: var(--panel-bg);
+  }
+
+  .ai-field-proposal dl:has(> dt:nth-of-type(2)) > dt:nth-of-type(2),
+  .char-dev-diff-item dl:has(> dt:nth-of-type(2)) > dt:nth-of-type(2) {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    color: var(--ai);
+  }
+
+  .ai-field-proposal dl:has(> dt:nth-of-type(2)) > dd:nth-of-type(2),
+  .char-dev-diff-item dl:has(> dt:nth-of-type(2)) > dd:nth-of-type(2) {
+    grid-column: 2;
+    grid-row: 2;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    background: var(--ai-tint);
+  }
+
+  .ai-proposal:has(> .ai-proposal-line.before):has(> .ai-proposal-line.after) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px 12px;
+  }
+
+  .ai-proposal:has(> .ai-proposal-line.before):has(> .ai-proposal-line.after)
+    > :not(.ai-proposal-line) {
+    grid-column: 1 / -1;
+  }
+
+  .ai-proposal > .ai-proposal-line.before,
+  .ai-proposal > .ai-proposal-line.after {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+  }
+
+  .ai-proposal > .ai-proposal-line.before {
+    grid-column: 1;
+    background: var(--panel-bg);
+  }
+
+  .ai-proposal > .ai-proposal-line.after {
+    grid-column: 2;
+    background: var(--ai-tint);
+  }
 }

@@ -42,6 +42,7 @@ export function keyGroups(): readonly KeyGroup[] {
         { keys: "Mod-P", label: "シーンを開く" },
         { keys: "F5", label: "ここから再生" },
         { keys: "Alt-Mod-B", label: "右の欄を開く・閉じる" },
+        { keys: "Alt-Mod-A", label: "AI フォーカスを切り替える" },
         { keys: "Mod-O", label: "作品を開く" },
         { keys: "Mod-N", label: "新しい作品を作る" },
         { keys: "Esc", label: "重ね表示（ダイアログ・探す窓）を閉じる" },

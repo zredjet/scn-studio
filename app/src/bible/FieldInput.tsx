@@ -205,8 +205,10 @@ function TextBox({
               event.preventDefault();
               commit();
             }
-            // 変換を取り消す Escape では、下書きを捨てない。
+            // 変換を取り消す Escape では、下書きを捨てない。下書きを戻したら親の Esc（AI フォーカス解除等）へ伝播させない。
             if (event.key === "Escape" && !isComposingKey(event)) {
+              event.preventDefault();
+              event.stopPropagation();
               touched.current = false;
               seen.current = fileText;
               setDraft(text);

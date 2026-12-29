@@ -4,6 +4,10 @@
 
 import { useState } from "react";
 import type { EntryRef, EntryUsage } from "../core/types.ts";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { aiContextText } from "./aicontext.ts";
 import { keyed } from "./fields.ts";
 
@@ -67,9 +71,13 @@ export function UsagePanel({
     return embedded ? (
       <div className="bible-usage-body">{empty}</div>
     ) : (
-      <aside className="bible-usage ctx-column" aria-label="逆引き">
-        {empty}
-      </aside>
+      <>
+        <PanelResizeHandle />
+        <aside className="bible-usage ctx-column" aria-label="逆引き">
+          <PanelWidthBar />
+          {empty}
+        </aside>
+      </>
     );
   }
   const scenes = all ? usage.scenes : usage.scenes.slice(0, FIRST_SCENES);
@@ -183,8 +191,12 @@ export function UsagePanel({
   return embedded ? (
     <div className="bible-usage-body">{body}</div>
   ) : (
-    <aside className="bible-usage ctx-column" aria-label="逆引き">
-      {body}
-    </aside>
+    <>
+      <PanelResizeHandle />
+      <aside className="bible-usage ctx-column" aria-label="逆引き">
+        <PanelWidthBar />
+        {body}
+      </aside>
+    </>
   );
 }

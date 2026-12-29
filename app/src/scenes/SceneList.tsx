@@ -234,7 +234,11 @@ export function SceneList({
                       if (event.key === "Enter") {
                         event.preventDefault();
                         commitRename();
-                      } else if (event.key === "Escape") setRenaming(null);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setRenaming(null);
+                      }
                     }}
                   />
                   <button

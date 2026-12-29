@@ -393,219 +393,229 @@ function CandidateCards({
           採用できる案を読み取れませんでした。方向性やモデルを変えてもう一度試してください。
         </p>
       )}
-      {candidates.map((candidate, ci) => {
-        const pending = pendingCandidateFields(
-          run,
-          ci,
-          candidate,
-          currentValueOf,
-          decisions,
-          fieldMap,
-        );
-        const batchId = `batch:${run}:${ci}`;
-        const batchProblem = problems.get(batchId);
-        return (
-          <article
-            // biome-ignore lint/suspicious/noArrayIndexKey: 候補は回の中で順番が変わらない
-            key={`${run}-${ci}-${candidate.label}`}
-            className="char-dev-candidate"
-          >
-            <header className="char-dev-candidate-head">
-              <strong className="char-dev-candidate-title">
-                案 {ci + 1}：{candidate.label}
-              </strong>
-              {candidate.fields.length >= 2 && pending.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busyKey !== null || adoptBlockedReason != null}
-                  title="未決定の項目をまとめて反映します（リスト項目は追加、複数行項目と本文は末尾に追記、単値は置き換え）"
-                  onClick={() => {
-                    const items: FieldAdoptItem[] = pending.map((f) => ({
-                      key: f.key,
-                      value: f.value,
-                      mode: defaultBatchAdoptMode(
-                        f.key,
-                        fieldMap.get(f.key),
-                        currentValueOf(f.key),
-                      ),
-                    }));
-                    runAdopt(batchId, ci, items);
-                  }}
-                >
-                  未決定をまとめて採用（{pending.length}）
-                </button>
-              )}
-            </header>
-            {candidate.reason !== null && (
-              <p className="char-dev-reason">{candidate.reason}</p>
-            )}
-            {batchProblem !== undefined && (
-              <p className="notice notice-warn">{batchProblem}</p>
-            )}
-            <div className="char-dev-fields">
-              {candidate.fields.map((field) => {
-                const key = candidateFieldKey(run, ci, field.key);
-                const decision = decisions.get(key);
-                const problem = problems.get(key);
-                const current = currentValueOf(field.key);
-                const empty = isEmptyFieldValue(current);
-                const same = valuesEqual(current, field.value);
-                const def = fieldMap.get(field.key);
-                const compatible = isFieldCompatibleWithType(
-                  field.key,
-                  field.value,
-                  fieldMap,
-                );
-                const modes = compatible
-                  ? adoptModesForField(field.key, def, current, field.value)
-                  : [];
-                const subsetOnly =
-                  compatible &&
-                  !same &&
-                  (def?.kind.kind === "list" ||
-                    def?.kind.kind === "multiselect") &&
-                  isListSubset(current, field.value);
-                const label = fieldLabel(field.key, fieldLabels);
+      {candidates.length > 0 && (
+        <div className="char-dev-cards-grid">
+          {candidates.map((candidate, ci) => {
+            const pending = pendingCandidateFields(
+              run,
+              ci,
+              candidate,
+              currentValueOf,
+              decisions,
+              fieldMap,
+            );
+            const batchId = `batch:${run}:${ci}`;
+            const batchProblem = problems.get(batchId);
+            return (
+              <article
+                // biome-ignore lint/suspicious/noArrayIndexKey: 候補は回の中で順番が変わらない
+                key={`${run}-${ci}-${candidate.label}`}
+                className="char-dev-candidate"
+              >
+                <header className="char-dev-candidate-head">
+                  <strong className="char-dev-candidate-title">
+                    案 {ci + 1}：{candidate.label}
+                  </strong>
+                  {candidate.fields.length >= 2 && pending.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyKey !== null || adoptBlockedReason != null}
+                      title="未決定の項目をまとめて反映します（リスト項目は追加、複数行項目と本文は末尾に追記、単値は置き換え）"
+                      onClick={() => {
+                        const items: FieldAdoptItem[] = pending.map((f) => ({
+                          key: f.key,
+                          value: f.value,
+                          mode: defaultBatchAdoptMode(
+                            f.key,
+                            fieldMap.get(f.key),
+                            currentValueOf(f.key),
+                          ),
+                        }));
+                        runAdopt(batchId, ci, items);
+                      }}
+                    >
+                      未決定をまとめて採用（{pending.length}）
+                    </button>
+                  )}
+                </header>
+                {candidate.reason !== null && (
+                  <p className="char-dev-reason">{candidate.reason}</p>
+                )}
+                {batchProblem !== undefined && (
+                  <p className="notice notice-warn">{batchProblem}</p>
+                )}
+                <div className="char-dev-fields">
+                  {candidate.fields.map((field) => {
+                    const key = candidateFieldKey(run, ci, field.key);
+                    const decision = decisions.get(key);
+                    const problem = problems.get(key);
+                    const current = currentValueOf(field.key);
+                    const empty = isEmptyFieldValue(current);
+                    const same = valuesEqual(current, field.value);
+                    const def = fieldMap.get(field.key);
+                    const compatible = isFieldCompatibleWithType(
+                      field.key,
+                      field.value,
+                      fieldMap,
+                    );
+                    const modes = compatible
+                      ? adoptModesForField(field.key, def, current, field.value)
+                      : [];
+                    const subsetOnly =
+                      compatible &&
+                      !same &&
+                      (def?.kind.kind === "list" ||
+                        def?.kind.kind === "multiselect") &&
+                      isListSubset(current, field.value);
+                    const label = fieldLabel(field.key, fieldLabels);
 
-                if (proposalFolded(decision, opened.has(key))) {
-                  return (
-                    <div key={key} className="ai-field-proposal is-folded">
-                      <header>
-                        <span className="tag tag-ai">{label}</span>
-                        <span className="context-faint">
-                          {decision === "adopted"
-                            ? "採用しました"
-                            : "却下しました"}
-                        </span>
-                        <span className="grow" />
-                        <button
-                          type="button"
-                          className="btn btn-link btn-sm"
-                          aria-expanded={false}
-                          onClick={() => toggleOpen(key)}
-                        >
-                          中身を見る
-                        </button>
-                      </header>
-                    </div>
-                  );
-                }
+                    if (proposalFolded(decision, opened.has(key))) {
+                      return (
+                        <div key={key} className="ai-field-proposal is-folded">
+                          <header>
+                            <span className="tag tag-ai">{label}</span>
+                            <span className="context-faint">
+                              {decision === "adopted"
+                                ? "採用しました"
+                                : "却下しました"}
+                            </span>
+                            <span className="grow" />
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm"
+                              aria-expanded={false}
+                              onClick={() => toggleOpen(key)}
+                            >
+                              中身を見る
+                            </button>
+                          </header>
+                        </div>
+                      );
+                    }
 
-                return (
-                  <div key={key} className="ai-field-proposal">
-                    <header>
-                      <span className="tag tag-ai">{label}</span>
-                      <span className="context-faint">
-                        {!compatible
-                          ? "型定義と不一致"
-                          : same
-                            ? "今と同じ"
-                            : empty
-                              ? "空欄"
-                              : "既存あり"}
-                      </span>
-                      {decision !== undefined && (
-                        <>
-                          <span className="grow" />
-                          <button
-                            type="button"
-                            className="btn btn-link btn-sm"
-                            aria-expanded={true}
-                            onClick={() => toggleOpen(key)}
-                          >
-                            畳む
-                          </button>
-                        </>
-                      )}
-                    </header>
-                    <dl>
-                      {!empty && (
-                        <>
-                          <dt>今</dt>
-                          <dd className="ai-field-current">
-                            {proposalValueText(current ?? null)}
-                          </dd>
-                        </>
-                      )}
-                      <dt>案</dt>
-                      <dd className="ai-field-proposed">
-                        {proposalValueText(field.value)}
-                      </dd>
-                    </dl>
-                    {problem !== undefined && (
-                      <p className="notice notice-warn">{problem}</p>
-                    )}
-                    {!compatible ? (
-                      <p className="context-faint">
-                        型定義が変わったため採用できません（案を作り直してください）
-                      </p>
-                    ) : same ? (
-                      <p className="context-faint">今の設定と同じ内容です</p>
-                    ) : decision === undefined ? (
-                      <div className="ai-actions">
-                        {modes.map((mode: FieldAdoptMode) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={
-                              busyKey !== null || adoptBlockedReason != null
-                            }
-                            onClick={() =>
-                              runAdopt(key, ci, [
-                                { key: field.key, value: field.value, mode },
-                              ])
-                            }
-                          >
-                            {adoptModeLabel(mode, empty)}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busyKey !== null}
-                          onClick={() =>
-                            onMark(
-                              run,
-                              ci,
-                              [{ key: field.key, mode: "replace" }],
-                              "rejected",
-                            )
-                          }
-                        >
-                          却下
-                        </button>
-                        {subsetOnly && (
+                    return (
+                      <div key={key} className="ai-field-proposal">
+                        <header>
+                          <span className="tag tag-ai">{label}</span>
                           <span className="context-faint">
-                            全要素が含まれています
+                            {!compatible
+                              ? "型定義と不一致"
+                              : same
+                                ? "今と同じ"
+                                : empty
+                                  ? "空欄"
+                                  : "既存あり"}
                           </span>
+                          {decision !== undefined && (
+                            <>
+                              <span className="grow" />
+                              <button
+                                type="button"
+                                className="btn btn-link btn-sm"
+                                aria-expanded={true}
+                                onClick={() => toggleOpen(key)}
+                              >
+                                畳む
+                              </button>
+                            </>
+                          )}
+                        </header>
+                        <dl>
+                          {!empty && (
+                            <>
+                              <dt>今</dt>
+                              <dd className="ai-field-current">
+                                {proposalValueText(current ?? null)}
+                              </dd>
+                            </>
+                          )}
+                          <dt>案</dt>
+                          <dd className="ai-field-proposed">
+                            {proposalValueText(field.value)}
+                          </dd>
+                        </dl>
+                        {problem !== undefined && (
+                          <p className="notice notice-warn">{problem}</p>
+                        )}
+                        {!compatible ? (
+                          <p className="context-faint">
+                            型定義が変わったため採用できません（案を作り直してください）
+                          </p>
+                        ) : same ? (
+                          <p className="context-faint">
+                            今の設定と同じ内容です
+                          </p>
+                        ) : decision === undefined ? (
+                          <div className="ai-actions">
+                            {modes.map((mode: FieldAdoptMode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={
+                                  busyKey !== null || adoptBlockedReason != null
+                                }
+                                onClick={() =>
+                                  runAdopt(key, ci, [
+                                    {
+                                      key: field.key,
+                                      value: field.value,
+                                      mode,
+                                    },
+                                  ])
+                                }
+                              >
+                                {adoptModeLabel(mode, empty)}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busyKey !== null}
+                              onClick={() =>
+                                onMark(
+                                  run,
+                                  ci,
+                                  [{ key: field.key, mode: "replace" }],
+                                  "rejected",
+                                )
+                              }
+                            >
+                              却下
+                            </button>
+                            {subsetOnly && (
+                              <span className="context-faint">
+                                全要素が含まれています
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="ai-actions">
+                            <span className="context-faint">
+                              {decision === "adopted"
+                                ? "採用しました"
+                                : "却下しました"}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm"
+                              disabled={busyKey !== null}
+                              onClick={() => onReset(key)}
+                            >
+                              選び直す
+                            </button>
+                          </div>
                         )}
                       </div>
-                    ) : (
-                      <div className="ai-actions">
-                        <span className="context-faint">
-                          {decision === "adopted"
-                            ? "採用しました"
-                            : "却下しました"}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-link btn-sm"
-                          disabled={busyKey !== null}
-                          onClick={() => onReset(key)}
-                        >
-                          選び直す
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </article>
-        );
-      })}
+                    );
+                  })}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -1081,62 +1091,68 @@ export function CharacterDevPanel({
                   質問を読み取れませんでした。観点を変えてもう一度問い返してください。
                 </p>
               )}
-              {questionsList.map((q, i) => {
-                const ansKey = `${questionsOk.run}:${i}`;
-                const memoKey = `q:${ansKey}`;
-                const saved = ai.savedKeys.has(memoKey);
-                return (
-                  <article key={ansKey} className="char-dev-question-card">
-                    <p className="char-dev-question-text">
-                      <strong>Q{i + 1}.</strong> {q.question}
-                    </p>
-                    {q.intent !== null && (
-                      <p className="t-caption t-2">{q.intent}</p>
-                    )}
-                    <div className="char-dev-q-meta">
-                      {q.keys.map((k) => (
-                        <span key={k} className="tag">
-                          {fieldLabel(k, fieldLabels)}
-                        </span>
-                      ))}
-                      <span className="grow" />
-                      {saved ? (
-                        <span className="context-faint">メモに残しました</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-link btn-sm"
-                          disabled={savingIdea}
-                          onClick={() =>
-                            saveIdea(
-                              memoKey,
-                              questionToIdea(characterName, q),
-                              ai.questions.id ?? "character_questions",
-                              questionsOk.model,
-                            )
+              {questionsList.length > 0 && (
+                <div className="char-dev-questions-grid">
+                  {questionsList.map((q, i) => {
+                    const ansKey = `${questionsOk.run}:${i}`;
+                    const memoKey = `q:${ansKey}`;
+                    const saved = ai.savedKeys.has(memoKey);
+                    return (
+                      <article key={ansKey} className="char-dev-question-card">
+                        <p className="char-dev-question-text">
+                          <strong>Q{i + 1}.</strong> {q.question}
+                        </p>
+                        {q.intent !== null && (
+                          <p className="t-caption t-2">{q.intent}</p>
+                        )}
+                        <div className="char-dev-q-meta">
+                          {q.keys.map((k) => (
+                            <span key={k} className="tag">
+                              {fieldLabel(k, fieldLabels)}
+                            </span>
+                          ))}
+                          <span className="grow" />
+                          {saved ? (
+                            <span className="context-faint">
+                              メモに残しました
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm"
+                              disabled={savingIdea}
+                              onClick={() =>
+                                saveIdea(
+                                  memoKey,
+                                  questionToIdea(characterName, q),
+                                  ai.questions.id ?? "character_questions",
+                                  questionsOk.model,
+                                )
+                              }
+                            >
+                              メモにする
+                            </button>
+                          )}
+                        </div>
+                        <textarea
+                          rows={2}
+                          aria-label={`Q${i + 1}への回答`}
+                          value={draft.answers[ansKey] ?? ""}
+                          placeholder="答えたい問いだけラフに書く（未入力は飛ばします）"
+                          onChange={(e) =>
+                            patchDraft({
+                              answers: {
+                                ...draft.answers,
+                                [ansKey]: e.target.value,
+                              },
+                            })
                           }
-                        >
-                          メモにする
-                        </button>
-                      )}
-                    </div>
-                    <textarea
-                      rows={2}
-                      aria-label={`Q${i + 1}への回答`}
-                      value={draft.answers[ansKey] ?? ""}
-                      placeholder="答えたい問いだけラフに書く（未入力は飛ばします）"
-                      onChange={(e) =>
-                        patchDraft({
-                          answers: {
-                            ...draft.answers,
-                            [ansKey]: e.target.value,
-                          },
-                        })
-                      }
-                    />
-                  </article>
-                );
-              })}
+                        />
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
