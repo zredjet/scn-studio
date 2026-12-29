@@ -2,8 +2,10 @@
 //! 上書きと、クラウドへの送信の許可）を重ね、呼び出せる形にする。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,7 @@ use super::client::{missing_path_hint, request_preview, test_request};
 use super::context::TokenBudget;
 use super::keys::KeyStore;
 use super::task::AiTask;
-use crate::project::AiConnectionDecl;
+use crate::project::{AiConnectionDecl, Settings};
 
 /// OpenAI 互換の API（チャットの補完）。Ollama、LM Studio、llama.cpp のサーバー、互換のクラウドをまとめて扱う。
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
@@ -26,11 +28,15 @@ pub const DEFAULT_CONTEXT_TOKENS: u64 = 8192;
 pub const ANTHROPIC_CONTEXT_TOKENS: u64 = 200_000;
 /// 既定の接続先の名前（設計検討書「接続」：既定はローカル）。
 pub const DEFAULT_CONNECTION: &str = "local";
+/// 組み込みのクラウド接続先の名前（D093）。
+pub const CLOUD_CONNECTION: &str = "cloud";
+/// 組み込みのローカル接続先で `base_url` を書かないときの既定（Ollama の既定。LM Studio 等は環境設定で上書きする）。
+pub const DEFAULT_LOCAL_BASE_URL: &str = "http://localhost:11434/v1";
 /// 端末の設定のファイル名（アプリの設定のフォルダに置く。作品フォルダには置かない）。
 pub const MACHINE_SETTINGS_FILE: &str = "ai.toml";
 
 /// 接続の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     OpenaiCompatible,
@@ -88,6 +94,9 @@ pub enum Via {
 /// 端末の設定（アプリの設定のフォルダの `ai.toml`）。チームで共有しないものだけを持つ。キーは持たない。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSettings {
+    /// この端末で、すべてのタスクに一括で使う接続先の名前（無ければタスク定義どおり。D093）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_connection: Option<String>,
     /// 接続先の名前ごとの上書き（すべての作品フォルダに効く）。
     #[serde(default)]
     pub connections: BTreeMap<String, Override>,
@@ -98,9 +107,12 @@ pub struct MachineSettings {
     pub tasks: BTreeMap<String, TaskOverride>,
 }
 
-/// この端末での、接続先の URL・モデル・文脈の長さ・返す分の上限の上書き。
+/// この端末での、接続先の種類・URL・モデル・文脈の長さ・返す分の上限の上書き。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Override {
+    /// 接続の種類の上書き（`openai-compatible` か `anthropic`。D093）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +139,8 @@ pub struct Override {
 
 impl Override {
     fn is_empty(&self) -> bool {
-        self.base_url.is_none()
+        self.provider.is_none()
+            && self.base_url.is_none()
             && self.model.is_none()
             && self.context_tokens.is_none()
             && self.output_tokens.is_none()
@@ -146,24 +159,34 @@ pub struct TaskOverride {
     pub model: Option<String>,
 }
 
-/// タスクの接続先をどこで決めたか（T4-1）。
+/// タスクの接続先をどこで決めたか（T4-1、D093）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskConnectionSource {
-    /// この端末の上書き。
+    /// この端末のタスク個別の上書き（`[tasks.<id>]`）。
     Machine,
+    /// この端末の全タスク一括の接続先（`active_connection`）。
+    Global,
+    /// タスク定義の接続先が未設定だったため、設定済みの接続先へ自動で切り替えた。
+    Fallback,
     /// タスクの定義の `model`。
     Task,
     /// 既定の接続先。
     Default,
 }
 
-/// クラウドへの送信の許可。
+/// クラウドへの送信の設定（D093：既定ですべて許可・確認なし。必要なら接続先ごとに無効化、または毎回確認を有効にできる）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudSettings {
-    /// 送ってよい行き先（[`Connection::endpoint`]）。
-    #[serde(default)]
+    /// 以前の版の許可リスト（互換のため読めるように残す。D093 以降は `blocked` を使う）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed: BTreeSet<String>,
+    /// この端末から送らないクラウドの行き先（[`Connection::endpoint`]。空ならすべて許可）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub blocked: BTreeSet<String>,
+    /// クラウドへ送る前に毎回送る中身を確認するか（既定は false：1クリックで即実行）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_before_send: bool,
 }
 
 impl MachineSettings {
@@ -173,6 +196,7 @@ impl MachineSettings {
         // 呼び方と CLI の場所は `set_via` で変える（ここでは今のまま残す）。
         let kept = self.connections.get(name);
         let item = Override {
+            provider: value.provider,
             base_url: non_empty(value.base_url.as_deref()),
             model: non_empty(value.model.as_deref()),
             context_tokens: value.context_tokens.filter(|&n| n > 0),
@@ -201,6 +225,37 @@ impl MachineSettings {
         }
     }
 
+    /// すべてのタスクに一括で使う接続先を変える（空・None ならタスク定義どおり。D093）。
+    /// タスク個別の固定（`tasks`）は黙って消さず残す（解除は `clear_task_connections` で明示的に行う）。
+    pub fn set_active_connection(&mut self, connection: Option<&str>) {
+        self.active_connection = non_empty(connection);
+    }
+
+    /// 正規化した一括の接続先（空白だけの値も None とみなす）。
+    pub fn active_connection(&self) -> Option<&str> {
+        non_empty_str(self.active_connection.as_deref())
+    }
+
+    /// 正規化したタスク個別の接続先上書き（空白だけの値も None とみなす）。
+    pub fn task_connection_override(&self, task: &str) -> Option<&str> {
+        self.tasks
+            .get(task)
+            .and_then(|t| non_empty_str(t.model.as_deref()))
+    }
+
+    /// 有効なタスク個別の上書き件数（空文字のエントリは数えない）。
+    pub fn task_override_count(&self) -> usize {
+        self.tasks
+            .values()
+            .filter(|t| non_empty_str(t.model.as_deref()).is_some())
+            .count()
+    }
+
+    /// タスク個別の接続先の上書きをすべて解除する（D093）。
+    pub fn clear_task_connections(&mut self) {
+        self.tasks.clear();
+    }
+
     /// タスクの接続先の上書きを置き換える。空なら上書きをやめる（T4-1）。
     pub fn set_task_connection(&mut self, task: &str, connection: Option<&str>) {
         match non_empty(connection) {
@@ -214,21 +269,28 @@ impl MachineSettings {
         }
     }
 
-    /// クラウドへの送信を許可する・やめる。
+    /// クラウドへの送信を許可する・やめる（D093：既定は許可。`allowed = false` で `blocked` に入れる）。
     pub fn set_cloud_allowed(&mut self, endpoint: &str, allowed: bool) {
+        self.cloud.allowed.remove(endpoint);
         if allowed {
-            self.cloud.allowed.insert(endpoint.to_owned());
+            self.cloud.blocked.remove(endpoint);
         } else {
-            self.cloud.allowed.remove(endpoint);
+            self.cloud.blocked.insert(endpoint.to_owned());
         }
+    }
+
+    /// クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。
+    pub fn set_cloud_confirm(&mut self, confirm: bool) {
+        self.cloud.confirm_before_send = confirm;
     }
 }
 
+fn non_empty_str(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
 fn non_empty(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
+    non_empty_str(value).map(str::to_owned)
 }
 
 /// 端末の設定を読む。無ければ既定。読めなければ既定と、知らせる文。
@@ -261,8 +323,10 @@ pub fn read_machine_settings(path: &Path) -> (MachineSettings, Option<String>) {
     }
 }
 
-/// 端末の設定を書く（アプリが書くファイルなので、丸ごと書き直す）。
+/// 端末の設定を原子的に書く（一時ファイルに書いて `sync_all` してから `rename` するため、
+/// 読み込み側が途中の空ファイルを見ることはない）。
 pub fn write_machine_settings(path: &Path, settings: &MachineSettings) -> Result<(), String> {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let body = toml::to_string(settings).map_err(|e| e.to_string())?;
     let text = format!(
         "# scn-studio の AI の接続の、この端末だけの設定（アプリが書きます。キーは OS のキーチェーンに置きます）\n{body}"
@@ -270,7 +334,22 @@ pub fn write_machine_settings(path: &Path, settings: &MachineSettings) -> Result
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}：{e}", dir.display()))?;
     }
-    std::fs::write(path, text).map_err(|e| format!("{}：{e}", path.display()))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| MACHINE_SETTINGS_FILE.to_owned());
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let write_res = std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    write_res.map_err(|e| format!("{}：{e}", path.display()))
 }
 
 /// 呼び出せる形にした接続先。
@@ -285,8 +364,10 @@ pub struct Connection {
     pub cloud: bool,
     /// 行き先（`<provider> <base_url>`）。キーチェーンのアカウントと、クラウドへの送信の許可の単位。
     pub endpoint: String,
-    /// この端末で、クラウドへの送信を許可した（ローカルの行き先では常に真）。
+    /// この端末で、クラウドへの送信が有効か（ローカルの行き先では常に真。クラウドも既定で真、環境設定で無効にできる）。
     pub allowed: bool,
+    /// クラウドへ送る前に毎回送る中身を確認するか（ローカルは常に偽。既定は偽。D093）。
+    pub confirm_before_send: bool,
     /// 文脈の長さ（トークン数）。
     pub context_tokens: u64,
     /// 返す分の上限（端末の上書きか `project.toml` の値。無ければ文脈の長さから決める。T4-10）。
@@ -310,6 +391,11 @@ impl Connection {
         }
     }
 
+    /// キーが必須の接続先か（Messages API を API キーで呼ぶときだけ。Claude Code CLI はキーを使わない）。
+    pub fn needs_key(&self) -> bool {
+        self.provider == Provider::Anthropic && self.via == Via::Api
+    }
+
     /// 送り先（行き先とモデル。Claude Code で呼ぶならそう添える）。人がクラウドへ送ることを確かめた単位（自律と
     /// 同期。T4-1）。
     pub fn destination(&self) -> String {
@@ -318,6 +404,56 @@ impl Connection {
             Via::ClaudeCode => format!("{}\n{}\nclaude-code", self.endpoint, self.model),
         }
     }
+}
+
+/// ひな形やサンプルに書かれた仮のモデル名（`[ローカルモデル名]` など）か。
+/// 自動フォールバックの「設定済みか」の判定だけに使う（`resolve` 自体は拒まない）。
+pub fn is_placeholder_model(model: &str) -> bool {
+    let m = model.trim();
+    m.starts_with('[') && m.ends_with(']') && m.len() >= 2
+}
+
+/// 組み込みの接続先（`local` と `cloud`。`project.toml` に書いていなくても使える。D093）。
+pub fn builtin_connection_decls() -> Vec<AiConnectionDecl> {
+    vec![
+        AiConnectionDecl {
+            name: DEFAULT_CONNECTION.to_owned(),
+            provider: Some(OPENAI_COMPATIBLE.to_owned()),
+            base_url: Some(DEFAULT_LOCAL_BASE_URL.to_owned()),
+            ..AiConnectionDecl::default()
+        },
+        AiConnectionDecl {
+            name: CLOUD_CONNECTION.to_owned(),
+            provider: Some(ANTHROPIC.to_owned()),
+            ..AiConnectionDecl::default()
+        },
+    ]
+}
+
+/// `project.toml` の接続先に、未記載の組み込み接続先（`local`・`cloud`）を補った一覧（D093）。
+/// `project.toml` に同名の接続先（または型エラー等で読み飛ばした `broken`）があれば組み込みで置き換えない。
+pub fn effective_decls_excluding(
+    project_decls: &[AiConnectionDecl],
+    broken: &[String],
+) -> Vec<AiConnectionDecl> {
+    let mut out = project_decls.to_vec();
+    for builtin in builtin_connection_decls() {
+        if !out.iter().any(|d| d.name == builtin.name) && !broken.iter().any(|b| b == &builtin.name)
+        {
+            out.push(builtin);
+        }
+    }
+    out
+}
+
+/// `project.toml` の接続先に、未記載の組み込み接続先（`local`・`cloud`）を補った一覧（D093）。
+pub fn effective_decls(project_decls: &[AiConnectionDecl]) -> Vec<AiConnectionDecl> {
+    effective_decls_excluding(project_decls, &[])
+}
+
+/// `Settings` から有効な接続先一覧を返す（破損した `[ai.<名前>]` は組み込みで置き換えない。D093）。
+pub fn effective_decls_for(settings: &Settings) -> Vec<AiConnectionDecl> {
+    effective_decls_excluding(&settings.ai, &settings.broken_ai)
 }
 
 /// 接続先の宣言に端末の上書きを重ね、呼び出せる形にする。足りない・誤った値は、知らせる文で返す。
@@ -340,16 +476,29 @@ fn resolve_with(
 ) -> Result<Connection, String> {
     let name = &decl.name;
     let over = machine.connections.get(name);
-    let provider_name = decl.provider.as_deref().unwrap_or(OPENAI_COMPATIBLE);
-    let provider = Provider::parse(provider_name).ok_or_else(|| {
-        format!(
-            "[ai.{name}] の provider「{provider_name}」には対応していません（{OPENAI_COMPATIBLE} か {ANTHROPIC}）"
-        )
-    })?;
+    let decl_provider_name = decl.provider.as_deref().unwrap_or(OPENAI_COMPATIBLE);
+    let decl_provider = Provider::parse(decl_provider_name);
+    let provider = match over.and_then(|o| o.provider) {
+        Some(p) => p,
+        None => decl_provider.ok_or_else(|| {
+            format!(
+                "[ai.{name}] の provider「{decl_provider_name}」には対応していません（{OPENAI_COMPATIBLE} か {ANTHROPIC}）"
+            )
+        })?,
+    };
+    let provider_changed = over
+        .and_then(|o| o.provider)
+        .is_some_and(|p| decl_provider != Some(p));
     let base_url = over
         .and_then(|o| o.base_url.clone())
-        .or_else(|| decl.base_url.clone())
-        .or_else(|| (provider == Provider::Anthropic).then(|| ANTHROPIC_BASE_URL.to_owned()))
+        .or_else(|| (!provider_changed).then(|| decl.base_url.clone()).flatten())
+        .or_else(|| match provider {
+            Provider::Anthropic => Some(ANTHROPIC_BASE_URL.to_owned()),
+            Provider::OpenaiCompatible if name == DEFAULT_CONNECTION => {
+                Some(DEFAULT_LOCAL_BASE_URL.to_owned())
+            }
+            Provider::OpenaiCompatible => None,
+        })
         .ok_or_else(|| format!("[ai.{name}] に base_url がありません"))?;
     let written = base_url.trim();
     let url = Url::parse(written)
@@ -363,21 +512,26 @@ fn resolve_with(
     let base_url = url.as_str().trim_end_matches('/').to_owned();
     let model = over
         .and_then(|o| o.model.clone())
-        .or_else(|| decl.model.clone())
+        .or_else(|| (!provider_changed).then(|| decl.model.clone()).flatten())
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty());
     let model = match model {
         Some(model) => model,
-        None if needs_model => return Err(format!("[ai.{name}] に model がありません")),
+        None if needs_model => {
+            return Err(format!(
+                "[ai.{name}] に model がありません（環境設定の「AIの接続」で設定します）"
+            ));
+        }
         None => String::new(),
     };
     let cloud = provider == Provider::Anthropic || !url.host().is_some_and(|h| is_local_host(&h));
     let endpoint = format!("{} {base_url}", provider.name());
-    let allowed = !cloud || machine.cloud.allowed.contains(&endpoint);
+    let allowed = !cloud || !machine.cloud.blocked.contains(&endpoint);
+    let confirm_before_send = cloud && machine.cloud.confirm_before_send;
     let context_tokens = over
         .and_then(|o| o.context_tokens)
         .filter(|&n| n > 0)
-        .or(decl.context_tokens)
+        .or_else(|| (!provider_changed).then_some(decl.context_tokens).flatten())
         .unwrap_or(match provider {
             Provider::OpenaiCompatible => DEFAULT_CONTEXT_TOKENS,
             Provider::Anthropic => ANTHROPIC_CONTEXT_TOKENS,
@@ -385,11 +539,15 @@ fn resolve_with(
     let output_tokens = over
         .and_then(|o| o.output_tokens)
         .filter(|&n| n > 0)
-        .or(decl.output_tokens);
+        .or_else(|| (!provider_changed).then_some(decl.output_tokens).flatten());
     let structured_output = provider == Provider::OpenaiCompatible
         && over
             .and_then(|o| o.structured_output)
-            .or(decl.structured_output)
+            .or_else(|| {
+                (!provider_changed)
+                    .then_some(decl.structured_output)
+                    .flatten()
+            })
             .unwrap_or(false);
     // Claude Code は、既定の URL の Messages API の接続先だけ（CLI は自分に設定された行き先へ送るので、送ることの
     // 許可の行き先と合わせるため。ほかでは書いてあっても API で呼ぶ）。
@@ -405,6 +563,7 @@ fn resolve_with(
         cloud,
         endpoint,
         allowed,
+        confirm_before_send,
         context_tokens,
         output_tokens,
         structured_output,
@@ -448,37 +607,358 @@ fn is_local_v6(ip: Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfe80
 }
 
-/// タスクに使う接続先の名前と、どこで決めたか（T4-1）：この端末の上書き、タスクの定義の `model`、既定の接続先の順。
+/// 仮のモデル名（`[ローカルモデル名]` など）を実行前に拒む（D093）。
+pub fn reject_placeholder_model(conn: Connection) -> Result<Connection, String> {
+    if is_placeholder_model(&conn.model) {
+        return Err(format!(
+            "[ai.{}] のモデルが仮の名前（{}）のままです（環境設定の「AIの接続」で設定します）",
+            conn.name, conn.model
+        ));
+    }
+    Ok(conn)
+}
+
+/// 接続先 1 件が自動フォールバック候補としてそのまま呼べるか。
+/// キーチェーンの読み取りに失敗した場合は `Err` を返し、「キーなし」と混同しない。
+fn connection_ready_state(conn: &Connection, keys: Option<&dyn KeyStore>) -> Result<bool, String> {
+    if !conn.allowed || is_placeholder_model(&conn.model) {
+        return Ok(false);
+    }
+    if conn.via == Via::ClaudeCode {
+        return Ok(true);
+    }
+    if conn.needs_key() {
+        if let Some(store) = keys {
+            let has_key = store
+                .get(&conn.endpoint)
+                .map_err(|e| e.to_string())?
+                .is_some();
+            if !has_key {
+                return Ok(false);
+            }
+            if conn.cloud && conn.base_url.starts_with("http://") {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if conn.cloud && conn.base_url.starts_with("http://") {
+        // http:// のクラウドにキーが入っている場合は送信時に Insecure で必ず失敗するため候補から外す。
+        if let Some(store) = keys
+            && store.get(&conn.endpoint).ok().flatten().is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 設定済みでそのまま呼び出せる接続先の名前を集める（自動フォールバックの判定に使う。D093）。
+/// `keys` が `Some` のときは、キーが必須の接続先（Anthropic の API）でキーチェーンにキーがあるかも確かめる。
+pub fn ready_connections_excluding(
+    project_decls: &[AiConnectionDecl],
+    broken: &[String],
+    machine: &MachineSettings,
+    keys: Option<&dyn KeyStore>,
+) -> BTreeSet<String> {
+    let decls = effective_decls_excluding(project_decls, broken);
+    let mut ready = BTreeSet::new();
+    for decl in &decls {
+        let Ok(conn) = resolve(decl, machine) else {
+            continue;
+        };
+        if connection_ready_state(&conn, keys).unwrap_or(false) {
+            ready.insert(conn.name);
+        }
+    }
+    ready
+}
+
+/// 設定済みでそのまま呼び出せる接続先の名前を集める（自動フォールバックの判定に使う。D093）。
+pub fn ready_connections(
+    project_decls: &[AiConnectionDecl],
+    machine: &MachineSettings,
+    keys: Option<&dyn KeyStore>,
+) -> BTreeSet<String> {
+    ready_connections_excluding(project_decls, &[], machine, keys)
+}
+
+/// 自動フォールバック先を選ぶ：`local`（ローカル）→ そのほかのローカル/LAN →（`local_only` でなければ）`cloud` → そのほか。
+fn pick_fallback<'a>(
+    decls: &'a [AiConnectionDecl],
+    machine: &MachineSettings,
+    ready: &BTreeSet<String>,
+    local_only: bool,
+) -> Option<&'a str> {
+    if ready.is_empty() {
+        return None;
+    }
+    if ready.contains(DEFAULT_CONNECTION)
+        && decls
+            .iter()
+            .find(|d| d.name == DEFAULT_CONNECTION)
+            .is_some_and(|d| resolve(d, machine).is_ok_and(|c| !c.cloud))
+    {
+        return Some(DEFAULT_CONNECTION);
+    }
+    if let Some(d) = decls
+        .iter()
+        .find(|d| ready.contains(&d.name) && resolve(d, machine).is_ok_and(|c| !c.cloud))
+    {
+        return Some(&d.name);
+    }
+    if local_only {
+        return None;
+    }
+    if ready.contains(CLOUD_CONNECTION) && decls.iter().any(|d| d.name == CLOUD_CONNECTION) {
+        return Some(CLOUD_CONNECTION);
+    }
+    decls
+        .iter()
+        .find(|d| ready.contains(&d.name))
+        .map(|d| d.name.as_str())
+}
+
+/// 作品に宣言があるときは作品の宣言から既定を選び、1件も宣言が無いときだけ組み込み（`local`）を使う（D093）。
+pub fn effective_default_connection<'a>(
+    project_decls: &'a [AiConnectionDecl],
+    eff_decls: &'a [AiConnectionDecl],
+    machine: &MachineSettings,
+) -> Option<&'a str> {
+    if !project_decls.is_empty() {
+        default_connection(project_decls, machine)
+    } else {
+        default_connection(eff_decls, machine)
+    }
+}
+
+fn broken_connection_error(name: &str) -> String {
+    format!("[ai.{name}] の定義に誤りがあります（project.toml を直します）")
+}
+
+/// タスクの接続先を解決する内部実装。
+/// - 明示的な端末上書き（個別・一括）はキーチェーンを走査せず即座に解決する（仮モデル名は拒否）。
+/// - 定義どおりのときは、まず本来の接続先だけを確かめ、未設定（モデル未設定・仮モデル・キー不足・送信無効）のときだけ
+///   フォールバックする。未定義名・破損定義・不正 URL・キーチェーン読取失敗では黙ってフォールバックしない。
+/// - 送信無効（`!allowed`）のクラウドからは別のクラウドへフォールバックしない（ローカルのみ）。
+#[allow(clippy::too_many_arguments)]
+fn resolve_task_connection(
+    project_decls: &[AiConnectionDecl],
+    broken: &[String],
+    machine: &MachineSettings,
+    keys: Option<&dyn KeyStore>,
+    precomputed_ready: Option<&BTreeSet<String>>,
+    task: &AiTask,
+) -> (Result<Connection, String>, Option<TaskConnectionSource>) {
+    let decls = effective_decls_excluding(project_decls, broken);
+    if let Some(name) = machine.task_connection_override(&task.id) {
+        if broken.iter().any(|b| b == name) {
+            return (
+                Err(broken_connection_error(name)),
+                Some(TaskConnectionSource::Machine),
+            );
+        }
+        let res = decls
+            .iter()
+            .find(|d| d.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "この端末でタスク「{}」に選んだ接続先「{name}」がありません（AI実行の画面で選び直します）",
+                    task.name
+                )
+            })
+            .and_then(|decl| resolve(decl, machine))
+            .and_then(reject_placeholder_model);
+        return (res, Some(TaskConnectionSource::Machine));
+    }
+    if let Some(name) = machine.active_connection() {
+        if broken.iter().any(|b| b == name) {
+            return (
+                Err(broken_connection_error(name)),
+                Some(TaskConnectionSource::Global),
+            );
+        }
+        let res = decls
+            .iter()
+            .find(|d| d.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "この端末の一括の接続先「{name}」がありません（環境設定かタイトルバーで選び直します）"
+                )
+            })
+            .and_then(|decl| resolve(decl, machine))
+            .and_then(reject_placeholder_model);
+        return (res, Some(TaskConnectionSource::Global));
+    }
+    let (primary_name, primary_source) = match task.model.as_deref() {
+        Some(name) => (name, TaskConnectionSource::Task),
+        None => match effective_default_connection(project_decls, &decls, machine) {
+            Some(name) => (name, TaskConnectionSource::Default),
+            None => return (Err("AI の接続先がありません".to_owned()), None),
+        },
+    };
+    if broken.iter().any(|b| b == primary_name) {
+        return (
+            Err(broken_connection_error(primary_name)),
+            Some(primary_source),
+        );
+    }
+    let Some(primary_decl) = decls.iter().find(|d| d.name == primary_name) else {
+        return (
+            Err(format!(
+                "{} の接続先「{primary_name}」がありません",
+                task.path
+            )),
+            Some(primary_source),
+        );
+    };
+    let (fallback_reason, primary_fallback_result) = match resolve(primary_decl, machine) {
+        Ok(conn) => {
+            if is_placeholder_model(&conn.model) {
+                (Some(false), reject_placeholder_model(conn))
+            } else if !conn.allowed {
+                // 送信無効のクラウドからは、別のクラウドへ勝手に切り替えずローカルのみ候補にする。
+                (Some(conn.cloud), Ok(conn))
+            } else if conn.needs_key() {
+                match keys {
+                    Some(store) => match store.get(&conn.endpoint) {
+                        Ok(Some(_)) => return (Ok(conn), Some(primary_source)),
+                        Ok(None) => (Some(false), Ok(conn)),
+                        // キーチェーンのアクセスエラーは「キーなし」と混同して別接続先へ切り替えない。
+                        Err(e) => return (Err(e.to_string()), Some(primary_source)),
+                    },
+                    None => {
+                        if let Some(ready) = precomputed_ready
+                            && !ready.contains(primary_name)
+                        {
+                            (Some(false), Ok(conn))
+                        } else {
+                            return (Ok(conn), Some(primary_source));
+                        }
+                    }
+                }
+            } else {
+                return (Ok(conn), Some(primary_source));
+            }
+        }
+        Err(err) => {
+            // model 未設定のときだけ自動フォールバックの対象にする（不正 URL や未知 provider はそのままエラー）。
+            if resolve_for_models(primary_decl, machine).is_ok() {
+                (Some(false), Err(err))
+            } else {
+                return (Err(err), Some(primary_source));
+            }
+        }
+    };
+    if let Some(local_only) = fallback_reason {
+        let computed;
+        let ready = match precomputed_ready {
+            Some(r) => r,
+            None => {
+                computed = ready_connections_excluding(project_decls, broken, machine, keys);
+                &computed
+            }
+        };
+        if let Some(fallback_name) = pick_fallback(&decls, machine, ready, local_only)
+            && let Some(decl) = decls.iter().find(|d| d.name == fallback_name)
+            && let Ok(conn) = resolve(decl, machine).and_then(reject_placeholder_model)
+        {
+            return (Ok(conn), Some(TaskConnectionSource::Fallback));
+        }
+    }
+    (primary_fallback_result, Some(primary_source))
+}
+
+/// タスクに使う接続先と、どこで決めたかを返す（D093。あらかじめ計算した `ready` を使って一覧を高速化する用）。
+pub fn task_connection_resolved_for(
+    settings: &Settings,
+    machine: &MachineSettings,
+    ready: &BTreeSet<String>,
+    task: &AiTask,
+) -> (Result<Connection, String>, Option<TaskConnectionSource>) {
+    resolve_task_connection(
+        &settings.ai,
+        &settings.broken_ai,
+        machine,
+        None,
+        Some(ready),
+        task,
+    )
+}
+
+/// タスクに使う接続先と、どこで決めたかを返す（D093）。
+pub fn task_connection_resolved(
+    project_decls: &[AiConnectionDecl],
+    machine: &MachineSettings,
+    ready: &BTreeSet<String>,
+    task: &AiTask,
+) -> (Result<Connection, String>, Option<TaskConnectionSource>) {
+    resolve_task_connection(project_decls, &[], machine, None, Some(ready), task)
+}
+
+/// タスクに使う接続先の名前と、どこで決めたか（設定のみを見る版。キーチェーンの有無は調べない。T4-1、D093）。
 pub fn task_connection_name(
     decls: &[AiConnectionDecl],
     machine: &MachineSettings,
     task: &AiTask,
 ) -> Option<(String, TaskConnectionSource)> {
-    if let Some(name) = machine.tasks.get(&task.id).and_then(|t| t.model.clone()) {
-        return Some((name, TaskConnectionSource::Machine));
+    let (res, source) = resolve_task_connection(decls, &[], machine, None, None, task);
+    match (res, source) {
+        (Ok(conn), Some(source)) => Some((conn.name, source)),
+        (Err(_), Some(TaskConnectionSource::Machine)) => machine
+            .task_connection_override(&task.id)
+            .map(|n| (n.to_owned(), TaskConnectionSource::Machine)),
+        (Err(_), Some(TaskConnectionSource::Global)) => machine
+            .active_connection()
+            .map(|n| (n.to_owned(), TaskConnectionSource::Global)),
+        (Err(_), Some(TaskConnectionSource::Task)) => {
+            task.model.clone().map(|n| (n, TaskConnectionSource::Task))
+        }
+        (Err(_), Some(TaskConnectionSource::Default)) => {
+            let eff = effective_decls(decls);
+            effective_default_connection(decls, &eff, machine)
+                .map(|n| (n.to_owned(), TaskConnectionSource::Default))
+        }
+        _ => None,
     }
-    if let Some(name) = &task.model {
-        return Some((name.clone(), TaskConnectionSource::Task));
-    }
-    default_connection(decls, machine).map(|name| (name.to_owned(), TaskConnectionSource::Default))
 }
 
-/// タスクに使う接続先（T4-1）。上書きの接続先が作品に無ければ、定義の接続先へ戻さずに知らせる。
+/// タスクに使う接続先（設定のみを見る版。キーチェーンの有無は調べない。アプリ実行は [`task_connection_for`] を使う）。
 pub fn task_connection(
     decls: &[AiConnectionDecl],
     machine: &MachineSettings,
     task: &AiTask,
 ) -> Result<Connection, String> {
-    let (name, source) = task_connection_name(decls, machine, task)
-        .ok_or_else(|| "project.toml に AI の接続先（[ai.local] など）がありません".to_owned())?;
-    let decl = decls.iter().find(|d| d.name == name).ok_or_else(|| match source {
-        TaskConnectionSource::Machine => format!(
-            "この端末でタスク「{}」に選んだ接続先「{name}」が project.toml にありません（AI実行の画面で選び直します）",
-            task.name
-        ),
-        _ => format!("{} の接続先「{name}」が project.toml にありません", task.path),
-    })?;
-    resolve(decl, machine)
+    resolve_task_connection(decls, &[], machine, None, None, task).0
+}
+
+/// キーチェーンの登録状況と破損宣言も踏まえてタスクの接続先を解決する（アプリ実行用。D093）。
+pub fn task_connection_for(
+    settings: &Settings,
+    machine: &MachineSettings,
+    keys: &dyn KeyStore,
+    task: &AiTask,
+) -> Result<(Connection, TaskConnectionSource), String> {
+    let (res, source) = resolve_task_connection(
+        &settings.ai,
+        &settings.broken_ai,
+        machine,
+        Some(keys),
+        None,
+        task,
+    );
+    res.map(|c| (c, source.unwrap_or(TaskConnectionSource::Default)))
+}
+
+/// キーチェーンの登録状況も踏まえてタスクの接続先を解決する（D093）。
+pub fn task_connection_with_keys(
+    decls: &[AiConnectionDecl],
+    machine: &MachineSettings,
+    keys: &dyn KeyStore,
+    task: &AiTask,
+) -> Result<(Connection, TaskConnectionSource), String> {
+    let (res, source) = resolve_task_connection(decls, &[], machine, Some(keys), None, task);
+    res.map(|c| (c, source.unwrap_or(TaskConnectionSource::Default)))
 }
 
 /// 既定の接続先：`[ai.local]` があればそれ、無ければ最初のローカルの接続先、無ければ最初の接続先。
@@ -500,8 +980,14 @@ pub fn default_connection<'a>(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConnectionStatus {
     pub name: String,
+    /// `project.toml` に書かれた接続先か（偽なら組み込みの `local`・`cloud`。D093）。
+    pub in_project: bool,
     /// 使う接続の種類（書かれていなければ `openai-compatible`）。
     pub provider: String,
+    /// `project.toml` に書かれた接続の種類（組み込みでは None）。
+    pub project_provider: Option<String>,
+    /// この端末の接続の種類の上書き（D093）。
+    pub override_provider: Option<Provider>,
     /// 使う URL とモデル（上書きを重ねたもの）。解決できなければ、URL は model を除いて解決した整えたもの（それも
     /// できなければ書かれた値）、モデルは書かれた値。
     pub base_url: Option<String>,
@@ -513,9 +999,13 @@ pub struct ConnectionStatus {
     pub override_base_url: Option<String>,
     pub override_model: Option<String>,
     pub cloud: bool,
-    /// 行き先（解決できたときだけ）。
+    /// 行き先（URL を解決できたとき）。
     pub endpoint: Option<String>,
+    /// 送り先（行き先・モデル・呼び方。解決でき、仮モデル名でないとき。接続テストの確認照合に使う。D093）。
+    pub destination: Option<String>,
     pub allowed: bool,
+    /// クラウドへ送る前に毎回送る中身を確認するか（D093）。
+    pub confirm_before_send: bool,
     /// キーチェーンにキーがある。
     pub has_key: bool,
     /// キーが要る（Messages API。OpenAI 互換は、キーがあれば送る）。
@@ -549,98 +1039,127 @@ pub struct ConnectionStatus {
     pub test_preview: Option<String>,
 }
 
-/// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ。
-pub fn connection_statuses(
-    decls: &[AiConnectionDecl],
+/// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ（組み込みの `local`・`cloud` も含む。D093）。
+/// `broken` に含まれる破損宣言は組み込みで置き換えず、誤りとしてそのまま見せる。
+pub fn connection_statuses_excluding(
+    project_decls: &[AiConnectionDecl],
+    broken: &[String],
     machine: &MachineSettings,
     keys: &dyn KeyStore,
 ) -> (Vec<ConnectionStatus>, Option<String>) {
-    let default = default_connection(decls, machine);
+    let decls = effective_decls_excluding(project_decls, broken);
+    let default = effective_default_connection(project_decls, &decls, machine);
     let mut key_problem = None;
-    let statuses = decls
+    let mut statuses: Vec<ConnectionStatus> = decls
         .iter()
         .map(|decl| {
+            let in_project = project_decls.iter().any(|d| d.name == decl.name);
             let over = machine.connections.get(&decl.name);
-            let resolved = resolve(decl, machine);
-            let (base_url, model, cloud, endpoint, allowed, provider) = match &resolved {
+            let decl_provider =
+                Provider::parse(decl.provider.as_deref().unwrap_or(OPENAI_COMPATIBLE));
+            let provider_changed = over
+                .and_then(|o| o.provider)
+                .is_some_and(|p| decl_provider != Some(p));
+            let resolved = resolve(decl, machine).and_then(reject_placeholder_model);
+            let place = resolved
+                .as_ref()
+                .ok()
+                .cloned()
+                .or_else(|| resolve_for_models(decl, machine).ok());
+            let (
+                base_url,
+                model,
+                cloud,
+                endpoint,
+                destination,
+                allowed,
+                confirm_before_send,
+                provider,
+            ) = match &resolved {
                 Ok(c) => (
                     Some(c.base_url.clone()),
                     Some(c.model.clone()),
                     c.cloud,
                     Some(c.endpoint.clone()),
+                    Some(c.destination()),
                     c.allowed,
+                    c.confirm_before_send,
                     c.provider.name().to_owned(),
                 ),
-                Err(_) => {
-                    // model だけが無いときも、URL とローカルかどうかは求める（モデルの一覧を読むため。T4-23）。
-                    let place = resolve_for_models(decl, machine).ok();
-                    (
-                        place.as_ref().map(|c| c.base_url.clone()).or_else(|| {
-                            over.and_then(|o| o.base_url.clone())
-                                .or_else(|| decl.base_url.clone())
-                        }),
-                        over.and_then(|o| o.model.clone())
-                            .or_else(|| decl.model.clone()),
-                        place.as_ref().is_some_and(|c| c.cloud),
-                        None,
-                        false,
-                        decl.provider
-                            .clone()
-                            .unwrap_or_else(|| OPENAI_COMPATIBLE.to_owned()),
-                    )
-                }
+                Err(_) => (
+                    place.as_ref().map(|c| c.base_url.clone()).or_else(|| {
+                        over.and_then(|o| o.base_url.clone()).or_else(|| {
+                            (!provider_changed).then(|| decl.base_url.clone()).flatten()
+                        })
+                    }),
+                    over.and_then(|o| o.model.clone())
+                        .or_else(|| (!provider_changed).then(|| decl.model.clone()).flatten()),
+                    place.as_ref().is_some_and(|c| c.cloud),
+                    place.as_ref().map(|c| c.endpoint.clone()),
+                    None,
+                    place.as_ref().is_none_or(|c| c.allowed),
+                    place.as_ref().is_some_and(|c| c.confirm_before_send),
+                    place
+                        .as_ref()
+                        .map(|c| c.provider.name().to_owned())
+                        .or_else(|| over.and_then(|o| o.provider).map(|p| p.name().to_owned()))
+                        .or_else(|| decl.provider.clone())
+                        .unwrap_or_else(|| OPENAI_COMPATIBLE.to_owned()),
+                ),
             };
+            // Claude Code で呼ぶなら、キーは使わないのでキーチェーンへ問い合わせない（T4-26、D093）。
+            let via = place.as_ref().map_or(Via::Api, |c| c.via);
             let has_key = match &endpoint {
-                Some(endpoint) => match keys.get(endpoint) {
+                Some(endpoint) if via != Via::ClaudeCode => match keys.get(endpoint) {
                     Ok(key) => key.is_some(),
                     Err(e) => {
                         key_problem.get_or_insert_with(|| e.to_string());
                         false
                     }
                 },
-                None => false,
+                _ => false,
             };
-            // Claude Code で呼ぶなら、キーは要らない（CLI のログインを使う。T4-26）。
-            let needs_key = resolved
-                .as_ref()
-                .is_ok_and(|c| c.provider == Provider::Anthropic && c.via == Via::Api);
-            let via = resolved.as_ref().map_or(Via::Api, |c| c.via);
+            let needs_key = place.as_ref().is_some_and(Connection::needs_key);
             ConnectionStatus {
                 name: decl.name.clone(),
+                in_project,
                 provider,
+                project_provider: in_project.then(|| decl.provider.clone()).flatten(),
+                override_provider: over.and_then(|o| o.provider),
                 base_url,
                 model,
-                project_base_url: decl.base_url.clone(),
-                project_model: decl.model.clone(),
+                project_base_url: in_project.then(|| decl.base_url.clone()).flatten(),
+                project_model: in_project.then(|| decl.model.clone()).flatten(),
                 override_base_url: over.and_then(|o| o.base_url.clone()),
                 override_model: over.and_then(|o| o.model.clone()),
                 cloud,
                 endpoint,
+                destination,
                 allowed,
+                confirm_before_send,
                 has_key,
                 needs_key,
-                context_tokens: resolved.as_ref().ok().map(|c| c.context_tokens),
-                project_context_tokens: decl.context_tokens,
+                context_tokens: place.as_ref().map(|c| c.context_tokens),
+                project_context_tokens: in_project.then_some(decl.context_tokens).flatten(),
                 override_context_tokens: over.and_then(|o| o.context_tokens),
-                output_tokens: resolved.as_ref().ok().map(|c| c.budget().output()),
-                project_output_tokens: decl.output_tokens,
+                output_tokens: place.as_ref().map(|c| c.budget().output()),
+                project_output_tokens: in_project.then_some(decl.output_tokens).flatten(),
                 override_output_tokens: over.and_then(|o| o.output_tokens),
-                structured_output: resolved.as_ref().ok().map(|c| c.structured_output),
-                project_structured_output: decl.structured_output,
+                structured_output: place.as_ref().map(|c| c.structured_output),
+                project_structured_output: in_project.then_some(decl.structured_output).flatten(),
                 override_structured_output: over.and_then(|o| o.structured_output),
                 effort: over.and_then(|o| o.effort),
                 via,
                 cli: over.and_then(|o| o.cli.clone()),
-                claude_code: resolved
+                claude_code: place
                     .as_ref()
-                    .is_ok_and(|c| claude_code_capable(c.provider, &c.base_url)),
+                    .is_some_and(|c| claude_code_capable(c.provider, &c.base_url)),
                 test_preview: resolved
                     .as_ref()
                     .ok()
                     .map(|c| request_preview(c, &test_request())),
-                url_hint: resolved
+                url_hint: place
                     .as_ref()
-                    .ok()
                     .and_then(missing_path_hint)
                     .map(str::to_owned),
                 problem: resolved.err(),
@@ -648,5 +1167,68 @@ pub fn connection_statuses(
             }
         })
         .collect();
+    for name in broken {
+        if statuses.iter().any(|s| &s.name == name) {
+            continue;
+        }
+        let over = machine.connections.get(name);
+        statuses.push(ConnectionStatus {
+            name: name.clone(),
+            in_project: true,
+            provider: over
+                .and_then(|o| o.provider)
+                .map_or_else(|| OPENAI_COMPATIBLE.to_owned(), |p| p.name().to_owned()),
+            project_provider: None,
+            override_provider: over.and_then(|o| o.provider),
+            base_url: over.and_then(|o| o.base_url.clone()),
+            model: over.and_then(|o| o.model.clone()),
+            project_base_url: None,
+            project_model: None,
+            override_base_url: over.and_then(|o| o.base_url.clone()),
+            override_model: over.and_then(|o| o.model.clone()),
+            cloud: false,
+            endpoint: None,
+            destination: None,
+            allowed: true,
+            confirm_before_send: false,
+            has_key: false,
+            needs_key: false,
+            context_tokens: None,
+            project_context_tokens: None,
+            override_context_tokens: over.and_then(|o| o.context_tokens),
+            output_tokens: None,
+            project_output_tokens: None,
+            override_output_tokens: over.and_then(|o| o.output_tokens),
+            structured_output: None,
+            project_structured_output: None,
+            override_structured_output: over.and_then(|o| o.structured_output),
+            effort: over.and_then(|o| o.effort),
+            via: Via::Api,
+            cli: over.and_then(|o| o.cli.clone()),
+            claude_code: false,
+            problem: Some(broken_connection_error(name)),
+            url_hint: None,
+            is_default: false,
+            test_preview: None,
+        });
+    }
     (statuses, key_problem)
+}
+
+/// `Settings` から接続先の様子の一覧を返す（破損宣言は組み込みで置き換えない。D093）。
+pub fn connection_statuses_for(
+    settings: &Settings,
+    machine: &MachineSettings,
+    keys: &dyn KeyStore,
+) -> (Vec<ConnectionStatus>, Option<String>) {
+    connection_statuses_excluding(&settings.ai, &settings.broken_ai, machine, keys)
+}
+
+/// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ（組み込みの `local`・`cloud` も常に含む。D093）。
+pub fn connection_statuses(
+    project_decls: &[AiConnectionDecl],
+    machine: &MachineSettings,
+    keys: &dyn KeyStore,
+) -> (Vec<ConnectionStatus>, Option<String>) {
+    connection_statuses_excluding(project_decls, &[], machine, keys)
 }

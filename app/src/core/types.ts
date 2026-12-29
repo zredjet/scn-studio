@@ -749,11 +749,20 @@ export interface AiLines {
   readonly field_counts: { readonly ai: number; readonly ai_edited: number };
 }
 
-/** AIの接続先の様子（コアの `ai::ConnectionStatus`、T3-5）。キーそのものは持たない。 */
+/** AIの接続の種類（`openai-compatible` か `anthropic`。D093）。 */
+export type AiProvider = "openai-compatible" | "anthropic";
+
+/** AIの接続先の様子（コアの `ai::ConnectionStatus`、T3-5、D093）。キーそのものは持たない。 */
 export interface AiConnection {
   readonly name: string;
+  /** `project.toml` に書かれた接続先か（偽なら組み込みの `local`・`cloud`）。 */
+  readonly in_project: boolean;
   /** `openai-compatible` か `anthropic`（書かれていなければ `openai-compatible`）。 */
   readonly provider: string;
+  /** `project.toml` に書かれた接続の種類（組み込みでは null）。 */
+  readonly project_provider: string | null;
+  /** この端末での接続の種類の上書き。 */
+  readonly override_provider: AiProvider | null;
   /** 使う URL とモデル（この端末の上書きを重ねたもの）。 */
   readonly base_url: string | null;
   readonly model: string | null;
@@ -765,10 +774,14 @@ export interface AiConnection {
   readonly override_model: string | null;
   /** クラウド（ローカルと LAN 以外）の行き先。 */
   readonly cloud: boolean;
-  /** 行き先（キーとクラウドの許可の単位）。解決できなければ null。 */
+  /** 行き先（キーとクラウドの制限の単位）。解決できなければ null。 */
   readonly endpoint: string | null;
-  /** この端末から送ってよい（ローカルは常に真）。 */
+  /** 送り先（行き先・モデル・呼び方。解決でき仮モデル名でないとき。接続テストの確認照合に使う。D093）。 */
+  readonly destination: string | null;
+  /** この端末から送ってよい（ローカル・クラウドとも既定で真。環境設定で無効にできる）。 */
   readonly allowed: boolean;
+  /** クラウドへ送る前に毎回送る中身を確認するか（既定は偽）。 */
+  readonly confirm_before_send: boolean;
   readonly has_key: boolean;
   readonly needs_key: boolean;
   /** この端末での呼び方（Messages API の接続先だけが Claude Code を選べる）と、書いた CLI の場所（T4-26）。 */
@@ -804,6 +817,12 @@ export interface AiConnection {
 
 export interface AiConnections {
   readonly connections: readonly AiConnection[];
+  /** この端末で全タスク一括に選んだ接続先（null ならタスク定義どおり。D093）。 */
+  readonly active_connection: string | null;
+  /** クラウドへ送る前に毎回送る中身を確認するか（D093。既定は偽）。 */
+  readonly cloud_confirm: boolean;
+  /** タスク個別の接続先の上書きの件数（D093）。 */
+  readonly task_override_count: number;
   /** 端末の設定を読めなかった。 */
   readonly settings_problem: string | null;
   /** キーチェーンを読めなかった。 */
@@ -867,21 +886,29 @@ export interface AiTaskInfo {
     readonly destination: string;
     readonly cloud: boolean;
     readonly allowed: boolean;
+    readonly confirm_before_send: boolean;
     readonly context_tokens: number;
   } | null;
   readonly connection_problem: string | null;
-  /** 接続先をどこで決めたか（この端末の上書き・定義の model・既定。T4-1）。接続先が無ければ null。 */
-  readonly source: "machine" | "task" | "default" | null;
+  /** 接続先をどこで決めたか（個別・一括・自動・定義・既定。T4-1、D093）。接続先が無ければ null。 */
+  readonly source:
+    | "machine"
+    | "global"
+    | "fallback"
+    | "task"
+    | "default"
+    | null;
   /** この端末で選んだ接続先の名前（選んでいなければ null。作品に無い名前のこともある）。 */
   readonly override: string | null;
   /** まだ実行できない段階の理由（提案・生成・自律）。 */
   readonly unsupported: string | null;
 }
 
-/** タスクに選べる接続先（`ai_tasks` の `connections`。T4-1）。`cloud` は解決できなければ null。 */
+/** タスクに選べる接続先（`ai_tasks` の `connections`。T4-1、D093）。`cloud` は解決できなければ null。 */
 export interface AiConnectionChoice {
   readonly name: string;
   readonly cloud: boolean | null;
+  readonly ready?: boolean;
 }
 
 /** 組み立てた文脈（コアの `ai::Assembled`）。 */
@@ -919,8 +946,11 @@ export interface AiPrepared {
   readonly connection: {
     readonly name: string;
     readonly model: string;
+    /** 送り先（行き先・モデル・呼び方）。接続先が変わった古い下見を見分ける（D093）。 */
+    readonly destination: string;
     readonly cloud: boolean;
     readonly allowed: boolean;
+    readonly confirm_before_send?: boolean;
     /** 構造化出力（返す形の JSON Schema）を付けて送る（T4-2）。 */
     readonly structured: boolean;
     /** 考える量（T4-28。無ければ送らない）。 */

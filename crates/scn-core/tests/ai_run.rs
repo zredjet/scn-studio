@@ -198,6 +198,7 @@ fn connection(base_url: String) -> Connection {
         model: "test-model".to_owned(),
         cloud: false,
         allowed: true,
+        confirm_before_send: false,
         context_tokens: 8192,
         output_tokens: None,
         structured_output: false,
@@ -453,7 +454,7 @@ fn parse_pretty_array_after_preamble() {
     );
 }
 
-/// クラウドの接続先には、人が確かめた中身（要約値）と同じときだけ送る。
+/// クラウドの接続先：既定では確認なしで実行でき、送信前確認を有効にしたときだけ人が確かめた中身（要約値）を要る（D093）。
 #[test]
 fn cloud_runs_need_confirmed_content() {
     let project = houkago();
@@ -465,10 +466,56 @@ fn cloud_runs_need_confirmed_content() {
         .iter()
         .find(|t| t.id == "tone_check")
         .unwrap();
+    // 既定（confirm_before_send = false）：要約値なしでも送れる（1クリック実行）。
+    let (url, received_default) = serve("[]");
+    let mut conn_default = connection(url);
+    conn_default.cloud = true;
+    conn_default.confirm_before_send = false;
+    let cancel = AtomicBool::new(false);
+    let outcome = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        task,
+        Some("s012"),
+        &conn_default,
+        None,
+        None,
+        &options(),
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(outcome.findings.is_empty());
+    assert!(received_default.lock().unwrap().contains("s012"));
+
+    // confirm_before_send = false でも、確認ダイジェストを明示的に渡して一致しない場合は拒否する（多層防御。D093）。
+    let (url_mismatch, received_mismatch) = serve("[]");
+    let mut conn_mismatch = connection(url_mismatch);
+    conn_mismatch.cloud = true;
+    conn_mismatch.confirm_before_send = false;
+    let error = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        task,
+        Some("s012"),
+        &conn_mismatch,
+        None,
+        Some("0000000000000000"),
+        &options(),
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(error, RunError::Unconfirmed);
+    assert_eq!(*received_mismatch.lock().unwrap(), "");
+
+    // 送信前確認を有効（confirm_before_send = true）にしたときは、確かめた要約値と同じときだけ送る。
     let (url, received) = serve("");
     let mut conn = connection(url);
     conn.cloud = true;
-    let cancel = AtomicBool::new(false);
+    conn.confirm_before_send = true;
     for confirmed in [None, Some("0000000000000000")] {
         let error = ai::run_task(
             &project,

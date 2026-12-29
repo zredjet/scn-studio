@@ -4,6 +4,7 @@
 // ほかの頁（文字と表示、キーの割り当て、作品の情報、メッセージウィンドウ、エディタ）は `SettingsPages.tsx`。
 
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { globalConnectionOptions } from "../ai/model.ts";
 import { isComposingKey } from "../bible/fields.ts";
 import {
   aiCliCheck,
@@ -14,8 +15,10 @@ import {
 } from "../core/api.ts";
 import type {
   AiConnection,
+  AiConnectionChoice,
   AiConnections,
   AiEffort,
+  AiProvider,
   AiVia,
   ProjectSettings,
   ProjectSettingsWritten,
@@ -39,15 +42,18 @@ import {
   type OverrideValues,
   overrideOutputProblem,
   overrideSave,
+  type ProviderChoice,
   parseContextTokens,
   parseOutputTokens,
   placeLabel,
+  providerChoice,
   readiness,
   replyText,
   type StructuredChoice,
   structuredChoice,
   type TestRecord,
   type TestState,
+  testTarget,
   usageText,
 } from "./connection.ts";
 import {
@@ -63,6 +69,7 @@ interface Props {
   readonly tests: ReadonlyMap<string, TestRecord>;
   readonly onOverride: (
     name: string,
+    provider: AiProvider | null,
     baseUrl: string | null,
     model: string | null,
     contextTokens: number | null,
@@ -70,6 +77,12 @@ interface Props {
     structuredOutput: boolean | null,
     effort: AiEffort | null,
   ) => Promise<void>;
+  /** すべてのタスクで一括に使う接続先を変える（null ならタスク定義どおり。D093）。 */
+  readonly onActiveConnection: (connection: string | null) => Promise<void>;
+  /** タスク個別の接続先の上書きをすべて解除する（D093）。 */
+  readonly onClearTaskConnections: () => Promise<void>;
+  /** クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。 */
+  readonly onCloudConfirm: (confirm: boolean) => Promise<void>;
   readonly onAllow: (endpoint: string, allowed: boolean) => Promise<void>;
   readonly onSaveKey: (endpoint: string, key: string) => Promise<void>;
   readonly onDeleteKey: (endpoint: string) => Promise<void>;
@@ -79,7 +92,7 @@ interface Props {
     via: AiVia,
     cli: string | null,
   ) => Promise<void>;
-  readonly onTest: (name: string) => void;
+  readonly onTest: (name: string, confirmedDestination: string | null) => void;
   readonly onCancel: (name: string) => void;
   /** 表示の好み（文字と表示の頁。T4-25）。 */
   readonly view: ViewPrefsValue;
@@ -119,6 +132,9 @@ export function PreferencesScreen({
   error,
   tests,
   onOverride,
+  onActiveConnection,
+  onClearTaskConnections,
+  onCloudConfirm,
   onAllow,
   onSaveKey,
   onDeleteKey,
@@ -159,6 +175,19 @@ export function PreferencesScreen({
     onProjectWritten(result);
     return result.edit.kind === "unsupported" ? result.edit.message : null;
   };
+  const [globalBusy, setGlobalBusy] = useState(false);
+  const [globalMessage, setGlobalMessage] = useState<string | null>(null);
+  const connectionChoices: AiConnectionChoice[] = (data?.connections ?? []).map(
+    (c) => {
+      const m = (c.model ?? "").trim();
+      const placeholder = m.startsWith("[") && m.endsWith("]") && m.length >= 2;
+      return {
+        name: c.name,
+        cloud: c.endpoint === null ? null : c.cloud,
+        ready: readiness(c) === null && !placeholder,
+      };
+    },
+  );
   // 見せている（今の設定の）回だけを数える。前の設定の回が残っていても、ほかを押せなくしない。
   const running = (data?.connections ?? []).some(
     (c) => currentTest(c, tests)?.kind === "running",
@@ -222,38 +251,118 @@ export function PreferencesScreen({
         >
           <div>
             <p className="export-note prefs-lead">
-              接続先は、作品フォルダの project.toml の [ai.&lt;名前&gt;]
-              に書きます（チームで共有します。AIタスクの model
-              はこの名前を指します）。URL
-              とモデルと文脈の長さの上書き、クラウドへ送ることの許可は、この端末だけの設定です。キーは
+              組み込みの <code>local</code>（ローカル）と <code>cloud</code>
+              （クラウド）は、project.toml
+              を書き換えずにこの画面だけで設定して使えます（チームで共有したい場合だけ
+              project.toml に <code>[ai.&lt;名前&gt;]</code> を書きます）。URL
+              やモデルの上書き、全タスク一括の切替はこの端末だけの設定です。キーは
               OS
-              のキーチェーンに置き、作品フォルダには書きません。既定の接続先は
-              [ai.local]
-              です。タスクごとの接続先は、この端末で、AI実行の画面で選べます。
+              のキーチェーンに置き、作品フォルダには書きません。クラウド送信も既定で有効（使う側の責任）で、必要なら下で接続先ごとに無効化や送信前確認を有効にできます。
             </p>
           </div>
           {error !== null && <p className="notice notice-warn">{error}</p>}
           {data?.settings_problem && (
             <p className="notice notice-warn">
-              {data.settings_problem}。既定の設定で読みました。
+              {data.settings_problem}
+              。直すか消すまで、AIの実行と端末設定の保存はできません。
             </p>
           )}
           {data?.key_problem && (
             <p className="notice notice-warn">{data.key_problem}</p>
           )}
-          {data !== null && data.connections.length === 0 && (
-            <div className="export-info">
-              <p className="ai-empty">
-                接続先がありません。project.toml に次のように書きます（Ollama
-                の例）。
-              </p>
-              <pre className="ai-preview">
-                {`[ai.local]
-provider = "openai-compatible"
-base_url = "http://localhost:11434/v1"
-model = "qwen3:8b"`}
-              </pre>
-            </div>
+          {data !== null && (
+            <section className="ai-global-box" aria-label="AIの共通設定">
+              <h2 className="h-label">
+                すべてのタスクとクラウドの扱い（この端末）
+              </h2>
+              <label className="ai-global-row">
+                <span>すべてのタスクで使う接続先</span>
+                <select
+                  className="select"
+                  value={data.active_connection ?? ""}
+                  disabled={globalBusy}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setGlobalBusy(true);
+                    setGlobalMessage(null);
+                    onActiveConnection(value === "" ? null : value)
+                      .then(() =>
+                        setGlobalMessage(
+                          value === ""
+                            ? "タスク定義どおり（未設定は自動切替）にしました"
+                            : `すべてのタスクの既定を ${value} にしました`,
+                        ),
+                      )
+                      .catch((err: unknown) => setGlobalMessage(String(err)))
+                      .finally(() => setGlobalBusy(false));
+                  }}
+                >
+                  {globalConnectionOptions(
+                    connectionChoices,
+                    data.active_connection,
+                  ).map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {data.task_override_count > 0 && (
+                <div className="ai-global-overrides">
+                  <span className="t-small t-2">
+                    タスク個別の接続先上書きが {data.task_override_count}
+                    件あります（一括設定より優先されます）。
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={globalBusy}
+                    onClick={() => {
+                      setGlobalBusy(true);
+                      setGlobalMessage(null);
+                      onClearTaskConnections()
+                        .then(() =>
+                          setGlobalMessage(
+                            "タスク個別の接続先上書きを解除しました",
+                          ),
+                        )
+                        .catch((err: unknown) => setGlobalMessage(String(err)))
+                        .finally(() => setGlobalBusy(false));
+                    }}
+                  >
+                    個別上書きをすべて解除
+                  </button>
+                </div>
+              )}
+              <label className="ai-allow">
+                <input
+                  type="checkbox"
+                  checked={data.cloud_confirm}
+                  disabled={globalBusy}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setGlobalBusy(true);
+                    setGlobalMessage(null);
+                    onCloudConfirm(next)
+                      .then(() =>
+                        setGlobalMessage(
+                          next
+                            ? "クラウドへ送る前に毎回中身を確認します"
+                            : "クラウドも確認なしで1クリック実行します",
+                        ),
+                      )
+                      .catch((err: unknown) => setGlobalMessage(String(err)))
+                      .finally(() => setGlobalBusy(false));
+                  }}
+                />
+                <span>
+                  クラウドへ送る前に、毎回送る中身を確認する（既定はオフ：1クリックで実行）
+                </span>
+              </label>
+              {globalMessage !== null && (
+                <p className="notice">{globalMessage}</p>
+              )}
+            </section>
           )}
           {data?.connections.map((c) => (
             <ConnectionCard
@@ -308,6 +417,8 @@ function ConnectionCard({
   const changeVia = (via: AiVia) => {
     if (via === c.via) return;
     setCliCheck(null);
+    setKey("");
+    setConfirming(false);
     onVia(c.name, via, via === "claude-code" ? cli.trim() || null : null)
       .then(() =>
         setMessage(
@@ -334,6 +445,9 @@ function ConnectionCard({
         setCliCheck({ kind: "failed", message: String(e) }),
       );
   };
+  const [provider, setProvider] = useState<ProviderChoice>(
+    providerChoice(c.override_provider),
+  );
   const [url, setUrl] = useState(c.override_base_url ?? "");
   const [model, setModel] = useState(c.override_model ?? "");
   const [tokens, setTokens] = useState(
@@ -349,6 +463,7 @@ function ConnectionCard({
   );
   const [effort, setEffort] = useState<EffortChoice>(effortChoice(c.effort));
   const draft: OverrideDraft = {
+    provider,
     url,
     model,
     tokens,
@@ -363,6 +478,22 @@ function ConnectionCard({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const target = testTarget(c);
+  // 接続先の行き先・種類・呼び方が変わったら、入力中の未保存 API キーを別先へ誤保存しないよう消す（D093）。
+  useEffect(() => {
+    void c.endpoint;
+    void c.provider;
+    void c.via;
+    setKey("");
+  }, [c.endpoint, c.provider, c.via]);
+  // 送り先やクラウド確認・許可が変わったら、古い確認パネルを閉じる（D093）。
+  useEffect(() => {
+    void target;
+    void c.confirm_before_send;
+    void c.cloud;
+    void c.allowed;
+    setConfirming(false);
+  }, [target, c.confirm_before_send, c.cloud, c.allowed]);
   /** 最後に保存を頼んだ上書きの値（接続先を取り直す前の比べ先）。 */
   const sent = useRef<OverrideValues | null>(null);
   // 接続先に入っているモデルの一覧（T4-23、N4）。URL が変わったら前の一覧は見せない。
@@ -394,6 +525,7 @@ function ConnectionCard({
       .finally(() => setBusy(false));
   };
   const overridden =
+    c.override_provider !== null ||
     c.override_base_url !== null ||
     c.override_model !== null ||
     c.override_context_tokens !== null ||
@@ -413,6 +545,7 @@ function ConnectionCard({
     sent.current = v;
     onOverride(
       c.name,
+      v.provider,
       v.base_url,
       v.model,
       v.context_tokens,
@@ -431,10 +564,10 @@ function ConnectionCard({
     event.preventDefault();
     commit();
   };
-  const startTest = () => {
+  const startTest = (confirmedDestination: string | null = null) => {
     setConfirming(false);
     setMessage(null);
-    onTest(c.name);
+    onTest(c.name, confirmedDestination);
   };
   return (
     <article
@@ -447,15 +580,33 @@ function ConnectionCard({
           <span className="tag tag-ai">{placeLabel(c)}</span>
         )}
         {c.is_default && <span className="tag tag-accent">既定</span>}
+        {!c.in_project && <span className="tag">組み込み</span>}
         <span className="ai-provider">{c.provider}</span>
       </div>
       <dl className="ai-fields">
+        <dt>接続の種類</dt>
+        <dd>
+          <code>{c.provider}</code>
+          {c.override_provider !== null && (
+            <span className="ai-note">
+              この端末で上書き（
+              {c.in_project
+                ? `project.toml：${c.project_provider ?? "openai-compatible"}`
+                : "組み込み"}
+              ）
+            </span>
+          )}
+        </dd>
         <dt>URL</dt>
         <dd>
           <code>{c.base_url ?? "（なし）"}</code>
           {c.override_base_url !== null && (
             <span className="ai-note">
-              この端末で上書き（project.toml：{c.project_base_url ?? "なし"}）
+              この端末で上書き（
+              {c.in_project
+                ? `project.toml：${c.project_base_url ?? "なし"}`
+                : "組み込み"}
+              ）
             </span>
           )}
           {c.url_hint !== null && (
@@ -467,7 +618,11 @@ function ConnectionCard({
           <code>{c.model ?? "（なし）"}</code>
           {c.override_model !== null && (
             <span className="ai-note">
-              この端末で上書き（project.toml：{c.project_model ?? "なし"}）
+              この端末で上書き（
+              {c.in_project
+                ? `project.toml：${c.project_model ?? "なし"}`
+                : "組み込み"}
+              ）
             </span>
           )}
         </dd>
@@ -478,12 +633,16 @@ function ConnectionCard({
               <code>{c.structured_output === true ? "使う" : "使わない"}</code>
               {c.override_structured_output !== null && (
                 <span className="ai-note">
-                  この端末で上書き（project.toml：
-                  {c.project_structured_output === null
-                    ? "なし"
-                    : c.project_structured_output
-                      ? "使う"
-                      : "使わない"}
+                  この端末で上書き（
+                  {c.in_project
+                    ? `project.toml：${
+                        c.project_structured_output === null
+                          ? "なし"
+                          : c.project_structured_output
+                            ? "使う"
+                            : "使わない"
+                      }`
+                    : "組み込み"}
                   ）
                 </span>
               )}
@@ -506,8 +665,11 @@ function ConnectionCard({
           </code>
           {c.override_context_tokens !== null && (
             <span className="ai-note">
-              この端末で上書き（project.toml：
-              {c.project_context_tokens?.toLocaleString("ja-JP") ?? "なし"}）
+              この端末で上書き（
+              {c.in_project
+                ? `project.toml：${c.project_context_tokens?.toLocaleString("ja-JP") ?? "なし"}`
+                : "組み込み"}
+              ）
             </span>
           )}
         </dd>
@@ -520,8 +682,11 @@ function ConnectionCard({
           </code>
           {c.override_output_tokens !== null ? (
             <span className="ai-note">
-              この端末で上書き（project.toml：
-              {c.project_output_tokens?.toLocaleString("ja-JP") ?? "なし"}）
+              この端末で上書き（
+              {c.in_project
+                ? `project.toml：${c.project_output_tokens?.toLocaleString("ja-JP") ?? "なし"}`
+                : "組み込み"}
+              ）
             </span>
           ) : (
             c.project_output_tokens === null && (
@@ -534,7 +699,27 @@ function ConnectionCard({
       </dl>
       {missing !== null && <p className="notice notice-warn">{missing}</p>}
       <fieldset className="ai-override">
-        <legend>この端末での上書き</legend>
+        <legend>この端末での設定・上書き</legend>
+        <label>
+          <span>接続の種類</span>
+          <select
+            value={provider}
+            onChange={(e) => {
+              const next = e.target.value as ProviderChoice;
+              setProvider(next);
+              setKey("");
+              commit({ ...draft, provider: next });
+            }}
+          >
+            <option value="default">
+              {c.in_project ? "project.toml のまま" : "組み込みのまま"}
+            </option>
+            <option value="openai-compatible">
+              openai-compatible（Ollama・LM Studio・互換API）
+            </option>
+            <option value="anthropic">anthropic（Claude）</option>
+          </select>
+        </label>
         <label>
           <span>URL</span>
           <input
@@ -647,7 +832,9 @@ function ConnectionCard({
                 commit({ ...draft, structured: next });
               }}
             >
-              <option value="project">project.toml のまま</option>
+              <option value="project">
+                {c.in_project ? "project.toml のまま" : "既定のまま"}
+              </option>
               <option value="on">使う</option>
               <option value="off">使わない</option>
             </select>
@@ -691,24 +878,24 @@ function ConnectionCard({
               className="btn btn-sm"
               disabled={busy}
               onClick={() => {
-                setUrl("");
-                setModel("");
-                setTokens("");
-                setOutput("");
-                setStructured("project");
-                setEffort("default");
-                sent.current = {
-                  base_url: null,
-                  model: null,
-                  context_tokens: null,
-                  output_tokens: null,
-                  structured_output: null,
-                  effort: null,
-                };
-                act(
-                  () => onOverride(c.name, null, null, null, null, null, null),
-                  "上書きをやめました",
-                );
+                setBusy(true);
+                onOverride(c.name, null, null, null, null, null, null, null)
+                  .then(() => {
+                    setProvider("default");
+                    setUrl("");
+                    setModel("");
+                    setTokens("");
+                    setOutput("");
+                    setStructured("project");
+                    setEffort("default");
+                    sent.current = null;
+                    setMessage("上書きをやめました");
+                  })
+                  .catch((e: unknown) => {
+                    sent.current = null;
+                    setMessage(String(e));
+                  })
+                  .finally(() => setBusy(false));
               }}
             >
               上書きをやめる
@@ -779,7 +966,7 @@ function ConnectionCard({
           )}
           <span className="ai-field-note">
             {viaClaude
-              ? "ログイン済みの Claude Code の CLI（claude -p）で呼びます。キーをこのアプリに保存しません。ツールは使わせません。送ることの許可と、送る中身の確かめは同じです"
+              ? "ログイン済みの Claude Code の CLI（claude -p）で呼びます。キーをこのアプリに保存しません。ツールは使わせません"
               : "キーを OS のキーチェーンに保存して、API で呼びます"}
           </span>
         </fieldset>
@@ -869,7 +1056,7 @@ function ConnectionCard({
           />
           <span>
             この端末から、この行き先（<code>{c.endpoint}</code>
-            ）へ作品の中身を送ることを許可する
+            ）へ作品の中身を送ることを許可する（既定で有効）
           </span>
         </label>
       )}
@@ -890,7 +1077,11 @@ function ConnectionCard({
             type="button"
             className="btn btn-primary"
             disabled={busy || missing !== null || otherRunning || confirming}
-            onClick={() => (c.cloud ? setConfirming(true) : startTest())}
+            onClick={() =>
+              c.cloud && c.confirm_before_send
+                ? setConfirming(true)
+                : startTest()
+            }
           >
             接続を試す
           </button>
@@ -907,31 +1098,36 @@ function ConnectionCard({
           <span className="ai-test-state">取り消しました</span>
         )}
       </div>
-      {confirming && c.test_preview !== null && (
-        <section className="ai-confirm" aria-label="送る中身の確認">
-          <p>
-            クラウドへ次の中身を送ります（作品の中身は入りません。キーは表示しません）。
-          </p>
-          <pre className="ai-preview">{c.test_preview}</pre>
-          <div className="ai-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={startTest}
-            >
-              送る
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setConfirming(false)}
-            >
-              やめる
-            </button>
-          </div>
-        </section>
-      )}
-      {!confirming && c.test_preview !== null && !c.cloud && (
+      {confirming &&
+        c.cloud &&
+        c.confirm_before_send &&
+        missing === null &&
+        c.test_preview !== null && (
+          <section className="ai-confirm" aria-label="送る中身の確認">
+            <p>
+              クラウドへ次の中身を送ります（作品の中身は入りません。キーは表示しません）。
+            </p>
+            <pre className="ai-preview">{c.test_preview}</pre>
+            <div className="ai-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || missing !== null || otherRunning}
+                onClick={() => startTest(c.destination)}
+              >
+                送る
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setConfirming(false)}
+              >
+                やめる
+              </button>
+            </div>
+          </section>
+        )}
+      {!confirming && c.test_preview !== null && (
         <details className="ai-preview-details">
           <summary>「接続を試す」で送る中身</summary>
           <pre className="ai-preview">{c.test_preview}</pre>

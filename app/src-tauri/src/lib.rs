@@ -178,6 +178,8 @@ struct AppState {
     preview_request: Mutex<Option<Value>>,
     /// 「接続を試す」の取り消し（T3-5）。
     ai_cancel: Mutex<AiCancel>,
+    /// 端末の AI 設定（`ai.toml`）の読み書きを直列化するロック（D093）。
+    ai_settings_lock: Mutex<()>,
     /// 走っている自律の実行（T3-9）。1つだけ。
     auto: Mutex<Option<AutoTarget>>,
 }
@@ -2551,17 +2553,53 @@ fn ai_settings_file(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("アプリの設定のフォルダが分かりません：{e}"))
 }
 
-fn ai_decls(state: &AppState) -> Result<Vec<scn_core::project::AiConnectionDecl>, String> {
-    let mut guard = locked(&state.workspace)?;
-    Ok(open_workspace(&mut guard)?.project().settings.ai.clone())
+/// 端末の AI 設定を読み、壊れている・読めないときは既定値で続行せずエラーにする（fail-closed。D093）。
+fn read_machine_settings_strict_at(path: &Path) -> Result<MachineSettings, String> {
+    let (machine, problem) = ai::read_machine_settings(path);
+    if let Some(problem) = problem {
+        return Err(format!("{problem}。設定を直すか消してから実行します"));
+    }
+    Ok(machine)
 }
 
-/// 今の作品フォルダの接続先の行き先か（キーと許可は、その行き先にだけ書く）。
+fn read_machine_settings_strict(app: &AppHandle) -> Result<MachineSettings, String> {
+    read_machine_settings_strict_at(&ai_settings_file(app)?)
+}
+
+fn project_ai_settings(state: &AppState) -> Result<scn_core::project::Settings, String> {
+    let mut guard = locked(&state.workspace)?;
+    Ok(open_workspace(&mut guard)?.project().settings.clone())
+}
+
+fn ai_decls(state: &AppState) -> Result<Vec<scn_core::project::AiConnectionDecl>, String> {
+    Ok(ai::effective_decls_for(&project_ai_settings(state)?))
+}
+
+fn ensure_known_connection(
+    settings: &scn_core::project::Settings,
+    name: &str,
+) -> Result<(), String> {
+    if settings.broken_ai.iter().any(|b| b == name) {
+        return Err(format!(
+            "[ai.{name}] の定義に誤りがあります（project.toml を直します）"
+        ));
+    }
+    if !ai::effective_decls_for(settings)
+        .iter()
+        .any(|d| d.name == name)
+    {
+        return Err(format!("接続先「{name}」が見つかりません"));
+    }
+    Ok(())
+}
+
+/// 今の作品フォルダ（組み込みの `local`・`cloud` を含む）の接続先の行き先か（キーと制限は、その行き先にだけ書く）。
+/// `model` を入れる前でもキー保存や制限の切替ができるよう `resolve_for_models` で確かめる（D093）。
 fn known_endpoint(state: &AppState, app: &AppHandle, endpoint: &str) -> Result<(), String> {
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(app)?);
+    let machine = read_machine_settings_strict(app)?;
     let known = ai_decls(state)?
         .iter()
-        .filter_map(|d| ai::resolve(d, &machine).ok())
+        .filter_map(|d| ai::resolve_for_models(d, &machine).ok())
         .any(|c| c.endpoint == endpoint);
     if known {
         Ok(())
@@ -2571,9 +2609,11 @@ fn known_endpoint(state: &AppState, app: &AppHandle, endpoint: &str) -> Result<(
 }
 
 fn update_ai_settings(
+    state: &AppState,
     app: &AppHandle,
     change: impl FnOnce(&mut MachineSettings),
 ) -> Result<(), String> {
+    let _guard = locked(&state.ai_settings_lock)?;
     let path = ai_settings_file(app)?;
     let (mut machine, problem) = ai::read_machine_settings(&path);
     if let Some(problem) = problem {
@@ -2591,22 +2631,26 @@ fn update_ai_settings(
 /// 出ることがある）ので、メインスレッドでは動かさない。
 #[tauri::command(async)]
 fn ai_connections(state: State<'_, AppState>, app: AppHandle) -> Result<Response, String> {
-    let decls = ai_decls(&state)?;
+    let settings = project_ai_settings(&state)?;
     let (machine, settings_problem) = ai::read_machine_settings(&ai_settings_file(&app)?);
-    let (connections, key_problem) = ai::connection_statuses(&decls, &machine, &SystemKeys);
+    let (connections, key_problem) = ai::connection_statuses_for(&settings, &machine, &SystemKeys);
     json_response(&json!({
         "connections": to_json(&connections, "接続先")?,
+        "active_connection": machine.active_connection(),
+        "cloud_confirm": machine.cloud.confirm_before_send,
+        "task_override_count": machine.task_override_count(),
         "settings_problem": settings_problem,
         "key_problem": key_problem,
     }))
 }
 
-/// この端末での、接続先の URL・モデル・文脈の長さ（T4-1）・返す分の上限（T4-10）・構造化出力（T4-2）の上書き。
+/// この端末での、接続先の種類（D093）・URL・モデル・文脈の長さ（T4-1）・返す分の上限（T4-10）・構造化出力（T4-2）の上書き。
 /// 空なら上書きをやめる。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn set_ai_override(
     name: String,
+    provider: Option<ai::Provider>,
     base_url: Option<String>,
     model: Option<String>,
     context_tokens: Option<u64>,
@@ -2616,13 +2660,13 @@ fn set_ai_override(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if !ai_decls(&state)?.iter().any(|d| d.name == name) {
-        return Err(format!("接続先「{name}」が project.toml にありません"));
-    }
-    update_ai_settings(&app, |m| {
+    let settings = project_ai_settings(&state)?;
+    ensure_known_connection(&settings, &name)?;
+    update_ai_settings(&state, &app, |m| {
         m.set_override(
             &name,
             ai::Override {
+                provider,
                 base_url,
                 model,
                 context_tokens,
@@ -2636,6 +2680,42 @@ fn set_ai_override(
     })
 }
 
+/// この端末で、すべてのタスクに一括で使う接続先を選ぶ（None ならタスク定義どおり。D093）。
+#[tauri::command]
+fn set_ai_active_connection(
+    connection: Option<String>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    if let Some(name) = connection
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let settings = project_ai_settings(&state)?;
+        ensure_known_connection(&settings, name)?;
+    }
+    update_ai_settings(&state, &app, |m| {
+        m.set_active_connection(connection.as_deref())
+    })
+}
+
+/// この端末のタスク個別の接続先の上書きをすべて解除する（D093）。
+#[tauri::command]
+fn clear_ai_task_connections(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    update_ai_settings(&state, &app, MachineSettings::clear_task_connections)
+}
+
+/// クラウドへ送る前に毎回送る中身を確認するかを変える（D093。既定は偽）。
+#[tauri::command]
+fn set_ai_cloud_confirm(
+    confirm: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    update_ai_settings(&state, &app, |m| m.set_cloud_confirm(confirm))
+}
+
 /// この端末での呼び方（API か Claude Code の CLI）と CLI の場所（T4-26、N3）。ほかの上書きは残す。
 #[tauri::command]
 fn set_ai_via(
@@ -2645,10 +2725,9 @@ fn set_ai_via(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if !ai_decls(&state)?.iter().any(|d| d.name == name) {
-        return Err(format!("接続先「{name}」が project.toml にありません"));
-    }
-    update_ai_settings(&app, |m| m.set_via(&name, via, cli.as_deref()))
+    let settings = project_ai_settings(&state)?;
+    ensure_known_connection(&settings, &name)?;
+    update_ai_settings(&state, &app, |m| m.set_via(&name, via, cli.as_deref()))
 }
 
 /// Claude Code の CLI を確かめる（見つかった場所と版と、ログインの様子。T4-26）。ログインの様子が分からない古い CLI
@@ -2683,7 +2762,7 @@ fn set_ai_cloud_allowed(
     app: AppHandle,
 ) -> Result<(), String> {
     known_endpoint(&state, &app, &endpoint)?;
-    update_ai_settings(&app, |m| m.set_cloud_allowed(&endpoint, allowed))
+    update_ai_settings(&state, &app, |m| m.set_cloud_allowed(&endpoint, allowed))
 }
 
 /// キーを OS のキーチェーンに保存する（フロントからコアへ渡すだけで、返さない）。
@@ -2708,38 +2787,42 @@ fn delete_ai_key(
     SystemKeys.delete(&endpoint).map_err(|e| e.to_string())
 }
 
-/// 接続先に入っているモデルの一覧（ローカルの OpenAI 互換の接続先だけ。T4-23、N4）。この端末での上書きを当てた
-/// URL に頼み（model が無くてもよい）、頼んだ URL と一緒に返す（画面は、その URL の一覧として見せる）。読めなければ
-/// `error` に。呼び出しは別のスレッドで行う。
+/// 接続先に入っているモデルの一覧（OpenAI 互換のローカル・クラウドと Anthropic API。T4-23、D093）。この端末での
+/// 上書きを当てた URL に頼み（model が無くてもよい）、頼んだ URL と一緒に返す（画面は、その URL の一覧として見せる）。
+/// 読めなければ `error` に。キーチェーン参照と呼び出しは別のスレッドで行う。
 #[tauri::command]
 async fn ai_models(
     name: String,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let decls = ai_decls(&state)?;
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let settings = project_ai_settings(&state)?;
+    ensure_known_connection(&settings, &name)?;
+    let machine = read_machine_settings_strict(&app)?;
+    let decls = ai::effective_decls_for(&settings);
     let decl = decls
         .iter()
         .find(|d| d.name == name)
-        .ok_or_else(|| format!("接続先「{name}」が project.toml にありません"))?;
+        .ok_or_else(|| format!("接続先「{name}」が見つかりません"))?;
     let conn = ai::resolve_for_models(decl, &machine)?;
-    // クラウドの接続先は、コアが頼む前に断る（キーも読まない）。
-    let key = if conn.cloud || conn.provider != ai::Provider::OpenaiCompatible {
-        None
-    } else {
-        key_for(&conn)?
-    };
     let base_url = conn.base_url.clone();
     let options = ai::CallOptions {
         connect_timeout: std::time::Duration::from_secs(5),
         idle_timeout: std::time::Duration::from_secs(20),
     };
     let listed = tauri::async_runtime::spawn_blocking(move || {
-        ai::list_models(&conn, key.as_deref(), &options)
+        if conn.cloud && !conn.allowed {
+            return Ok(Err(ai::AiError::CloudNotAllowed(conn.name)));
+        }
+        let key = if conn.via == ai::Via::ClaudeCode {
+            None
+        } else {
+            key_for(&conn)?
+        };
+        Ok::<_, String>(ai::list_models(&conn, key.as_deref(), &options))
     })
     .await
-    .map_err(|e| format!("モデルの一覧を読めません：{e}"))?;
+    .map_err(|e| format!("モデルの一覧を読めません：{e}"))??;
     Ok(match listed {
         Ok(names) => json!({ "base_url": base_url, "names": names, "error": null }),
         Err(e) => json!({ "base_url": base_url, "names": null, "error": e.to_string() }),
@@ -2748,25 +2831,41 @@ async fn ai_models(
 
 /// 接続を試す：決まった短い問い（`ai::test_request`）を送り、応答とトークン数と時間を返す。
 /// 呼び出しは別のスレッドで行い、その間もほかのコマンドが動く。`run` は画面が付けた回の番号（取り消しに使う）。
+/// `confirmed_destination` はクラウド確認が有効なときに人が確かめた送り先（`Connection::destination`）。
 #[tauri::command]
 async fn ai_test(
     name: String,
     run: u64,
+    confirmed_destination: Option<String>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
     // 取り消しの旗は最初に登録する（作品やキーチェーンを読む間に届いた取り消しも効くように）。
     let (cancel, _registered) = register_ai_run(&state, run)?;
-    let decls = ai_decls(&state)?;
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let settings = project_ai_settings(&state)?;
+    ensure_known_connection(&settings, &name)?;
+    let machine = read_machine_settings_strict(&app)?;
+    let decls = ai::effective_decls_for(&settings);
     let decl = decls
         .iter()
         .find(|d| d.name == name)
-        .ok_or_else(|| format!("接続先「{name}」が project.toml にありません"))?;
-    let conn = ai::resolve(decl, &machine)?;
-    let key = key_for(&conn)?;
+        .ok_or_else(|| format!("接続先「{name}」が見つかりません"))?;
+    let conn = ai::resolve(decl, &machine).and_then(ai::reject_placeholder_model)?;
+    if conn.cloud && !conn.allowed {
+        return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
+    }
+    if conn.cloud
+        && (conn.confirm_before_send || confirmed_destination.is_some())
+        && confirmed_destination.as_deref() != Some(conn.destination().as_str())
+    {
+        return Err(format!(
+            "{} はクラウド（{} · {}）へ送ります。送る中身を確かめてから試します",
+            conn.name, conn.endpoint, conn.model
+        ));
+    }
     let flag = Arc::clone(&cancel);
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let (done, elapsed) = tauri::async_runtime::spawn_blocking(move || {
+        let key = key_for(&conn)?;
         let started = std::time::Instant::now();
         let done = ai::complete(
             &conn,
@@ -2776,11 +2875,10 @@ async fn ai_test(
             &flag,
             &mut |_| {},
         );
-        (done, started.elapsed())
+        Ok::<_, String>((done, started.elapsed()))
     })
     .await
-    .map_err(|e| format!("接続を試せません：{e}"))?;
-    let (done, elapsed) = result;
+    .map_err(|e| format!("接続を試せません：{e}"))??;
     let done = done.map_err(|e| e.to_string())?;
     json_response(&json!({
         "text": done.text,
@@ -2806,8 +2904,12 @@ fn register_ai_run(
     Ok((cancel, AiRunGuard { state, run }))
 }
 
-/// 接続先のキー。キーの要らないローカルの OpenAI 互換は、キーチェーンを読めなくても続ける。
+/// 接続先のキー。クラウドの送信が無効ならキーチェーンには触れずエラーにする。
+/// キーの要らないローカルの OpenAI 互換は、キーチェーンを読めなくても続ける。
 fn key_for(conn: &ai::Connection) -> Result<Option<String>, String> {
+    if conn.cloud && !conn.allowed {
+        return Err(ai::AiError::CloudNotAllowed(conn.name.clone()).to_string());
+    }
     // Claude Code の CLI で呼ぶなら、キーは使わない（T4-26）。
     if conn.via == ai::Via::ClaudeCode {
         return Ok(None);
@@ -2819,35 +2921,56 @@ fn key_for(conn: &ai::Connection) -> Result<Option<String>, String> {
     }
 }
 
-/// タスクの接続先（`model`、無ければ既定の接続先）を解決する。
+/// タスクの接続先（個別上書き → 一括 → 定義の `model` → 既定、未設定なら自動フォールバック。D093）を解決する。
 fn task_connection(
     project: &Project,
     machine: &MachineSettings,
     task: &ai::AiTask,
 ) -> Result<ai::Connection, String> {
-    ai::task_connection(&project.settings.ai, machine, task)
+    ai::task_connection_for(&project.settings, machine, &SystemKeys, task).map(|(c, _)| c)
 }
 
-/// AI実行の画面のタスクの一覧（T3-7）：定義と、接続先の様子、実行できるか。
-#[tauri::command]
+/// AI実行の画面のタスクの一覧（T3-7、D093）：組み込みタスクを自動補完し、接続先の様子と実行できるかを返す。
+/// キーチェーンの参照を含むため、メインスレッドでは動かさない。
+#[tauri::command(async)]
 fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Response, String> {
     let project = {
         let mut guard = locked(&state.workspace)?;
         open_workspace(&mut guard)?.project().clone()
     };
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
-    let tasks: Vec<Value> = project
-        .ai_tasks
+    let (machine, settings_problem) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let eff_decls = ai::effective_decls_for(&project.settings);
+    let ready = if settings_problem.is_some() {
+        BTreeSet::new()
+    } else {
+        ai::ready_connections_excluding(
+            &project.settings.ai,
+            &project.settings.broken_ai,
+            &machine,
+            Some(&SystemKeys),
+        )
+    };
+    let eff_tasks = ai::effective_tasks_for(&project);
+    let tasks: Vec<Value> = eff_tasks
         .iter()
         .map(|task| {
-            let conn = task_connection(&project, &machine, task);
-            let source = ai::task_connection_name(&project.settings.ai, &machine, task)
-                .map(|(_, source)| source);
+            let (conn, source) = if let Some(problem) = &settings_problem {
+                (
+                    Err(format!("{problem}。設定を直すか消してから実行します")),
+                    None,
+                )
+            } else {
+                ai::task_connection_resolved_for(&project.settings, &machine, &ready, task)
+            };
             json!({
                 "task": task,
-                // どこで決めた接続先か（この端末の上書き・定義・既定。T4-1）。
+                // どこで決めた接続先か（個別・一括・自動・定義・既定。T4-1、D093）。
                 "source": source,
-                "override": machine.tasks.get(&task.id).and_then(|t| t.model.clone()),
+                "override": if settings_problem.is_some() {
+                    None
+                } else {
+                    machine.task_connection_override(&task.id).map(str::to_owned)
+                },
                 "connection": conn.as_ref().ok().map(|c| json!({
                     "name": c.name,
                     "model": c.model,
@@ -2855,6 +2978,7 @@ fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Response, Stri
                     "destination": c.destination(),
                     "cloud": c.cloud,
                     "allowed": c.allowed,
+                    "confirm_before_send": c.confirm_before_send,
                     "context_tokens": c.context_tokens,
                 })),
                 "connection_problem": conn.err(),
@@ -2867,23 +2991,28 @@ fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Response, Stri
             })
         })
         .collect();
-    // タスクに選べる接続先（T4-1）。
-    let connections: Vec<Value> = project
-        .settings
-        .ai
+    // タスクに選べる接続先（組み込みの local・cloud を含む。T4-1、D093）。
+    let connections: Vec<Value> = eff_decls
         .iter()
         .map(|decl| {
-            let conn = ai::resolve(decl, &machine);
+            let conn = ai::resolve_for_models(decl, &machine);
             json!({
                 "name": decl.name,
                 "cloud": conn.as_ref().ok().map(|c| c.cloud),
+                "ready": ready.contains(&decl.name),
             })
         })
         .collect();
-    json_response(&json!({ "tasks": tasks, "connections": connections }))
+    json_response(&json!({
+        "tasks": tasks,
+        "connections": connections,
+        "active_connection": if settings_problem.is_some() { None } else { machine.active_connection() },
+        "task_override_count": if settings_problem.is_some() { 0 } else { machine.task_override_count() },
+        "settings_problem": settings_problem,
+    }))
 }
 
-/// この端末で、タスクに使う接続先を選ぶ（T4-1）。`connection` が無ければ定義のまま。
+/// この端末で、タスクに使う接続先を選ぶ（T4-1、D093）。`connection` が無ければ一括または定義のまま。
 #[tauri::command]
 fn set_ai_task_connection(
     task: String,
@@ -2895,26 +3024,38 @@ fn set_ai_task_connection(
         let mut guard = locked(&state.workspace)?;
         open_workspace(&mut guard)?.project().clone()
     };
-    if !project.ai_tasks.iter().any(|t| t.id == task) {
+    if project.broken_ai_tasks.iter().any(|id| id == &task) {
+        return Err(format!(
+            "ai/{task}.yaml の定義に誤りがあるため変更できません（検証の画面で確かめます）"
+        ));
+    }
+    if !ai::effective_tasks_for(&project)
+        .iter()
+        .any(|t| t.id == task)
+    {
         return Err(format!("ai/{task}.yaml がありません"));
     }
     if let Some(name) = connection
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
-        && !project.settings.ai.iter().any(|d| d.name == name)
     {
-        return Err(format!("接続先「{name}」が project.toml にありません"));
+        ensure_known_connection(&project.settings, name)?;
     }
-    update_ai_settings(&app, |m| {
+    update_ai_settings(&state, &app, |m| {
         m.set_task_connection(&task, connection.as_deref())
     })
 }
 
-/// タスクの定義（ルートの骨格を作るタスクでは、対象のルートを依頼に書き足したもの。T3-10）。
+/// タスクの定義（組み込み19タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093）。
 fn task_for(project: &Project, task: &str, route: Option<&str>) -> Result<ai::AiTask, String> {
-    let definition = project
-        .ai_tasks
+    if project.broken_ai_tasks.iter().any(|id| id == task) {
+        return Err(format!(
+            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+        ));
+    }
+    let tasks = ai::effective_tasks_for(project);
+    let definition = tasks
         .iter()
         .find(|t| t.id == task)
         .ok_or_else(|| format!("ai/{task}.yaml がありません"))?;
@@ -2964,7 +3105,7 @@ fn ai_prepare(
         let workspace = open_workspace(&mut guard)?;
         (workspace.project().clone(), workspace.root().to_owned())
     };
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let machine = read_machine_settings_strict(&app)?;
     let definition = task_for(&project, &task, route.as_deref())?;
     let definition = &definition;
     let conn = task_connection(&project, &machine, definition)?;
@@ -2994,8 +3135,10 @@ fn ai_prepare(
         "connection": {
             "name": conn.name,
             "model": conn.model,
+            "destination": conn.destination(),
             "cloud": conn.cloud,
             "allowed": conn.allowed,
+            "confirm_before_send": conn.confirm_before_send,
             // 構造化出力（返す形）を付けて送るか（T4-2）。
             "structured": conn.structured_output && ai::output_schema(definition.output).is_some(),
             // 考える量（T4-28。この端末の上書き。無ければ null）。
@@ -3023,12 +3166,12 @@ async fn ai_run(
         let workspace = open_workspace(&mut guard)?;
         (workspace.project().clone(), workspace.root().to_owned())
     };
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let machine = read_machine_settings_strict(&app)?;
     let definition = task_for(&project, &task, route.as_deref())?;
-    let conn = task_connection(&project, &machine, &definition)?;
-    let key = key_for(&conn)?;
     let emitter = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let conn = task_connection(&project, &machine, &definition)?;
+        let key = key_for(&conn)?;
         thread::Builder::new()
             .name("ai-run".into())
             .stack_size(ANALYZE_STACK_SIZE)
@@ -3511,7 +3654,7 @@ fn set_scene_summary(
 /// 章のシーンの要約をまとめて作り直す（同期。T3-10）：要約のキャッシュが無いか、本文が変わったシーンを本文の順に、
 /// シーン要約のタスク（`task`）で要約してキャッシュに入れる。シーンごとに `ai-summarize-progress` で知らせる。
 /// クラウドの接続先では、`confirmed_cloud`（人が送る中身を確かめた送り先。`Connection::destination`）に、その
-/// 送り先が要る（確かめた後に接続先を選び直していれば断る。T4-1）。取り消しはシーンの合間で効く。
+/// 送り先が要る（確かめた後に接続先を選び直していれば断る。T4-1）。取り消しと端末設定の変更はシーンの合間で効く。
 #[tauri::command]
 async fn ai_summarize(
     task: String,
@@ -3527,7 +3670,8 @@ async fn ai_summarize(
         let workspace = open_workspace(&mut guard)?;
         (workspace.project().clone(), workspace.root().to_owned())
     };
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
+    let settings_path = ai_settings_file(&app)?;
+    let machine = read_machine_settings_strict_at(&settings_path)?;
     let definition = task_for(&project, &task, None)?;
     if definition.output != ai::TaskOutput::Summary {
         return Err(format!(
@@ -3535,16 +3679,20 @@ async fn ai_summarize(
             definition.name
         ));
     }
-    let conn = task_connection(&project, &machine, &definition)?;
-    if conn.cloud && !confirmed_cloud.contains(&conn.destination()) {
-        return Err(format!(
-            "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
-            definition.name, conn.name
-        ));
-    }
-    let key = key_for(&conn)?;
     let emitter = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let conn = task_connection(&project, &machine, &definition)?;
+        if conn.cloud && !conn.allowed {
+            return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
+        }
+        if conn.cloud && conn.confirm_before_send && !confirmed_cloud.contains(&conn.destination()) {
+            return Err(format!(
+                "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                definition.name, conn.name
+            ));
+        }
+        let expected_dest = conn.destination();
+        let key = key_for(&conn)?;
         thread::Builder::new()
             .name("ai-summarize".into())
             .stack_size(ANALYZE_STACK_SIZE)
@@ -3560,6 +3708,42 @@ async fn ai_summarize(
                 for (i, scene) in targets.iter().enumerate() {
                     if cancel.load(Ordering::Relaxed) {
                         stopped = Some("取り消しました".to_owned());
+                        break;
+                    }
+                    // 実行の途中で端末設定（クラウド許可・接続先・確認設定など）が変わっていれば止める（D093）。
+                    let cur_machine = match read_machine_settings_strict_at(&settings_path) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            stopped = Some(e);
+                            break;
+                        }
+                    };
+                    let cur_conn = match task_connection(&project, &cur_machine, &definition) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            stopped = Some(e);
+                            break;
+                        }
+                    };
+                    if cur_conn.cloud && !cur_conn.allowed {
+                        stopped = Some(ai::AiError::CloudNotAllowed(cur_conn.name).to_string());
+                        break;
+                    }
+                    if cur_conn.cloud
+                        && cur_conn.confirm_before_send
+                        && !confirmed_cloud.contains(&cur_conn.destination())
+                    {
+                        stopped = Some(format!(
+                            "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                            cur_conn.name, cur_conn.model
+                        ));
+                        break;
+                    }
+                    if cur_conn.destination() != expected_dest {
+                        stopped = Some(format!(
+                            "実行の途中で接続先が変わりました（{} · {}）。設定を確かめてからやり直します",
+                            cur_conn.name, cur_conn.model
+                        ));
                         break;
                     }
                     let _ = emitter.emit_to(
@@ -3633,7 +3817,7 @@ struct AppAutoHost<'a> {
     app: &'a AppHandle,
     state: &'a AppState,
     root: PathBuf,
-    machine: MachineSettings,
+    settings_path: PathBuf,
     cancel: Arc<AtomicBool>,
     run: u64,
     task: String,
@@ -3642,7 +3826,9 @@ struct AppAutoHost<'a> {
     branch: bool,
     /// 書き込んだファイル（作品フォルダからの相対パス。ブランチのコミットに入れる）。
     written: BTreeSet<String>,
-    /// 人がクラウドへ送ることを確かめた送り先（実行の途中で接続先が変わっても、ほかへは送らない。T4-1）。
+    /// 開始時に確定したタスクごとの送り先（実行中に設定や接続先が変わったら止める。T4-1、D093）。
+    expected_destinations: BTreeMap<String, String>,
+    /// 実行開始時に人が確かめたクラウド送信（`task_id\tdestination`。途中で確認が有効になったときに照らす）。
     confirmed_cloud: Vec<String>,
 }
 
@@ -3674,11 +3860,24 @@ impl ai::AutoHost for AppAutoHost<'_> {
         &mut self,
         task: &ai::AiTask,
     ) -> Result<(ai::Connection, Option<String>), String> {
+        let machine = read_machine_settings_strict_at(&self.settings_path)?;
         let project = self.project()?;
-        let conn = task_connection(&project, &self.machine, task)?;
-        if conn.cloud && !self.confirmed_cloud.contains(&conn.destination()) {
+        let conn = task_connection(&project, &machine, task)?;
+        if conn.cloud && !conn.allowed {
+            return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
+        }
+        let pair = format!("{}\t{}", task.id, conn.destination());
+        if conn.cloud && conn.confirm_before_send && !self.confirmed_cloud.contains(&pair) {
             return Err(format!(
-                "{} の接続先（{} · {}）は、実行の前に確かめたクラウドの送り先ではありません（実行の途中で project.toml が変わったかもしれません）。送りません",
+                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                task.name, conn.name, conn.model
+            ));
+        }
+        if self.expected_destinations.get(&task.id).map(String::as_str)
+            != Some(conn.destination().as_str())
+        {
+            return Err(format!(
+                "{} の接続先（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
                 task.name, conn.name, conn.model
             ));
         }
@@ -3842,9 +4041,15 @@ async fn ai_auto(
             unsaved.join("、")
         ));
     }
-    let (machine, _) = ai::read_machine_settings(&ai_settings_file(&app)?);
-    let definition = project
-        .ai_tasks
+    let settings_path = ai_settings_file(&app)?;
+    let machine = read_machine_settings_strict_at(&settings_path)?;
+    if project.broken_ai_tasks.iter().any(|id| id == &task) {
+        return Err(format!(
+            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+        ));
+    }
+    let all = ai::effective_tasks_for(&project);
+    let definition = all
         .iter()
         .find(|t| t.id == task)
         .cloned()
@@ -3852,7 +4057,6 @@ async fn ai_auto(
     if definition.level != ai::TaskLevel::Auto {
         return Err(format!("{} は自律のタスクではありません", definition.name));
     }
-    let conn = task_connection(&project, &machine, &definition)?;
     // 企画と設定の段（T4-6）。
     let stages = stages.unwrap_or_default();
     let stage_tasks: Vec<&str> = [
@@ -3866,23 +4070,55 @@ async fn ai_auto(
     .filter(|(on, _)| *on)
     .map(|(_, id)| id)
     .collect();
-    // クラウドへ送るタスク（自律と、点検のタスクと、段のタスク）は、人が確かめてから。
-    let mut involved = vec![&definition];
-    involved.extend(
-        project
-            .ai_tasks
-            .iter()
-            .filter(|t| definition.checks.contains(&t.id) || stage_tasks.contains(&t.id.as_str())),
-    );
-    for t in involved {
-        let c = task_connection(&project, &machine, t)?;
-        if c.cloud && !confirmed_cloud.contains(&c.destination()) {
+    for id in definition
+        .checks
+        .iter()
+        .map(String::as_str)
+        .chain(stage_tasks.iter().copied())
+    {
+        if project.broken_ai_tasks.iter().any(|b| b == id) {
             return Err(format!(
-                "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
-                t.name, c.name
+                "ai/{id}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
             ));
         }
     }
+    // クラウドへ送るタスク（自律と、点検のタスクと、段のタスク）の接続先解決と確認照合（キーチェーン参照を含むため別スレッド）。
+    let involved: Vec<ai::AiTask> = std::iter::once(definition.clone())
+        .chain(
+            all.iter()
+                .filter(|t| {
+                    definition.checks.contains(&t.id) || stage_tasks.contains(&t.id.as_str())
+                })
+                .cloned(),
+        )
+        .collect();
+    let preflight_project = project.clone();
+    let preflight_machine = machine.clone();
+    let preflight_confirmed = confirmed_cloud.clone();
+    let (model, expected_destinations) = tauri::async_runtime::spawn_blocking(move || {
+        let mut expected = BTreeMap::new();
+        let mut main_model = String::new();
+        for (idx, t) in involved.iter().enumerate() {
+            let c = task_connection(&preflight_project, &preflight_machine, t)?;
+            if c.cloud && !c.allowed {
+                return Err(ai::AiError::CloudNotAllowed(c.name).to_string());
+            }
+            let pair = format!("{}\t{}", t.id, c.destination());
+            if c.cloud && c.confirm_before_send && !preflight_confirmed.contains(&pair) {
+                return Err(format!(
+                    "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                    t.name, c.name
+                ));
+            }
+            if idx == 0 {
+                main_model = c.model.clone();
+            }
+            expected.insert(t.id.clone(), c.destination());
+        }
+        Ok::<_, String>((main_model, expected))
+    })
+    .await
+    .map_err(|e| format!("自律の接続先を確かめられません：{e}"))??;
     let mut branch_info: Option<(String, String)> = None;
     if branch {
         if !scn_core::gitops::is_repo(&root) {
@@ -3934,10 +4170,8 @@ async fn ai_auto(
     if let Some((_, name)) = &branch_info {
         scn_core::gitops::start_branch(&root, name)?;
     }
-    let all = project.ai_tasks.clone();
     let host_app = app.clone();
     let task_id = definition.id.clone();
-    let model = conn.model.clone();
     let root_for_host = root.clone();
     let in_branch = branch_info.is_some();
     let (outcome, written) = tauri::async_runtime::spawn_blocking(move || {
@@ -3946,13 +4180,14 @@ async fn ai_auto(
             app: &host_app,
             state: &state,
             root: root_for_host,
-            machine,
+            settings_path,
             cancel,
             run,
             task: task_id,
             model,
             branch: in_branch,
             written: BTreeSet::new(),
+            expected_destinations,
             confirmed_cloud,
         };
         let outcome = ai::run_auto(&mut host, &definition, &file, &all, &stages);
@@ -4351,11 +4586,14 @@ pub fn run() {
             export_provenance,
             ai_connections,
             set_ai_override,
+            set_ai_active_connection,
+            clear_ai_task_connections,
             set_ai_task_connection,
             write_concept_draft,
             write_entries_draft,
             adopt_field_proposal,
             set_ai_cloud_allowed,
+            set_ai_cloud_confirm,
             set_ai_key,
             delete_ai_key,
             ai_test,

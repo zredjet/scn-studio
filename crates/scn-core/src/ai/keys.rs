@@ -12,6 +12,12 @@ pub const KEYCHAIN_SERVICE: &str = "scn-studio";
 #[error("{0}")]
 pub struct KeyError(String);
 
+impl KeyError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
 /// キーの置き場所。アプリは [`SystemKeys`]、テストは [`MemoryKeys`] を使う。
 pub trait KeyStore {
     /// 行き先のキー。無ければ `None`。

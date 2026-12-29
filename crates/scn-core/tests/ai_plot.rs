@@ -64,6 +64,7 @@ fn connection(base_url: String) -> Connection {
         model: "test-model".to_owned(),
         cloud: false,
         allowed: true,
+        confirm_before_send: false,
         context_tokens: 200_000,
         output_tokens: None,
         structured_output: false,

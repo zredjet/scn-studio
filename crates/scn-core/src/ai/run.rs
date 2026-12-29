@@ -497,7 +497,10 @@ pub fn run_task(
     if let Some(problem) = assembled.problem {
         return Err(RunError::Context(problem));
     }
-    if conn.cloud && confirmed != Some(content_digest(conn, &assembled).as_str()) {
+    if conn.cloud
+        && (conn.confirm_before_send || confirmed.is_some())
+        && confirmed != Some(content_digest(conn, &assembled).as_str())
+    {
         return Err(RunError::Unconfirmed);
     }
     let request = chat_request(task, &assembled);

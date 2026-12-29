@@ -236,6 +236,42 @@ pub struct AiTask {
     pub target_at: Option<super::plot::PlotAt>,
 }
 
+/// 組み込みの AI タスク定義（19種。ひな形から読む。D093）。
+pub fn builtin_tasks() -> Vec<AiTask> {
+    crate::scaffold::builtin_task_templates()
+        .into_iter()
+        .filter_map(|(id, path, text)| {
+            let root: Value = yaml_serde::from_str(text).ok()?;
+            let (task, _) = parse_task(id, path, &root);
+            Some(task)
+        })
+        .collect()
+}
+
+/// 作品フォルダの `ai/*.yaml` に、無い組み込みタスクを自動で補った一覧（ID の順。同名のファイルがあれば作品側が
+/// 優先。D093）。`broken_ids` に入っている（ファイルはあるが構文エラー等で読めなかった）ID は組み込みで
+/// 置き換えない。
+pub fn effective_tasks_excluding(project_tasks: &[AiTask], broken_ids: &[String]) -> Vec<AiTask> {
+    let mut out = project_tasks.to_vec();
+    for task in builtin_tasks() {
+        if !out.iter().any(|t| t.id == task.id) && !broken_ids.iter().any(|id| id == &task.id) {
+            out.push(task);
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// 作品フォルダの `ai/*.yaml` に、無い組み込みタスクを自動で補った一覧（D093）。
+pub fn effective_tasks(project_tasks: &[AiTask]) -> Vec<AiTask> {
+    effective_tasks_excluding(project_tasks, &[])
+}
+
+/// プロジェクトの有効な AI タスク一覧（破損した `ai/*.yaml` の ID は組み込みで置き換えない。D093）。
+pub fn effective_tasks_for(project: &crate::Project) -> Vec<AiTask> {
+    effective_tasks_excluding(&project.ai_tasks, &project.broken_ai_tasks)
+}
+
 /// 読んだ定義と、誤り（キーの名前と、知らせる文）。
 pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static str, String)>) {
     let mut problems: Vec<(&'static str, String)> = Vec::new();

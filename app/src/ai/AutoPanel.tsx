@@ -17,10 +17,11 @@ import { type FieldDecision, FieldProposals } from "./FieldProposals.tsx";
 import {
   type AutoRun,
   autoBranchText,
+  autoCloudConfirmEntries,
   autoSceneText,
   autoStageText,
-  cloudDestinations,
   connectionBlocker,
+  needsCloudConfirm,
   STAGE_LABEL,
 } from "./model.ts";
 
@@ -113,16 +114,15 @@ export function AutoPanel({
     stages.entries || stages.entries_after ? stageTasks.entries : null,
   ].filter((t): t is AiTaskInfo => t !== null);
   const anyStage = stages.concept || stages.entries || stages.entries_after;
-  // クラウドへ送るタスク（自律と、点検のタスクと、段のタスク）。
-  const cloudTasks = [info, ...checks, ...stageInfos].filter(
-    (t) => t.connection?.cloud === true,
-  );
+  // クラウド送信前の確認が必要なタスク（環境設定で毎回確認を ON にしたときだけ。D093）。
+  const cloudTasks = [info, ...checks, ...stageInfos].filter(needsCloudConfirm);
   const cloud = cloudTasks.length > 0;
-  // 確かめた送り先。接続先を選び直して送り先が変われば、確かめは外れる（T4-1）。
-  const destinations = cloudDestinations(cloudTasks);
-  // 選んだ段も印に入れる（確かめた後に段を足したら、送る中身が変わるので確かめ直す。T4-6）。
+  // 確かめた送り先（タスクごと）。別タスクを同じクラウドへ切り替えたときも再確認を求める（T4-1、D093）。
+  const confirmEntries = autoCloudConfirmEntries(cloudTasks);
+  // 選んだ章・段・タスクごとの送り先をすべて印に入れる（変わったら確かめ直す。T4-6、D093）。
   const signature = [
-    ...destinations,
+    `file:${file}`,
+    ...confirmEntries,
     `stages:${stages.concept}:${stages.entries}:${stages.entries_after}`,
   ].join("\u0000");
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
@@ -240,7 +240,7 @@ export function AutoPanel({
                   info,
                   file,
                   repo && branch,
-                  confirmed ? destinations : [],
+                  confirmed ? confirmEntries : [],
                   stages,
                 );
                 // 確かめたのはこの回だけ。

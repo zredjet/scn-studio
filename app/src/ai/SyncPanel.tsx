@@ -14,6 +14,7 @@ import {
   cloudDestinations,
   connectionBlocker,
   driftKey,
+  needsCloudConfirm,
   type SummarizeRun,
 } from "./model.ts";
 
@@ -64,7 +65,7 @@ export function SyncPanel({
     new Map(),
   );
   const [writing, setWriting] = useState(false);
-  const cloud = info.connection?.cloud === true;
+  const cloud = needsCloudConfirm(info);
   const destinations = cloudDestinations([info]);
   const signature = `${file}\u0000${destinations.join("\u0000")}`;
   const confirmed = cloud && confirmedFor === signature;

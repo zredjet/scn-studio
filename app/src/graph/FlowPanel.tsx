@@ -248,11 +248,7 @@ export function FlowPanel({
       <section className="flow-section flow-ai" aria-label="AIの提案">
         <h3 className="context-heading">AIの提案</h3>
         {ai.runner.info !== null && (
-          <span className="context-faint">
-            {ai.runner.info.task.name}
-            {ai.runner.info.connection !== null &&
-              ` · ${ai.runner.info.connection.name}（${ai.runner.info.connection.cloud ? "クラウド" : "ローカル"}）`}
-          </span>
+          <span className="context-faint">{ai.runner.info.task.name}</span>
         )}
         <QuickRun
           runner={ai.runner}

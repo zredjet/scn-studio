@@ -471,20 +471,26 @@ pub fn complete(
     })
 }
 
-/// 接続先に入っているモデルの一覧（OpenAI 互換の `<base_url>/models`。Ollama・LM Studio・llama.cpp のサーバー
-/// など。T4-23、N4）。ローカルの OpenAI 互換の接続先だけ（クラウドへは、送ることを確かめていない頼みを送らない）。
-/// 名前の順に、重ねずに返す。別の URL へ移るよう返されても、ついて行かない。
+/// 接続先に入っているモデルの一覧（`<base_url>/models`。OpenAI 互換（ローカル・クラウド）と Anthropic API。
+/// T4-23、D093）。名前の順に、重ねずに返す。別の URL へ移るよう返されても、ついて行かない。
 pub fn list_models(
     conn: &Connection,
     key: Option<&str>,
     options: &CallOptions,
 ) -> Result<Vec<String>, AiError> {
-    if conn.cloud || conn.provider != Provider::OpenaiCompatible {
+    if conn.cloud && !conn.allowed {
+        return Err(AiError::CloudNotAllowed(conn.name.clone()));
+    }
+    if conn.via == Via::ClaudeCode {
         return Err(AiError::Protocol(
-            "モデルの一覧は、ローカルの OpenAI 互換の接続先だけで読めます".to_owned(),
+            "Claude Code（CLI）ではモデルの一覧を読めません。モデル名を直接入れます（例：sonnet・opus）"
+                .to_owned(),
         ));
     }
     let key = key.map(str::trim).filter(|k| !k.is_empty());
+    if conn.provider == Provider::Anthropic && key.is_none() {
+        return Err(AiError::NoKey(conn.name.clone()));
+    }
     let redact = |text: String| match key {
         Some(key) => text.replace(key, "（キー）"),
         None => text,
@@ -514,74 +520,123 @@ pub fn list_models(
     })
 }
 
+/// Anthropic のモデル一覧ページングの上限（無限ループを防ぐ）。
+const MAX_MODEL_PAGES: usize = 10;
+
 fn fetch_models(
     conn: &Connection,
     key: Option<&str>,
     options: &CallOptions,
 ) -> Result<Vec<String>, AiError> {
-    let url = reqwest::Url::parse(&format!("{}/models", conn.base_url))
+    let base_url = reqwest::Url::parse(&format!("{}/models", conn.base_url))
         .map_err(|e| AiError::Connect(format!("URL を読めません：{e}")))?;
-    // ローカルの行き先は、OS のプロキシを通さない。
-    let client = reqwest::blocking::Client::builder()
+    if key.is_some() && conn.cloud && base_url.scheme() != "https" {
+        return Err(AiError::Insecure);
+    }
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    if !conn.cloud {
+        // ローカルの行き先は、OS のプロキシを通さない。
+        builder = builder.no_proxy();
+    }
+    let client = builder
         .build()
         .map_err(|e| AiError::Connect(error_text(&e)))?;
-    let mut http = client.get(url).header("accept", "application/json");
-    if let Some(key) = key {
-        http = http.bearer_auth(key);
-    }
-    let response = http.send().map_err(|e| {
-        if e.is_timeout() {
-            AiError::Timeout
-        } else {
-            AiError::Connect(error_text(&e))
+    let mut names: Vec<String> = Vec::new();
+    let mut after_id: Option<String> = None;
+    for _ in 0..MAX_MODEL_PAGES {
+        let mut url = base_url.clone();
+        if conn.provider == Provider::Anthropic {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("limit", "100");
+            if let Some(after) = after_id.as_deref() {
+                pairs.append_pair("after_id", after);
+            }
         }
-    })?;
-    let status = response.status();
-    if status.is_redirection() {
-        return Err(AiError::Http {
-            status: status.as_u16(),
-            message: "別の URL へ移るよう返されました。移り先へは頼みません。base_url を確かめます"
-                .to_owned(),
-        });
-    }
-    if !status.is_success() {
+        let mut http = client.get(url).header("accept", "application/json");
+        match conn.provider {
+            Provider::OpenaiCompatible => {
+                if let Some(key) = key {
+                    http = http.bearer_auth(key);
+                }
+            }
+            Provider::Anthropic => {
+                http = http
+                    .header("x-api-key", key.unwrap_or_default())
+                    .header("anthropic-version", ANTHROPIC_VERSION);
+            }
+        }
+        let response = http.send().map_err(|e| {
+            if e.is_timeout() {
+                AiError::Timeout
+            } else {
+                AiError::Connect(error_text(&e))
+            }
+        })?;
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(AiError::Http {
+                status: status.as_u16(),
+                message:
+                    "別の URL へ移るよう返されました。移り先へは頼みません。base_url を確かめます"
+                        .to_owned(),
+            });
+        }
+        if !status.is_success() {
+            let mut text = String::new();
+            let _ = response.take(MAX_ERROR_BYTES).read_to_string(&mut text);
+            let message = error_message(&text);
+            let code = status.as_u16();
+            return Err(if code == 401 || code == 403 {
+                AiError::Auth {
+                    status: code,
+                    message,
+                }
+            } else {
+                AiError::Http {
+                    status: code,
+                    message,
+                }
+            });
+        }
         let mut text = String::new();
-        let _ = response.take(MAX_ERROR_BYTES).read_to_string(&mut text);
-        let message = error_message(&text);
-        let code = status.as_u16();
-        return Err(if code == 401 || code == 403 {
-            AiError::Auth {
-                status: code,
-                message,
-            }
-        } else {
-            AiError::Http {
-                status: code,
-                message,
-            }
-        });
+        response
+            .take(MAX_LIST_BYTES)
+            .read_to_string(&mut text)
+            .map_err(|e| io_error(&e))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|e| AiError::Protocol(format!("JSON ではありません（{e}）")))?;
+        let data = value
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AiError::Protocol("モデルの一覧（data）がありません".to_owned()))?;
+        names.extend(
+            data.iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+        );
+        if conn.provider != Provider::Anthropic {
+            break;
+        }
+        let has_more = value
+            .get("has_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next = value
+            .get("last_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if !has_more || next.is_none() || next == after_id {
+            break;
+        }
+        after_id = next;
     }
-    let mut text = String::new();
-    response
-        .take(MAX_LIST_BYTES)
-        .read_to_string(&mut text)
-        .map_err(|e| io_error(&e))?;
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|e| AiError::Protocol(format!("JSON ではありません（{e}）")))?;
-    let mut names: Vec<String> = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AiError::Protocol("モデルの一覧（data）がありません".to_owned()))?
-        .iter()
-        .filter_map(|m| m.get("id").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .collect();
     names.sort();
     names.dedup();
     Ok(names)

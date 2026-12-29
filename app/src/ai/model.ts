@@ -79,15 +79,14 @@ export function taskBlocker(info: AiTaskInfo): string | null {
   return null;
 }
 
-/**
- * 接続先のせいで実行できない理由。無ければ null。接続の様子はタイトルバーの AI の様子だけで言葉にするので、
+/** 接続先のせいで実行できない理由。無ければ null。接続の様子はタイトルバーの AI の様子だけで言葉にするので、
  * ほかの画面では帯を出さず、押せないボタンと鍵の印と、指を乗せたときのこの説明だけで示す（T4-17、U03）。
  */
 export function connectionBlocker(info: AiTaskInfo): string | null {
   if (info.connection_problem !== null)
     return `${info.connection_problem}（タイトルバーのAIから）`;
   if (info.connection?.cloud === true && !info.connection.allowed)
-    return "クラウドへ送ることを許可していません（タイトルバーのAIから）";
+    return "クラウドへ送らない設定になっています（タイトルバーのAIから）";
   return null;
 }
 
@@ -96,15 +95,26 @@ export function blocker(info: AiTaskInfo): string | null {
   return taskBlocker(info) ?? connectionBlocker(info);
 }
 
-/** タスクの一覧に見せる行き先（T4-1：この端末で選んだ接続先には「端末」を添える）。 */
+/** クラウド送信前の毎回確認が必要か（既定は偽＝1クリック実行。環境設定で有効にしたときだけ真。D093）。 */
+export function needsCloudConfirm(info: AiTaskInfo): boolean {
+  return (
+    info.connection?.cloud === true &&
+    info.connection.confirm_before_send === true
+  );
+}
+
+/** タスクの一覧に見せる行き先（T4-1、D093：個別・一括・自動フォールバックを添える）。 */
 export function placeText(info: AiTaskInfo): string {
-  if (info.connection === null) return "接続先なし";
+  if (info.connection === null) return "未設定";
   const place = info.connection.cloud ? "クラウド" : "ローカル";
-  return info.source === "machine" ? `${place} · 端末` : place;
+  if (info.source === "machine") return `${place} · 個別`;
+  if (info.source === "global") return `${place} · 一括`;
+  if (info.source === "fallback") return `${place} · 自動`;
+  return place;
 }
 
 /**
- * クラウドへ送るタスクの送り先（行き先とモデル。重ねずに並べる）。人が確かめた送り先として、自律と同期の実行に
+ * クラウドへ送るタスクの送り先（行き先とモデル。重ねずに並べる）。人が確かめた送り先として、同期の実行に
  * 渡す（コアが、実行のときの接続先の送り先と照らす。T4-1）。
  */
 export function cloudDestinations(infos: readonly AiTaskInfo[]): string[] {
@@ -117,27 +127,80 @@ export function cloudDestinations(infos: readonly AiTaskInfo[]): string[] {
   ].sort();
 }
 
-/** タスクの接続先の選択肢（T4-1）。`value` は接続先の名前で、定義のままは ""。 */
+/**
+ * 自律実行でクラウド送信前確認が必要なタスクごとの確認トークン（`taskId\tdestination`。D093）。
+ * 別のタスクが同じクラウド送り先に切り替わったときも必ず再確認を求める。
+ */
+export function autoCloudConfirmEntries(
+  infos: readonly AiTaskInfo[],
+): string[] {
+  return [
+    ...new Set(
+      infos
+        .filter(needsCloudConfirm)
+        .map((t) => `${t.task.id}\t${t.connection?.destination ?? ""}`),
+    ),
+  ].sort();
+}
+
+/** タスクの接続先の選択肢（T4-1）。`value` は接続先の名前で、定義・一括のままは ""。 */
 export interface ConnectionOption {
   readonly value: string;
   readonly label: string;
 }
 
-/** 「定義のまま」と作品の接続先。この端末で選んだ接続先が作品に無ければ、それも並べる（選び直せるように）。 */
-export function connectionOptions(
-  info: AiTaskInfo,
+function connectionChoiceLabel(c: AiConnectionChoice): string {
+  const place =
+    c.cloud === null ? "設定に誤り" : c.cloud ? "クラウド" : "ローカル";
+  const ready = c.ready === false ? "・未設定" : "";
+  return `${c.name}（${place}${ready}）`;
+}
+
+/** 全タスク一括の接続先の選択肢（D093）。`value` が "" ならタスク定義どおり（未設定は自動切替）。 */
+export function globalConnectionOptions(
   connections: readonly AiConnectionChoice[],
+  activeConnection: string | null,
 ): ConnectionOption[] {
-  const place = (cloud: boolean | null) =>
-    cloud === null ? "設定に誤り" : cloud ? "クラウド" : "ローカル";
   const options: ConnectionOption[] = [
     {
       value: "",
-      label: `定義のまま（${info.task.model ?? "既定の接続先"}）`,
+      label: "タスク定義どおり（未設定は自動切替）",
     },
     ...connections.map((c) => ({
       value: c.name,
-      label: `${c.name}（${place(c.cloud)}）`,
+      label: `すべて ${connectionChoiceLabel(c)}`,
+    })),
+  ];
+  if (
+    activeConnection !== null &&
+    !connections.some((c) => c.name === activeConnection)
+  ) {
+    options.push({
+      value: activeConnection,
+      label: `すべて ${activeConnection}（作品に無い）`,
+    });
+  }
+  return options;
+}
+
+/** 「一括／定義のまま」と接続先一覧。この端末で選んだ接続先が作品に無ければ、それも並べる（選び直せるように）。 */
+export function connectionOptions(
+  info: AiTaskInfo,
+  connections: readonly AiConnectionChoice[],
+  activeConnection: string | null = null,
+): ConnectionOption[] {
+  const defaultLabel =
+    activeConnection !== null
+      ? `一括設定のまま（${activeConnection}）`
+      : `定義のまま（${info.task.model ?? "既定の接続先"}）`;
+  const options: ConnectionOption[] = [
+    {
+      value: "",
+      label: defaultLabel,
+    },
+    ...connections.map((c) => ({
+      value: c.name,
+      label: connectionChoiceLabel(c),
     })),
   ];
   if (
@@ -399,17 +462,26 @@ export function findingOffset(text: string, finding: AiFinding): number | null {
   );
 }
 
-/** 見た送る中身が、今のタスクと対象のシーンのものか（違えば古いので使わない）。 */
+/** 見た送る中身が、今のタスク・対象のシーン・接続先のものか（違えば古いので使わない）。 */
 export function preparedFor(
   prepared: AiPrepared | null,
   task: string,
   scene: string | null,
+  destination?: string | null,
 ): prepared is AiPrepared {
-  return (
-    prepared !== null &&
-    prepared.assembled.task === task &&
-    prepared.assembled.scene === scene
-  );
+  if (
+    prepared === null ||
+    prepared.assembled.task !== task ||
+    prepared.assembled.scene !== scene
+  ) {
+    return false;
+  }
+  if (destination !== undefined) {
+    return (
+      destination !== null && prepared.connection.destination === destination
+    );
+  }
+  return true;
 }
 
 /** 提案のまとまり（実行の結果か、`ai/proposals/` のファイル。T3-8）。 */
@@ -628,6 +700,13 @@ export interface TaskRunner {
     digest: string | null,
   ) => void;
   readonly onCancel: () => void;
+  /** この場でタスクの接続先を切り替えられるようにする材料（D093）。 */
+  readonly connections?: readonly AiConnectionChoice[];
+  readonly activeConnection?: string | null;
+  readonly onChooseConnection?: (
+    task: string,
+    connection: string | null,
+  ) => Promise<void>;
 }
 
 /** ルートの骨格を作るタスク（生成の段階で本文に書き、今のシーンを文脈に入れない）か。 */

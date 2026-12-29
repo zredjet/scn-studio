@@ -263,7 +263,7 @@ export function AiAside({
         (r) => r.info !== null && connectionBlocker(r.info) !== null,
       ) && (
         <p className="t-caption t-3 concept-ai-foot">
-          鍵の印は、まだ使えない接続先（クラウドへ送ることを許可していない、キーが無いなど）の操作です。環境設定の「AIの接続」で変えられます。
+          鍵の印は、まだ使えない接続先（モデル未設定・キーが無い・送信を無効化など）の操作です。ボタン横の接続先切替か、環境設定の「AIの接続」で変えられます。
         </p>
       )}
     </aside>

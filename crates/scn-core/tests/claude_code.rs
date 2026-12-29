@@ -166,6 +166,7 @@ fn connection(cli: &Path) -> Connection {
         cloud: true,
         endpoint: "anthropic https://api.anthropic.com/v1".to_owned(),
         allowed: true,
+        confirm_before_send: false,
         context_tokens: 200_000,
         output_tokens: None,
         structured_output: false,

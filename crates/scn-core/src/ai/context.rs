@@ -1276,8 +1276,8 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
     let entry = project.bible.entries.iter().find(|e| e.path == path)?;
     let character = entry.type_id == project.bible.character_type();
     let full = entry_parts(project, entry, &EntryShape::Full);
-    let tasks = project
-        .ai_tasks
+    let effective = super::task::effective_tasks_for(project);
+    let tasks = effective
         .iter()
         .filter_map(|task| {
             let parts = if character {

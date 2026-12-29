@@ -1516,8 +1516,14 @@ fn run_ai_context(
 ) -> Result<u8, CliError> {
     use scn_core::ai;
     let project = load_project(dir).map_err(CliError::Project)?;
-    let Some(task) = project.ai_tasks.iter().find(|t| t.id == task_id) else {
-        let names: Vec<&str> = project.ai_tasks.iter().map(|t| t.id.as_str()).collect();
+    if project.broken_ai_tasks.iter().any(|id| id == task_id) {
+        return Err(CliError::Refused(format!(
+            "ai/{task_id}.yaml に誤りがあるため読めません（scn check で確かめます）"
+        )));
+    }
+    let tasks = ai::effective_tasks_for(&project);
+    let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
+        let names: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
         return Err(CliError::Refused(format!(
             "ai/{task_id}.yaml がありません（タスク：{}）",
             if names.is_empty() {
@@ -1527,19 +1533,18 @@ fn run_ai_context(
             }
         )));
     };
-    // 接続先の値（CLI は端末の上書き `ai.toml` を読まない）。`--tokens` と `--output-tokens` がそれぞれ上書きする。
+    // 接続先の値（CLI は端末の上書き `ai.toml` を読まない。組み込みの local・cloud も含む）。`--tokens` と
+    // `--output-tokens` がそれぞれ上書きする。
     let machine = ai::MachineSettings::default();
-    let name = task
-        .model
-        .clone()
-        .or_else(|| ai::default_connection(&project.settings.ai, &machine).map(str::to_owned));
+    let decls = ai::effective_decls_for(&project.settings);
+    let name = task.model.clone().or_else(|| {
+        ai::effective_default_connection(&project.settings.ai, &decls, &machine).map(str::to_owned)
+    });
     let resolved = name.as_deref().and_then(|name| {
-        project
-            .settings
-            .ai
+        decls
             .iter()
             .find(|d| d.name == name)
-            .map(|d| ai::resolve(d, &machine))
+            .map(|d| ai::resolve_for_models(d, &machine))
     });
     let connection = match resolved {
         Some(Ok(conn)) => Some(conn.budget()),

@@ -38,6 +38,8 @@ pub struct Project {
     pub files: Vec<SourceFile>,
     /// AIタスクの定義（`ai/*.yaml`。T3-6）。ファイル名の順。読めなかったファイル（E801）は含まない。
     pub ai_tasks: Vec<AiTask>,
+    /// `ai/*.yaml` に存在するが読み込み・解析に失敗したタスク ID（組み込みタスクで黙って置き換えないため。D093）。
+    pub broken_ai_tasks: Vec<String>,
     /// 読み込みの診断（E801〜W805）。読んだ順に並べてある。
     pub load_diagnostics: Vec<LoadDiagnostic>,
 }
@@ -65,6 +67,9 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// AIの接続先（`[ai.<名前>]`。T3-5）。名前の順。型の合わない接続先（E802）は含めない。
     pub ai: Vec<AiConnectionDecl>,
+    /// `project.toml` に `[ai.<名前>]` として書かれたが、型エラー等で読み飛ばした接続先名（組み込み接続先で黙って
+    /// 置き換えないため。D093）。
+    pub broken_ai: Vec<String>,
 }
 
 /// AIの接続先の宣言（`project.toml` の `[ai.<名前>]`。T3-5、D066）。値は書かれたとおりに持ち、
@@ -108,6 +113,7 @@ impl Default for Settings {
             reading_errors: false,
             editor: EditorSettings::default(),
             ai: Vec::new(),
+            broken_ai: Vec::new(),
         }
     }
 }
@@ -349,7 +355,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
     let (variables, variables_unreadable) = loader.variables();
     let catalog = loader.catalog();
     let concept = loader.concept();
-    let ai_tasks = loader.ai_tasks();
+    let (ai_tasks, broken_ai_tasks) = loader.ai_tasks();
     let files = loader.story()?;
     Ok(Project {
         settings,
@@ -361,6 +367,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
         concept,
         files,
         ai_tasks,
+        broken_ai_tasks,
         load_diagnostics: loader.diags,
     })
 }
@@ -708,10 +715,11 @@ impl Loader<'_> {
     // ---- AIタスクの定義（T3-6） ----
 
     /// `ai/*.yaml` を読む（下のフォルダは読まない）。読めないファイルは E801、項目の誤りは E802。
-    fn ai_tasks(&mut self) -> Vec<AiTask> {
+    /// 2つ目の戻り値は、存在するが読めなかったタスクの ID（組み込み定義で上書きしないため）。
+    fn ai_tasks(&mut self) -> (Vec<AiTask>, Vec<String>) {
         let dir = self.root.join("ai");
         let Ok(entries) = fs::read_dir(&dir) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut paths: Vec<PathBuf> = entries
             .filter_map(Result::ok)
@@ -720,15 +728,18 @@ impl Loader<'_> {
             .collect();
         paths.sort();
         let mut tasks = Vec::new();
+        let mut broken = Vec::new();
         for path in paths {
             let file = self.relative(&path);
             let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
                 continue;
             };
             let Some(text) = self.read(&path) else {
+                broken.push(id);
                 continue;
             };
             let Some(root) = self.yaml(&file, &text, &text) else {
+                broken.push(id);
                 continue;
             };
             if !root.is_mapping() {
@@ -738,6 +749,7 @@ impl Loader<'_> {
                     Span::new(0, 0),
                     format!("{file} は、name・level・context・prompt などのキーで書きます。このタスクを読み飛ばします"),
                 );
+                broken.push(id);
                 continue;
             }
             let (task, problems) = parse_task(&id, &file, &root);
@@ -746,7 +758,7 @@ impl Loader<'_> {
             }
             tasks.push(task);
         }
-        tasks
+        (tasks, broken)
     }
 
     // ---- project.toml ----
@@ -914,7 +926,9 @@ impl Loader<'_> {
                 "editor は [editor] の表で書きます。入力補助を切として扱います",
             ),
         }
-        settings.ai = self.ai_connections(&text, table.get("ai"));
+        let (ai, broken_ai) = self.ai_connections(&text, table.get("ai"));
+        settings.ai = ai;
+        settings.broken_ai = broken_ai;
         // ここから下（`[dialogue]`）の誤りは、本文の読み方に関わる。
         let diags_before_dialogue = self.diags.len();
         let brackets = match table.get("dialogue") {
@@ -950,11 +964,15 @@ impl Loader<'_> {
     }
 
     /// `[ai.<名前>]` を読む（T3-5、D066）。表でない接続先と、`provider`・`base_url`・`model` が文字列でない
-    /// 接続先は、E802 を出して読み飛ばす。ほかのキーは読まない。
-    fn ai_connections(&mut self, text: &str, value: Option<&toml::Value>) -> Vec<AiConnectionDecl> {
+    /// 接続先は、E802 を出して読み飛ばす。2つ目の戻り値は読み飛ばした接続先名（組み込みで上書きしないため）。
+    fn ai_connections(
+        &mut self,
+        text: &str,
+        value: Option<&toml::Value>,
+    ) -> (Vec<AiConnectionDecl>, Vec<String>) {
         let file = "project.toml";
         let table = match value {
-            None => return Vec::new(),
+            None => return (Vec::new(), Vec::new()),
             Some(toml::Value::Table(table)) => table,
             Some(_) => {
                 self.diag(
@@ -963,10 +981,11 @@ impl Loader<'_> {
                     key_span(text, 0, "ai"),
                     "ai は [ai.<名前>] の表で書きます。AIの接続先を読みません",
                 );
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             }
         };
         let mut out = Vec::new();
+        let mut broken = Vec::new();
         for (name, value) in table {
             let header = text.find(&format!("[ai.{name}]")).unwrap_or(0);
             let toml::Value::Table(conn) = value else {
@@ -976,6 +995,7 @@ impl Loader<'_> {
                     key_span(text, 0, name),
                     format!("[ai.{name}] は表で書きます。この接続先を読み飛ばします"),
                 );
+                broken.push(name.clone());
                 continue;
             };
             let mut decl = AiConnectionDecl {
@@ -1043,9 +1063,11 @@ impl Loader<'_> {
             }
             if ok {
                 out.push(decl);
+            } else {
+                broken.push(name.clone());
             }
         }
-        out
+        (out, broken)
     }
 
     /// `[dialogue.brackets]` を読む（仕様書6節）。キーは互いに違う開き括弧と閉じ括弧の2文字、

@@ -22,6 +22,7 @@ import type {
   AiProposal,
   AiProposalFile,
   AiProposalView,
+  AiProvider,
   AiRunOutcome,
   AiTaskInfo,
   AiTestResult,
@@ -712,6 +713,7 @@ export function aiConnections(): Promise<AiConnections> {
 /** この端末での、接続先の URL・モデル・文脈の長さ・返す分の上限の上書き（空ならやめる。T4-1、T4-10）。 */
 export function setAiOverride(
   name: string,
+  provider: AiProvider | null,
   baseUrl: string | null,
   model: string | null,
   contextTokens: number | null,
@@ -721,6 +723,7 @@ export function setAiOverride(
 ): Promise<void> {
   return invoke<void>("set_ai_override", {
     name,
+    provider,
     baseUrl,
     model,
     contextTokens,
@@ -728,6 +731,23 @@ export function setAiOverride(
     structuredOutput,
     effort,
   });
+}
+
+/** この端末で、すべてのタスクに一括で使う接続先を選ぶ（null ならタスク定義どおり。D093）。 */
+export function setAiActiveConnection(
+  connection: string | null,
+): Promise<void> {
+  return invoke<void>("set_ai_active_connection", { connection });
+}
+
+/** この端末のタスク個別の接続先の上書きをすべて解除する（D093）。 */
+export function clearAiTaskConnections(): Promise<void> {
+  return invoke<void>("clear_ai_task_connections");
+}
+
+/** クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。 */
+export function setAiCloudConfirm(confirm: boolean): Promise<void> {
+  return invoke<void>("set_ai_cloud_confirm", { confirm });
 }
 
 /** 企画書の下書きを書く（空いている項目にだけ。値のある項目は提案。T4-4）。 */
@@ -800,12 +820,13 @@ export function deleteAiKey(endpoint: string): Promise<void> {
   return invoke<void>("delete_ai_key", { endpoint });
 }
 
-/** 接続を試す（決まった短い問いを送る）。`run` は回の番号（取り消しに使う）。 */
+/** 接続を試す（決まった短い問いを送る）。`run` は回の番号（取り消しに使う）。`confirmedDestination` はクラウド確認時に人が確かめた送り先。 */
 export function testAiConnection(
   name: string,
   run: number,
+  confirmedDestination: string | null = null,
 ): Promise<AiTestResult> {
-  return invoke<AiTestResult>("ai_test", { name, run });
+  return invoke<AiTestResult>("ai_test", { name, run, confirmedDestination });
 }
 
 /** 接続先に入っているモデルの一覧（ローカルの OpenAI 互換の接続先だけ。名前の順と、頼んだ URL。T4-23）。 */
@@ -855,14 +876,20 @@ export function cancelAi(run: number): Promise<void> {
   return invoke<void>("cancel_ai", { run });
 }
 
-/** AI実行の画面のタスクの一覧（T3-7）と、タスクに選べる接続先（T4-1）。 */
+/** AI実行の画面のタスクの一覧（T3-7）と、タスクに選べる接続先（T4-1）、全タスク一括の接続先（D093）。 */
 export function aiTaskList(): Promise<{
   readonly tasks: readonly AiTaskInfo[];
   readonly connections: readonly AiConnectionChoice[];
+  readonly active_connection: string | null;
+  readonly task_override_count: number;
+  readonly settings_problem: string | null;
 }> {
   return invoke<{
     readonly tasks: readonly AiTaskInfo[];
     readonly connections: readonly AiConnectionChoice[];
+    readonly active_connection: string | null;
+    readonly task_override_count: number;
+    readonly settings_problem: string | null;
   }>("ai_tasks");
 }
 

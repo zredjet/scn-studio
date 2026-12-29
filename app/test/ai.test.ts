@@ -16,6 +16,7 @@ import {
   adoptableIndexes,
   applyAutoEvent,
   autoBranchText,
+  autoCloudConfirmEntries,
   autoSceneText,
   autoStageText,
   blocker,
@@ -31,6 +32,7 @@ import {
   findingOffset,
   findingsForScene,
   findTask,
+  globalConnectionOptions,
   groupTasks,
   historyStatus,
   ideaCount,
@@ -39,6 +41,7 @@ import {
   isSkeleton,
   mergedTags,
   mergeFindings,
+  needsCloudConfirm,
   needsScene,
   placeText,
   plotCandidatesArg,
@@ -93,6 +96,7 @@ function info(
       model: "qwen3",
       cloud: false,
       allowed: true,
+      confirm_before_send: false,
       context_tokens: 8192,
       destination: "openai-compatible http://localhost:11434/v1\nqwen3",
     },
@@ -179,12 +183,13 @@ test("シーンを選ぶタスクと、実行できない理由", () => {
             destination: "anthropic https://api.anthropic.com/v1\nc",
             cloud: true,
             allowed: false,
+            confirm_before_send: false,
             context_tokens: 200000,
           },
         },
       ),
     ) ?? "",
-    /許可/,
+    /送らない設定/,
   );
   // 接続のわけ（鍵の印と説明だけで示す）と、タスクの定義のわけ（帯で示す）を分ける（T4-17、U03）。
   const noConnection = info(
@@ -337,6 +342,7 @@ test("見た送る中身は、同じタスクと対象のときだけ使う", ()
     connection: {
       name: "cloud",
       model: "c",
+      destination: "anthropic https://api.anthropic.com/v1\nc",
       cloud: true,
       allowed: true,
       structured: false,
@@ -344,9 +350,55 @@ test("見た送る中身は、同じタスクと対象のときだけ使う", ()
     },
   };
   assert.equal(preparedFor(prepared, "tone_check", "s012"), true);
+  assert.equal(
+    preparedFor(
+      prepared,
+      "tone_check",
+      "s012",
+      "anthropic https://api.anthropic.com/v1\nc",
+    ),
+    true,
+  );
+  // 接続先やモデルが変わった古い下見は使わない（D093）。
+  assert.equal(
+    preparedFor(
+      prepared,
+      "tone_check",
+      "s012",
+      "openai-compatible http://localhost:11434/v1\nqwen3",
+    ),
+    false,
+  );
+  assert.equal(preparedFor(prepared, "tone_check", "s012", null), false);
   assert.equal(preparedFor(prepared, "tone_check", "s013a"), false);
   assert.equal(preparedFor(prepared, "setting_check", "s012"), false);
   assert.equal(preparedFor(null, "tone_check", "s012"), false);
+});
+
+test("自律実行のクラウド確認トークンはタスクIDと送り先の組で区別する（D093）", () => {
+  const cloudConn = {
+    name: "cloud",
+    model: "claude-sonnet-4-5",
+    destination: "anthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
+    cloud: true,
+    allowed: true,
+    confirm_before_send: true,
+    context_tokens: 200000,
+  };
+  const draft = info({ id: "draft_chapter" }, { connection: cloudConn });
+  const check = info({ id: "tone_check" }, { connection: cloudConn });
+  const localCheck = info({ id: "setting_check" });
+  const oneTask = autoCloudConfirmEntries([draft, localCheck]);
+  const twoTasks = autoCloudConfirmEntries([draft, check, localCheck]);
+  assert.deepEqual(oneTask, [
+    "draft_chapter\tanthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
+  ]);
+  assert.deepEqual(twoTasks, [
+    "draft_chapter\tanthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
+    "tone_check\tanthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
+  ]);
+  // 同じクラウド送り先でも、別タスクがクラウドに切り替わったら確認トークンが増える。
+  assert.notDeepEqual(oneTask, twoTasks);
 });
 
 function view(
@@ -719,13 +771,74 @@ test("タスクの接続先の選択肢（T4-1）：定義のまま、作品の�
     value: "gone",
     label: "gone（作品に無い）",
   });
-  // 一覧の行き先：この端末で選んだものには「端末」を添える。
+  // 一覧の行き先：個別・一括・自動を区別する（D093）。
   assert.equal(placeText(info({})), "ローカル");
   assert.equal(
     placeText(info({}, { source: "machine", override: "local" })),
-    "ローカル · 端末",
+    "ローカル · 個別",
   );
-  assert.equal(placeText(info({}, { connection: null })), "接続先なし");
+  assert.equal(placeText(info({}, { source: "global" })), "ローカル · 一括");
+  assert.equal(placeText(info({}, { source: "fallback" })), "ローカル · 自動");
+  assert.equal(placeText(info({}, { connection: null })), "未設定");
+  // 一括設定があるときの先頭ラベル（D093）。
+  assert.equal(
+    connectionOptions(cloudTask, connections, "local")[0]?.label,
+    "一括設定のまま（local）",
+  );
+  // 全タスク一括の選択肢と、クラウド送信前確認の判定（D093）。
+  assert.deepEqual(
+    globalConnectionOptions(
+      [
+        { name: "local", cloud: false, ready: true },
+        { name: "cloud", cloud: true, ready: false },
+      ],
+      null,
+    ),
+    [
+      { value: "", label: "タスク定義どおり（未設定は自動切替）" },
+      { value: "local", label: "すべて local（ローカル）" },
+      { value: "cloud", label: "すべて cloud（クラウド・未設定）" },
+    ],
+  );
+  assert.equal(needsCloudConfirm(info({})), false);
+  assert.equal(
+    needsCloudConfirm(
+      info(
+        {},
+        {
+          connection: {
+            name: "cloud",
+            model: "c",
+            destination: "anthropic https://api.anthropic.com/v1\nc",
+            cloud: true,
+            allowed: true,
+            confirm_before_send: false,
+            context_tokens: 200000,
+          },
+        },
+      ),
+    ),
+    false,
+  );
+  assert.equal(
+    needsCloudConfirm(
+      info(
+        {},
+        {
+          connection: {
+            name: "cloud",
+            model: "c",
+            destination: "anthropic https://api.anthropic.com/v1\nc",
+            cloud: true,
+            allowed: true,
+            confirm_before_send: true,
+            context_tokens: 200000,
+          },
+        },
+      ),
+    ),
+    true,
+  );
 });
 
 test("クラウドへ送ることを確かめる送り先（T4-1）：クラウドのタスクの行き先とモデルを、重ねずに並べる", () => {
@@ -739,6 +852,7 @@ test("クラウドへ送ることを確かめる送り先（T4-1）：クラウ�
           destination,
           cloud: true,
           allowed: true,
+          confirm_before_send: false,
           context_tokens: 200000,
         },
       },

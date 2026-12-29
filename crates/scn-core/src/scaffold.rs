@@ -127,6 +127,17 @@ pub fn task_template(task: &str) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
+/// 組み込みの AI タスクのひな形の一覧（`(id, path, text)`。パスの順。D093）。
+pub fn builtin_task_templates() -> Vec<(&'static str, &'static str, &'static str)> {
+    TEMPLATES
+        .iter()
+        .filter_map(|&(path, text)| {
+            let id = path.strip_prefix("ai/")?.strip_suffix(".yaml")?;
+            Some((id, path, text))
+        })
+        .collect()
+}
+
 /// 設定DBの型のテンプレート（T4-9、D082）。型の名前と項目は `text`（型定義のファイルの中身）に書く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypeTemplate {

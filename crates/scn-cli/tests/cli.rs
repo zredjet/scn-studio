@@ -1777,6 +1777,20 @@ fn ai_context() {
         "{}",
         out.stderr
     );
+
+    // 破損した ai/tone_check.yaml があるとき、組み込みタスクで黙って置き換えず失敗させる（D093）。
+    let broken_dir = temp_dir("cli-broken-ai-task", &[]);
+    let created = scn(&["new", broken_dir.to_str().unwrap()], &repo_root());
+    assert_eq!(created.code, SUCCESS, "{}", created.stderr);
+    fs::write(broken_dir.join("ai/tone_check.yaml"), "name: [壊れた\n").unwrap();
+    let out = scn(&["ai", "context", "tone_check", "."], &broken_dir);
+    assert_eq!(out.code, FAILURE);
+    assert!(
+        out.stderr.contains("ai/tone_check.yaml") && out.stderr.contains("誤り"),
+        "{}",
+        out.stderr
+    );
+    let _ = fs::remove_dir_all(&broken_dir);
 }
 
 /// `--no-ai-drafts`（T3-9）：AI下書きのシーンの台詞と地の文を省く（台本の行、通読の本文）。

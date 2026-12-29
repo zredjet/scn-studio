@@ -44,6 +44,20 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-29 D093 AI接続・タスクの定義ファイル不要化とデフォルト有効化（人の頼み）
+
+- 決定：`docs/decisions.md` の D093。`project.toml`・`ai/*.yaml` を一切書き換えずに全AI機能をローカル／クラウド両対応で即使えるようにし、クラウド送信・送信前確認も既定で有効（使う側の責任、環境設定から任意で無効化・毎回確認をオン可）にした。仕様 `docs/spec/project-files.md`、ガイド `docs/guide/app.md`・`docs/guide/scn.md`、`README.md`、`CLAUDE.md`、`.claude/rules/` を更新
+- コア（`scn-core`・`scn-cli`）：
+  - 組み込み接続先 `local`（`openai-compatible`、`http://localhost:11434/v1`）と `cloud`（`anthropic`、`https://api.anthropic.com/v1`）を常時提供（`effective_decls_for`）。破損した `[ai.<名前>]`（`Settings.broken_ai`）は組み込みで置き換えず誤りとして示す
+  - 組み込み19タスクを `effective_tasks_for` で自動補完（作品側の `ai/*.yaml` を優先し、破損した `Project.broken_ai_tasks` は組み込みで置き換えず拒否）
+  - 端末設定 `ai.toml`（一時ファイル経由の原子的書き込み）に `active_connection`・`[connections.<名前>].provider`・`[cloud].blocked`・`[cloud].confirm_before_send`（既定 `false`）を追加（旧 `allowed` は互換読み込み）。`provider` 切替時は旧プロバイダの URL・モデル・トークン上限・構造化出力を引き継がない
+  - タスク接続先の解決順を「個別上書き → 一括 `active_connection` → タスク定義 `model` → 既定接続先（作品宣言を優先、無ければ `local`）」にし、明示指定が無い場合だけ未設定（モデル未設定・仮モデル名 `[…]`・キー不足・送信無効）から設定済み接続先へ自動フォールバック（送信無効のクラウドからはローカルのみ）。未知接続先・破損定義・不正 URL・キーチェーン読取エラーはフォールバックせず、仮モデル名の実行も拒否。個別上書きは一括切替で消さず保持
+  - `/models` 一覧取得をクラウド OpenAI 互換と Anthropic（`limit=100`・`after_id` ページング対応）にも拡張（HTTP+キー拒否・無効化拒否・リダイレクト非追従を維持）。`run_task` は `confirm_before_send = false` でも明示ダイジェスト不一致は `Unconfirmed` で拒否
+- Tauri（`app/src-tauri`）：`AppState.ai_settings_lock` で `ai.toml` 読み書きを直列化。`ai.toml` 破損時は fail-closed（実行・テスト・一覧・保存を拒否）。`set_ai_active_connection`・`clear_ai_task_connections`・`set_ai_cloud_confirm` を追加。`ai_test` の `confirmed_destination` 照合、`ai_prepare` の `destination` 返却、キーチェーン参照の `spawn_blocking` 化、`ai_summarize`・`AppAutoHost` での実行中 `ai.toml` 再読込と接続先ドリフト／確認変更時の停止を実装
+- フロント（`app/src/`）：タイトルバーの AI ポップオーバー・環境設定・AI実行画面に全タスク一括切替と個別上書き一括解除を追加。環境設定に接続の種類（`provider`）上書き・クラウド送信前確認トグル・モデル一覧読込（ローカル／クラウド）を追加。`QuickRun` にその場での接続先切替を追加。`App.tsx` で `aiConnections`・`aiTaskList` を連番付き `refreshAi` で同期更新し、設定変更中の競合や古い下見（`preparedFor` の `destination` 照合）・未保存 API キー誤保存・`AutoPanel` のタスク別確認トークン漏れを防止
+- 品質レビュー（`/tri-review`：Gemini 敵対的サブエージェント + Codex CLI `gpt-6.3-astra` + Claude CLI `opus` の3者並列）：全3者が品質ゲートを通過。破損 `ai.toml` の fail-open、破損 `ai/*.yaml` / `[ai.*]` の組み込みマスク、一括切替による個別上書き消失、provider 切替時のモデル／トークン上限引き継ぎ、接続先変更時の古い下見・未保存キー誤保存、`ai_test`／`ai_auto`／`ai_summarize` の確認抜け・実行中設定変更、Anthropic `/v1/models` ページング、`QuickRun` 重複ラベル、キーチェーンエラーのフォールバック誤認などを全件修正し、回帰テストを追加
+- 確かめたこと：`scripts/check-all` 成功（Rust 525件、app 310件、lezer-scn 43件、vscode-scn 26件、警告0）。`samples/` は無変更
+
 ### 2026-10-10 T4-38 プロットへの AI 支援2（人の頼み。D092）
 
 - 仕様：9節に出力の形 `plot_candidates`（箱の案）、文脈の項目 `plot_order`（プロットの並び。あらすじのすぐ後、削るのはあらすじの1つ前）、組み込みのタスク19（`plot_alternatives`・`plot_review`。`idea_brainstorm` の文脈に `plot`）、箱の案・プロットの点検・ルートを添えたネタ出しの書き方。8節のネタ出しに、プロット表示からは採用で足すこと

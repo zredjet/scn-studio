@@ -356,6 +356,7 @@ fn run_entries_task() {
         model: "test-model".to_owned(),
         cloud: false,
         allowed: true,
+        confirm_before_send: false,
         context_tokens: 32768,
         output_tokens: None,
         structured_output: true,

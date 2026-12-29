@@ -31,10 +31,12 @@ import {
   estimateText,
   type FindingRecord,
   fileProposalSet,
+  globalConnectionOptions,
   groupTasks,
   type HistoryEntry,
   isSkeleton,
   LEVEL_LABEL,
+  needsCloudConfirm,
   needsScene,
   type PlotAi,
   type ProposalSet,
@@ -62,9 +64,19 @@ const NO_REJECTED: ReadonlySet<number> = new Set();
 interface Props {
   readonly tasks: readonly AiTaskInfo[] | null;
   readonly tasksError: string | null;
+  /** 端末の AI 設定（`ai.toml`）を読めなかったときの知らせ（D093）。 */
+  readonly tasksSettingsProblem?: string | null;
   /** タスクに選べる接続先（T4-1）。 */
   readonly connections: readonly AiConnectionChoice[];
-  /** この端末で、タスクに使う接続先を選ぶ（null なら定義のまま。T4-1）。 */
+  /** この端末で全タスク一括に選んでいる接続先（null ならタスク定義どおり。D093）。 */
+  readonly activeConnection: string | null;
+  /** タスク個別の接続先上書きの件数（D093）。 */
+  readonly taskOverrideCount: number;
+  /** この端末で全タスク一括の接続先を選ぶ（D093）。 */
+  readonly onActiveConnection: (connection: string | null) => Promise<void>;
+  /** タスク個別の接続先上書きをすべて解除する（D093）。 */
+  readonly onClearTaskConnections: () => Promise<void>;
+  /** この端末で、タスクに使う接続先を選ぶ（null なら一括または定義のまま。T4-1）。 */
   readonly onChooseConnection: (
     task: string,
     connection: string | null,
@@ -155,7 +167,12 @@ interface Props {
 export function AiScreen({
   tasks,
   tasksError,
+  tasksSettingsProblem = null,
   connections,
+  activeConnection,
+  taskOverrideCount,
+  onActiveConnection,
+  onClearTaskConnections,
   onChooseConnection,
   scenes,
   currentScene,
@@ -207,22 +224,29 @@ export function AiScreen({
   const [newChapter, setNewChapter] = useState("");
   /** 今のタスクと対象（見る中身の応答が、頼んだ後に変わっていたら捨てる）。 */
   const current = useRef("");
+  const prepareSeq = useRef(0);
   const info = tasks?.find((t) => t.task.id === selected) ?? tasks?.[0] ?? null;
+  const currentDestination = info?.connection?.destination ?? null;
+  const currentMustConfirm = info !== null && needsCloudConfirm(info);
   // ほかの画面から頼まれたタスクを選ぶ。
   useEffect(() => {
     if (request === null) return;
     setSelected(request.task);
     setSelectedFile(null);
   }, [request]);
-  // タスクか対象（シーン、骨格のルート）を変えたら、見た中身は古い。
+  // タスク・対象（シーン、骨格のルート）・接続先・確認設定が変わったら、見た中身は古い。
   useEffect(() => {
     void info?.task.id;
     void scene;
     void route;
+    void currentDestination;
+    void currentMustConfirm;
+    prepareSeq.current += 1;
     setPrepared(null);
     setPrepareError(null);
     setConfirming(false);
-  }, [info?.task.id, scene, route]);
+    setPreparing(false);
+  }, [info?.task.id, scene, route, currentDestination, currentMustConfirm]);
 
   if (tasks === null) {
     return (
@@ -261,8 +285,10 @@ export function AiScreen({
     (skeletonTarget.route === null ||
       (skeletonTarget.file === null &&
         (skeletonTarget.newChapter ?? "") === ""));
-  current.current = `${task.id}\n${target ?? ""}\n${skeletonTarget?.route ?? ""}`;
-  const shown = preparedFor(prepared, task.id, target) ? prepared : null;
+  current.current = `${task.id}\n${target ?? ""}\n${skeletonTarget?.route ?? ""}\n${currentDestination ?? ""}`;
+  const shown = preparedFor(prepared, task.id, target, currentDestination)
+    ? prepared
+    : null;
   const blocked = blocker(info);
   /** タスクの定義のわけ（帯で示す）と、接続先のわけ（鍵の印と説明だけ。U03）。 */
   const taskBlocked = taskBlocker(info);
@@ -271,18 +297,24 @@ export function AiScreen({
   const thisRunning = running?.task === task.id;
   const result = results.get(task.id);
   const cloud = info.connection?.cloud === true;
+  const mustConfirm = currentMustConfirm;
   const prepare = () => {
     const key = current.current;
+    const seq = ++prepareSeq.current;
     setPreparing(true);
     setPrepareError(null);
     onPrepare(task.id, target, skeletonTarget?.route ?? null)
       .then((p) => {
-        if (current.current === key) setPrepared(p);
+        if (seq === prepareSeq.current && current.current === key)
+          setPrepared(p);
       })
       .catch((e: unknown) => {
-        if (current.current === key) setPrepareError(String(e));
+        if (seq === prepareSeq.current && current.current === key)
+          setPrepareError(String(e));
       })
-      .finally(() => setPreparing(false));
+      .finally(() => {
+        if (seq === prepareSeq.current) setPreparing(false);
+      });
   };
   const runNow = () => {
     setConfirming(false);
@@ -299,6 +331,56 @@ export function AiScreen({
       <aside className="ai-task-list list-column" aria-label="AIタスク">
         <div className="panel-head">
           <h2 className="h-label">AIタスク</h2>
+        </div>
+        <div className="ai-global-sidebar">
+          <label className="ai-global-sidebar-field">
+            <span className="menu-label">すべてのタスクの接続先</span>
+            <select
+              className="select"
+              value={activeConnection ?? ""}
+              disabled={
+                choosing || preparing || running !== null || autoRun !== null
+              }
+              onChange={(e) => {
+                const value = e.target.value;
+                setChoosing(true);
+                setChooseError(null);
+                setPrepared(null);
+                setConfirming(false);
+                onActiveConnection(value === "" ? null : value)
+                  .catch((err: unknown) => setChooseError(String(err)))
+                  .finally(() => setChoosing(false));
+              }}
+            >
+              {globalConnectionOptions(connections, activeConnection).map(
+                (o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          {taskOverrideCount > 0 && (
+            <button
+              type="button"
+              className="btn btn-link btn-sm"
+              disabled={
+                choosing || preparing || running !== null || autoRun !== null
+              }
+              onClick={() => {
+                setChoosing(true);
+                setChooseError(null);
+                setPrepared(null);
+                setConfirming(false);
+                onClearTaskConnections()
+                  .catch((err: unknown) => setChooseError(String(err)))
+                  .finally(() => setChoosing(false));
+              }}
+            >
+              個別上書き {taskOverrideCount}件を解除
+            </button>
+          )}
         </div>
         {groupTasks(tasks).map((group) => (
           <div key={group.level} className="ai-task-group">
@@ -429,13 +511,13 @@ export function AiScreen({
                 </span>
                 <span className="t-small t-2">
                   {info.connection === null
-                    ? "接続先なし"
-                    : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}）`}
+                    ? "接続先未設定"
+                    : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.source === "fallback" ? "・自動切替" : info.source === "global" ? "・一括" : info.source === "machine" ? "・個別" : ""}）`}
                 </span>
               </div>
               <span className="grow" />
               <label className="ai-connection-choice">
-                <span>この端末の接続先</span>
+                <span>このタスクの接続先</span>
                 <select
                   className="select"
                   value={info.override ?? ""}
@@ -457,15 +539,23 @@ export function AiScreen({
                       .finally(() => setChoosing(false));
                   }}
                 >
-                  {connectionOptions(info, connections).map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
+                  {connectionOptions(info, connections, activeConnection).map(
+                    (o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ),
+                  )}
                 </select>
               </label>
             </header>
             <div className="ai-run-scroll">
+              {tasksSettingsProblem !== null && (
+                <p className="notice notice-warn">
+                  {tasksSettingsProblem}
+                  。直すか消すまで、AIの実行と端末設定の保存はできません。
+                </p>
+              )}
               {chooseError !== null && (
                 <p className="notice notice-warn">{chooseError}</p>
               )}
@@ -606,6 +696,7 @@ export function AiScreen({
                         className="btn"
                         disabled={
                           blocked !== null ||
+                          choosing ||
                           isRunning ||
                           confirming ||
                           (sceneNeeded && scene === null) ||
@@ -616,7 +707,7 @@ export function AiScreen({
                         }
                         title={blocked ?? undefined}
                         onClick={() => {
-                          if (cloud) {
+                          if (mustConfirm) {
                             setConfirming(true);
                             if (shown === null) prepare();
                           } else runNow();
@@ -629,7 +720,9 @@ export function AiScreen({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={preparing || (sceneNeeded && scene === null)}
+                      disabled={
+                        choosing || preparing || (sceneNeeded && scene === null)
+                      }
                       onClick={prepare}
                     >
                       送る中身を見る

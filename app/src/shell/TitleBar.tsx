@@ -35,6 +35,10 @@ interface Props {
   readonly ai: AiStatus | null;
   readonly onOpenAi: () => void;
   readonly onPreferences: () => void;
+  /** タイトルバーから全タスク一括の接続先を切り替える（null はタスク定義どおり。D093）。 */
+  readonly onActiveConnection?: (connection: string | null) => Promise<void>;
+  /** タイトルバーからタスク個別の接続先上書きを解除する（D093）。 */
+  readonly onClearTaskConnections?: () => Promise<void>;
   /** 再生（作品を開いていなければ null）。 */
   readonly play: {
     /** 押したときの始め方の説明（本文はカーソルの位置、フローは選んだシーン、ほかは最初から）。 */
@@ -160,6 +164,8 @@ export function TitleBar(props: Props) {
                   close();
                   props.onPreferences();
                 }}
+                onActiveConnection={props.onActiveConnection}
+                onClearTaskConnections={props.onClearTaskConnections}
               />
             )}
           </div>
@@ -343,13 +349,19 @@ function AiPopover({
   onClose,
   onOpenAi,
   onPreferences,
+  onActiveConnection,
+  onClearTaskConnections,
 }: MenuProps & {
   readonly ai: AiStatus;
   readonly onOpenAi: () => void;
   readonly onPreferences: () => void;
+  readonly onActiveConnection?: (connection: string | null) => Promise<void>;
+  readonly onClearTaskConnections?: () => Promise<void>;
 }) {
   const { ref, onKeyDown } = useOverlay<HTMLDivElement>(onClose);
   useOutsideClose(ref, anchor, onClose);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div
       ref={ref}
@@ -359,9 +371,68 @@ function AiPopover({
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
+      {onActiveConnection !== undefined && ai.connections.length > 0 && (
+        <div className="ai-pop-global">
+          <label className="ai-pop-global-row">
+            <span className="t-small t-2">全タスクの接続先</span>
+            <select
+              className="select"
+              value={ai.activeConnection ?? ""}
+              disabled={busy}
+              onChange={(e) => {
+                const value = e.target.value;
+                setBusy(true);
+                setError(null);
+                onActiveConnection(value === "" ? null : value)
+                  .catch((err: unknown) => setError(String(err)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <option value="">タスク定義どおり（自動切替）</option>
+              {ai.connections.map((c) => (
+                <option key={c.name} value={c.name}>
+                  すべて {c.name}（{c.place}
+                  {c.missing !== null && c.place !== "設定に誤り"
+                    ? "・未設定"
+                    : ""}
+                  ）
+                </option>
+              ))}
+              {ai.activeConnection !== null &&
+                !ai.connections.some((c) => c.name === ai.activeConnection) && (
+                  <option value={ai.activeConnection}>
+                    すべて {ai.activeConnection}（作品に無い）
+                  </option>
+                )}
+            </select>
+          </label>
+          {ai.taskOverrideCount > 0 && onClearTaskConnections !== undefined && (
+            <div className="ai-pop-global-note">
+              <span className="t-caption t-3">
+                個別上書き {ai.taskOverrideCount}件あり
+              </span>
+              <button
+                type="button"
+                className="btn btn-link btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  setBusy(true);
+                  setError(null);
+                  onClearTaskConnections()
+                    .catch((err: unknown) => setError(String(err)))
+                    .finally(() => setBusy(false));
+                }}
+              >
+                すべて解除
+              </button>
+            </div>
+          )}
+          {error !== null && <p className="notice notice-warn">{error}</p>}
+        </div>
+      )}
       {ai.connections.length === 0 ? (
         <p className="ai-pop-row empty">
-          接続先がありません。project.toml に [ai.local] などを書くと使えます。
+          接続先がありません。環境設定の「AIの接続」で設定します。
         </p>
       ) : (
         ai.connections.map((c) => (
@@ -378,6 +449,9 @@ function AiPopover({
                 <strong>{c.name}</strong>
                 <span className="tag">{c.place}</span>
                 {c.isDefault && <span className="tag tag-accent">既定</span>}
+                {ai.activeConnection === c.name && (
+                  <span className="tag tag-ai">一括</span>
+                )}
                 <span className="ai-pop-state">{c.state}</span>
               </div>
               <div className="t-small t-3 ai-pop-detail">{c.detail}</div>
@@ -386,10 +460,10 @@ function AiPopover({
               <button
                 type="button"
                 className="btn btn-link btn-sm"
-                title="環境設定で、この端末から送ることを許可します"
+                title="環境設定で、この端末から送ることを有効にします"
                 onClick={onPreferences}
               >
-                許可する…
+                有効にする…
               </button>
             )}
           </div>

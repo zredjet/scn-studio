@@ -171,6 +171,7 @@ fn local(provider: Provider, base_url: String) -> Connection {
         model: "test-model".to_owned(),
         cloud: false,
         allowed: true,
+        confirm_before_send: false,
         context_tokens: ai::DEFAULT_CONTEXT_TOKENS,
         output_tokens: None,
         structured_output: false,
@@ -549,6 +550,7 @@ fn cancel_between_data() {
 /// 端末の上書き（URL・モデル・文脈の長さ）。
 fn over(base_url: Option<&str>, model: Option<&str>, context_tokens: Option<u64>) -> ai::Override {
     ai::Override {
+        provider: None,
         base_url: base_url.map(str::to_owned),
         model: model.map(str::to_owned),
         context_tokens,
@@ -602,14 +604,14 @@ fn resolve_connections() {
     .unwrap();
     assert_eq!(conn.provider, Provider::OpenaiCompatible);
 
-    // Messages API は、URL を書かなくてよく、いつもクラウド。
+    // Messages API は、URL を書かなくてよく、いつもクラウド。既定で送信有効・確認なし（D093）。
     let conn = ai::resolve(
         &decl("cloud", Some("anthropic"), None, Some("claude")),
         &machine,
     )
     .unwrap();
     assert_eq!(conn.base_url, ai::ANTHROPIC_BASE_URL);
-    assert!(conn.cloud && !conn.allowed);
+    assert!(conn.cloud && conn.allowed && !conn.confirm_before_send);
 
     for (decl, needle) in [
         (
@@ -632,13 +634,13 @@ fn resolve_connections() {
         assert!(problem.contains(needle), "{problem}");
     }
 
-    // 端末の上書き（名前ごと）と、クラウドの許可（行き先ごと）。
+    // 端末の上書き（名前ごと）と、クラウドの無効化／許可（行き先ごと。D093）。
     let mut machine = MachineSettings::default();
     machine.set_override(
         "local",
         over(Some(" http://localhost:1234/v1 "), Some("gemma"), None),
     );
-    machine.set_cloud_allowed("anthropic https://api.anthropic.com/v1", true);
+    machine.set_cloud_allowed("anthropic https://api.anthropic.com/v1", false);
     let conn = ai::resolve(
         &decl(
             "local",
@@ -653,6 +655,13 @@ fn resolve_connections() {
         (conn.base_url.as_str(), conn.model.as_str()),
         ("http://localhost:1234/v1", "gemma")
     );
+    let conn = ai::resolve(
+        &decl("cloud", Some("anthropic"), None, Some("claude")),
+        &machine,
+    )
+    .unwrap();
+    assert!(!conn.allowed);
+    machine.set_cloud_allowed("anthropic https://api.anthropic.com/v1", true);
     let conn = ai::resolve(
         &decl("cloud", Some("anthropic"), None, Some("claude")),
         &machine,
@@ -929,6 +938,8 @@ fn keys_stay_in_keystore() {
 
     let settings_dir = temp_dir("machine");
     let path = settings_dir.join("app").join(ai::MACHINE_SETTINGS_FILE);
+    // 無効化したクラウド行き先は ai.toml に記録される（キーは書かない）。
+    machine.set_cloud_allowed(&endpoint, false);
     ai::write_machine_settings(&path, &machine).unwrap();
     let written = fs::read_to_string(&path).unwrap();
     assert!(!written.contains(key));
@@ -1420,16 +1431,105 @@ fn list_models_reads_ids() {
 }
 
 #[test]
-fn list_models_only_for_local_openai() {
-    // クラウドの接続先と Messages API には頼まない。
-    let mock = serve(json_reply("200 OK", r#"{"data":[]}"#));
-    let mut cloud = local(Provider::OpenaiCompatible, mock.base_url());
-    cloud.cloud = true;
+fn list_models_supports_cloud_and_anthropic_with_guards() {
+    // クラウド OpenAI 互換（キーなし・許可済み）と Messages API（キーあり）は一覧を読める（D093）。
+    let mock = serve(json_reply(
+        "200 OK",
+        r#"{"data":[{"id":"gpt-4o"},{"id":"gpt-4o-mini"}]}"#,
+    ));
+    let mut cloud_openai = local(Provider::OpenaiCompatible, mock.base_url());
+    cloud_openai.cloud = true;
+    let names = ai::list_models(&cloud_openai, None, &quick()).unwrap();
+    assert_eq!(names, ["gpt-4o", "gpt-4o-mini"]);
+
+    let mock = serve(json_reply(
+        "200 OK",
+        r#"{"data":[{"id":"claude-sonnet-4-5"},{"id":"claude-haiku-4-5"}],"has_more":false}"#,
+    ));
     let anthropic = local(Provider::Anthropic, mock.base_url());
-    for conn in [cloud, anthropic] {
-        let error = ai::list_models(&conn, None, &quick()).unwrap_err();
-        assert!(matches!(error, AiError::Protocol(_)), "{error:?}");
-    }
+    let names = ai::list_models(&anthropic, Some("ak-test"), &quick()).unwrap();
+    assert_eq!(names, ["claude-haiku-4-5", "claude-sonnet-4-5"]);
+    let received = mock.received();
+    assert_eq!(received.line, "GET /v1/models?limit=100 HTTP/1.1");
+    assert_eq!(received.header("x-api-key"), Some("ak-test"));
+    assert_eq!(
+        received.header("anthropic-version"),
+        Some(ai::ANTHROPIC_VERSION)
+    );
+
+    // Anthropic のページング（has_more + last_id → after_id）で2ページ目も読む（D093）。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_slot = Arc::clone(&seen_lines);
+    thread::spawn(move || {
+        for body in [
+            r#"{"data":[{"id":"claude-sonnet-4-5"}],"has_more":true,"last_id":"claude-sonnet-4-5"}"#,
+            r#"{"data":[{"id":"claude-opus-4-5"}],"has_more":false,"last_id":"claude-opus-4-5"}"#,
+        ] {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let req = read_request(&mut stream);
+            seen_slot.lock().unwrap().push(req.line);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let paged = local(Provider::Anthropic, format!("http://{addr}/v1"));
+    let names = ai::list_models(&paged, Some("ak-test"), &quick()).unwrap();
+    assert_eq!(names, ["claude-opus-4-5", "claude-sonnet-4-5"]);
+    let lines = seen_lines.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        [
+            "GET /v1/models?limit=100 HTTP/1.1",
+            "GET /v1/models?limit=100&after_id=claude-sonnet-4-5 HTTP/1.1"
+        ]
+    );
+
+    // 無効化・http+キーのクラウド（OpenAI 互換・Anthropic とも）・キー無し Anthropic・Claude Code CLI は送らずに断る。
+    let mock = serve(json_reply("200 OK", r#"{"data":[]}"#));
+    let mut blocked = local(Provider::OpenaiCompatible, mock.base_url());
+    blocked.cloud = true;
+    blocked.allowed = false;
+    assert_eq!(
+        ai::list_models(&blocked, None, &quick()).unwrap_err(),
+        AiError::CloudNotAllowed("test".to_owned())
+    );
+    let mut blocked_anthropic = local(Provider::Anthropic, mock.base_url());
+    blocked_anthropic.cloud = true;
+    blocked_anthropic.allowed = false;
+    assert_eq!(
+        ai::list_models(&blocked_anthropic, Some("ak-test"), &quick()).unwrap_err(),
+        AiError::CloudNotAllowed("test".to_owned())
+    );
+    let mut insecure = local(Provider::OpenaiCompatible, mock.base_url());
+    insecure.cloud = true;
+    assert_eq!(
+        ai::list_models(&insecure, Some("sk-secret"), &quick()).unwrap_err(),
+        AiError::Insecure
+    );
+    let mut insecure_anthropic = local(Provider::Anthropic, mock.base_url());
+    insecure_anthropic.cloud = true;
+    assert_eq!(
+        ai::list_models(&insecure_anthropic, Some("ak-secret"), &quick()).unwrap_err(),
+        AiError::Insecure
+    );
+    let anthropic_no_key = local(Provider::Anthropic, mock.base_url());
+    assert_eq!(
+        ai::list_models(&anthropic_no_key, None, &quick()).unwrap_err(),
+        AiError::NoKey("test".to_owned())
+    );
+    let mut cli = local(Provider::Anthropic, mock.base_url());
+    cli.via = ai::Via::ClaudeCode;
+    assert!(matches!(
+        ai::list_models(&cli, Some("ak-test"), &quick()).unwrap_err(),
+        AiError::Protocol(_)
+    ));
     assert!(mock.try_received(Duration::from_millis(200)).is_none());
 }
 
@@ -1585,4 +1685,562 @@ fn effort_in_machine_settings() {
     // 上書きをやめると、考える量も送らない。
     machine.set_override("cloud", ai::Override::default());
     assert_eq!(ai::resolve(&d, &machine).unwrap().effort, None);
+}
+
+/// 定義ファイル不要化（D093）：project.toml に [ai.*] が無くても組み込みの local と cloud が現れ、
+/// モデル未設定のまま URL・キー・CLI の情報が取れる。
+#[test]
+fn builtin_connections_without_project_toml() {
+    let machine = MachineSettings::default();
+    let keys = MemoryKeys::default();
+    let eff = ai::effective_decls(&[]);
+    assert_eq!(
+        eff.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["local", "cloud"]
+    );
+    let (statuses, problem) = ai::connection_statuses(&[], &machine, &keys);
+    assert_eq!(problem, None);
+    assert_eq!(statuses.len(), 2);
+    let local = statuses.iter().find(|s| s.name == "local").unwrap();
+    assert!(!local.in_project && local.is_default && !local.cloud && local.allowed);
+    assert_eq!(local.base_url.as_deref(), Some(ai::DEFAULT_LOCAL_BASE_URL));
+    assert_eq!(
+        local.endpoint.as_deref(),
+        Some("openai-compatible http://localhost:11434/v1")
+    );
+    assert!(local.problem.as_deref().unwrap().contains("model"));
+
+    let cloud = statuses.iter().find(|s| s.name == "cloud").unwrap();
+    assert!(!cloud.in_project && !cloud.is_default && cloud.cloud && cloud.allowed);
+    assert!(!cloud.confirm_before_send);
+    assert!(cloud.needs_key && !cloud.has_key && cloud.claude_code);
+    assert_eq!(cloud.base_url.as_deref(), Some(ai::ANTHROPIC_BASE_URL));
+    assert_eq!(
+        cloud.endpoint.as_deref(),
+        Some("anthropic https://api.anthropic.com/v1")
+    );
+    assert!(cloud.problem.as_deref().unwrap().contains("model"));
+}
+
+/// 端末での provider 上書きと、provider 変更時の安全な URL 解決（D093）。
+#[test]
+fn provider_override_and_safe_base_url() {
+    let mut machine = MachineSettings::default();
+    // 組み込み cloud（既定 anthropic）を OpenAI 互換へ上書き（URL 指定あり）。
+    machine.set_override(
+        "cloud",
+        ai::Override {
+            provider: Some(Provider::OpenaiCompatible),
+            base_url: Some("https://api.openai.com/v1".to_owned()),
+            model: Some("gpt-4o".to_owned()),
+            ..ai::Override::default()
+        },
+    );
+    let eff = ai::effective_decls(&[]);
+    let cloud_decl = eff.iter().find(|d| d.name == "cloud").unwrap();
+    let conn = ai::resolve(cloud_decl, &machine).unwrap();
+    assert_eq!(conn.provider, Provider::OpenaiCompatible);
+    assert_eq!(conn.base_url, "https://api.openai.com/v1");
+    assert!(conn.cloud && conn.allowed);
+
+    // URL 上書きなしで anthropic → openai-compatible に変えた場合、元の anthropic URL を誤流用せずエラーにする。
+    machine.set_override(
+        "cloud",
+        ai::Override {
+            provider: Some(Provider::OpenaiCompatible),
+            model: Some("gpt-4o".to_owned()),
+            ..ai::Override::default()
+        },
+    );
+    let err = ai::resolve(cloud_decl, &machine).unwrap_err();
+    assert!(err.contains("base_url"), "{err}");
+
+    // project.toml の local（openai-compatible）を anthropic に上書きしたとき、旧プロバイダの URL・model・
+    // context_tokens・output_tokens・structured_output は引き継がず、model 未設定エラー（URL は Anthropic 既定）になる。
+    let mut local_decl = decl(
+        "local",
+        None,
+        Some("http://localhost:11434/v1"),
+        Some("qwen3"),
+    );
+    local_decl.context_tokens = Some(4096);
+    local_decl.output_tokens = Some(1024);
+    local_decl.structured_output = Some(true);
+    machine.set_override(
+        "local",
+        ai::Override {
+            provider: Some(Provider::Anthropic),
+            ..ai::Override::default()
+        },
+    );
+    let err = ai::resolve(&local_decl, &machine).unwrap_err();
+    assert!(err.contains("model"), "{err}");
+    let for_models = ai::resolve_for_models(&local_decl, &machine).unwrap();
+    assert_eq!(for_models.provider, Provider::Anthropic);
+    assert_eq!(for_models.base_url, ai::ANTHROPIC_BASE_URL);
+    assert_eq!(for_models.context_tokens, ai::ANTHROPIC_CONTEXT_TOKENS);
+    assert_eq!(for_models.output_tokens, None);
+    assert!(!for_models.structured_output);
+    assert!(for_models.cloud);
+    // connection_statuses でも旧プロバイダの model は出さない。
+    let (statuses, _) = ai::connection_statuses(
+        std::slice::from_ref(&local_decl),
+        &machine,
+        &MemoryKeys::default(),
+    );
+    let st = statuses.iter().find(|s| s.name == "local").unwrap();
+    assert_eq!(st.model, None);
+    assert_eq!(st.base_url.as_deref(), Some(ai::ANTHROPIC_BASE_URL));
+    assert_eq!(st.context_tokens, Some(ai::ANTHROPIC_CONTEXT_TOKENS));
+    assert!(st.problem.as_deref().unwrap().contains("model"));
+
+    // 新プロバイダのモデルも指定すれば解決する。
+    machine.set_override(
+        "local",
+        ai::Override {
+            provider: Some(Provider::Anthropic),
+            model: Some("claude-sonnet-4-5".to_owned()),
+            ..ai::Override::default()
+        },
+    );
+    let conn = ai::resolve(&local_decl, &machine).unwrap();
+    assert_eq!(conn.provider, Provider::Anthropic);
+    assert_eq!(conn.base_url, ai::ANTHROPIC_BASE_URL);
+    assert_eq!(conn.model, "claude-sonnet-4-5");
+    assert_eq!(conn.context_tokens, ai::ANTHROPIC_CONTEXT_TOKENS);
+    assert_eq!(conn.output_tokens, None);
+    assert!(!conn.structured_output);
+    assert!(conn.cloud);
+}
+
+/// 全タスク一括切替（active_connection）と未設定時の自動フォールバック（D093）。
+#[test]
+fn global_active_connection_and_auto_fallback() {
+    let decls = [
+        decl(
+            "local",
+            Some("openai-compatible"),
+            Some("http://localhost:11434/v1"),
+            Some("[ローカルモデル名]"),
+        ),
+        decl("cloud", Some("anthropic"), None, Some("[クラウドモデル名]")),
+    ];
+    let tasks = ai::effective_tasks(&[]);
+    let cloud_task = tasks.iter().find(|t| t.id == "concept_questions").unwrap();
+    let local_task = tasks.iter().find(|t| t.id == "tone_check").unwrap();
+    assert_eq!(cloud_task.model.as_deref(), Some("cloud"));
+    assert_eq!(local_task.model.as_deref(), Some("local"));
+
+    let mut machine = MachineSettings::default();
+    let keys = MemoryKeys::default();
+
+    // local だけ実モデルを設定 → model: cloud のタスクも自動で local にフォールバックする。
+    machine.set_override("local", over(None, Some("qwen3:8b"), None));
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap();
+    assert_eq!(conn.name, "local");
+    assert_eq!(source, ai::TaskConnectionSource::Fallback);
+    // local 指定タスクはそのまま Task。
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, local_task).unwrap();
+    assert_eq!(conn.name, "local");
+    assert_eq!(source, ai::TaskConnectionSource::Task);
+
+    // cloud に実モデルがあってもキーが無い間は local へフォールバック。キーを入れると本来の cloud に戻る。
+    machine.set_override("cloud", over(None, Some("claude-sonnet-4-5"), None));
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap();
+    assert_eq!(conn.name, "local");
+    assert_eq!(source, ai::TaskConnectionSource::Fallback);
+
+    keys.set("anthropic https://api.anthropic.com/v1", "ak-test")
+        .unwrap();
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap();
+    assert_eq!(conn.name, "cloud");
+    assert_eq!(source, ai::TaskConnectionSource::Task);
+
+    // local が未設定（プレースホルダ）で cloud だけ使えるときは、local タスクも自動で cloud へフォールバック。
+    machine.set_override("local", ai::Override::default());
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, local_task).unwrap();
+    assert_eq!(conn.name, "cloud");
+    assert_eq!(source, ai::TaskConnectionSource::Fallback);
+
+    // 全タスク一括で local を明示指定したら、仮モデル名のままでは暗黙フォールバックせず仮モデル名エラーにする。
+    machine.set_active_connection(Some("local"));
+    let err = ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap_err();
+    assert!(err.contains("[ローカルモデル名]"), "{err}");
+    // local に実モデルを入れれば Global として local を使う。
+    machine.set_override("local", over(None, Some("qwen3:8b"), None));
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap();
+    assert_eq!(conn.name, "local");
+    assert_eq!(source, ai::TaskConnectionSource::Global);
+    // local にモデルが無い（空）場合はエラー（勝手に cloud へ送らない）。
+    machine.set_override("local", ai::Override::default());
+    let empty_decls: &[AiConnectionDecl] = &[];
+    let ready = ai::ready_connections(empty_decls, &machine, Some(&keys));
+    let (res, source) = ai::task_connection_resolved(empty_decls, &machine, &ready, cloud_task);
+    assert!(res.is_err());
+    assert_eq!(source, Some(ai::TaskConnectionSource::Global));
+
+    // タスク個別の上書きは一括設定より優先され、別の一括設定へ切り替えても個別上書きは消えない。
+    machine.set_override("local", over(None, Some("qwen3:8b"), None));
+    machine.set_task_connection("concept_questions", Some("cloud"));
+    machine.set_task_connection("tone_check", Some("local"));
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, cloud_task).unwrap();
+    assert_eq!(conn.name, "cloud");
+    assert_eq!(source, ai::TaskConnectionSource::Machine);
+    machine.set_active_connection(Some("local"));
+    assert!(machine.tasks.contains_key("tone_check"));
+    assert!(machine.tasks.contains_key("concept_questions"));
+    // 一括を cloud に変えても tone_check の個別 local 指定は生き続ける。
+    machine.set_active_connection(Some("cloud"));
+    let (conn, source) =
+        ai::task_connection_with_keys(&decls, &machine, &keys, local_task).unwrap();
+    assert_eq!(conn.name, "local");
+    assert_eq!(source, ai::TaskConnectionSource::Machine);
+    machine.set_active_connection(Some("local"));
+    machine.clear_task_connections();
+    assert!(machine.tasks.is_empty());
+
+    // ai.toml の往復（active_connection・provider・cloud.blocked・cloud.confirm_before_send）と旧形式の読み込み。
+    machine.set_cloud_confirm(true);
+    machine.set_cloud_allowed("anthropic https://api.anthropic.com/v1", false);
+    machine.set_override(
+        "cloud",
+        ai::Override {
+            provider: Some(Provider::OpenaiCompatible),
+            base_url: Some("https://api.openai.com/v1".to_owned()),
+            model: Some("gpt-4o".to_owned()),
+            ..ai::Override::default()
+        },
+    );
+    let dir = temp_dir("d093-machine");
+    let path = dir.join(ai::MACHINE_SETTINGS_FILE);
+    ai::write_machine_settings(&path, &machine).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("active_connection = \"local\""),
+        "{written}"
+    );
+    assert!(written.contains("confirm_before_send = true"), "{written}");
+    assert!(
+        written.contains("provider = \"openai-compatible\""),
+        "{written}"
+    );
+    assert_eq!(ai::read_machine_settings(&path), (machine, None));
+
+    // 旧形式の [cloud] allowed = [...] を読んでもエラーにならない。
+    fs::write(
+        &path,
+        "[cloud]\nallowed = [\"anthropic https://api.anthropic.com/v1\"]\n",
+    )
+    .unwrap();
+    let (legacy, problem) = ai::read_machine_settings(&path);
+    assert_eq!(problem, None);
+    assert!(
+        ai::resolve(&decl("cloud", Some("anthropic"), None, Some("c")), &legacy)
+            .unwrap()
+            .allowed
+    );
+    assert!(!legacy.cloud.confirm_before_send);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 組み込み19タスクの自動補完（D093）：ai/*.yaml が空でも全19タスクが使え、作品側の定義があればそちらを優先する。
+#[test]
+fn builtin_tasks_auto_filled_without_ai_yaml() {
+    let all = ai::effective_tasks(&[]);
+    assert_eq!(all.len(), 19);
+    assert!(all.iter().all(|t| t.prompt.is_some()));
+    let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "branch_ideas",
+            "concept_questions",
+            "draft_chapter",
+            "draft_concept",
+            "draft_entries",
+            "draft_plot",
+            "draft_stub",
+            "idea_brainstorm",
+            "idea_sort",
+            "plot_alternatives",
+            "plot_review",
+            "plot_sync",
+            "rephrase",
+            "route_skeleton",
+            "scene_summary",
+            "setting_check",
+            "thin_branches",
+            "tone_check",
+            "wording_check",
+        ]
+    );
+    // 作品側にカスタムの tone_check があればそれを優先しつつ残りも補完される。
+    let custom = ai::parse_task(
+        "tone_check",
+        "ai/tone_check.yaml",
+        &yaml_serde::from_str("name: カスタム口調\nmodel: cloud\ncontext: [scene]\nprompt: 独自\n")
+            .unwrap(),
+    )
+    .0;
+    let merged = ai::effective_tasks(&[custom]);
+    assert_eq!(merged.len(), all.len());
+    let tone = merged.iter().find(|t| t.id == "tone_check").unwrap();
+    assert_eq!(tone.name, "カスタム口調");
+    assert_eq!(tone.prompt.as_deref(), Some("独自"));
+}
+
+/// キーチェーン失敗を模擬し、問い合わせ先を記録する KeyStore（回帰テスト用）。
+#[derive(Default)]
+struct FailingKeys {
+    queried: Mutex<Vec<String>>,
+}
+
+impl KeyStore for FailingKeys {
+    fn get(&self, endpoint: &str) -> Result<Option<String>, ai::KeyError> {
+        self.queried.lock().unwrap().push(endpoint.to_owned());
+        Err(ai::KeyError::new("キーチェーンがロックされています"))
+    }
+
+    fn set(&self, _endpoint: &str, _key: &str) -> Result<(), ai::KeyError> {
+        Err(ai::KeyError::new("locked"))
+    }
+
+    fn delete(&self, _endpoint: &str) -> Result<(), ai::KeyError> {
+        Err(ai::KeyError::new("locked"))
+    }
+}
+
+/// tri-review 回帰テスト：破損した ai/*.yaml と [ai.<名前>] を組み込みで黙って置き換えない。
+#[test]
+fn broken_project_ai_files_are_not_masked_by_builtins() {
+    let dir = temp_dir("broken-ai");
+    fs::write(
+        dir.join("project.toml"),
+        "format_version = 0\n\n[ai.cloud]\nprovider = 123\n\n[ai.local]\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"qwen3\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("ai")).unwrap();
+    // 壊れた YAML とマッピングでない YAML。
+    fs::write(dir.join("ai/tone_check.yaml"), "name: [壊れた\n").unwrap();
+    fs::write(dir.join("ai/concept_questions.yaml"), "- not-a-mapping\n").unwrap();
+    let project = load_project(&dir).unwrap();
+    assert!(project.settings.broken_ai.contains(&"cloud".to_owned()));
+    assert!(project.broken_ai_tasks.contains(&"tone_check".to_owned()));
+    assert!(
+        project
+            .broken_ai_tasks
+            .contains(&"concept_questions".to_owned())
+    );
+    // 破損した組み込みタスクは effective_tasks_for で復活させない。
+    let eff_tasks = ai::effective_tasks_for(&project);
+    assert!(!eff_tasks.iter().any(|t| t.id == "tone_check"));
+    assert!(!eff_tasks.iter().any(|t| t.id == "concept_questions"));
+    assert!(eff_tasks.iter().any(|t| t.id == "setting_check"));
+    // 破損した [ai.cloud] は effective_decls_for で組み込みにすり替えず、状態一覧では誤りとして見せる。
+    let eff_decls = ai::effective_decls_for(&project.settings);
+    assert!(!eff_decls.iter().any(|d| d.name == "cloud"));
+    let machine = MachineSettings::default();
+    let (statuses, _) =
+        ai::connection_statuses_for(&project.settings, &machine, &MemoryKeys::default());
+    let cloud_st = statuses.iter().find(|s| s.name == "cloud").unwrap();
+    assert!(cloud_st.in_project);
+    assert!(cloud_st.endpoint.is_none());
+    assert!(
+        cloud_st.problem.as_deref().unwrap().contains("誤り"),
+        "{:?}",
+        cloud_st.problem
+    );
+    // model: cloud を指すタスクも、破損した [ai.cloud] から黙って local へフォールバックせずエラーを返す。
+    let cloud_task = eff_tasks.iter().find(|t| t.id == "draft_plot").unwrap();
+    assert_eq!(cloud_task.model.as_deref(), Some("cloud"));
+    let err = ai::task_connection_for(
+        &project.settings,
+        &machine,
+        &MemoryKeys::default(),
+        cloud_task,
+    )
+    .unwrap_err();
+    assert!(err.contains("[ai.cloud]"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// tri-review 回帰テスト：自動フォールバック境界（未知名・不正 URL・キーチェーン失敗・ブロック済みクラウド・カスタム既定接続先・空白設定）。
+#[test]
+fn fallback_and_default_connection_safety_boundaries() {
+    let tasks = ai::effective_tasks(&[]);
+    let cloud_task = tasks.iter().find(|t| t.id == "concept_questions").unwrap();
+    let local_task = tasks.iter().find(|t| t.id == "tone_check").unwrap();
+
+    // 1. 作品が [ai.lmstudio] のみ宣言しているときは、組み込み local ではなく lmstudio が既定になる。
+    let lmstudio_only = [decl(
+        "lmstudio",
+        Some("openai-compatible"),
+        Some("http://127.0.0.1:1234/v1"),
+        Some("qwen3-14b"),
+    )];
+    let machine = MachineSettings::default();
+    let (statuses, _) = ai::connection_statuses(&lmstudio_only, &machine, &MemoryKeys::default());
+    assert!(
+        statuses
+            .iter()
+            .find(|s| s.name == "lmstudio")
+            .unwrap()
+            .is_default
+    );
+    assert!(
+        !statuses
+            .iter()
+            .find(|s| s.name == "local")
+            .unwrap()
+            .is_default
+    );
+    let untargeted = ai::parse_task(
+        "custom",
+        "ai/custom.yaml",
+        &yaml_serde::from_str("name: 既定\ncontext: [concept]\nprompt: p\n").unwrap(),
+    )
+    .0;
+    let (conn, source) = ai::task_connection_with_keys(
+        &lmstudio_only,
+        &machine,
+        &MemoryKeys::default(),
+        &untargeted,
+    )
+    .unwrap();
+    assert_eq!(conn.name, "lmstudio");
+    assert_eq!(source, ai::TaskConnectionSource::Default);
+
+    // 2. タスクが未知の接続先名（lan-private）を指すときは、黙って local へフォールバックせずエラーにする。
+    let unknown_task = ai::parse_task(
+        "private",
+        "ai/private.yaml",
+        &yaml_serde::from_str("name: 秘密\nmodel: lan-private\ncontext: [concept]\nprompt: p\n")
+            .unwrap(),
+    )
+    .0;
+    let err = ai::task_connection_with_keys(
+        &lmstudio_only,
+        &machine,
+        &MemoryKeys::default(),
+        &unknown_task,
+    )
+    .unwrap_err();
+    assert!(err.contains("lan-private"), "{err}");
+
+    // 3. キーチェーン読取エラー時は「キーなし」と混同せずフォールバックしない。
+    // 一方、明示的なローカル接続先解決時はキーチェーンに触れない。
+    let both = [
+        decl(
+            "local",
+            None,
+            Some("http://localhost:11434/v1"),
+            Some("qwen3"),
+        ),
+        decl("cloud", Some("anthropic"), None, Some("claude-sonnet-4-5")),
+    ];
+    let failing = FailingKeys::default();
+    let err = ai::task_connection_with_keys(&both, &machine, &failing, cloud_task).unwrap_err();
+    assert!(err.contains("キーチェーン"), "{err}");
+    let failing_local = FailingKeys::default();
+    let mut local_global = MachineSettings::default();
+    local_global.set_active_connection(Some("local"));
+    let (conn, source) =
+        ai::task_connection_with_keys(&both, &local_global, &failing_local, cloud_task).unwrap();
+    assert_eq!(
+        (conn.name.as_str(), source),
+        ("local", ai::TaskConnectionSource::Global)
+    );
+    assert!(failing_local.queried.lock().unwrap().is_empty());
+    // Claude Code 経由の cloud は connection_statuses でキーチェーンへ問い合わせない。
+    let failing_cli = FailingKeys::default();
+    let mut cli_machine = MachineSettings::default();
+    cli_machine.set_via("cloud", ai::Via::ClaudeCode, None);
+    let _ = ai::connection_statuses(&[both[1].clone()], &cli_machine, &failing_cli);
+    assert!(
+        !failing_cli
+            .queried
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.starts_with("anthropic ")),
+        "{:?}",
+        failing_cli.queried.lock().unwrap()
+    );
+
+    // 4. ブロックしたクラウドから別のクラウドへ勝手にフォールバックせず、ローカルのみ候補にする。
+    let two_clouds = [
+        decl("cloud", Some("anthropic"), None, Some("claude-sonnet-4-5")),
+        decl(
+            "openai",
+            Some("openai-compatible"),
+            Some("https://api.openai.com/v1"),
+            Some("gpt-4o"),
+        ),
+    ];
+    let mut blocked = MachineSettings::default();
+    blocked.set_cloud_allowed("anthropic https://api.anthropic.com/v1", false);
+    let keys = MemoryKeys::default();
+    keys.set("anthropic https://api.anthropic.com/v1", "ak-test")
+        .unwrap();
+    // ローカルが未設定なら、別のクラウド（openai）へは逃げずにブロックされた cloud のまま返る（送信時に CloudNotAllowed）。
+    let (conn, source) =
+        ai::task_connection_with_keys(&two_clouds, &blocked, &keys, cloud_task).unwrap();
+    assert_eq!(
+        (conn.name.as_str(), conn.allowed, source),
+        ("cloud", false, ai::TaskConnectionSource::Task)
+    );
+    // ローカルが設定されていれば、ブロックされたクラウドからローカルへフォールバックする。
+    blocked.set_override("local", over(None, Some("qwen3"), None));
+    let (conn, source) =
+        ai::task_connection_with_keys(&two_clouds, &blocked, &keys, cloud_task).unwrap();
+    assert_eq!(
+        (conn.name.as_str(), source),
+        ("local", ai::TaskConnectionSource::Fallback)
+    );
+
+    // 5. 全接続先が仮モデル名（プレースホルダ）のままなら、フォールバックが尽きても仮モデル名の実行を拒否する。
+    let placeholders = [
+        decl(
+            "local",
+            None,
+            Some("http://localhost:11434/v1"),
+            Some("[ローカルモデル名]"),
+        ),
+        decl("cloud", Some("anthropic"), None, Some("[クラウドモデル名]")),
+    ];
+    let err = ai::task_connection_with_keys(
+        &placeholders,
+        &MachineSettings::default(),
+        &MemoryKeys::default(),
+        local_task,
+    )
+    .unwrap_err();
+    assert!(err.contains("[ローカルモデル名]"), "{err}");
+
+    // 6. ai.toml に空白だけの active_connection / [tasks.*] model が手書きされていても無視される。
+    let dir = temp_dir("whitespace-ai-toml");
+    let path = dir.join(ai::MACHINE_SETTINGS_FILE);
+    fs::write(
+        &path,
+        "active_connection = \"   \"\n[tasks.tone_check]\nmodel = \"  \"\n",
+    )
+    .unwrap();
+    let (parsed, problem) = ai::read_machine_settings(&path);
+    assert_eq!(problem, None);
+    assert_eq!(parsed.active_connection(), None);
+    assert_eq!(parsed.task_connection_override("tone_check"), None);
+    assert_eq!(parsed.task_override_count(), 0);
+    let (conn, source) = ai::task_connection_with_keys(&both, &parsed, &keys, local_task).unwrap();
+    assert_eq!(
+        (conn.name.as_str(), source),
+        ("local", ai::TaskConnectionSource::Task)
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

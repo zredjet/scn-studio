@@ -67,6 +67,7 @@ import {
   assetUrl,
   bookSettings,
   cancelAi,
+  clearAiTaskConnections,
   confirm,
   createProject,
   deleteAiKey,
@@ -119,7 +120,9 @@ import {
   sceneInfo,
   scriptSheet,
   sendTextChanged,
+  setAiActiveConnection,
   setAiCloudAllowed,
+  setAiCloudConfirm,
   setAiKey,
   setAiOverride,
   setAiTaskConnection,
@@ -552,8 +555,8 @@ export function App() {
   /** AIの接続先（環境設定とタイトルバー。T3-5）。 */
   const [aiState, setAiState] = useState<AiConnections | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
-  /** 接続先の設定（上書き・許可・キー）を変えた回数。変えたら取り直す。 */
-  const [aiVersion, setAiVersion] = useState(0);
+  /** AIの接続先・タスク一覧の最新取得を識別する連番（古い応答を捨てる。D093）。 */
+  const aiRefreshSeq = useRef(0);
   /** 接続先ごとの「接続を試す」の様子と、試したときの接続先（設定が変わったら前の結果は見せない）。 */
   const [aiTests, setAiTests] = useState<ReadonlyMap<string, TestRecord>>(
     () => new Map(),
@@ -569,6 +572,16 @@ export function App() {
   const [aiTaskConnections, setAiTaskConnections] = useState<
     readonly AiConnectionChoice[]
   >([]);
+  /** この端末で全タスク一括に選んでいる接続先（null ならタスク定義どおり。D093）。 */
+  const [aiActiveConnection, setAiActiveConnectionState] = useState<
+    string | null
+  >(null);
+  /** タスク個別の接続先上書き件数（`ai_tasks` と同じスナップショットから取得。D093）。 */
+  const [aiTaskOverrideCount, setAiTaskOverrideCount] = useState(0);
+  /** 端末の AI 設定（`ai.toml`）を読めなかったときの知らせ（D093）。 */
+  const [aiTasksSettingsProblem, setAiTasksSettingsProblem] = useState<
+    string | null
+  >(null);
   const [aiTasksError, setAiTasksError] = useState<string | null>(null);
   /** 走っている AI タスクの実行と、その回の番号（結果を受け取る回）。 */
   const [aiRunState, setAiRunState] = useState<RunState | null>(null);
@@ -2280,30 +2293,60 @@ export function App() {
     };
   }, [projectRoot, savedVersion, settingsVersion]);
 
-  // AIの接続先を取り直す（作品を開いたとき、設定ファイルが変わったとき、環境設定で変えたとき。T3-5）。
-  useEffect(() => {
-    void settingsVersion;
-    void aiVersion;
-    if (projectRoot === null) {
+  /** AI の接続先とタスク一覧をまとめて取り直す（古い応答は連番で捨て、設定変更の完了と同期する。D093）。 */
+  const refreshAi = useCallback(async () => {
+    const seq = ++aiRefreshSeq.current;
+    const rootAtStart = latest.current.project?.root ?? null;
+    if (rootAtStart === null) {
       setAiState(null);
+      setAiError(null);
+      setAiTasks(null);
+      setAiTaskConnections([]);
+      setAiActiveConnectionState(null);
+      setAiTaskOverrideCount(0);
+      setAiTasksSettingsProblem(null);
+      setAiTasksError(null);
       return;
     }
-    let live = true;
-    aiConnections()
-      .then((result) => {
-        if (!live) return;
-        setAiState(result);
-        setAiError(null);
-      })
-      .catch((e: unknown) => {
-        if (!live) return;
-        setAiState(null);
-        setAiError(String(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [projectRoot, settingsVersion, aiVersion]);
+    const [connsResult, tasksResult] = await Promise.allSettled([
+      aiConnections(),
+      aiTaskList(),
+    ]);
+    if (
+      seq !== aiRefreshSeq.current ||
+      latest.current.project?.root !== rootAtStart
+    ) {
+      return;
+    }
+    if (connsResult.status === "fulfilled") {
+      setAiState(connsResult.value);
+      setAiError(null);
+    } else {
+      setAiState(null);
+      setAiError(String(connsResult.reason));
+    }
+    if (tasksResult.status === "fulfilled") {
+      setAiTasks(tasksResult.value.tasks);
+      setAiTaskConnections(tasksResult.value.connections);
+      setAiActiveConnectionState(tasksResult.value.active_connection);
+      setAiTaskOverrideCount(tasksResult.value.task_override_count);
+      setAiTasksSettingsProblem(tasksResult.value.settings_problem);
+      setAiTasksError(null);
+    } else {
+      setAiTasks(null);
+      setAiTaskConnections([]);
+      setAiActiveConnectionState(null);
+      setAiTaskOverrideCount(0);
+      setAiTasksSettingsProblem(null);
+      setAiTasksError(String(tasksResult.reason));
+    }
+  }, []);
+  // AIの接続先とタスクを取り直す（作品を開いたとき、設定ファイルが変わったとき。T3-5・T3-7・D093）。
+  useEffect(() => {
+    void projectRoot;
+    void settingsVersion;
+    void refreshAi();
+  }, [projectRoot, settingsVersion, refreshAi]);
   /**
    * 走っている回を取り消し、後で届く結果を捨てる（走っていた接続先は「取り消した」にする）。
    * `forget` は結果を忘れる接続先。`all` なら全部を忘れる。
@@ -2333,31 +2376,6 @@ export function App() {
     void projectRoot;
     dropAiTests([], true);
   }, [projectRoot, dropAiTests]);
-  // AI実行の画面のタスク（作品を開いたとき、設定ファイル（ai/*.yaml を含む）が変わったとき、接続先を変えたとき）。
-  useEffect(() => {
-    void settingsVersion;
-    void aiVersion;
-    if (projectRoot === null) {
-      setAiTasks(null);
-      return;
-    }
-    let live = true;
-    aiTaskList()
-      .then((result) => {
-        if (!live) return;
-        setAiTasks(result.tasks);
-        setAiTaskConnections(result.connections);
-        setAiTasksError(null);
-      })
-      .catch((e: unknown) => {
-        if (!live) return;
-        setAiTasks(null);
-        setAiTasksError(String(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [projectRoot, settingsVersion, aiVersion]);
   // 作品を開き直したら（同じフォルダでも）、AI の実行と指摘を忘れる（走っている回は取り消す）。
   useEffect(() => {
     void projectRoot;
@@ -3294,7 +3312,7 @@ export function App() {
   }, []);
   const findingMap = useMemo(() => findingLines(aiFindings), [aiFindings]);
   const runAiTest = useCallback(
-    (name: string) => {
+    (name: string, confirmedDestination: string | null) => {
       const connection = aiState?.connections.find((c) => c.name === name);
       if (connection === undefined) return;
       const target = testTarget(connection);
@@ -3311,7 +3329,7 @@ export function App() {
       setAiTests((m) =>
         new Map(m).set(name, { target, state: { kind: "running" } }),
       );
-      testAiConnection(name, run)
+      testAiConnection(name, run, confirmedDestination)
         .then((result) => settle({ kind: "ok", result }))
         .catch((e: unknown) => settle({ kind: "failed", message: String(e) }));
     },
@@ -3319,19 +3337,48 @@ export function App() {
   );
   // 取り消し：画面ではすぐに取り消したことにし、後で届く結果は捨てる。
   const cancelTest = useCallback(() => dropAiTests([]), [dropAiTests]);
-  /** 接続先の設定を変えた：取り直し、その接続先の試した結果を忘れる（走っている回も取り消す）。 */
+  /** 接続先の設定を変えた：その接続先の試した結果を忘れ（走っている回も取り消し）、最新一覧の取得完了まで待つ。 */
   const aiChanged = useCallback(
-    (names: readonly string[]) => {
-      setAiVersion((n) => n + 1);
+    async (names: readonly string[]) => {
       dropAiTests(names);
+      await refreshAi();
     },
-    [dropAiTests],
+    [dropAiTests, refreshAi],
   );
   /** 同じ行き先の接続先すべて（キーと許可は行き先ごとなので、どれの結果も古くなる）。 */
   const namesOfEndpoint = (endpoint: string): string[] =>
     (aiState?.connections ?? [])
       .filter((c) => c.endpoint === endpoint)
       .map((c) => c.name);
+  /** タスク個別の接続先を変える（D093：最新状態の反映まで待ってから戻る）。 */
+  const chooseTaskConnection = useCallback(
+    async (task: string, connection: string | null) => {
+      await setAiTaskConnection(task, connection);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+  /** すべてのタスクで一括に使う接続先を変える（D093：最新状態の反映まで待ってから戻る）。 */
+  const chooseActiveConnection = useCallback(
+    async (connection: string | null) => {
+      await setAiActiveConnection(connection);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+  /** タスク個別の接続先上書きをすべて解除する（D093）。 */
+  const clearTaskConnections = useCallback(async () => {
+    await clearAiTaskConnections();
+    await refreshAi();
+  }, [refreshAi]);
+  /** クラウドへ送る前の確認を変える（D093）。 */
+  const changeCloudConfirm = useCallback(
+    async (confirmBeforeSend: boolean) => {
+      await setAiCloudConfirm(confirmBeforeSend);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
 
   // savedVersion が変わるたびに、エディタへ渡すディスクの中身を読み直す。
   void savedVersion;
@@ -3525,6 +3572,9 @@ export function App() {
   const brainstormRunner = (request: string): TaskRunner => ({
     info: brainstormTask,
     running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene) => prepareAiTask(task, scene, request),
     onRun: (info, scene, digest) =>
       runTask(info, scene, digest, {
@@ -3640,6 +3690,9 @@ export function App() {
       runner: (request) => ({
         info,
         running: aiRunState,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene) => prepareAiTask(task, scene, request),
         onRun: (i, scene, digest) =>
           runTask(i, scene, digest, {
@@ -3720,6 +3773,9 @@ export function App() {
   const entriesRunner = (target: string | null): TaskRunner => ({
     info: entriesTask,
     running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene) => prepareAiTask(task, scene, target),
     onRun: (info, scene, digest) =>
       runTask(
@@ -3736,6 +3792,9 @@ export function App() {
   const runnerOf = (info: AiTaskInfo | null): TaskRunner => ({
     info,
     running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
     onPrepare: prepareAiTask,
     onRun: runTask,
     onCancel: cancelTaskRun,
@@ -3760,7 +3819,13 @@ export function App() {
   const ai =
     project === null || aiState === null
       ? null
-      : aiStatus(aiState.connections, aiTests, aiActive);
+      : aiStatus(
+          aiState.connections,
+          aiTests,
+          aiActive,
+          aiState.active_connection,
+          aiState.task_override_count,
+        );
   /** 右の欄の出し方（今の画面）。集中モードの本文には右の欄が無い。 */
   const focusText = screen === "text" && viewPrefs.focus;
   const panel = focusText ? "hidden" : panelMode(screen, narrow, panels);
@@ -3914,6 +3979,8 @@ export function App() {
             ai={ai}
             onOpenAi={() => selectScreen("ai")}
             onPreferences={() => selectScreen("preferences")}
+            onActiveConnection={chooseActiveConnection}
+            onClearTaskConnections={clearTaskConnections}
             play={
               play === null
                 ? null
@@ -4451,12 +4518,13 @@ export function App() {
                         <AiScreen
                           tasks={aiTasks}
                           tasksError={aiTasksError}
+                          tasksSettingsProblem={aiTasksSettingsProblem}
                           connections={aiTaskConnections}
-                          onChooseConnection={(task, connection) =>
-                            setAiTaskConnection(task, connection).then(() =>
-                              setAiVersion((n) => n + 1),
-                            )
-                          }
+                          activeConnection={aiActiveConnection}
+                          taskOverrideCount={aiTaskOverrideCount}
+                          onActiveConnection={chooseActiveConnection}
+                          onClearTaskConnections={clearTaskConnections}
+                          onChooseConnection={chooseTaskConnection}
                           scenes={project.summary.scenes}
                           currentScene={currentScene}
                           running={aiRunState}
@@ -4540,45 +4608,62 @@ export function App() {
                           data={aiState}
                           error={aiError}
                           tests={aiTests}
-                          onOverride={(
+                          onOverride={async (
                             name,
+                            provider,
                             baseUrl,
                             model,
                             contextTokens,
                             outputTokens,
                             structured,
                             effort,
-                          ) =>
-                            setAiOverride(
-                              name,
-                              baseUrl,
-                              model,
-                              contextTokens,
-                              outputTokens,
-                              structured,
-                              effort,
-                            ).finally(() => aiChanged([name]))
-                          }
-                          onAllow={(endpoint, allowed) =>
-                            setAiCloudAllowed(endpoint, allowed).finally(() =>
-                              aiChanged(namesOfEndpoint(endpoint)),
-                            )
-                          }
-                          onSaveKey={(endpoint, key) =>
-                            setAiKey(endpoint, key).finally(() =>
-                              aiChanged(namesOfEndpoint(endpoint)),
-                            )
-                          }
-                          onDeleteKey={(endpoint) =>
-                            deleteAiKey(endpoint).finally(() =>
-                              aiChanged(namesOfEndpoint(endpoint)),
-                            )
-                          }
-                          onVia={(name, via, cli) =>
-                            setAiVia(name, via, cli).finally(() =>
-                              aiChanged([name]),
-                            )
-                          }
+                          ) => {
+                            try {
+                              await setAiOverride(
+                                name,
+                                provider,
+                                baseUrl,
+                                model,
+                                contextTokens,
+                                outputTokens,
+                                structured,
+                                effort,
+                              );
+                            } finally {
+                              await aiChanged([name]);
+                            }
+                          }}
+                          onActiveConnection={chooseActiveConnection}
+                          onClearTaskConnections={clearTaskConnections}
+                          onCloudConfirm={changeCloudConfirm}
+                          onAllow={async (endpoint, allowed) => {
+                            try {
+                              await setAiCloudAllowed(endpoint, allowed);
+                            } finally {
+                              await aiChanged(namesOfEndpoint(endpoint));
+                            }
+                          }}
+                          onSaveKey={async (endpoint, key) => {
+                            try {
+                              await setAiKey(endpoint, key);
+                            } finally {
+                              await aiChanged(namesOfEndpoint(endpoint));
+                            }
+                          }}
+                          onDeleteKey={async (endpoint) => {
+                            try {
+                              await deleteAiKey(endpoint);
+                            } finally {
+                              await aiChanged(namesOfEndpoint(endpoint));
+                            }
+                          }}
+                          onVia={async (name, via, cli) => {
+                            try {
+                              await setAiVia(name, via, cli);
+                            } finally {
+                              await aiChanged([name]);
+                            }
+                          }}
                           onTest={runAiTest}
                           onCancel={cancelTest}
                           view={viewPrefs}

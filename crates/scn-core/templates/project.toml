@@ -22,7 +22,8 @@ chars_per_line = 24
 normalize_ellipsis = true   # 「...」「・・・」を「……」に、「--」を「――」にする
 indent_narration = true     # 地の文の段落頭に全角空白を入れる（Enter でその行を離れるとき）
 
-# AIの接続先（アプリとAIタスクの model が使う。FORMAT.md の作品フォルダの規約の2節）。使うときにコメントを外す。
+# AIの接続先（書かなくても、アプリの環境設定から組み込みの local / cloud をそのまま使えます。D093）。
+# チームで共通の接続先やカスタム接続先を共有したいときだけ、以下のように書きます（FORMAT.md の作品フォルダの規約の2節）。
 # キーはここに書かず、アプリの環境設定で OS のキーチェーンに保存する。
 # [ai.local]
 # provider = "openai-compatible"

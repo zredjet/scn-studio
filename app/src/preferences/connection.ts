@@ -4,6 +4,7 @@ import type {
   AiConnection,
   AiEffort,
   AiModels,
+  AiProvider,
   AiTestResult,
 } from "../core/types.ts";
 
@@ -20,9 +21,9 @@ export interface TestRecord {
   readonly state: TestState;
 }
 
-/** 試した結果が今の接続先のものかを見分ける印（行き先とモデル）。 */
+/** 試した結果が今の接続先のものかを見分ける印（種類・呼び方・行き先・モデル）。 */
 export function testTarget(connection: AiConnection): string {
-  return `${connection.endpoint ?? ""}\n${connection.model ?? ""}`;
+  return `${connection.provider}\n${connection.via}\n${connection.endpoint ?? ""}\n${connection.model ?? ""}`;
 }
 
 /** 今の接続先で試した結果。設定が変わった後の、前の設定の結果は返さない。 */
@@ -44,7 +45,7 @@ export function placeLabel(connection: AiConnection): string {
 export function readiness(connection: AiConnection): string | null {
   if (connection.problem !== null) return connection.problem;
   if (connection.cloud && !connection.allowed)
-    return "この端末からクラウドへ送ることを許可していません";
+    return "この端末からクラウドへ送らない設定になっています";
   if (connection.needs_key && !connection.has_key) return "キーがありません";
   return null;
 }
@@ -70,6 +71,10 @@ export interface ConnectionStatus {
 /** タイトルバーの AI の様子。 */
 export interface AiStatus {
   readonly connections: readonly ConnectionStatus[];
+  /** 全タスク一括で選んでいる接続先（null ならタスク定義どおり。D093）。 */
+  readonly activeConnection: string | null;
+  /** タスク個別の接続先上書きの件数（D093）。 */
+  readonly taskOverrideCount: number;
   /** 実行中の数（AI実行と自律）。 */
   readonly running: number;
   /** ボタンのツールチップと読み上げ。 */
@@ -85,9 +90,9 @@ export function connectionStatus(
   const test = currentTest(c, tests);
   const [mark, state]: [ConnectionMark, string] =
     c.problem !== null
-      ? ["off", "使えません"]
+      ? ["off", "未設定"]
       : c.cloud && !c.allowed
-        ? ["lock", "送ることを未許可"]
+        ? ["lock", "送信を無効化"]
         : missing !== null
           ? ["off", missing]
           : test === undefined || test.kind === "cancelled"
@@ -103,7 +108,7 @@ export function connectionStatus(
   if (c.problem !== null) parts.push(c.problem);
   return {
     name: c.name,
-    place: placeLabel(c),
+    place: c.endpoint === null ? "設定に誤り" : placeLabel(c),
     mark,
     state,
     detail: parts.join(" · "),
@@ -117,6 +122,8 @@ export function aiStatus(
   connections: readonly AiConnection[],
   tests: ReadonlyMap<string, TestRecord>,
   running: number,
+  activeConnection: string | null = null,
+  taskOverrideCount = 0,
 ): AiStatus {
   const list = [
     ...connections.filter((c) => c.is_default),
@@ -124,10 +131,17 @@ export function aiStatus(
   ].map((c) => connectionStatus(c, tests));
   const parts =
     list.length === 0
-      ? ["接続先がありません（project.toml の [ai.<名前>]）"]
+      ? ["接続先がありません"]
       : list.map((c) => `${c.name} ${c.state}`);
-  const title = `AIの接続：${parts.join("・")}${running > 0 ? `。実行中 ${running}` : ""}`;
-  return { connections: list, running, title };
+  const mode = activeConnection === null ? "" : `（一括：${activeConnection}）`;
+  const title = `AIの接続${mode}：${parts.join("・")}${running > 0 ? `。実行中 ${running}` : ""}`;
+  return {
+    connections: list,
+    activeConnection,
+    taskOverrideCount,
+    running,
+    title,
+  };
 }
 
 /**
@@ -223,8 +237,20 @@ export function effortLabel(value: AiEffort | null): string {
   }
 }
 
-/** 「この端末での上書き」の欄の今の中身（T4-12）。 */
+/** 接続の種類の欄（D093）：既定（project.toml／組み込み）のまま・OpenAI 互換・Anthropic。 */
+export type ProviderChoice = "default" | AiProvider;
+
+export function providerChoice(value: AiProvider | null): ProviderChoice {
+  return value ?? "default";
+}
+
+export function providerValue(choice: ProviderChoice): AiProvider | null {
+  return choice === "default" ? null : choice;
+}
+
+/** 「この端末での上書き」の欄の今の中身（T4-12、D093）。 */
 export interface OverrideDraft {
+  readonly provider?: ProviderChoice;
   readonly url: string;
   readonly model: string;
   readonly tokens: string;
@@ -235,6 +261,7 @@ export interface OverrideDraft {
 
 /** 上書きの欄の中身から、保存するときの値。 */
 export interface OverrideValues {
+  readonly provider: AiProvider | null;
   readonly base_url: string | null;
   readonly model: string | null;
   readonly context_tokens: number | null;
@@ -243,29 +270,57 @@ export interface OverrideValues {
   readonly effort: AiEffort | null;
 }
 
+const DEFAULT_OPENAI_CONTEXT_TOKENS = 8192;
+const DEFAULT_ANTHROPIC_CONTEXT_TOKENS = 200_000;
+
 /**
- * 返す分の上限が文脈の長さ以上なら、その知らせ（T4-10、R221）。保存したときに効く値で比べる（欄が空なら
- * project.toml の値。文脈の長さがどちらにも無ければ、今上書きしていないときだけ今の値。分からなければ比べない。
- * 返す分の既定は文脈の長さから決まるので、返す分を書いたときだけ比べる）。どちらの欄も空なら比べない
- * （project.toml だけの食い違いで、ほかの上書きを止めない。実行はコアが断る）。
+ * 返す分の上限が文脈の長さ以上なら、その知らせ（T4-10、R221、D093）。保存したときに効く値で比べる（欄が空なら
+ * project.toml の値。接続の種類を切り替えるときは切り替え先の既定の文脈の長さで比べ、旧プロバイダの値を
+ * 引きずらない）。どちらの欄も空なら比べない（project.toml だけの食い違いで、ほかの上書きを止めない）。
  */
 export function overrideOutputProblem(
   connection: AiConnection,
-  draft: Pick<OverrideDraft, "tokens" | "output">,
+  draft: Pick<OverrideDraft, "provider" | "tokens" | "output">,
 ): string | null {
   if (draft.tokens.trim() === "" && draft.output.trim() === "") return null;
   const tokens = parseContextTokens(draft.tokens);
   const output = parseOutputTokens(draft.output);
-  return outputTokensProblem(
+  const declProvider =
+    connection.project_provider ??
+    (connection.in_project
+      ? "openai-compatible"
+      : connection.name === "cloud"
+        ? "anthropic"
+        : "openai-compatible");
+  const nextProvider =
+    draft.provider !== undefined
+      ? (providerValue(draft.provider) ?? declProvider)
+      : connection.provider;
+  const providerChangedFromDecl =
+    draft.provider !== undefined &&
+    providerValue(draft.provider) !== null &&
+    nextProvider !== declProvider;
+  const providerSwitching = nextProvider !== connection.provider;
+  const effectiveContext =
     tokens === "invalid"
       ? null
       : (tokens ??
-          connection.project_context_tokens ??
-          (connection.override_context_tokens === null
+        (!providerChangedFromDecl ? connection.project_context_tokens : null) ??
+        (providerSwitching
+          ? nextProvider === "anthropic"
+            ? DEFAULT_ANTHROPIC_CONTEXT_TOKENS
+            : nextProvider === "openai-compatible"
+              ? DEFAULT_OPENAI_CONTEXT_TOKENS
+              : null
+          : connection.override_context_tokens === null
             ? connection.context_tokens
-            : null)),
-    output === "invalid" ? null : (output ?? connection.project_output_tokens),
-  );
+            : null));
+  const effectiveOutput =
+    output === "invalid"
+      ? null
+      : (output ??
+        (!providerChangedFromDecl ? connection.project_output_tokens : null));
+  return outputTokensProblem(effectiveContext, effectiveOutput);
 }
 
 /**
@@ -292,6 +347,7 @@ export function overrideSave(
     return { kind: "invalid" };
   }
   const values: OverrideValues = {
+    provider: providerValue(draft.provider ?? "default"),
     base_url: draft.url.trim() === "" ? null : draft.url.trim(),
     model: draft.model.trim() === "" ? null : draft.model.trim(),
     context_tokens: tokens,
@@ -300,6 +356,7 @@ export function overrideSave(
     effort: effortValue(draft.effort),
   };
   const base: OverrideValues = sent ?? {
+    provider: connection.override_provider,
     base_url: connection.override_base_url,
     model: connection.override_model,
     context_tokens: connection.override_context_tokens,
@@ -308,6 +365,7 @@ export function overrideSave(
     effort: connection.effort,
   };
   const same =
+    values.provider === base.provider &&
     values.base_url === base.base_url &&
     values.model === base.model &&
     values.context_tokens === base.context_tokens &&
@@ -347,9 +405,13 @@ export function modelListOf(reply: AiModels): ModelList {
     : { kind: "failed", base: reply.base_url, message: reply.error ?? "" };
 }
 
-/** モデルの一覧を読める接続先か（ローカルの OpenAI 互換だけ。クラウドへは頼まない。コアと同じ。model が無くても読める）。 */
+/** モデルの一覧を読める接続先か（有効な URL を持つ OpenAI 互換のローカル・クラウドと、キーのある Anthropic API。D093）。 */
 export function canListModels(c: AiConnection): boolean {
-  return !c.cloud && c.provider === "openai-compatible" && c.base_url !== null;
+  if (c.endpoint === null || c.base_url === null) return false;
+  if (c.cloud && !c.allowed) return false;
+  if (c.via === "claude-code") return false;
+  if (c.needs_key && !c.has_key) return false;
+  return true;
 }
 
 /** 今の URL の一覧（頼んだ URL が今の URL と違う一覧と失敗は見せない。読んでいる間は見せる。押したときの URL を

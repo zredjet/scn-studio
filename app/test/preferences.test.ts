@@ -22,6 +22,8 @@ import {
   overrideSave,
   parseContextTokens,
   parseOutputTokens,
+  providerChoice,
+  providerValue,
   readiness,
   replyText,
   structuredChoice,
@@ -35,7 +37,10 @@ import {
 function connection(over: Partial<AiConnection>): AiConnection {
   return {
     name: "local",
+    in_project: true,
     provider: "openai-compatible",
+    project_provider: "openai-compatible",
+    override_provider: null,
     base_url: "http://localhost:11434/v1",
     model: "qwen3",
     project_base_url: "http://localhost:11434/v1",
@@ -44,7 +49,9 @@ function connection(over: Partial<AiConnection>): AiConnection {
     override_model: null,
     cloud: false,
     endpoint: "openai-compatible http://localhost:11434/v1",
+    destination: "openai-compatible http://localhost:11434/v1\nqwen3",
     allowed: true,
+    confirm_before_send: false,
     has_key: false,
     needs_key: false,
     via: "api",
@@ -83,7 +90,7 @@ test("使う前に足りないもの：設定の誤り、クラウドの許可�
   });
   assert.equal(
     readiness(cloud),
-    "この端末からクラウドへ送ることを許可していません",
+    "この端末からクラウドへ送らない設定になっています",
   );
   assert.equal(readiness({ ...cloud, allowed: true }), "キーがありません");
   assert.equal(readiness({ ...cloud, allowed: true, has_key: true }), null);
@@ -116,12 +123,12 @@ test("タイトルバーの AI の様子：接続先ごとの印と言葉（U03�
     shown.connections.map((c) => [c.name, c.place, c.mark, c.state]),
     [
       ["local", "ローカル", "off", "まだ試していません"],
-      ["cloud", "クラウド", "lock", "送ることを未許可"],
+      ["cloud", "クラウド", "lock", "送信を無効化"],
     ],
   );
   assert.equal(
     shown.title,
-    "AIの接続：local まだ試していません・cloud 送ることを未許可",
+    "AIの接続：local まだ試していません・cloud 送信を無効化",
   );
   tests.set("local", record("local", { kind: "running" }));
   assert.equal(aiStatus(list, tests, 0).connections[0]?.state, "試しています");
@@ -161,8 +168,13 @@ test("タイトルバーの AI の様子：接続先ごとの印と言葉（U03�
     connection({ model: null, problem: "model がありません" }),
     new Map(),
   );
-  assert.deepEqual([broken.mark, broken.state], ["off", "使えません"]);
+  assert.deepEqual([broken.mark, broken.state], ["off", "未設定"]);
   assert.match(broken.detail, /モデル未設定 · .* · model がありません/);
+  // 一括切替中のタイトルと件数（D093）。
+  const globalMode = aiStatus(list, tests, 0, "local", 2);
+  assert.equal(globalMode.activeConnection, "local");
+  assert.equal(globalMode.taskOverrideCount, 2);
+  assert.match(globalMode.title, /^AIの接続（一括：local）：/);
 });
 
 test("試した結果の文：トークン数と、見積もりかどうかと、時間", () => {
@@ -309,6 +321,7 @@ test("上書きの欄を離れたときに保存するか：保存する値（�
     {
       kind: "save",
       values: {
+        provider: null,
         base_url: "http://127.0.0.1:1234/v1",
         model: "qwen3-32b",
         context_tokens: 262144,
@@ -322,6 +335,7 @@ test("上書きの欄を離れたときに保存するか：保存する値（�
   assert.deepEqual(overrideSave(connection({ override_model: "old" }), EMPTY), {
     kind: "save",
     values: {
+      provider: null,
       base_url: null,
       model: null,
       context_tokens: null,
@@ -400,6 +414,7 @@ test("上書きの欄を離れたときに保存するか：最後に保存を�
   assert.deepEqual(overrideSave(c, EMPTY, sent), {
     kind: "save",
     values: {
+      provider: null,
       base_url: null,
       model: null,
       context_tokens: null,
@@ -410,10 +425,45 @@ test("上書きの欄を離れたときに保存するか：最後に保存を�
   });
 });
 
-test("モデルの一覧（T4-23、N4）：ローカルの OpenAI 互換だけ読み、URL が変わったら前の一覧を見せない", () => {
+test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも有効で、無効化・キー不足・CLI経由は読まない", () => {
   assert.equal(canListModels(connection({})), true);
-  assert.equal(canListModels(connection({ cloud: true })), false);
-  assert.equal(canListModels(connection({ provider: "anthropic" })), false);
+  assert.equal(canListModels(connection({ cloud: true })), true);
+  assert.equal(
+    canListModels(connection({ cloud: true, allowed: false })),
+    false,
+  );
+  assert.equal(
+    canListModels(
+      connection({
+        provider: "anthropic",
+        cloud: true,
+        needs_key: true,
+        has_key: false,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    canListModels(
+      connection({
+        provider: "anthropic",
+        cloud: true,
+        needs_key: true,
+        has_key: true,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    canListModels(
+      connection({
+        provider: "anthropic",
+        cloud: true,
+        via: "claude-code",
+      }),
+    ),
+    false,
+  );
   assert.equal(canListModels(connection({ base_url: null })), false);
 
   // 一覧は、コアが頼んだ URL のもの。
@@ -522,4 +572,97 @@ test("考える量の欄（T4-28）：既定は送らない。変えたら保存
   );
   const saved = overrideSave(connection({ effort: "low" }), EMPTY);
   assert.equal(saved.kind === "save" ? saved.values.effort : "x", null);
+});
+
+test("接続の種類の上書き（D093）：provider の変換・保存・試す対象の区別", () => {
+  assert.equal(providerChoice(null), "default");
+  assert.equal(providerChoice("anthropic"), "anthropic");
+  assert.equal(providerValue("default"), null);
+  assert.equal(providerValue("openai-compatible"), "openai-compatible");
+  const changed = overrideSave(connection({}), {
+    ...EMPTY,
+    provider: "anthropic",
+  });
+  assert.equal(changed.kind, "save");
+  if (changed.kind === "save") {
+    assert.equal(changed.values.provider, "anthropic");
+  }
+  assert.deepEqual(
+    overrideSave(connection({ override_provider: "anthropic" }), {
+      ...EMPTY,
+      provider: "anthropic",
+    }),
+    { kind: "unchanged" },
+  );
+  // provider や via が変わると、前のテスト結果は別対象になる。
+  assert.notEqual(
+    testTarget(connection({ provider: "openai-compatible" })),
+    testTarget(connection({ provider: "anthropic" })),
+  );
+  assert.notEqual(
+    testTarget(connection({ via: "api" })),
+    testTarget(connection({ via: "claude-code" })),
+  );
+  // endpoint が解決できない壊れた URL・設定はモデル一覧を無効にし、表示も「設定に誤り」にする。
+  assert.equal(
+    canListModels(connection({ base_url: "ftp://bad", endpoint: null })),
+    false,
+  );
+  assert.equal(
+    connectionStatus(
+      connection({
+        base_url: "ftp://bad",
+        endpoint: null,
+        problem: "URL が不正",
+      }),
+      new Map(),
+    ).place,
+    "設定に誤り",
+  );
+  // provider 切替時は切り替え先プロバイダの既定コンテキスト長（anthropic=200000, openai=8192）で出力上限を検証する。
+  const localConn = connection({
+    name: "local",
+    in_project: false,
+    provider: "openai-compatible",
+    project_provider: null,
+    context_tokens: 8192,
+  });
+  assert.equal(
+    overrideOutputProblem(localConn, {
+      provider: "anthropic",
+      tokens: "",
+      output: "16384",
+    }),
+    null,
+  );
+  const switchedToAnthropic = overrideSave(localConn, {
+    ...EMPTY,
+    provider: "anthropic",
+    output: "16384",
+  });
+  assert.equal(switchedToAnthropic.kind, "save");
+  const cloudConn = connection({
+    name: "cloud",
+    in_project: false,
+    provider: "anthropic",
+    project_provider: null,
+    context_tokens: 200000,
+    cloud: true,
+  });
+  assert.notEqual(
+    overrideOutputProblem(cloudConn, {
+      provider: "openai-compatible",
+      tokens: "",
+      output: "10000",
+    }),
+    null,
+  );
+  assert.deepEqual(
+    overrideSave(cloudConn, {
+      ...EMPTY,
+      provider: "openai-compatible",
+      output: "10000",
+    }),
+    { kind: "invalid" },
+  );
 });
