@@ -33,6 +33,7 @@ export interface BuildCommandsOptions {
   readonly toggleAiFocus: () => void;
   readonly onOpenOverview?: () => void;
   readonly onOpenRelations?: () => void;
+  readonly onOpenAiWindow?: () => void;
 }
 
 /** コマンドパレット（Mod-K / Mod-Shift-P）に並べる操作一覧を組み立てる。 */
@@ -55,6 +56,7 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     toggleAiFocus,
     onOpenOverview,
     onOpenRelations,
+    onOpenAiWindow,
   } = opts;
   const go = (target: Screen, label: string, keywords: string): Command => ({
     id: `screen-${target}`,
@@ -135,6 +137,16 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
             keys: "Alt-Mod-A",
             screens: ["concept", "flow", "bible", "text"],
             run: toggleAiFocus,
+          } satisfies Command,
+        ]
+      : []),
+    ...(onOpenAiWindow !== undefined
+      ? [
+          {
+            id: "open-ai-window",
+            label: "AI ワークスペースを別ウィンドウで開く",
+            keywords: "ai window detach 別窓 ワークスペース ウィンドウ",
+            run: onOpenAiWindow,
           } satisfies Command,
         ]
       : []),

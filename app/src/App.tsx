@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { AiScreen } from "./ai/AiScreen.tsx";
+import { buildAiWindowContext } from "./ai/aiWindowSync.ts";
 import { findingsForScene } from "./ai/model.ts";
 import { buildCommands } from "./app/commands.ts";
 import { EditorWorkspace } from "./app/EditorWorkspace.tsx";
@@ -51,6 +52,7 @@ import {
   assetUrl,
   bookSettings,
   confirm,
+  currentProjectSnapshot,
   deleteAiKey,
   exportBook,
   exportOrders,
@@ -62,7 +64,13 @@ import {
   exportText,
   exportTyrano,
   exportUtage,
+  listI18nLanguages,
+  onAiWindowClosed,
+  onAiWindowMutated,
+  onAiWindowNavigate,
+  openAiWindow,
   prepareAiTask,
+  readComments,
   readingChoices,
   revealProject,
   routeStats,
@@ -74,11 +82,13 @@ import {
   setAiVia,
   setUiZoom,
   setViewMode,
+  syncAiContext,
 } from "./core/api.ts";
 import { PositionMap } from "./core/position.ts";
 import type {
   AssistData,
   BibleData,
+  CommentsData,
   EditorSettings,
   GraphLevel,
   IrDiagnostic,
@@ -96,6 +106,7 @@ import { hasMixedLineBreaks, lineBreakOf } from "./editor/state.ts";
 import { ExportScreen } from "./export/ExportScreen.tsx";
 import { type FlowView, SceneGraph } from "./graph/SceneGraph.tsx";
 import { PreferencesScreen } from "./preferences/PreferencesScreen.tsx";
+import { locateLine } from "./preview/locate.ts";
 import { PreviewScreen } from "./preview/PreviewScreen.tsx";
 import { CommandPalette } from "./shell/CommandPalette.tsx";
 import { KeepAlive } from "./shell/KeepAlive.tsx";
@@ -212,6 +223,20 @@ export function App() {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [ideasVersion, setIdeasVersion] = useState(0);
   const [plotVersion, setPlotVersion] = useState(0);
+  const [notesVersion, setNotesVersion] = useState(0);
+  const [commentsData, setCommentsData] = useState<CommentsData>({
+    comments: {},
+    problem: null,
+  });
+  const [aiWindowOpen, setAiWindowOpen] = useState(false);
+  const mutationSnapshotSeq = useRef(0);
+  const exportStopVoiceRef = useRef<(() => void) | null>(null);
+  const editorStopVoiceRef = useRef<(() => void) | null>(null);
+  // KeepAlive で隠れた出力画面・本文画面の収録ボイス再生を画面切替時に必ず止める（T5-15）。
+  useEffect(() => {
+    if (screen !== "export") exportStopVoiceRef.current?.();
+    if (screen !== "text") editorStopVoiceRef.current?.();
+  }, [screen]);
   /** プロット表示と AI 実行ワークベンチの間で共有する骨格候補の採用済み状態（T5-04）。 */
   const [adoptedSkeleton, setAdoptedSkeleton] = useState<{
     readonly run: number;
@@ -252,6 +277,8 @@ export function App() {
   const [modes, setModes] = useState<ReadonlyMap<string, ViewMode>>(new Map());
   const [savedVersion, setSavedVersion] = useState(0);
   const [openSeq, setOpenSeq] = useState(0);
+  const openSeqRef = useRef(openSeq);
+  openSeqRef.current = openSeq;
 
   const buffers = useRef(new Map<string, string>());
   const saved = useRef(new Map<string, string>());
@@ -264,6 +291,10 @@ export function App() {
   const aiRun = useRef(Date.now());
 
   const overlayOpenRef = useRef(false);
+  const openAiWorkspaceWindowRef = useRef<() => void>(() => {});
+  const onOpenAiWindow = useCallback(() => {
+    openAiWorkspaceWindowRef.current();
+  }, []);
   const canAiFocusView =
     !(screen === "flow" && flowView === "overview") &&
     !(screen === "bible" && bibleMode === "relations");
@@ -276,6 +307,8 @@ export function App() {
     overlayOpenRef,
     canAiFocusView,
     hasLeftListView,
+    onOpenAiWindow,
+    aiWindowOpen,
   });
 
   const latest = useRef<WorkspaceLatest>({
@@ -434,6 +467,7 @@ export function App() {
     setIdeasVersion,
     setPlotVersion,
     setLayoutVersion,
+    setNotesVersion,
     setSettingsDrafts,
     setModes,
     setSavedVersion,
@@ -450,6 +484,66 @@ export function App() {
   }, []);
 
   const projectRoot = project?.root ?? null;
+  // 行コメント（notes/comments.yaml）を作品開始・外部更新時に読む（T5-15）。
+  useEffect(() => {
+    void openSeq;
+    void notesVersion;
+    if (projectRoot === null) {
+      setCommentsData({ comments: {}, problem: null });
+      return;
+    }
+    let live = true;
+    readComments()
+      .then((data) => {
+        if (live) setCommentsData(data);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [projectRoot, openSeq, notesVersion]);
+
+  const aiWindowContext = useMemo(
+    () =>
+      buildAiWindowContext({
+        projectRoot,
+        screen,
+        currentScene,
+        dirty,
+        openSeq,
+        savedVersion,
+        settingsVersion,
+        ideasVersion,
+        plotVersion,
+      }),
+    [
+      projectRoot,
+      screen,
+      currentScene,
+      dirty,
+      openSeq,
+      savedVersion,
+      settingsVersion,
+      ideasVersion,
+      plotVersion,
+    ],
+  );
+  const aiWindowContextRef = useRef(aiWindowContext);
+  aiWindowContextRef.current = aiWindowContext;
+
+  openAiWorkspaceWindowRef.current = () => {
+    if (projectRoot === null) return;
+    openAiWindow(aiWindowContextRef.current)
+      .then(() => setAiWindowOpen(true))
+      .catch((e: unknown) => setError(String(e)));
+  };
+
+  // AI 別ウィンドウが開いている間は、メインウィンドウの現在地・更新世代を同期する（T5-17）。
+  useEffect(() => {
+    if (!aiWindowOpen) return;
+    void syncAiContext(aiWindowContext).catch(() => {});
+  }, [aiWindowOpen, aiWindowContext]);
+
   const aiConn = useAiConnections({
     projectRoot,
     openSeq,
@@ -780,6 +874,191 @@ export function App() {
     [session.leaveSettings],
   );
 
+  // AI 別ウィンドウの閉鎖・書き込み同期・画面遷移要求を受け取る（T5-17）。
+  const aiNavHandlersRef = useRef<{
+    onStoryWritten: typeof session.onStoryWritten;
+    closeFile: typeof closeFile;
+    showSummary: typeof showSummary;
+    selectScene: (scene: SceneSummary) => void;
+    goTo: (file: string, offset: number | null) => void;
+    openEntry: (path: string) => void;
+    selectScreen: (s: Screen) => void;
+    leaveSettings: (fn: () => void) => void;
+  }>({
+    onStoryWritten: session.onStoryWritten,
+    closeFile,
+    showSummary,
+    selectScene: () => {},
+    goTo: () => {},
+    openEntry,
+    selectScreen: session.selectScreen,
+    leaveSettings: session.leaveSettings,
+  });
+
+  useEffect(() => {
+    const unlistenClosed = onAiWindowClosed(() => setAiWindowOpen(false));
+    const unlistenMutated = onAiWindowMutated((event) => {
+      if (event.kind === "ideas") {
+        setIdeasVersion((v) => v + 1);
+        aiConn.bumpProvenance();
+        return;
+      }
+      if (event.kind === "plot") {
+        setPlotVersion((v) => v + 1);
+        return;
+      }
+      if (event.kind === "branches") {
+        aiWork.bumpBranchesVersion();
+        return;
+      }
+      const seq = ++mutationSnapshotSeq.current;
+      const expectedRoot = latest.current.project?.root ?? null;
+      const expectedOpenSeq = openSeqRef.current;
+      if (expectedRoot === null) return;
+      if (event.kind === "settings") {
+        setSettingsVersion((v) => v + 1);
+        void currentProjectSnapshot()
+          .then((snap) => {
+            if (
+              seq !== mutationSnapshotSeq.current ||
+              latest.current.project?.root !== expectedRoot ||
+              openSeqRef.current !== expectedOpenSeq ||
+              snap === null ||
+              snap.root !== expectedRoot
+            ) {
+              return;
+            }
+            setAssist(snap.assist);
+            aiNavHandlersRef.current.showSummary(snap.summary, snap.checks);
+          })
+          .catch((e: unknown) => {
+            if (
+              seq === mutationSnapshotSeq.current &&
+              openSeqRef.current === expectedOpenSeq
+            ) {
+              setError(`AI ウィンドウの変更反映に失敗しました：${String(e)}`);
+            }
+          });
+        return;
+      }
+      // story 変更：スナップショットのディスク基準（disk）だけを比較し、未保存編集中の別章を誤って上書きしない。
+      void currentProjectSnapshot()
+        .then((snap) => {
+          if (
+            seq !== mutationSnapshotSeq.current ||
+            latest.current.project?.root !== expectedRoot ||
+            openSeqRef.current !== expectedOpenSeq ||
+            snap === null ||
+            snap.root !== expectedRoot
+          ) {
+            return;
+          }
+          const nextPaths = new Set(snap.files.map((f) => f.path));
+          for (const existing of [...saved.current.keys()]) {
+            if (!nextPaths.has(existing)) {
+              if (latest.current.dirty.has(existing)) {
+                setConflicts((m) =>
+                  new Map(m).set(existing, { deleted: true }),
+                );
+              } else {
+                aiNavHandlersRef.current.closeFile(existing);
+              }
+            }
+          }
+          for (const f of snap.files) {
+            const diskText = f.disk;
+            if (
+              diskText !== undefined &&
+              diskText !== null &&
+              saved.current.get(f.path) !== diskText
+            ) {
+              aiNavHandlersRef.current.onStoryWritten(f.path, diskText);
+            }
+          }
+          setProject((p) =>
+            p === null
+              ? null
+              : {
+                  ...p,
+                  files: [
+                    ...new Set([
+                      ...snap.files.map((f) => f.path),
+                      ...[...latest.current.dirty].filter((d) =>
+                        saved.current.has(d),
+                      ),
+                    ]),
+                  ].sort(),
+                },
+          );
+          setAssist(snap.assist);
+          aiNavHandlersRef.current.showSummary(snap.summary, snap.checks);
+        })
+        .catch((e: unknown) => {
+          if (
+            seq === mutationSnapshotSeq.current &&
+            openSeqRef.current === expectedOpenSeq
+          ) {
+            setError(`AI ウィンドウの変更反映に失敗しました：${String(e)}`);
+          }
+        });
+    });
+    const unlistenNavigate = onAiWindowNavigate((target) => {
+      const h = aiNavHandlersRef.current;
+      switch (target.kind) {
+        case "scene": {
+          const sc = latest.current.project?.summary.scenes.find(
+            (s) => s.id === target.sceneId,
+          );
+          if (sc !== undefined) h.leaveSettings(() => h.selectScene(sc));
+          break;
+        }
+        case "location": {
+          let resolvedOffset = target.offset;
+          if (target.lineId != null && target.lineId !== "") {
+            const liveText = buffers.current.get(target.file);
+            if (liveText !== undefined) {
+              const utf16 = locateLine(liveText, target.lineId, target.offset);
+              if (utf16 !== null) {
+                resolvedOffset = new PositionMap(liveText).utf16ToByte(utf16);
+              }
+            }
+          }
+          h.leaveSettings(() => h.goTo(target.file, resolvedOffset));
+          break;
+        }
+        case "entry":
+          if (target.path === "") h.selectScreen("bible");
+          else h.openEntry(target.path);
+          break;
+        case "plot":
+          h.leaveSettings(() => {
+            setFlowView("plot");
+            if (target.file !== null || target.route !== null) {
+              plotFocusSeq.current += 1;
+              setPlotFocusSynopsis({
+                file: target.file,
+                route: target.route,
+                seq: plotFocusSeq.current,
+              });
+            }
+            setScreen("flow");
+          });
+          break;
+        case "concept":
+          h.selectScreen("concept");
+          break;
+        case "flow":
+          h.selectScreen("flow");
+          break;
+      }
+    });
+    return () => {
+      void unlistenClosed.then((f) => f());
+      void unlistenMutated.then((f) => f());
+      void unlistenNavigate.then((f) => f());
+    };
+  }, [aiConn.bumpProvenance, aiWork.bumpBranchesVersion]);
+
   const goTo = useCallback(
     (file: string, byteOffset: number | null, stay = false) => {
       const text = buffers.current.get(file);
@@ -809,6 +1088,17 @@ export function App() {
     (target: SceneSummary) => goTo(target.file, target.span[0]),
     [goTo],
   );
+
+  aiNavHandlersRef.current = {
+    onStoryWritten: session.onStoryWritten,
+    closeFile,
+    showSummary,
+    selectScene,
+    goTo,
+    openEntry,
+    selectScreen: session.selectScreen,
+    leaveSettings: session.leaveSettings,
+  };
 
   const goToRef = useRef(goTo);
   goToRef.current = goTo;
@@ -1026,6 +1316,7 @@ export function App() {
         toggleAiFocus: panelLayout.toggleCurrentAiFocus,
         onOpenOverview: openOverview,
         onOpenRelations: openRelations,
+        onOpenAiWindow,
       }),
     [
       viewPrefs,
@@ -1042,6 +1333,7 @@ export function App() {
       panelLayout.toggleCurrentAiFocus,
       openOverview,
       openRelations,
+      onOpenAiWindow,
     ],
   );
 
@@ -1201,6 +1493,11 @@ export function App() {
                       openSeq={openSeq}
                       settingsVersion={settingsVersion}
                       savedVersion={savedVersion}
+                      notesVersion={notesVersion}
+                      commentsData={commentsData}
+                      onCommentsUpdated={setCommentsData}
+                      onNotesMutated={() => setNotesVersion((v) => v + 1)}
+                      stopVoiceRef={editorStopVoiceRef}
                       currentFile={currentFile}
                       currentText={currentText}
                       savedText={savedText}
@@ -1609,9 +1906,13 @@ export function App() {
                         <KeepAlive active={screen === "export"}>
                           <ExportScreen
                             summary={project.summary}
+                            notesVersion={notesVersion}
                             unsaved={dirty.size}
                             load={scriptSheet}
                             write={exportScript}
+                            assetUrl={assetUrl}
+                            stopVoiceRef={exportStopVoiceRef}
+                            loadLanguages={listI18nLanguages}
                             writeRenpy={exportRenpy}
                             writeTyrano={exportTyrano}
                             writeUtage={exportUtage}
@@ -1652,6 +1953,8 @@ export function App() {
                             onChooseConnection={aiConn.chooseTaskConnection}
                             scenes={project.summary.scenes}
                             currentScene={currentScene}
+                            onOpenWindow={onOpenAiWindow}
+                            detachedWindowOpen={aiWindowOpen}
                             running={aiWork.aiRunState}
                             results={aiWork.aiResults}
                             history={aiWork.aiHistory}
@@ -1678,18 +1981,19 @@ export function App() {
                             branches={aiWork.aiBranchState}
                             onBranchDiff={aiBranchDiff}
                             onBranchMerge={(name) =>
-                              aiBranchMerge(name).finally(() =>
-                                aiWork.bumpBranchesVersion(),
+                              aiBranchMerge(name, project.sessionId).finally(
+                                () => aiWork.bumpBranchesVersion(),
                               )
                             }
                             onBranchDelete={async (name) => {
+                              const expected = project.sessionId;
                               const ok = await confirm(
                                 `AI のブランチ ${name} を、取り込まずに捨てます。元に戻せません。`,
                                 "AIのブランチを破棄",
                               );
                               if (!ok) return false;
                               try {
-                                await aiBranchDelete(name);
+                                await aiBranchDelete(name, expected);
                               } finally {
                                 aiWork.bumpBranchesVersion();
                               }

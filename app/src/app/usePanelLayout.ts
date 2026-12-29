@@ -65,6 +65,9 @@ export interface UsePanelLayoutOptions {
   readonly canAiFocusView?: boolean;
   /** 現在のサブビューが左一覧を持つかの上書き（相関図では false。T5-14）。 */
   readonly hasLeftListView?: boolean;
+  /** AI ワークスペースを別ウィンドウで開く（T5-17）。 */
+  readonly onOpenAiWindow?: () => void;
+  readonly aiWindowOpen?: boolean;
 }
 
 export function usePanelLayout({
@@ -74,6 +77,8 @@ export function usePanelLayout({
   overlayOpenRef,
   canAiFocusView = true,
   hasLeftListView,
+  onOpenAiWindow,
+  aiWindowOpen = false,
 }: UsePanelLayoutOptions) {
   /** 右の欄の開け閉め（画面ごとに覚える）・狭い窓のドロワー・AI フォーカス。 */
   const [panels, setPanels] = useState<PanelState>(() => ({
@@ -340,6 +345,8 @@ export function usePanelLayout({
       onPreset,
       onResetWidth,
       onToggleAiFocus: toggleCurrentAiFocus,
+      onOpenAiWindow,
+      aiWindowOpen,
     }),
     [
       contextWidth,
@@ -356,6 +363,8 @@ export function usePanelLayout({
       onPreset,
       onResetWidth,
       toggleCurrentAiFocus,
+      onOpenAiWindow,
+      aiWindowOpen,
     ],
   );
 

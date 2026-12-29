@@ -696,6 +696,7 @@ body {
   color: var(--ink);
 }
 
+.panel-width-btn.is-active,
 .panel-width-btn[aria-pressed="true"] {
   background: var(--accent-tint);
   color: var(--accent-strong);
@@ -3120,7 +3121,8 @@ button.sb-btn:hover {
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
@@ -9140,4 +9142,250 @@ button.sb-btn:hover {
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-2);
+}
+
+/* ---- 実制作支援：行メモ・多言語翻訳・収録ボイス・台本絞り込み（T5-15、D101） ---- */
+
+.cm-line.cm-comment-line {
+  box-shadow: inset -3px 0 0 var(--warn);
+}
+
+.cm-line.cm-ai-line.cm-comment-line {
+  box-shadow:
+    inset 3px 0 0 var(--ai-line),
+    inset -3px 0 0 var(--warn);
+}
+
+.cm-writing .cm-line.cm-ai-line.cm-comment-line,
+.cm-writing .cm-line.cm-ai-edited-line.cm-comment-line {
+  box-shadow: inset -3px 0 0 var(--warn);
+}
+
+.notes-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.notes-line-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.notes-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.notes-line-snippet {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.notes-voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.notes-editor-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.notes-kind-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.notes-inline-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.notes-inline-label-text {
+  flex: none;
+  white-space: nowrap;
+}
+
+.notes-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  resize: vertical;
+}
+
+.notes-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.notes-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+
+.notes-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notes-comment-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.notes-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.notes-add-lang {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.notes-add-lang > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.notes-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notes-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  color: var(--text-2);
+}
+
+.notes-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel-bg-2);
+  overflow: hidden;
+}
+
+.notes-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.export-char-filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--panel-bg);
+}
+
+.export-char-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.export-char-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-small);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.export-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.export-voice-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-voice-btn {
+  padding: 0 6px;
+  min-height: 22px;
+}
+
+/* ---- AI ワークスペース別ウィンドウ（T5-17、D101） ---- */
+
+.ai-window-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.ai-window-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg-2);
+  flex: none;
+}
+
+.ai-window-title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ai-window-follow {
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.ai-window-body {
+  flex: 1;
+  min-height: 0;
 }

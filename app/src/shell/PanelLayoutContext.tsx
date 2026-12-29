@@ -28,6 +28,8 @@ export interface PanelLayoutContextValue {
   readonly onPreset: (preset: PanelPreset) => void;
   readonly onResetWidth: () => void;
   readonly onToggleAiFocus: () => void;
+  readonly onOpenAiWindow?: () => void;
+  readonly aiWindowOpen?: boolean;
 }
 
 export const PanelLayoutContext = createContext<PanelLayoutContextValue | null>(
@@ -213,6 +215,21 @@ export function PanelWidthBar() {
           onClick={ctx.onToggleAiFocus}
         >
           {ctx.aiFocus ? "AI フォーカス中" : "AI フォーカス"}
+        </button>
+      )}
+      {ctx.canAiFocus && ctx.onOpenAiWindow !== undefined && (
+        <button
+          type="button"
+          className={
+            ctx.aiWindowOpen === true
+              ? "panel-width-btn is-active"
+              : "panel-width-btn"
+          }
+          aria-pressed={ctx.aiWindowOpen === true}
+          title="AI ワークスペースを別ウィンドウで開く"
+          onClick={ctx.onOpenAiWindow}
+        >
+          {ctx.aiWindowOpen === true ? "別窓前面" : "別窓"}
         </button>
       )}
     </div>

@@ -129,6 +129,8 @@ export interface UseAiWorkflowOptions {
   readonly setSavedVersion: Dispatch<SetStateAction<number>>;
   readonly setSettingsVersion: Dispatch<SetStateAction<number>>;
   readonly setPlotVersion: Dispatch<SetStateAction<number>>;
+  /** AI 別ウィンドウ等で、メイン画面に未保存変更がある章への本文書き込みを全面禁止する（T5-17）。 */
+  readonly blockDirtyStoryWrites?: boolean;
 }
 
 /** AI タスク実行・提案採用・下書き・プロット支援・要約・自律実行・AIブランチ（T3-7〜T3-10・T4-4〜T4-6）。 */
@@ -157,6 +159,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     setSavedVersion,
     setSettingsVersion,
     setPlotVersion,
+    blockDirtyStoryWrites = false,
   } = opts;
 
   const sessionKey = `${projectRoot ?? ""}\u0000${openSeq}`;
@@ -267,6 +270,15 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     setFieldDecisions(new Map());
     setHiddenResults(new Set());
   }, [projectRoot, openSeq]);
+
+  // ウィンドウ閉鎖・アンマウント時に走っている AI 実行を確実にキャンセルする（T5-17）。
+  useEffect(() => {
+    return () => {
+      if (taskRun.current !== null) void cancelAi(taskRun.current);
+      if (summarizing.current !== null) void cancelAi(summarizing.current);
+      if (autoRunning.current !== null) void cancelAi(autoRunning.current);
+    };
+  }, []);
 
   // 実行の進み具合（届いた文字の数）。
   useEffect(() => {
@@ -441,6 +453,11 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           text: `${file} は外部の変更とぶつかっています。選んでから実行します`,
           ok: false,
         };
+      if (blockDirtyStoryWrites && latest.current.dirty.has(file))
+        return {
+          text: `${file} には未保存の編集があります。メインウィンドウで保存してから下書きを書き込んでください`,
+          ok: false,
+        };
       const text = buffers.current.get(file);
       if (text === undefined)
         return { text: `${file} が開かれていません`, ok: false };
@@ -481,7 +498,14 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           return { text: result.reason, ok: false };
       }
     },
-    [applyWrittenText, buffers, latest, saved, setConflicts],
+    [
+      applyWrittenText,
+      blockDirtyStoryWrites,
+      buffers,
+      latest,
+      saved,
+      setConflicts,
+    ],
   );
 
   /**
@@ -870,6 +894,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (text === undefined) return `${d.file} が開かれていません`;
       if (latest.current.conflicts.has(d.file))
         return `${d.file} は外部の変更とぶつかっています。選んでから書きます`;
+      if (blockDirtyStoryWrites && latest.current.dirty.has(d.file))
+        return `${d.file} には未保存の編集があります。メインウィンドウで保存してから要約を更新してください`;
       try {
         const result = await setSceneSummary(
           d.file,
@@ -903,7 +929,14 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         return String(e);
       }
     },
-    [applyWrittenText, buffers, latest, saved, setConflicts],
+    [
+      applyWrittenText,
+      blockDirtyStoryWrites,
+      buffers,
+      latest,
+      saved,
+      setConflicts,
+    ],
   );
 
   /** 章のシーンの要約をまとめて作り直す（T3-10）。 */
@@ -973,7 +1006,12 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     }).then(keep);
     void onAiDraftWritten((w) => {
       // 作品を開き直した後に届いた古い自律実行の書き込みは無視する。
-      if (autoRunning.current === null) return;
+      if (
+        autoRunning.current === null ||
+        (w.run !== undefined && w.run !== autoRunning.current)
+      ) {
+        return;
+      }
       // コアが書く前の本文（エディタがまだ送っていない編集があれば、置き換えずに選ばせる）。
       const before = w.before ?? buffers.current.get(w.file) ?? w.text;
       whenIdle(() =>
@@ -1200,7 +1238,10 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           );
           continue;
         }
-        if (adoptOpts?.blockDirty === true && latest.current.dirty.has(file)) {
+        if (
+          (adoptOpts?.blockDirty === true || blockDirtyStoryWrites) &&
+          latest.current.dirty.has(file)
+        ) {
           parts.push(
             `${file} には保存していない編集があります。先に本文を保存（⌘S）してから修正案を採用してください`,
           );
@@ -1254,6 +1295,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       return { message: parts.join("\n"), changes, priorLineProvenance };
     },
     [
+      blockDirtyStoryWrites,
       buffers,
       latest,
       mergeBases,
@@ -1282,6 +1324,14 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       priorFieldProvenance?: readonly PriorFieldProvenance[],
     ): Promise<string | null> => {
       if (changes.length === 0) return null;
+      if (blockDirtyStoryWrites) {
+        const dirtyTarget = changes.find((c) =>
+          latest.current.dirty.has(c.path),
+        );
+        if (dirtyTarget !== undefined) {
+          return `${dirtyTarget.path} には未保存の編集があります。メインウィンドウで保存してから元に戻してください`;
+        }
+      }
       const capturedSession = sessionKeyRef.current;
       try {
         const res = await restoreFiles(
@@ -1313,6 +1363,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       }
     },
     [
+      blockDirtyStoryWrites,
       buffers,
       latest,
       mergeBases,

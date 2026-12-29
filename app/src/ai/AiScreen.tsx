@@ -101,6 +101,12 @@ interface Props {
   readonly scenes: readonly SceneSummary[];
   /** エディタの今のシーン（対象のシーンの初めの値）。 */
   readonly currentScene: string | null;
+  /** 別ウィンドウ連動中など、`currentScene` の変化へシーン選択を自動追従させるか（T5-17）。 */
+  readonly followCurrentScene?: boolean;
+  /** AI ワークスペースを別ウィンドウで開く（メインウィンドウのみ渡す。T5-17）。 */
+  readonly onOpenWindow?: (() => void) | null;
+  /** AI 別ウィンドウがすでに開いているか（T5-17）。 */
+  readonly detachedWindowOpen?: boolean;
   readonly running: RunState | null;
   /** タスクごとの最後の結果。 */
   readonly results: ReadonlyMap<string, RunResult>;
@@ -230,6 +236,9 @@ export function AiScreen({
   onChooseConnection,
   scenes,
   currentScene,
+  followCurrentScene = false,
+  onOpenWindow = null,
+  detachedWindowOpen = false,
   running,
   results,
   history,
@@ -290,6 +299,11 @@ export function AiScreen({
     setSelected(request.task);
     setSelectedFile(null);
   }, [request]);
+  // 別ウィンドウの連動 ON 時は、メイン画面のシーン選択変化へ自動追従する（T5-17）。
+  useEffect(() => {
+    if (!followCurrentScene || currentScene === null) return;
+    setScene(currentScene);
+  }, [followCurrentScene, currentScene]);
   // タスク・対象（シーン、骨格のルート）・接続先・確認設定が変わったら、見た中身は古い。
   useEffect(() => {
     void info?.task.id;
@@ -621,6 +635,16 @@ export function AiScreen({
             >
               {metaOpen ? "設定・文脈を閉じる" : "設定・文脈"}
             </button>
+            {onOpenWindow !== null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                title="AI ワークスペースを独立ウィンドウで開く（デュアルディスプレイ等で並行作業できます）"
+                onClick={onOpenWindow}
+              >
+                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+              </button>
+            )}
           </header>
           {metaOpen && (
             <section

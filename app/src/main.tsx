@@ -6,7 +6,8 @@ import "./styles/components.css";
 import "./styles/app.css";
 import "./styles/preview.css";
 import { App } from "./App.tsx";
-import { isPreviewWindow, setUiZoom } from "./core/api.ts";
+import { AiWindow } from "./ai/AiWindow.tsx";
+import { isAiWindow, isPreviewWindow, setUiZoom } from "./core/api.ts";
 import { PreviewWindow } from "./preview/PreviewWindow.tsx";
 import { applyTheme, loadViewPrefs } from "./shell/viewPrefs.ts";
 
@@ -21,8 +22,14 @@ const root = document.getElementById("root");
 if (root !== null) {
   createRoot(root).render(
     <StrictMode>
-      {/* プレビューの別ウィンドウ（T2-4）は、プレビューの画面だけを出す。 */}
-      {isPreviewWindow() ? <PreviewWindow /> : <App />}
+      {/* プレビュー（T2-4）と AI ワークスペース（T5-17）の別ウィンドウは専用画面だけを出す。 */}
+      {isPreviewWindow() ? (
+        <PreviewWindow />
+      ) : isAiWindow() ? (
+        <AiWindow />
+      ) : (
+        <App />
+      )}
     </StrictMode>,
   );
 }

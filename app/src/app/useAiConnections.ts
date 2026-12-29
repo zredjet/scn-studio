@@ -12,6 +12,7 @@ import {
   aiTaskList,
   cancelAi,
   clearAiTaskConnections,
+  onAiConnectionsChanged,
   setAiActiveConnection,
   setAiCloudConfirm,
   setAiTaskConnection,
@@ -82,11 +83,18 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
   >(null);
   const [aiTasksError, setAiTasksError] = useState<string | null>(null);
 
+  const [provenanceVersion, setProvenanceVersion] = useState(0);
+  const bumpProvenance = useCallback(
+    () => setProvenanceVersion((n) => n + 1),
+    [],
+  );
+
   // AIが書いた行と項目を取り直す（作品を開いたとき、保存・読み込み直し・設定ファイルが変わったたびに）。
   useEffect(() => {
     void openSeq;
     void savedVersion;
     void settingsVersion;
+    void provenanceVersion;
     if (projectRoot === null) return;
     let live = true;
     aiLines()
@@ -104,7 +112,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     return () => {
       live = false;
     };
-  }, [projectRoot, openSeq, savedVersion, settingsVersion]);
+  }, [projectRoot, openSeq, savedVersion, settingsVersion, provenanceVersion]);
 
   /** AI の接続先とタスク一覧をまとめて取り直す（古い応答は連番で捨て、設定変更の完了と同期する。D093）。 */
   const refreshAi = useCallback(async () => {
@@ -164,6 +172,18 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     void settingsVersion;
     void refreshAi();
   }, [projectRoot, openSeq, settingsVersion, refreshAi]);
+
+  // 別ウィンドウ・環境設定で端末 AI 設定や API キーが変わったら即座に再読込する（T5-17）。
+  useEffect(() => {
+    let live = true;
+    const unlisten = onAiConnectionsChanged(() => {
+      if (live) void refreshAi();
+    });
+    return () => {
+      live = false;
+      void unlisten.then((f) => f());
+    };
+  }, [refreshAi]);
 
   /**
    * 走っている回を取り消し、後で届く結果を捨てる（走っていた接続先は「取り消した」にする）。
@@ -290,6 +310,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     aiTasksSettingsProblem,
     aiTasksError,
     refreshAi,
+    bumpProvenance,
     runAiTest,
     cancelTest,
     aiChanged,
