@@ -407,10 +407,14 @@ pub(crate) enum EndReason {
 pub(crate) trait Observer<'a> {
     /// シーンに入った（ジャンプ、呼び出し、選択肢の行の `-> ID`）。
     fn entered(&mut self, _scene: &'a str) {}
+    /// `@戻る` で呼び出し元のシーンへ戻った（T5-13 俯瞰ダッシュボード用）。
+    fn returned(&mut self, _scene: &'a str) {}
     /// `@if`・`@elif` の条件を評価した（真になるまで、上から順に）。
     fn branch(&mut self, _scene: &'a str, _branch: &'a IrBranch, _value: bool) {}
     /// `@設定` で変数に値を入れた（`value` は入れた後の値。T4-24）。
     fn assigned(&mut self, _var: &str, _value: &Value) {}
+    /// `@設定` が有効に書き込まれたとき、シーンとスパン付きで知らせる（T5-13 俯瞰ダッシュボード用）。
+    fn assigned_at(&mut self, _scene: &'a str, _span: Span, _var: &str, _value: &Value) {}
     /// `@エンディング` に着いた（`vars` は着いたときの変数）。
     fn ending(&mut self, _scene: &'a str, _id: Option<&'a str>, _vars: &Variables) {}
     /// 選択肢に着いたが、選べる選択肢が1つも無かった。
@@ -454,8 +458,8 @@ impl<'a> Searcher<'a> {
             .map(|v| &v.ty)
     }
 
-    /// `@設定`：誤りなら書かない。宣言の型に合わない値も書かない。
-    fn set(&self, vars: &mut Variables, var: &str, op: &str, value: &IrExpr) {
+    /// `@設定`：誤りなら書かない。宣言の型に合わない値も書かない。書き込んだら `true`。
+    fn set(&self, vars: &mut Variables, var: &str, op: &str, value: &IrExpr) -> bool {
         let new = evaluate(value, vars).and_then(|v| match (op, v) {
             ("=", v) => Some(v),
             ("+=", Value::Int(d)) => match vars.get(var) {
@@ -472,7 +476,9 @@ impl<'a> Searcher<'a> {
             && fits(self.declared(var), &new)
         {
             vars.insert(var.to_owned(), new);
+            return true;
         }
+        false
     }
 
     /// 選択肢か目的の命令に着くまで実行する。`obs` は、入ったシーンと評価した条件を見る。
@@ -505,10 +511,18 @@ impl<'a> Searcher<'a> {
             }
             top.index += 1;
             match op {
-                Op::Set { var, op, value, .. } => {
-                    self.set(&mut m.vars, var, op, value);
+                Op::Set {
+                    span,
+                    var,
+                    op,
+                    value,
+                } => {
+                    let written = self.set(&mut m.vars, var, op, value);
                     if let Some(now) = m.vars.get(var) {
                         obs.assigned(var, now);
+                        if written {
+                            obs.assigned_at(m.scene, *span, var, now);
+                        }
                     }
                 }
                 Op::Choice { span, options, .. } => {
@@ -565,6 +579,7 @@ impl<'a> Searcher<'a> {
                     Some((scene, frames)) => {
                         m.scene = scene;
                         m.frames = frames;
+                        obs.returned(m.scene);
                     }
                     None => return Outcome::End(EndReason::DeadEnd),
                 },
@@ -809,7 +824,9 @@ fn shortest_steps_to_scene(project: &Project, ir: &Ir, scene_id: &str) -> Option
                 };
                 top.index += 1;
                 match op {
-                    Op::Set { var, op, value, .. } => searcher.set(&mut m.vars, var, op, value),
+                    Op::Set { var, op, value, .. } => {
+                        searcher.set(&mut m.vars, var, op, value);
+                    }
                     Op::Choice { span, options, .. } => {
                         break 'run Outcome::Choice(m, *span, options);
                     }
@@ -960,7 +977,9 @@ pub fn scene_entry_stage(project: &Project, ir: &Ir, scene_id: &str) -> crate::p
             | Op::Hide { .. }
             | Op::Bgm { .. }
             | Op::BgmStop { .. } => apply_stage_op(&mut stage, op),
-            Op::Set { var, op, value, .. } => searcher.set(&mut m.vars, var, op, value),
+            Op::Set { var, op, value, .. } => {
+                searcher.set(&mut m.vars, var, op, value);
+            }
             Op::Choice { span, options, .. } => {
                 let chosen = steps
                     .get(step_idx)
@@ -1536,7 +1555,9 @@ impl<'a> Reader<'_, 'a> {
                     text: resolved(text, &m.vars),
                 }),
                 Op::Break { .. } => self.items.push(ReadingItem::Break),
-                Op::Set { var, op, value, .. } => self.searcher.set(&mut m.vars, var, op, value),
+                Op::Set { var, op, value, .. } => {
+                    self.searcher.set(&mut m.vars, var, op, value);
+                }
                 Op::Choice {
                     span,
                     prompt,

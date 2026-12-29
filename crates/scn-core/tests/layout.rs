@@ -208,3 +208,83 @@ fn unknown_level_is_an_error() {
     assert!(!dir.join("layout.json").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 相関図の配置（`relation`）も保存・読込・自動整列でき、空のときは出力しない（T5-14、D100）。
+#[test]
+fn relation_level_round_trip_and_omitted_when_empty() {
+    let dir = temp_dir("relation");
+    let mut layout = Layout::default();
+    layout
+        .scene
+        .insert("s010".into(), Point { x: 10.0, y: 20.0 });
+    // relation が空ならキーを出さない（既存 layout.json と差分を出さない）。
+    assert!(!layout_text(&layout).contains("\"relation\""));
+
+    update_layout(&dir, "scene", &points(&[("s010", 10.0, 20.0)]), false).unwrap();
+    update_layout(
+        &dir,
+        "relation",
+        &points(&[("akari", 120.4, 80.6), ("tsumugi", -40.0, 15.0)]),
+        false,
+    )
+    .unwrap();
+    let text = fs::read_to_string(dir.join("layout.json")).unwrap();
+    assert!(text.contains("\"relation\""));
+    let loaded = read_layout(&dir);
+    assert_eq!(loaded.problem, None);
+    assert_eq!(loaded.layout.relation["akari"], Point { x: 120.0, y: 81.0 });
+    assert_eq!(
+        loaded.layout.relation["tsumugi"],
+        Point { x: -40.0, y: 15.0 }
+    );
+    assert_eq!(loaded.layout.scene["s010"], Point { x: 10.0, y: 20.0 });
+
+    // relation だけ自動整列でクリアしても scene は残る。
+    update_layout(&dir, "relation", &BTreeMap::new(), true).unwrap();
+    let after = read_layout(&dir);
+    assert!(after.layout.relation.is_empty());
+    assert_eq!(after.layout.scene["s010"], Point { x: 10.0, y: 20.0 });
+    let text_after = fs::read_to_string(dir.join("layout.json")).unwrap();
+    assert!(!text_after.contains("\"relation\""));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 回帰テスト（M5/M1）：キャラクター ID をリネームすると `layout.json` の `relation` キーも追随する。
+#[test]
+fn renaming_character_id_updates_relation_layout_key() {
+    let dir = temp_dir("rename-relation");
+    fs::write(dir.join("project.toml"), "format_version = 0\n").unwrap();
+    fs::create_dir_all(dir.join("bible/types")).unwrap();
+    fs::create_dir_all(dir.join("bible/entries/character")).unwrap();
+    fs::write(
+        dir.join("bible/types/character.yaml"),
+        "name: キャラクター\nbuiltin: character\nfields:\n  - { key: name, label: 名前, type: text }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("bible/entries/character/akari.md"),
+        "---\nid: akari\nname: 灯\n---\n",
+    )
+    .unwrap();
+    update_layout(&dir, "scene", &points(&[("s010", 5.0, 6.0)]), false).unwrap();
+    update_layout(&dir, "relation", &points(&[("akari", 120.0, 80.0)]), false).unwrap();
+
+    let mut ws = Workspace::open(&dir).unwrap();
+    let target = scn_core::rename::RenameTarget::EntryId {
+        type_id: "character".to_owned(),
+        id: "akari".to_owned(),
+    };
+    let plan =
+        scn_core::rename::plan_rename(ws.project(), ws.root(), &target, "akari_new").unwrap();
+    assert!(plan.layout.is_some());
+    ws.rename(&target, "akari_new").unwrap();
+
+    let loaded = read_layout(&dir);
+    assert!(!loaded.layout.relation.contains_key("akari"));
+    assert_eq!(
+        loaded.layout.relation["akari_new"],
+        Point { x: 120.0, y: 80.0 }
+    );
+    assert_eq!(loaded.layout.scene["s010"], Point { x: 5.0, y: 6.0 });
+    let _ = fs::remove_dir_all(&dir);
+}

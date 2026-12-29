@@ -23,8 +23,8 @@ pub const LAYOUT_FILE: &str = "layout.json";
 /// 形の版。
 pub const LAYOUT_VERSION: u64 = 1;
 
-/// 粒度の名前（`graph::Level` の JSON の名前と同じ）。
-pub const LAYOUT_LEVELS: [&str; 3] = ["scene", "chapter", "route"];
+/// 粒度の名前（`graph::Level` の JSON の名前と同じ ＋ 相関図の `relation`）。
+pub const LAYOUT_LEVELS: [&str; 4] = ["scene", "chapter", "route", "relation"];
 
 /// ノードの位置。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -33,12 +33,13 @@ pub struct Point {
     pub y: f64,
 }
 
-/// 配置。粒度ごとに、ノードのID（シーンID、章のファイル、ルートの名前）と位置。
+/// 配置。粒度ごとに、ノードのID（シーンID、章のファイル、ルートの名前、キャラクターID）と位置。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Layout {
     pub scene: BTreeMap<String, Point>,
     pub chapter: BTreeMap<String, Point>,
     pub route: BTreeMap<String, Point>,
+    pub relation: BTreeMap<String, Point>,
 }
 
 impl Layout {
@@ -48,6 +49,7 @@ impl Layout {
             "scene" => Some(&self.scene),
             "chapter" => Some(&self.chapter),
             "route" => Some(&self.route),
+            "relation" => Some(&self.relation),
             _ => None,
         }
     }
@@ -57,6 +59,7 @@ impl Layout {
             "scene" => Some(&mut self.scene),
             "chapter" => Some(&mut self.chapter),
             "route" => Some(&mut self.route),
+            "relation" => Some(&mut self.relation),
             _ => None,
         }
     }
@@ -196,6 +199,10 @@ pub fn layout_text(layout: &Layout) -> String {
     object.insert("scene".into(), level(&layout.scene));
     object.insert("chapter".into(), level(&layout.chapter));
     object.insert("route".into(), level(&layout.route));
+    // 相関図の位置は入っているときだけ出力し、既存の `layout.json` との差分を出さない（T5-14、D100）。
+    if !layout.relation.is_empty() {
+        object.insert("relation".into(), level(&layout.relation));
+    }
     let mut text = serde_json::to_string_pretty(&Value::Object(object)).unwrap_or_default();
     text.push('\n');
     text

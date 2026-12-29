@@ -992,6 +992,11 @@ pub fn plan_rename(
                 settings.set(&entry.path, next);
             }
             if is_character {
+                layout = Some(LayoutRename {
+                    level: "relation".to_owned(),
+                    from: old.clone(),
+                    to: new.to_owned(),
+                });
                 // 書き換えられなければ断る（変数の名前空間、素材カタログと Ren'Py のキーがずれるため）。
                 let cannot = |file: &str| {
                     format!(

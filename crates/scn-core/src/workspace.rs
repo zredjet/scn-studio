@@ -3423,7 +3423,16 @@ impl Workspace {
                 let template = crate::scaffold::type_template(id).ok_or_else(|| {
                     ProjectError::Refused(format!("型のテンプレート {id} はありません"))
                 })?;
-                copied_type(template.text, type_id, name)?
+                let char_type = self.project.bible.character_type();
+                let source_text =
+                    if id == crate::relations::RELATIONSHIP_TYPE && char_type != "character" {
+                        template
+                            .text
+                            .replace("ref<character>", &format!("ref<{char_type}>"))
+                    } else {
+                        template.text.to_owned()
+                    };
+                copied_type(&source_text, type_id, name)?
             }
             TypeSource::Type { id } => {
                 let source_path = self.root.join(self.type_path(id)?);
@@ -3439,6 +3448,127 @@ impl Workspace {
         let dir = self.root.join("bible/types");
         fs::create_dir_all(&dir).map_err(|source| ProjectError::Write { path: dir, source })?;
         self.write_settings_file(&file, &text)?;
+        Ok(file)
+    }
+
+    /// 相関図から新しい関係エントリを原子的に作成する（T5-14、D100）。
+    /// 関係型がまだ無ければ標準テンプレートから型も同時に作成し（カスタムキャラ型 ID も自動反映）、
+    /// 途中で失敗した場合は作成した型ファイルを巻き戻す。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_relationship(
+        &mut self,
+        id: &str,
+        from: &str,
+        to: &str,
+        kind: &str,
+        from_view: Option<&str>,
+        to_view: Option<&str>,
+    ) -> Result<String, ProjectError> {
+        let char_type = self.project.bible.character_type().to_owned();
+        let char_name = |cid: &str| -> Option<String> {
+            self.project
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.type_id == char_type && e.id == cid)
+                .map(|e| {
+                    e.fields
+                        .get("name")
+                        .and_then(crate::bible::scalar_text)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| e.id.clone())
+                })
+        };
+        let Some(from_name) = char_name(from) else {
+            return Err(ProjectError::Refused(format!(
+                "人物 {from} が設定DBに見つかりません"
+            )));
+        };
+        let Some(to_name) = char_name(to) else {
+            return Err(ProjectError::Refused(format!(
+                "相手 {to} が設定DBに見つかりません"
+            )));
+        };
+
+        let existing_rel_type = self
+            .project
+            .bible
+            .types
+            .iter()
+            .find(|t| {
+                t.id == crate::relations::RELATIONSHIP_TYPE
+                    && crate::relations::is_relationship_type(t, &char_type)
+            })
+            .or_else(|| {
+                self.project
+                    .bible
+                    .types
+                    .iter()
+                    .find(|t| crate::relations::is_relationship_type(t, &char_type))
+            })
+            .map(|t| t.id.clone());
+
+        let (type_id, needs_type) = match existing_rel_type {
+            Some(tid) => (tid, false),
+            None => (crate::relations::RELATIONSHIP_TYPE.to_owned(), true),
+        };
+
+        let entry_name = format!("{from_name}と{to_name}");
+        // ディスクへ書き込む前に ID 重複・書式・パス安全性をすべて検証する。
+        let file = self.check_new_entry(&type_id, id, &entry_name, needs_type)?;
+        let dir = format!("bible/entries/{type_id}");
+        let invalid =
+            |message: &str| error(&self.root.join(&dir), io::ErrorKind::InvalidInput, message);
+
+        let mut text = format!("---\nid: {}\n---\n", yaml_scalar(id));
+        let mut pairs: Vec<(&str, String)> = vec![
+            ("name", entry_name),
+            ("from", from.to_owned()),
+            ("to", to.to_owned()),
+        ];
+        if !kind.trim().is_empty() {
+            pairs.push(("kind", kind.trim().to_owned()));
+        }
+        if let Some(v) = from_view.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("from_view", v.to_owned()));
+        }
+        if let Some(v) = to_view.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("to_view", v.to_owned()));
+        }
+        for (k, v) in pairs {
+            text = set_field(&text, k, &serde_json::Value::String(v))
+                .map_err(|e| invalid(&e.to_string()))?;
+        }
+
+        // 必要なら型を先に作る（失敗時やエントリ書込失敗時は型ファイルを巻き戻す）。
+        let created_type_file = if needs_type {
+            Some(self.create_type(
+                &type_id,
+                "関係",
+                &TypeSource::Template {
+                    id: crate::relations::RELATIONSHIP_TYPE.to_owned(),
+                },
+            )?)
+        } else {
+            None
+        };
+
+        let folder = self.root.join(&dir);
+        let write_result = fs::create_dir_all(&folder)
+            .map_err(|source| ProjectError::Write {
+                path: folder,
+                source,
+            })
+            .and_then(|()| self.write_settings_file(&file, &text));
+
+        if let Err(err) = write_result {
+            if let Some(type_file) = created_type_file {
+                let _ = fs::remove_file(self.root.join(&type_file));
+                let _ = self.reload_settings();
+            }
+            return Err(err);
+        }
+        self.reset_stale_fields(&file);
         Ok(file)
     }
 
