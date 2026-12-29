@@ -4,6 +4,88 @@
 use std::path::Path;
 use std::process::Command;
 
+use serde::Serialize;
+
+/// Git の 1 コミットの概要（ファイル履歴比較用。T5-11、D099）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// Windows 予約デバイス名（拡張子を除いた語幹で大文字小文字を区別しない）。
+fn is_windows_reserved_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 作品フォルダからの相対パスとして安全か検証する（フラグ注入・パススペック・トラバーサル・制御文字・Windows非互換を拒否）。
+pub fn validate_rel_path(rel_path: &str) -> Result<String, String> {
+    if rel_path.is_empty()
+        || rel_path != rel_path.trim()
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+        || rel_path.starts_with('-')
+        || rel_path.contains(['\\', ':', '*', '?', '[', ']'])
+        || rel_path.chars().any(char::is_control)
+    {
+        return Err(format!("安全でないファイルパスです：{rel_path}"));
+    }
+    for comp in rel_path.split('/') {
+        if comp.is_empty()
+            || comp == "."
+            || comp == ".."
+            || comp.ends_with(['.', ' '])
+            || is_windows_reserved_name(comp)
+        {
+            return Err(format!("安全でないファイルパスです：{rel_path}"));
+        }
+    }
+    Ok(rel_path.to_owned())
+}
+
+/// コミットハッシュ（4〜64 桁の 16 進文字のみ）を検証する（ref/フラグ注入防止）。
+pub fn validate_commit_hash(rev: &str) -> Result<(), String> {
+    if !(4..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("不正なコミットIDです：{rev}"));
+    }
+    Ok(())
+}
+
+/// 履歴読み取りの最大ファイルサイズ（16 MiB）。
+const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
+
 /// `git` を作品フォルダで実行し、標準出力を返す。失敗したら標準エラー（無ければ終了の様子）。
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
@@ -174,6 +256,159 @@ pub fn ai_branches(root: &Path) -> Result<Vec<String>, String> {
     .filter(|l| !l.trim().is_empty())
     .map(str::to_owned)
     .collect())
+}
+
+/// 指定ファイルの Git コミット履歴を新しい順に返す（最大 `limit` 件、既定上限 100。T5-11、D099）。
+/// `--literal-pathspecs` を指定し、ファイルが存在したコミット（削除コミットを除外する `--diff-filter=d`）のみを返す。
+pub fn file_history(root: &Path, rel_path: &str, limit: usize) -> Result<Vec<GitCommit>, String> {
+    let safe_path = validate_rel_path(rel_path)?;
+    // 未コミット（unborn HEAD）のリポジトリだけはエラーにせず空配列を返す。
+    let has_head = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| format!("git を実行できません：{e}"))?
+        .status
+        .success();
+    if !has_head {
+        return Ok(Vec::new());
+    }
+    let count = limit.clamp(1, 100).to_string();
+    let output = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "log",
+            "-n",
+            &count,
+            "--diff-filter=d",
+            "--format=%H%x1f%h%x1f%cs%x1f%an%x1f%s",
+            "--",
+            &safe_path,
+        ])
+        .output()
+        .map_err(|e| format!("git を実行できません：{e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if err.is_empty() {
+            format!("git log が失敗しました（{}）", output.status)
+        } else {
+            err
+        });
+    }
+    let out = String::from_utf8_lossy(&output.stdout);
+    let mut commits = Vec::new();
+    for line in out.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(5, '\x1f');
+        let (Some(hash), Some(short_hash), Some(date), Some(author), Some(subject)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        if validate_commit_hash(hash).is_err() {
+            continue;
+        }
+        commits.push(GitCommit {
+            hash: hash.to_owned(),
+            short_hash: short_hash.to_owned(),
+            date: date.to_owned(),
+            author: author.to_owned(),
+            subject: subject.to_owned(),
+        });
+    }
+    Ok(commits)
+}
+
+/// 指定コミット時点の通常ファイル全文をそのまま返す（末尾改行を落とさない。T5-11、D099）。
+/// - `rev` は実在するコミットオブジェクトであることを検証（ブランチ名やツリーオブジェクトを拒否）。
+/// - `<rev>:./<safe_path>` で `-C <root>` 基準に固定（親リポジトリの同名ファイル漏洩を防止）。
+/// - `ls-tree` で通常ファイル（モード `100644`/`100755`、シンボリックリンク `120000` やツリーを拒否）を確認し、
+///   `cat-file blob` で `textconv` フィルタを経由せず生バイトを読む。
+pub fn file_at_commit(root: &Path, rev: &str, rel_path: &str) -> Result<String, String> {
+    validate_commit_hash(rev)?;
+    let safe_path = validate_rel_path(rel_path)?;
+    // 1. rev が実在するコミットオブジェクトであり、16進ブランチ名ではなくオブジェクトIDに解決されることを確認する。
+    let resolved_hash = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("指定されたコミットが見つかりません（{rev}）"))?;
+    if !resolved_hash
+        .to_ascii_lowercase()
+        .starts_with(&rev.to_ascii_lowercase())
+    {
+        return Err(format!("コミットハッシュとして認識できません（{rev}）"));
+    }
+    // 2. 指定パスがそのコミット時点で通常ファイル（100644/100755）であることを確認する。
+    let tree_out = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-tree", "--", &resolved_hash, &safe_path])
+        .output()
+        .map_err(|e| format!("git を実行できません：{e}"))?;
+    if !tree_out.status.success() {
+        let err = String::from_utf8_lossy(&tree_out.stderr).trim().to_owned();
+        return Err(if err.is_empty() {
+            format!("指定コミットのファイルを確認できません（{rev}:{safe_path}）")
+        } else {
+            err
+        });
+    }
+    let tree_text = String::from_utf8_lossy(&tree_out.stdout);
+    let tree_line = tree_text
+        .lines()
+        .next()
+        .ok_or_else(|| format!("指定コミットに {safe_path} は存在しません"))?;
+    if !(tree_line.starts_with("100644 blob ") || tree_line.starts_with("100755 blob ")) {
+        return Err(format!(
+            "指定コミットの {safe_path} は通常ファイルではないため読めません"
+        ));
+    }
+    // 3. `-C <root>` 基準の `./` アンカー付きでサイズを検証し、`cat-file blob` で生内容を読む。
+    let spec = format!("{resolved_hash}:./{safe_path}");
+    let size_str = git(root, &["cat-file", "-s", &spec])
+        .map_err(|_| format!("指定コミットのファイルサイズを取得できません（{spec}）"))?;
+    let size = size_str
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| "ファイルサイズを解釈できません".to_owned())?;
+    if size > MAX_HISTORY_BYTES {
+        return Err(format!(
+            "ファイルが大きすぎるため履歴比較できません（上限 {} MiB）",
+            MAX_HISTORY_BYTES / (1024 * 1024)
+        ));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "blob", &spec])
+        .output()
+        .map_err(|e| format!("git を実行できません：{e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if err.is_empty() {
+            format!("指定コミットのファイルを読めません（{spec}）")
+        } else {
+            err
+        });
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| format!("{spec} は UTF-8 のテキストではありません"))
 }
 
 /// 日時の文字列（`20261008-1205`。協定世界時）。

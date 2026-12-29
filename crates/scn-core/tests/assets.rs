@@ -312,8 +312,20 @@ fn assign_file() {
     // カタログに無い意味名。
     assert!(matches!(
         set_file(text, "background", None, "廊下", "files/x.png"),
-        Err(CatalogEditError::Unsupported(_))
+        Err(CatalogEditError::NotFound(_))
     ));
+    // `./` 付き dir でも正しく正規化して割り当てられる。
+    let dot_dir =
+        "characters:\n  akari:\n    dir: ./files/chara/akari/\n    expressions:\n      照れ: {}\n";
+    let out = set_file(
+        dot_dir,
+        "expression",
+        Some("akari"),
+        "照れ",
+        "files/chara/akari/tere.png",
+    )
+    .unwrap();
+    assert!(out.contains("      照れ: tere.png\n"), "{out}");
 }
 
 /// 素材の状態：ファイルあり・仮素材（`{}` と、書いたファイルが見つからないもの）・未登録。
@@ -429,4 +441,189 @@ fn asset_locations_stay_inside() {
         assert!(asset_location(&assets, Some("up/assets/bg/a.png")).is_ok());
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// D&D 割り当て（T5-12）：`assets/` 内はそのまま、`assets/` 外は非破壊コピー・衝突リネーム・拡張子／脱出拒否。
+#[test]
+fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() {
+    let base = std::env::temp_dir().join(format!("scn-assets-import-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let proj_dir = base.join("project");
+    let ext_dir = base.join("external");
+    fs::create_dir_all(&ext_dir).unwrap();
+    scn_core::scaffold::create_project(&proj_dir, "素材D&Dテスト").unwrap();
+    fs::write(
+        proj_dir.join("bible/entries/character/akari.md"),
+        "---\nid: akari\nname: 灯\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(proj_dir.join("assets/characters/akari")).unwrap();
+    fs::write(
+        proj_dir.join("assets/catalog.yaml"),
+        "backgrounds:\n  屋上/夕方: {}\ncharacters:\n  akari:\n    dir: characters/akari/\n    expressions:\n      笑顔: {}\n",
+    )
+    .unwrap();
+
+    // 外部ファイルを準備。
+    let ext_bg1 = ext_dir.join("sky.png");
+    let ext_bg2 = ext_dir.join("other/sky.png");
+    fs::create_dir_all(ext_dir.join("other")).unwrap();
+    fs::write(&ext_bg1, b"PNG-CONTENT-1").unwrap();
+    fs::write(&ext_bg2, b"PNG-CONTENT-2").unwrap();
+    let ext_expr = ext_dir.join("smile.webp");
+    fs::write(&ext_expr, b"WEBP-SMILE").unwrap();
+    let ext_bad = ext_dir.join("script.sh");
+    fs::write(&ext_bad, b"#!/bin/sh").unwrap();
+
+    let mut ws = scn_core::workspace::Workspace::open(&proj_dir).unwrap();
+
+    // 1. 外部ファイルドロップ -> assets/bg/sky.png へコピーして割り当て。
+    let bg_key = scn_core::workspace::AssetKey {
+        kind: "background".to_owned(),
+        character: None,
+        name: "屋上/夕方".to_owned(),
+    };
+    let (edit, copied) = ws.import_and_assign_asset_file(&bg_key, &ext_bg1).unwrap();
+    assert!(matches!(
+        edit,
+        scn_core::workspace::CatalogEdit::Saved { .. }
+    ));
+    assert_eq!(copied.as_deref(), Some("assets/bg/sky.png"));
+    assert_eq!(
+        fs::read(proj_dir.join("assets/bg/sky.png")).unwrap(),
+        b"PNG-CONTENT-1"
+    );
+
+    // 2. 同名で中身が異なる外部ファイル -> 非破壊リネーム assets/bg/sky-2.png へコピー（未登録名も同時追加）。
+    let bg_unreg = scn_core::workspace::AssetKey {
+        kind: "background".to_owned(),
+        character: None,
+        name: "教室/朝".to_owned(),
+    };
+    let (edit2, copied2) = ws
+        .import_and_assign_asset_file(&bg_unreg, &ext_bg2)
+        .unwrap();
+    assert!(matches!(
+        edit2,
+        scn_core::workspace::CatalogEdit::Saved { .. }
+    ));
+    assert_eq!(copied2.as_deref(), Some("assets/bg/sky-2.png"));
+    assert_eq!(
+        fs::read(proj_dir.join("assets/bg/sky.png")).unwrap(),
+        b"PNG-CONTENT-1"
+    );
+    assert_eq!(
+        fs::read(proj_dir.join("assets/bg/sky-2.png")).unwrap(),
+        b"PNG-CONTENT-2"
+    );
+
+    // 3. 既存 `assets/` 内ファイル -> コピーせずそのまま割り当て（copied == None）。
+    let (edit3, copied3) = ws
+        .import_and_assign_asset_file(&bg_key, &proj_dir.join("assets/bg/sky-2.png"))
+        .unwrap();
+    assert!(matches!(
+        edit3,
+        scn_core::workspace::CatalogEdit::Saved { .. }
+    ));
+    assert!(copied3.is_none());
+
+    // 4. 立ち絵外部ファイル -> catalog.yaml の characters.akari.dir (`characters/akari/`) へコピーして割り当て。
+    let expr_key = scn_core::workspace::AssetKey {
+        kind: "expression".to_owned(),
+        character: Some("akari".to_owned()),
+        name: "笑顔".to_owned(),
+    };
+    let (edit4, copied4) = ws
+        .import_and_assign_asset_file(&expr_key, &ext_expr)
+        .unwrap();
+    assert!(matches!(
+        edit4,
+        scn_core::workspace::CatalogEdit::Saved { .. }
+    ));
+    assert_eq!(
+        copied4.as_deref(),
+        Some("assets/characters/akari/smile.webp")
+    );
+
+    // 5. 不正拡張子（SVG 含む）・ディレクトリ・Windows予約名ファイルは拒否され、ゴミファイルを作らない。
+    let (bad_ext, _) = ws.import_and_assign_asset_file(&bg_key, &ext_bad).unwrap();
+    assert!(matches!(
+        bad_ext,
+        scn_core::workspace::CatalogEdit::Unsupported { .. }
+    ));
+    let ext_svg = ext_dir.join("vector.svg");
+    fs::write(&ext_svg, b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    let (bad_svg, _) = ws.import_and_assign_asset_file(&bg_key, &ext_svg).unwrap();
+    assert!(matches!(
+        bad_svg,
+        scn_core::workspace::CatalogEdit::Unsupported { .. }
+    ));
+    let (bad_dir, _) = ws.import_and_assign_asset_file(&bg_key, &ext_dir).unwrap();
+    assert!(matches!(
+        bad_dir,
+        scn_core::workspace::CatalogEdit::Unsupported { .. }
+    ));
+    assert!(scn_core::assets::safe_asset_filename(Path::new("CON.png")).is_none());
+    assert!(scn_core::assets::safe_asset_filename(Path::new("a:b.png")).is_none());
+
+    // 6. 既存の立ち絵がキャラクターの dir 外にあるとき、Unsupported（dir不一致）が NotFound に誤変換されない。
+    let outside_dir_img = proj_dir.join("assets/bg/sky.png");
+    let (wrong_dir, _) = ws
+        .import_and_assign_asset_file(&expr_key, &outside_dir_img)
+        .unwrap();
+    assert!(matches!(
+        wrong_dir,
+        scn_core::workspace::CatalogEdit::Unsupported { ref message } if message.contains("dir")
+    ));
+
+    // 7. `./` 付き dir を持つキャラへ外部ファイルを取り込める。
+    fs::write(
+        proj_dir.join("assets/catalog.yaml"),
+        "backgrounds:\n  屋上/夕方: {}\ncharacters:\n  akari:\n    dir: ./characters/akari/\n    expressions:\n      笑顔: {}\n",
+    )
+    .unwrap();
+    let mut ws_dot = scn_core::workspace::Workspace::open(&proj_dir).unwrap();
+    let ext_dot = ext_dir.join("dot_smile.png");
+    fs::write(&ext_dot, b"PNG-DOT").unwrap();
+    let (dot_edit, dot_copied) = ws_dot
+        .import_and_assign_asset_file(&expr_key, &ext_dot)
+        .unwrap();
+    assert!(matches!(
+        dot_edit,
+        scn_core::workspace::CatalogEdit::Saved { .. }
+    ));
+    assert_eq!(
+        dot_copied.as_deref(),
+        Some("assets/characters/akari/dot_smile.png")
+    );
+
+    // 8. シンボリックリンクのソースファイルおよび `assets/chara` シンボリックリンク脱出を拒否し、外部にフォルダを作らない。
+    #[cfg(unix)]
+    {
+        let sym_src = ext_dir.join("link.png");
+        std::os::unix::fs::symlink(&ext_bg1, &sym_src).unwrap();
+        let (sym_res, _) = ws_dot
+            .import_and_assign_asset_file(&bg_key, &sym_src)
+            .unwrap();
+        assert!(matches!(
+            sym_res,
+            scn_core::workspace::CatalogEdit::Unsupported { .. }
+        ));
+
+        let outside_escape = base.join("outside_escape");
+        fs::create_dir_all(&outside_escape).unwrap();
+        std::os::unix::fs::symlink(&outside_escape, proj_dir.join("assets/chara")).unwrap();
+        let copy_res = scn_core::assets::copy_into_assets_non_destructive(
+            &proj_dir,
+            Path::new("chara/ren"),
+            &ext_bg1,
+        );
+        assert!(copy_res.is_err());
+        assert!(
+            !outside_escape.join("ren").exists(),
+            "assets 外へディレクトリを作ってはいけない"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
 }

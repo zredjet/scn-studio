@@ -8,7 +8,8 @@ use scn_core::complete::{
     suggest_scene_ids, utf8_to_utf16, utf16_to_utf8,
 };
 use scn_core::navigate::{
-    DefinitionTarget, Place, definition, definition_target_in_source, hover, references,
+    DefinitionTarget, HoverKind, Place, definition, definition_target_in_source, hover,
+    hover_info_in_source, references,
 };
 use scn_core::{Ir, Project, analyze, load_project};
 
@@ -406,4 +407,154 @@ fn complete_and_navigate_regression_edge_cases() {
         anon_target,
         DefinitionTarget::Unresolved { ref symbol, .. } if symbol == "_anon_chapter01_1"
     ));
+}
+
+#[test]
+fn hover_dictionary_covers_characters_entries_scenes_variables_and_unsaved_buffers() {
+    let (mut project, ir) = houkago();
+
+    // 1. キャラクター：呼び名・一人称・口調を含む構造化情報。
+    let ch = hover_info_in_source(
+        &project,
+        &ir,
+        text(&project, CHAPTER),
+        at(&project, "灯「やっと来た", 0),
+    )
+    .unwrap();
+    assert_eq!(ch.kind, HoverKind::Character);
+    assert_eq!(ch.badge, "キャラクター");
+    assert_eq!(ch.title, "灯");
+    assert_eq!(ch.subtitle.as_deref(), Some("akari"));
+    assert!(
+        ch.facts
+            .iter()
+            .any(|f| f.contains("一人称：") || f.contains("口調：")),
+        "キャラの口調・一人称が入る: {:?}",
+        ch.facts
+    );
+
+    // 2. シーン：題名・#ID・ルート・要約。
+    let sc = hover_info_in_source(
+        &project,
+        &ir,
+        text(&project, CHAPTER),
+        at(&project, "-> s012", 4),
+    )
+    .unwrap();
+    assert_eq!(sc.kind, HoverKind::Scene);
+    assert_eq!(sc.title, "放課後の屋上");
+    assert_eq!(sc.subtitle.as_deref(), Some("#s012"));
+    assert!(sc.summary.as_deref().is_some_and(|s| s.contains("転校")));
+
+    // 3. 変数：型・範囲・説明。
+    let v = hover_info_in_source(
+        &project,
+        &ir,
+        text(&project, CHAPTER),
+        at(&project, "勇気 += 1", 0),
+    )
+    .unwrap();
+    assert_eq!(v.kind, HoverKind::Variable);
+    assert_eq!(v.title, "flag.勇気");
+    assert!(v.facts.iter().any(|f| f.contains("型：int")));
+
+    // 4. 非キャラ設定DBエントリ（用語の避ける表記・説明）を未保存バッファ（CRLF）でも解決。
+    let term_path = "bible/entries/term/test_term.md";
+    project.bible.entries.push(scn_core::project::Entry {
+        type_id: "term".to_owned(),
+        id: "test_term".to_owned(),
+        path: term_path.to_owned(),
+        fields: [
+            ("name".to_owned(), serde_json::json!("夕焼け時計")),
+            ("aliases".to_owned(), serde_json::json!(["赤い時計"])),
+            ("avoid".to_owned(), serde_json::json!(["夕焼時計"])),
+            (
+                "meaning".to_owned(),
+                serde_json::json!("校舎の屋上にある壊れた時計"),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        body: String::new(),
+        key_spans: Default::default(),
+    });
+    let unsaved = "## テスト #s010\r\n赤い時計を見上げた。\r\n";
+    let term_off = unsaved.find("赤い時計").unwrap() + 3;
+    let entry_hover = hover_info_in_source(&project, &ir, unsaved, term_off).unwrap();
+    assert_eq!(entry_hover.kind, HoverKind::Entry);
+    assert_eq!(entry_hover.title, "夕焼け時計");
+    assert!(
+        entry_hover
+            .facts
+            .iter()
+            .any(|f| f.contains("避ける表記：夕焼時計"))
+    );
+    assert_eq!(
+        entry_hover.summary.as_deref(),
+        Some("校舎の屋上にある壊れた時計")
+    );
+    assert_eq!(
+        &unsaved[entry_hover.span.start..entry_hover.span.end],
+        "赤い時計"
+    );
+
+    // 5. 無名シーンID `_anon_*` のジャンプではホバーを出さない。
+    let mut anon_proj = project.clone();
+    anon_proj.files[0].text = "## 無名\n-> _anon_chapter01_1\n".to_owned();
+    let anon_ir = analyze(&anon_proj);
+    let anon_off = anon_proj.files[0].text.find("_anon_chapter01_1").unwrap();
+    assert!(
+        hover_info_in_source(&anon_proj, &anon_ir, &anon_proj.files[0].text, anon_off).is_none()
+    );
+
+    // 6. キャラクターID参照（`@立ち絵 akari 笑顔` -> EntryId）でも話者（CharacterName）と同じく Character ホバー（一人称・口調等）を返す。
+    let show_line = "## テスト #s010\n@立ち絵 akari 笑顔\n";
+    let show_off = show_line.find("akari").unwrap();
+    let id_ch =
+        scn_core::navigate::hover_info_in_source_opt(&project, None, show_line, show_off).unwrap();
+    assert_eq!(id_ch.kind, HoverKind::Character);
+    assert_eq!(id_ch.title, "灯");
+    assert!(
+        id_ch
+            .facts
+            .iter()
+            .any(|f| f.contains("一人称：") || f.contains("口調：")),
+        "EntryId 参照でもキャラの口調・一人称が入る: {:?}",
+        id_ch.facts
+    );
+    assert!(!scn_core::navigate::hover_needs_ir(
+        &project, show_line, show_off
+    ));
+    assert!(scn_core::navigate::hover_needs_ir(
+        &project,
+        text(&project, CHAPTER),
+        at(&project, "-> s012", 4)
+    ));
+
+    // 7. 隣接する同長用語の境界オフセットでも偽の曖昧さで消えず、先頭一致する後続用語へ解決される。
+    project.bible.entries.push(scn_core::project::Entry {
+        type_id: "term".to_owned(),
+        id: "term_a".to_owned(),
+        path: "bible/entries/term/term_a.md".to_owned(),
+        fields: [("name".to_owned(), serde_json::json!("星屑"))]
+            .into_iter()
+            .collect(),
+        body: "A".to_owned(),
+        key_spans: Default::default(),
+    });
+    project.bible.entries.push(scn_core::project::Entry {
+        type_id: "term".to_owned(),
+        id: "term_b".to_owned(),
+        path: "bible/entries/term/term_b.md".to_owned(),
+        fields: [("name".to_owned(), serde_json::json!("月影"))]
+            .into_iter()
+            .collect(),
+        body: "B".to_owned(),
+        key_spans: Default::default(),
+    });
+    let adjacent = "## テスト #s010\n星屑月影が光る。\n";
+    let boundary = adjacent.find("月影").unwrap();
+    let adj_hover =
+        scn_core::navigate::hover_info_in_source_opt(&project, None, adjacent, boundary).unwrap();
+    assert_eq!(adj_hover.title, "月影");
 }

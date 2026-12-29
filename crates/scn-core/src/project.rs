@@ -139,6 +139,8 @@ pub struct MessageWindow {
 pub struct Concept {
     /// フロントマターの `endings`。書かれていなければ `None`（W701・W702 を調べない）。
     pub endings: Option<Vec<ConceptEnding>>,
+    /// 想定文字数（`volume.chars`、正の整数。執筆進捗バー用。T5-11、D099）。
+    pub volume_chars: Option<u64>,
 }
 
 /// 企画書のエンディング。
@@ -473,24 +475,54 @@ pub fn write_bytes(root: &Path, file: &str, bytes: &[u8]) -> Result<(), ProjectE
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let result = write_synced(&temp, bytes).and_then(|()| {
+    let (temp, write_res) = write_synced_temp(&target, &name, bytes);
+    let result = write_res.and_then(|()| {
         if let Some(permissions) = permissions {
             fs::set_permissions(&temp, permissions)?;
         }
         fs::rename(&temp, &target)
     });
-    if result.is_err() {
+    if result.is_err() && !temp.as_os_str().is_empty() {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|e| error(&path, e))
 }
 
-/// ファイルを作って書き、ディスクへ書き出す。
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+/// 予測しにくい一時ファイルを `create_new(true)`（既存ファイルやシンボリックリンクを辿らない）で作成し、
+/// 内容を書き出して同期する（一時ファイル・シンボリックリンク差し替え防止）。
+fn write_synced_temp(target: &Path, name: &str, bytes: &[u8]) -> (PathBuf, io::Result<()>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+
+    for attempt in 0u64..64 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = target.with_file_name(format!(".{name}.{pid}.{nanos:x}.{seq}.{attempt}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(mut file) => {
+                let res = file.write_all(bytes).and_then(|()| file.sync_all());
+                return (temp, res);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return (PathBuf::new(), Err(e)),
+        }
+    }
+    (
+        PathBuf::new(),
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "一時ファイルを作成できません",
+        )),
+    )
 }
 
 /// ディレクトリの中身を、名前の順に返す。ディレクトリが無ければ空。
@@ -1738,7 +1770,19 @@ impl Loader<'_> {
                 None
             }
         };
-        Some(Concept { endings })
+        let volume_chars = front
+            .get("volume")
+            .and_then(|v| v.get("chars"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .filter(|&n| n > 0);
+        Some(Concept {
+            endings,
+            volume_chars,
+        })
     }
 
     // ---- story/ ----

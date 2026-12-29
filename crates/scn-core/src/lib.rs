@@ -43,6 +43,7 @@ pub mod expr;
 pub mod flowedit;
 pub mod gitops;
 pub mod graph;
+pub mod history;
 pub mod ideas;
 pub mod index;
 pub mod inline;

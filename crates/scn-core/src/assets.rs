@@ -104,9 +104,9 @@ pub(crate) fn catalog_files(root: &Path) -> CatalogFiles {
     out
 }
 
-/// `assets/` から数えたパスを、作品フォルダの中の実在するファイルの絶対パスにする。外を指すパスと
-/// 無いファイルは `None`。
-pub(crate) fn asset_file(assets: &Path, relative: &str) -> Option<String> {
+/// 作品フォルダ配下の `assets/` から数えたパスを、実在するファイルの絶対パスにする。
+/// `assets/` 自体が作品フォルダ外へのシンボリックリンクである場合や、外を指すパス・無いファイルは `None`。
+pub(crate) fn asset_file_in_root(root: &Path, relative: &str) -> Option<String> {
     let rel = Path::new(relative);
     if relative.is_empty()
         || rel
@@ -115,9 +115,14 @@ pub(crate) fn asset_file(assets: &Path, relative: &str) -> Option<String> {
     {
         return None;
     }
-    let path = assets.join(rel);
+    let canon_root = fs::canonicalize(root).ok()?;
+    let assets = root.join("assets");
+    let base = fs::canonicalize(&assets).ok()?;
+    if !base.starts_with(&canon_root) {
+        return None;
+    }
+    let path = base.join(rel);
     let canonical = fs::canonicalize(&path).ok()?;
-    let base = fs::canonicalize(assets).ok()?;
     (canonical.starts_with(&base) && canonical.is_file()).then(|| canonical.display().to_string())
 }
 
@@ -163,9 +168,18 @@ pub fn asset_location(assets: &Path, file: Option<&str>) -> Result<PathBuf, Stri
 }
 
 /// 作品フォルダの `assets/` の中の実在するファイルを、`assets/` から数えたパス（`/` 区切り）にする。
-/// 外を指すパスと、無いファイルは `None`。
+/// `assets/` 自体が作品フォルダ外へのシンボリックリンクである場合、シンボリックリンクのファイル、外を指すパス、
+/// 無いファイルは `None`。
 pub fn assets_relative(file: &Path, root: &Path) -> Option<String> {
+    let canon_root = fs::canonicalize(root).ok()?;
     let assets = fs::canonicalize(root.join("assets")).ok()?;
+    if !assets.starts_with(&canon_root) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(file).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
     let canonical = fs::canonicalize(file).ok()?;
     if !canonical.is_file() {
         return None;
@@ -176,6 +190,342 @@ pub fn assets_relative(file: &Path, root: &Path) -> Option<String> {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// D&D・インポート割り当てで許可する拡張子（大文字小文字を区別しない。T5-12、D099）。
+/// 画像はアクティブコンテンツを含み得る SVG を除外し、ラスター形式のみ許可する。
+pub fn is_allowed_asset_extension(kind: &str, path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let lower = ext.to_ascii_lowercase();
+    match kind {
+        "background" | "expression" => matches!(
+            lower.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+        ),
+        "bgm" | "se" => matches!(
+            lower.as_str(),
+            "ogg" | "mp3" | "wav" | "m4a" | "flac" | "opus"
+        ),
+        _ => false,
+    }
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// カタログの `dir` パスを安全な相対パス（`/` 区切り、先頭 `./`・重複 `/`・末尾 `/` を除去）へ正規化する。
+/// バックスラッシュ・コロン・制御文字・`..`・絶対パス・空パスは `None`。
+pub(crate) fn normalize_catalog_dir(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\\', ':']) || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for c in Path::new(trimmed).components() {
+        match c {
+            Component::Normal(part) => {
+                let s = part.to_str()?;
+                if s.is_empty() || s.ends_with(['.', ' ']) || is_windows_reserved_name(s) {
+                    return None;
+                }
+                parts.push(s);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn raw_character_dir_in_catalog(text: &str, character: &str) -> Option<String> {
+    let yaml = yaml_serde::from_str::<Yaml>(without_bom(text)).ok()?;
+    let dir = yaml
+        .get("characters")?
+        .get(character)?
+        .get("dir")?
+        .as_str()?
+        .trim();
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+/// カタログに書かれているキャラクターの立ち絵フォルダ（`characters.<id>.dir`）を正規化して読む。
+pub fn character_dir_in_catalog(text: &str, character: &str) -> Option<String> {
+    raw_character_dir_in_catalog(text, character).and_then(|d| normalize_catalog_dir(&d))
+}
+
+/// コピー先ファイル名を検証して安全な単一ファイル名を返す（Windows 予約語・末尾ドット／空白・`:` も拒否）。
+pub fn safe_asset_filename(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', ':'])
+        || name.ends_with(['.', ' '])
+        || name.chars().any(char::is_control)
+        || is_windows_reserved_name(name)
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+/// 作品外ファイルをコピーするときの `assets/` 配下の格納先サブフォルダを決める（T5-12、D099）。
+pub fn target_subdir_for_import(
+    kind: &str,
+    character: Option<&str>,
+    catalog_text: &str,
+) -> Result<PathBuf, String> {
+    match kind {
+        "background" => Ok(PathBuf::from("bg")),
+        "bgm" => Ok(PathBuf::from("bgm")),
+        "se" => Ok(PathBuf::from("se")),
+        "expression" => {
+            let id = character
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "立ち絵のキャラクターIDが指定されていません".to_owned())?;
+            if id == "."
+                || id == ".."
+                || id.contains(['/', '\\', ':'])
+                || id.ends_with(['.', ' '])
+                || id.chars().any(char::is_control)
+                || is_windows_reserved_name(id)
+            {
+                return Err(format!("安全でないキャラクターIDです：{id}"));
+            }
+            if let Some(raw_dir) = raw_character_dir_in_catalog(catalog_text, id) {
+                let normalized = normalize_catalog_dir(&raw_dir).ok_or_else(|| {
+                    format!("キャラクターの dir（{raw_dir}）が安全なフォルダパスではありません")
+                })?;
+                return Ok(PathBuf::from(normalized));
+            }
+            Ok(PathBuf::from("chara").join(id))
+        }
+        _ => Err(format!("知らない素材の種類です：{kind}")),
+    }
+}
+
+/// 1 回の素材インポートで許容する最大ファイルサイズ（256 MiB）。
+const MAX_IMPORT_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+const STREAM_BUF_LEN: usize = 64 * 1024;
+
+/// 2 つの通常ファイルを固定バッファで逐次比較する（大きな音声・画像でも全量をメモリへ載せない）。
+fn files_equal_streaming(a: &Path, b: &Path, max_bytes: u64) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    let mut fa = fs::File::open(a)?;
+    let mut fb = fs::File::open(b)?;
+    let mut buf_a = vec![0u8; STREAM_BUF_LEN];
+    let mut buf_b = vec![0u8; STREAM_BUF_LEN];
+    let mut total = 0u64;
+    loop {
+        let na = fa.read(&mut buf_a)?;
+        if na == 0 {
+            let nb = fb.read(&mut buf_b)?;
+            return Ok(nb == 0);
+        }
+        total = total.saturating_add(na as u64);
+        if total > max_bytes {
+            return Ok(false);
+        }
+        let Some(slice_a) = buf_a.get(..na) else {
+            return Ok(false);
+        };
+        let mut read_b = 0usize;
+        while read_b < na {
+            let Some(target) = buf_b.get_mut(read_b..na) else {
+                return Ok(false);
+            };
+            let n = fb.read(target)?;
+            if n == 0 {
+                return Ok(false);
+            }
+            read_b += n;
+        }
+        if buf_b.get(..na) != Some(slice_a) {
+            return Ok(false);
+        }
+    }
+}
+
+/// 通常ファイルを固定バッファで上限サイズまでコピーする。
+fn copy_streaming(src: &Path, dst: &mut fs::File, max_bytes: u64) -> std::io::Result<()> {
+    use std::io::{Read as _, Write as _};
+    let mut input = fs::File::open(src)?;
+    let mut buf = vec![0u8; STREAM_BUF_LEN];
+    let mut total = 0u64;
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ファイルサイズが上限（256 MiB）を超えています",
+            ));
+        }
+        if let Some(chunk) = buf.get(..n) {
+            dst.write_all(chunk)?;
+        }
+    }
+    dst.sync_all()
+}
+
+/// 作品外の通常ファイルを `assets/<subdir>/` へ非破壊コピーする。
+/// 既存ファイルと内容が完全一致する場合はコピーせず再利用し、内容が異なる場合は `<stem>-2.<ext>` へ連番リネームする。
+/// 戻り値は `(配置先絶対パス, 新規作成したか)`。
+pub fn copy_into_assets_non_destructive(
+    root: &Path,
+    subdir: &Path,
+    source: &Path,
+) -> Result<(PathBuf, bool), String> {
+    let src_meta = fs::symlink_metadata(source)
+        .map_err(|e| format!("ファイルを読めません（{}）：{e}", source.display()))?;
+    if src_meta.file_type().is_symlink() {
+        return Err(
+            "シンボリックリンクではなく、実体の画像または音声ファイルをドロップしてください"
+                .to_owned(),
+        );
+    }
+    if !src_meta.is_file() {
+        return Err("フォルダではなく、画像または音声ファイルをドロップしてください".to_owned());
+    }
+    if src_meta.len() > MAX_IMPORT_ASSET_BYTES {
+        return Err("ファイルサイズが上限（256 MiB）を超えているため取り込めません".to_owned());
+    }
+    let filename = safe_asset_filename(source)
+        .ok_or_else(|| "安全でないファイル名のため取り込めません".to_owned())?;
+    let canon_root =
+        fs::canonicalize(root).map_err(|e| format!("作品フォルダを確認できません：{e}"))?;
+    let assets_dir = root.join("assets");
+    if assets_dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err("assets フォルダがシンボリックリンクのため安全にコピーできません".to_owned());
+    }
+    fs::create_dir_all(&assets_dir).map_err(|e| format!("assets フォルダを作れません：{e}"))?;
+    let canon_assets = fs::canonicalize(&assets_dir)
+        .map_err(|e| format!("assets フォルダを確認できません：{e}"))?;
+    if !canon_assets.starts_with(&canon_root) {
+        return Err("assets フォルダが作品フォルダの外を指しているためコピーできません".to_owned());
+    }
+
+    // 格納先サブフォルダは1階層ずつシンボリックリンクと封じ込めを確認してから作成し、
+    // `assets/` 外へのディレクトリ作成を一切許さない。
+    let mut current_dir = canon_assets.clone();
+    for comp in subdir.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                let next = current_dir.join(part);
+                match fs::symlink_metadata(&next) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(
+                                "格納先フォルダにシンボリックリンクが含まれているためコピーできません"
+                                    .to_owned(),
+                            );
+                        }
+                        if !meta.is_dir() {
+                            return Err(
+                                "格納先に同名のファイルがあるためフォルダを作れません".to_owned()
+                            );
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        fs::create_dir(&next)
+                            .map_err(|e| format!("格納先フォルダを作れません：{e}"))?;
+                    }
+                    Err(e) => return Err(format!("格納先フォルダを確認できません：{e}")),
+                }
+                let canon_next = fs::canonicalize(&next)
+                    .map_err(|e| format!("格納先フォルダを確認できません：{e}"))?;
+                if !canon_next.starts_with(&canon_assets) {
+                    return Err("格納先が assets/ の外を指しているためコピーできません".to_owned());
+                }
+                current_dir = canon_next;
+            }
+            _ => return Err("格納先フォルダが不正です".to_owned()),
+        }
+    }
+    let canon_dest_dir = current_dir;
+
+    let stem = Path::new(&filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&filename);
+    let ext = Path::new(&filename).extension().and_then(|s| s.to_str());
+
+    for idx in 1u32..=999 {
+        let candidate_name = if idx == 1 {
+            filename.clone()
+        } else {
+            match ext {
+                Some(e) => format!("{stem}-{idx}.{e}"),
+                None => format!("{stem}-{idx}"),
+            }
+        };
+        let candidate = canon_dest_dir.join(&candidate_name);
+        if let Ok(meta) = fs::symlink_metadata(&candidate) {
+            // 同名の通常ファイルがすでにあり、中身が完全一致するなら安全に再利用する。
+            if !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.len() == src_meta.len()
+                && files_equal_streaming(&candidate, source, MAX_IMPORT_ASSET_BYTES)
+                    .unwrap_or(false)
+            {
+                return Ok((candidate, false));
+            }
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut out) => {
+                if let Err(e) = copy_streaming(source, &mut out, MAX_IMPORT_ASSET_BYTES) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!("ファイルのコピーに失敗しました：{e}"));
+                }
+                return Ok((candidate, true));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("コピー先ファイルを作れません：{e}")),
+        }
+    }
+    Err("同名ファイルが多すぎるためコピー先を決められませんでした".to_owned())
 }
 
 // ---- 素材の一覧 ----
@@ -236,7 +586,6 @@ pub struct AssetCharacter {
 /// 素材の一覧を作る。カタログの意味名と、本文で使われている意味名（索引）から。
 pub fn asset_list(project: &Project, root: &Path, index: &Index) -> AssetList {
     let files = catalog_files(root);
-    let dir = root.join("assets");
     let name_of = |id: &str| {
         project
             .characters
@@ -258,7 +607,7 @@ pub fn asset_list(project: &Project, root: &Path, index: &Index) -> AssetList {
             "se" => files.se.get(&asset.name).and_then(|(f, _)| f.clone()),
             _ => None,
         };
-        let path = file.as_deref().and_then(|f| asset_file(&dir, f));
+        let path = file.as_deref().and_then(|f| asset_file_in_root(root, f));
         let state = match (asset.registered, &path) {
             (false, _) => AssetState::Unregistered,
             (true, Some(_)) => AssetState::File,
@@ -316,7 +665,6 @@ pub fn asset_list(project: &Project, root: &Path, index: &Index) -> AssetList {
 /// 立ち絵の差分のうち、ファイルの無いもの（仮素材）。キャラクターIDごと（設定DBの画面の印）。
 pub fn placeholder_expressions(project: &Project, root: &Path) -> BTreeMap<String, Vec<String>> {
     let files = catalog_files(root);
-    let dir = root.join("assets");
     let mut out = BTreeMap::new();
     for (id, names) in &project.catalog.characters {
         let placeholders: Vec<String> = names
@@ -326,7 +674,7 @@ pub fn placeholder_expressions(project: &Project, root: &Path) -> BTreeMap<Strin
                     .expressions
                     .get(id)
                     .and_then(|e| e.get(*name))
-                    .and_then(|f| asset_file(&dir, f))
+                    .and_then(|f| asset_file_in_root(root, f))
                     .is_none()
             })
             .cloned()
@@ -462,6 +810,8 @@ pub fn write_orders(root: &Path, rows: &[OrderRow]) -> Result<PathBuf, ProjectEr
 pub enum CatalogEditError {
     /// カタログを YAML として読めない。
     Unreadable(String),
+    /// カタログに対象の節や意味名がまだ無い。
+    NotFound(String),
     /// この書き方は書き換えられない（テキストで直す）。
     Unsupported(String),
 }
@@ -472,7 +822,7 @@ impl CatalogEditError {
             CatalogEditError::Unreadable(e) => {
                 format!("{CATALOG_FILE} を YAML として読めません（{e}）。テキストで直してください")
             }
-            CatalogEditError::Unsupported(m) => m.clone(),
+            CatalogEditError::NotFound(m) | CatalogEditError::Unsupported(m) => m.clone(),
         }
     }
 }
@@ -904,22 +1254,36 @@ pub fn set_file(
     let path = section_path(kind, character)?;
     let before = parse(text)?;
     let not_found = || {
-        CatalogEditError::Unsupported(format!(
+        CatalogEditError::NotFound(format!(
             "{CATALOG_FILE} に {name} がありません。先にカタログに足してください"
         ))
     };
-    // 立ち絵の差分は `dir` から数える。
+    let unsupported = || {
+        CatalogEditError::Unsupported(format!(
+            "{CATALOG_FILE} の {name} の書き方には、画面からファイルを割り当てられません。テキストで直してください"
+        ))
+    };
+    // 立ち絵の差分は `dir` から数える（`./` や重複 `/` も同じ基準で正規化）。
     let written = if kind == "expression" {
-        let dir = character
+        let raw_dir = character
             .and_then(|id| before.get("characters").and_then(|c| c.get(id)))
             .and_then(|c| yaml_str(c, "dir"))
             .unwrap_or_default();
-        let prefix = with_slash(dir);
+        let dir = if raw_dir.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_catalog_dir(raw_dir).ok_or_else(|| {
+                CatalogEditError::Unsupported(format!(
+                    "キャラクターの dir（{raw_dir}）が安全なフォルダパスではありません"
+                ))
+            })?
+        };
+        let prefix = with_slash(&dir);
         match file.strip_prefix(prefix.as_str()) {
             Some(rest) if !rest.is_empty() => rest.to_owned(),
             _ => {
                 return Err(CatalogEditError::Unsupported(format!(
-                    "この差分のファイルは、キャラクターの dir（{dir}）の中から選んでください"
+                    "この差分のファイルは、キャラクターの dir（{raw_dir}）の中から選んでください"
                 )));
             }
         }
@@ -940,8 +1304,8 @@ pub fn set_file(
     }
     let (_, kids) = children(&lines, region);
     let &(_, at) = kids.iter().find(|(k, _)| k == name).ok_or_else(not_found)?;
-    let line = lines.get(at).ok_or_else(not_found)?;
-    let (_, current) = key_value(line.text).ok_or_else(not_found)?;
+    let line = lines.get(at).ok_or_else(unsupported)?;
+    let (_, current) = key_value(line.text).ok_or_else(unsupported)?;
 
     // 新しい値。
     let new_value = match (&current, kind) {
@@ -968,30 +1332,24 @@ pub fn set_file(
             Yaml::Mapping(out)
         }
         _ => {
-            return Err(CatalogEditError::Unsupported(format!(
-                "{CATALOG_FILE} の {name} の書き方には、画面からファイルを割り当てられません。テキストで直してください"
-            )));
+            return Err(unsupported());
         }
     };
     let value_text = match &new_value {
         Yaml::Mapping(m) => {
             let mut parts = Vec::new();
             for (k, v) in m {
-                let k = yaml_key(k).ok_or_else(not_found)?;
-                let v = yaml_value_text(v).ok_or_else(|| {
-                    CatalogEditError::Unsupported(format!(
-                        "{CATALOG_FILE} の {name} の書き方には、画面からファイルを割り当てられません。テキストで直してください"
-                    ))
-                })?;
+                let k = yaml_key(k).ok_or_else(unsupported)?;
+                let v = yaml_value_text(v).ok_or_else(unsupported)?;
                 parts.push(format!("{}: {v}", yaml_key_text(&k)));
             }
             format!("{{ {} }}", parts.join(", "))
         }
-        v => yaml_value_text(v).ok_or_else(not_found)?,
+        v => yaml_value_text(v).ok_or_else(unsupported)?,
     };
 
     // 値の部分だけを差し替える（キーの書き方と行末のコメントは残す）。
-    let (colon, value_end) = value_range(line.text).ok_or_else(not_found)?;
+    let (colon, value_end) = value_range(line.text).ok_or_else(unsupported)?;
     let mut out = String::new();
     out.push_str(text.get(..line.start).unwrap_or_default());
     out.push_str(line.text.get(..colon + 1).unwrap_or_default());
@@ -1001,7 +1359,7 @@ pub fn set_file(
     out.push_str(text.get(line.end..).unwrap_or_default());
 
     let mut expected = before.clone();
-    let parent = mapping_at(&mut expected, &path).ok_or_else(not_found)?;
+    let parent = mapping_at(&mut expected, &path).ok_or_else(unsupported)?;
     parent.insert(Yaml::String(name.to_owned()), new_value);
     verify(out, &expected)
 }

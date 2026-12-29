@@ -695,6 +695,343 @@ pub fn route_at(
     Some(route_to(project, ir, &target, persistent))
 }
 
+/// 舞台状態へ 1 つの演出命令を適用する（プレビューランタイム `runtime.ts` と同じ規則）。
+fn apply_stage_op(stage: &mut crate::preview::EntryStage, op: &Op) {
+    match op {
+        Op::Bg { name, .. } => {
+            stage.background = Some(name.clone());
+        }
+        Op::Show {
+            character,
+            expression,
+            position,
+            ..
+        } => {
+            let existing = stage
+                .sprites
+                .iter()
+                .find(|(_, slot)| slot.character == *character)
+                .map(|(pos, _)| pos.clone());
+            let pos = position
+                .map(str::to_owned)
+                .or_else(|| existing.clone())
+                .unwrap_or_else(|| "center".to_owned());
+            if let Some(prev) = existing
+                && prev != pos
+            {
+                stage.sprites.remove(&prev);
+            }
+            stage.sprites.insert(
+                pos,
+                crate::preview::SpriteSlot {
+                    character: character.clone(),
+                    expression: expression.clone(),
+                },
+            );
+        }
+        Op::Hide { character, .. } => {
+            if let Some(prev) = stage
+                .sprites
+                .iter()
+                .find(|(_, slot)| slot.character == *character)
+                .map(|(pos, _)| pos.clone())
+            {
+                stage.sprites.remove(&prev);
+            }
+        }
+        Op::Bgm { name, .. } => {
+            stage.bgm = Some(name.clone());
+        }
+        Op::BgmStop { .. } => {
+            stage.bgm = None;
+        }
+        _ => {}
+    }
+}
+
+/// 指定シーンに入る直前までの最短経路（選択肢の列）を探索する。スタブシーン（命令が空）にも対応する。
+fn shortest_steps_to_scene(project: &Project, ir: &Ir, scene_id: &str) -> Option<Vec<RouteStep>> {
+    if !ir.scenes.iter().any(|s| s.id == scene_id) {
+        return None;
+    }
+    let start = start_scene(ir)?;
+    if start.id == scene_id {
+        return Some(Vec::new());
+    }
+    if let Some(target) = scene_target(ir, scene_id) {
+        let route = route_to(project, ir, &target, &BTreeMap::new());
+        return route.reachable.then_some(route.steps);
+    }
+    // スタブシーンなど命令が空のシーン向け：シーン突入自体を目標に BFS で最短選択肢列を探す。
+    let searcher = Searcher {
+        ir,
+        project,
+        target: None,
+    };
+    let mut first = Machine {
+        scene: "",
+        frames: Vec::new(),
+        calls: Vec::new(),
+        vars: initial_variables(project, &BTreeMap::new()),
+        steps: Vec::new(),
+    };
+    if !searcher.enter(&mut first, &start.id) {
+        return None;
+    }
+    let relevant = relevant_variables(ir);
+    let mut seen: BTreeSet<Key> = BTreeSet::new();
+    let mut queue = VecDeque::from([first]);
+    while let Some(mut m) = queue.pop_front() {
+        let outcome = 'run: {
+            for _ in 0..MAX_STEPS {
+                if m.scene == scene_id {
+                    break 'run Outcome::Reached(m);
+                }
+                let Some(top) = m.frames.last_mut() else {
+                    break 'run Outcome::End(EndReason::DeadEnd);
+                };
+                let Some(op) = top.ops.get(top.index) else {
+                    let after = top.after;
+                    m.frames.pop();
+                    if let Some(target) = after {
+                        if !searcher.enter(&mut m, target) {
+                            break 'run Outcome::End(EndReason::MissingScene);
+                        }
+                        if m.scene == scene_id {
+                            break 'run Outcome::Reached(m);
+                        }
+                        continue;
+                    }
+                    if m.frames.is_empty() {
+                        break 'run Outcome::End(EndReason::DeadEnd);
+                    }
+                    continue;
+                };
+                top.index += 1;
+                match op {
+                    Op::Set { var, op, value, .. } => searcher.set(&mut m.vars, var, op, value),
+                    Op::Choice { span, options, .. } => {
+                        break 'run Outcome::Choice(m, *span, options);
+                    }
+                    Op::If {
+                        branches,
+                        else_body,
+                        ..
+                    } => {
+                        let taken = branches
+                            .iter()
+                            .find(|b| condition(b.cond.as_ref(), &m.vars))
+                            .map(|b| b.body.as_slice())
+                            .or(else_body.as_deref());
+                        if let Some(body) = taken {
+                            m.frames.push(Frame {
+                                ops: body,
+                                index: 0,
+                                after: None,
+                            });
+                        }
+                    }
+                    Op::Jump { target, .. } => {
+                        if !searcher.enter(&mut m, target) {
+                            break 'run Outcome::End(EndReason::MissingScene);
+                        }
+                        if m.scene == scene_id {
+                            break 'run Outcome::Reached(m);
+                        }
+                    }
+                    Op::Call { target, .. } => {
+                        if m.calls.len() >= MAX_CALL_DEPTH {
+                            break 'run Outcome::End(EndReason::CallDepth);
+                        }
+                        let caller = (m.scene, m.frames.clone());
+                        m.calls.push(caller);
+                        if !searcher.enter(&mut m, target) {
+                            break 'run Outcome::End(EndReason::MissingScene);
+                        }
+                        if m.scene == scene_id {
+                            break 'run Outcome::Reached(m);
+                        }
+                    }
+                    Op::Return { .. } => match m.calls.pop() {
+                        Some((scene, frames)) => {
+                            m.scene = scene;
+                            m.frames = frames;
+                        }
+                        None => break 'run Outcome::End(EndReason::DeadEnd),
+                    },
+                    Op::Ending { .. } => break 'run Outcome::End(EndReason::Ending),
+                    _ => {}
+                }
+            }
+            Outcome::End(EndReason::StepLimit)
+        };
+        match outcome {
+            Outcome::Reached(m) => return Some(m.steps),
+            Outcome::Choice(m, span, options) => {
+                if !seen.insert(m.key(&relevant)) {
+                    continue;
+                }
+                if seen.len() >= MAX_STATES {
+                    return None;
+                }
+                for (index, option) in options.iter().enumerate() {
+                    if option.cond_text.is_some() && !condition(option.cond.as_ref(), &m.vars) {
+                        continue;
+                    }
+                    let mut next = m.clone();
+                    next.steps.push(RouteStep {
+                        scene: m.scene.to_owned(),
+                        choice: span,
+                        option: index,
+                    });
+                    next.frames.push(Frame {
+                        ops: &option.body,
+                        index: 0,
+                        after: option.jump.as_deref(),
+                    });
+                    queue.push_back(next);
+                }
+            }
+            Outcome::End(_) => {}
+        }
+    }
+    None
+}
+
+/// シーン開始時点の引き継ぎ舞台状態（開始シーンからの最短経路を辿って背景・立ち絵・BGM を求める。T5-10、D099）。
+pub fn scene_entry_stage(project: &Project, ir: &Ir, scene_id: &str) -> crate::preview::EntryStage {
+    let mut stage = crate::preview::EntryStage::default();
+    let Some(start) = start_scene(ir) else {
+        return stage;
+    };
+    if start.id == scene_id {
+        return stage;
+    }
+    let Some(steps) = shortest_steps_to_scene(project, ir, scene_id) else {
+        return stage;
+    };
+    let searcher = Searcher {
+        ir,
+        project,
+        target: None,
+    };
+    let mut m = Machine {
+        scene: "",
+        frames: Vec::new(),
+        calls: Vec::new(),
+        vars: initial_variables(project, &BTreeMap::new()),
+        steps: Vec::new(),
+    };
+    if !searcher.enter(&mut m, &start.id) {
+        return stage;
+    }
+    let mut step_idx = 0usize;
+    let mut steps_since_choice = 0usize;
+    let max_total_steps = MAX_STEPS.saturating_mul(steps.len().saturating_add(1));
+    let mut total_steps = 0usize;
+    while steps_since_choice < MAX_STEPS && total_steps < max_total_steps {
+        if m.scene == scene_id {
+            stage.inherited = true;
+            return stage;
+        }
+        steps_since_choice += 1;
+        total_steps += 1;
+        let Some(top) = m.frames.last_mut() else {
+            break;
+        };
+        let Some(op) = top.ops.get(top.index) else {
+            let after = top.after;
+            m.frames.pop();
+            if let Some(target) = after {
+                if !searcher.enter(&mut m, target) {
+                    break;
+                }
+                continue;
+            }
+            if m.frames.is_empty() {
+                break;
+            }
+            continue;
+        };
+        top.index += 1;
+        match op {
+            Op::Bg { .. }
+            | Op::Show { .. }
+            | Op::Hide { .. }
+            | Op::Bgm { .. }
+            | Op::BgmStop { .. } => apply_stage_op(&mut stage, op),
+            Op::Set { var, op, value, .. } => searcher.set(&mut m.vars, var, op, value),
+            Op::Choice { span, options, .. } => {
+                let chosen = steps
+                    .get(step_idx)
+                    .filter(|s| s.scene == m.scene && s.choice == *span)
+                    .map(|s| s.option);
+                let Some(idx) = chosen else {
+                    break;
+                };
+                step_idx += 1;
+                steps_since_choice = 0;
+                let Some(option) = options.get(idx) else {
+                    break;
+                };
+                m.frames.push(Frame {
+                    ops: &option.body,
+                    index: 0,
+                    after: option.jump.as_deref(),
+                });
+            }
+            Op::If {
+                branches,
+                else_body,
+                ..
+            } => {
+                let taken = branches
+                    .iter()
+                    .find(|b| condition(b.cond.as_ref(), &m.vars))
+                    .map(|b| b.body.as_slice())
+                    .or(else_body.as_deref());
+                if let Some(body) = taken {
+                    m.frames.push(Frame {
+                        ops: body,
+                        index: 0,
+                        after: None,
+                    });
+                }
+            }
+            Op::Jump { target, .. } => {
+                if !searcher.enter(&mut m, target) {
+                    break;
+                }
+            }
+            Op::Call { target, .. } => {
+                if m.calls.len() >= MAX_CALL_DEPTH {
+                    break;
+                }
+                let caller = (m.scene, m.frames.clone());
+                m.calls.push(caller);
+                if !searcher.enter(&mut m, target) {
+                    break;
+                }
+            }
+            Op::Return { .. } => match m.calls.pop() {
+                Some((scene, frames)) => {
+                    m.scene = scene;
+                    m.frames = frames;
+                }
+                None => break,
+            },
+            Op::Ending { .. } => break,
+            _ => {}
+        }
+    }
+    if m.scene == scene_id {
+        stage.inherited = true;
+        stage
+    } else {
+        crate::preview::EntryStage::default()
+    }
+}
+
 // ---- 通読（T2-5、D056） ----
 
 /// 通読する道。

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::assets::{asset_file, catalog_files};
+use crate::assets::{asset_file_in_root, catalog_files};
 use crate::ir::Ir;
 use crate::project::{Project, VarType};
 
@@ -92,6 +92,32 @@ pub struct PreviewData<'a> {
     pub characters: Vec<PreviewCharacter>,
     pub variables: Vec<PreviewVariable>,
     pub assets: PreviewAssets,
+}
+
+/// エディタ連動ミニライブステージ用の軽量素材・設定データ（IR 全体を送らず即座に返す。T5-10、D099）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MiniStageAssets {
+    pub screen: ScreenSize,
+    pub brackets: Vec<BracketStyle>,
+    pub characters: Vec<PreviewCharacter>,
+    pub assets: PreviewAssets,
+}
+
+/// 立ち絵スロット（`left` / `center` / `right`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpriteSlot {
+    pub character: String,
+    pub expression: String,
+}
+
+/// シーン開始時点の引き継ぎ舞台状態（開始シーンからの最短経路で算出。T5-10、D099）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct EntryStage {
+    pub background: Option<String>,
+    pub sprites: BTreeMap<String, SpriteSlot>,
+    pub bgm: Option<String>,
+    /// 開始シーンから最短経路で到達して引き継げたか（開始シーン自身・未到達時は false）。
+    pub inherited: bool,
 }
 
 /// 画面の大きさの既定（`[screen]` が無いとき）。
@@ -182,11 +208,10 @@ fn assets(project: &Project, root: &Path) -> PreviewAssets {
             })
             .collect(),
     };
-    let dir = root.join("assets");
     let files = catalog_files(root);
     for (name, file) in &files.backgrounds {
         if let Some(slot) = out.backgrounds.get_mut(name) {
-            *slot = asset_file(&dir, file);
+            *slot = asset_file_in_root(root, file);
         }
     }
     for (target, written) in [(&mut out.bgm, &files.bgm), (&mut out.se, &files.se)] {
@@ -195,7 +220,7 @@ fn assets(project: &Project, root: &Path) -> PreviewAssets {
                 continue;
             };
             if let Some(file) = file {
-                sound.file = asset_file(&dir, file);
+                sound.file = asset_file_in_root(root, file);
             }
             if let Some(repeat) = repeat {
                 sound.repeat = *repeat;
@@ -208,7 +233,7 @@ fn assets(project: &Project, root: &Path) -> PreviewAssets {
         };
         for (name, file) in names {
             if let Some(slot) = slots.get_mut(name) {
-                *slot = asset_file(&dir, file);
+                *slot = asset_file_in_root(root, file);
             }
         }
     }
@@ -273,4 +298,33 @@ pub fn preview_data<'a>(project: &Project, root: &Path, ir: &'a Ir) -> PreviewDa
 /// 素材のファイルを置く場所（アセットプロトコルで見せてよいフォルダ）。
 pub fn assets_dir(root: &Path) -> PathBuf {
     root.join("assets")
+}
+
+/// エディタ連動ミニライブステージ用の素材カタログとキャラ一覧（IR 解析を走らせず高速に返す。T5-10、D099）。
+pub fn mini_stage_assets(project: &Project, root: &Path) -> MiniStageAssets {
+    let settings = &project.settings;
+    MiniStageAssets {
+        screen: settings.screen.map_or(DEFAULT_SCREEN, |s| ScreenSize {
+            width: s.width,
+            height: s.height,
+        }),
+        brackets: settings
+            .brackets
+            .iter()
+            .map(|b| BracketStyle {
+                open: b.open.to_string(),
+                close: b.close.to_string(),
+                style: b.style.clone(),
+            })
+            .collect(),
+        characters: project
+            .characters
+            .iter()
+            .map(|c| PreviewCharacter {
+                id: c.id.clone(),
+                name: c.name.clone(),
+            })
+            .collect(),
+        assets: assets(project, root),
+    }
 }

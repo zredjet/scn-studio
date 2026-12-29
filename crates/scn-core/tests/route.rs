@@ -315,3 +315,84 @@ fn many_choices() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// シーン開始時点の引き継ぎ舞台状態（背景・立ち絵・BGM・退場・スタブ到達・未到達。T5-10）。
+#[test]
+fn scene_entry_stage_inherits_across_scenes_and_stubs() {
+    let story = "\
+## 導入 #s1
+@背景 教室/朝
+@BGM 朝のテーマ
+@立ち絵 akari 笑顔 左
+@立ち絵 ren 真顔 右
+-> s2
+
+## 続き #s2
+@立ち絵 akari 照れ
+@退場 ren
+@選択
+- 屋上へ -> s3
+- 帰る -> s4
+@end
+
+## 屋上スタブ #s3
+---
+summary: 空のスタブ
+---
+
+## 帰路 #s4
+@BGM 停止
+地の文。
+
+## 孤立 #s_orphan
+孤立シーン。
+";
+    let dir = temp_project("entry_stage", story, "");
+    let project = load_project(&dir).unwrap();
+    let ir = analyze(&project);
+
+    // 開始シーン自身は引き継ぎ無し。
+    let s1 = scn_core::route::scene_entry_stage(&project, &ir, "s1");
+    assert!(!s1.inherited);
+    assert!(s1.background.is_none());
+
+    // s2 入口では s1 の背景・BGM・立ち絵2人を引き継ぐ。
+    let s2 = scn_core::route::scene_entry_stage(&project, &ir, "s2");
+    assert!(s2.inherited);
+    assert_eq!(s2.background.as_deref(), Some("教室/朝"));
+    assert_eq!(s2.bgm.as_deref(), Some("朝のテーマ"));
+    assert_eq!(
+        s2.sprites.get("left").map(|s| s.expression.as_str()),
+        Some("笑顔")
+    );
+    assert_eq!(
+        s2.sprites.get("right").map(|s| s.character.as_str()),
+        Some("ren")
+    );
+
+    // s3（空のスタブ）入口では s2 の表情変更（左を維持）と ren 退場が反映されている。
+    let s3 = scn_core::route::scene_entry_stage(&project, &ir, "s3");
+    assert!(s3.inherited);
+    assert_eq!(s3.background.as_deref(), Some("教室/朝"));
+    assert_eq!(
+        s3.sprites.get("left").map(|s| s.expression.as_str()),
+        Some("照れ")
+    );
+    assert!(!s3.sprites.contains_key("right"));
+
+    // 未到達の孤立シーンは inherited: false で空舞台を安全に返す。
+    let orphan = scn_core::route::scene_entry_stage(&project, &ir, "s_orphan");
+    assert!(!orphan.inherited);
+    assert!(orphan.background.is_none());
+    assert!(orphan.sprites.is_empty());
+    assert!(orphan.bgm.is_none());
+
+    // 存在しないシーンIDでも全探索せず即座に inherited: false の空舞台を返す。
+    let missing = scn_core::route::scene_entry_stage(&project, &ir, "s_does_not_exist");
+    assert!(!missing.inherited);
+    assert!(missing.background.is_none());
+    assert!(missing.sprites.is_empty());
+    assert!(missing.bgm.is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}

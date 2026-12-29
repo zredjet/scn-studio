@@ -777,6 +777,37 @@ pub fn set_field(text: &str, key: &str, value: &Value) -> Result<String, EditErr
     Err(EditError::Unsupported)
 }
 
+/// フロントマターの `key` の行・ブロックを削除する（履歴から「未設定だった項目」を復元する用。T5-11）。
+/// 削除後に再解析し、`key` 以外の項目と本文が変わっていないことを検証する。
+pub fn remove_field(text: &str, key: &str) -> Result<String, EditError> {
+    if key.is_empty() || key.contains(['\n', '\r']) || READ_ONLY_KEYS.contains(&key) {
+        return Err(EditError::ReadOnly(key.to_owned()));
+    }
+    let before = front_fields(text).map_err(EditError::Unreadable)?;
+    if !before.contains_key(key) {
+        return Ok(text.to_owned());
+    }
+    let mut expected = before;
+    expected.remove(key);
+    let body = body_of(text);
+    let Some(front) = find_front(text) else {
+        return Ok(text.to_owned());
+    };
+    let Some(lines) = find_key(text, &front, key)? else {
+        return Err(EditError::Unsupported);
+    };
+    let next = format!(
+        "{}{}",
+        text.get(..lines.start).unwrap_or_default(),
+        text.get(lines.end..).unwrap_or_default()
+    );
+    if body_of(&next) == body && front_fields(&next).ok().as_ref() == Some(&expected) {
+        Ok(next)
+    } else {
+        Err(EditError::Unsupported)
+    }
+}
+
 /// 本文（フロントマターの後ろ）を `body` にする。フロントマターは1バイトも変えない。`body` の改行は、
 /// ファイルの改行（`\r\n` か `\n`）にそろえる（画面の入力欄は `\n` で返すため）。
 /// フロントマター（先頭の `---` … `---`）があるか。

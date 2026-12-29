@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, set_file};
 use crate::bible::{
     FORESHADOW_PAYOFF, FORESHADOW_TYPE, FieldType, body_of, check_value, front_fields, has_front,
-    has_unterminated_front, set_body, set_field, yaml_scalar,
+    has_unterminated_front, remove_field, set_body, set_field, yaml_scalar,
 };
 use crate::concept::CONCEPT_FILE;
 use crate::flowedit::{
@@ -2528,7 +2528,8 @@ impl Workspace {
         body_parts.push(raw_block);
         let body = body_parts.join("\n\n");
         let tags = vec!["設定スナップショット".to_owned(), display_name];
-        self.create_idea_as(&body, &tags, "保留")
+        let created = provenance_now();
+        self.create_idea_with_created(&body, &tags, "保留", Some(&created))
     }
 
     /// 設定DBエントリ・企画書への一括採用（`FileChange` ベース）を原子的に取り消し、
@@ -2789,15 +2790,19 @@ impl Workspace {
     }
 
     /// 設定DBのエントリのファイル（読めたかどうかによらず、`bible/entries/<型>/*.md` のすべて）。
-    /// パスの順。中身がUTF-8で読めなければ `None`。
+    /// パスの順。作品フォルダ外を指すシンボリックリンクは読み飛ばし、中身がUTF-8で読めなければ `None`。
     pub fn entry_files(&self) -> Vec<(String, Option<String>)> {
         let mut files = Vec::new();
-        let Ok(types) = fs::read_dir(self.root.join("bible/entries")) else {
+        let entries_root = self.root.join("bible/entries");
+        if self.ensure_inside_root(&entries_root).is_err() {
+            return files;
+        }
+        let Ok(types) = fs::read_dir(&entries_root) else {
             return files;
         };
         for type_dir in types.flatten() {
             let type_path = type_dir.path();
-            if !type_path.is_dir() {
+            if !type_path.is_dir() || self.ensure_inside_root(&type_path).is_err() {
                 continue;
             }
             let Some(type_id) = type_path
@@ -2814,7 +2819,11 @@ impl Workspace {
                 if name.starts_with('.') || !name.ends_with(".md") {
                     continue;
                 }
-                let text = match read_disk(&entry.path()) {
+                let entry_path = entry.path();
+                if self.ensure_inside_root(&entry_path).is_err() {
+                    continue;
+                }
+                let text = match read_disk(&entry_path) {
                     Disk::Text(text) => Some(text),
                     _ => None,
                 };
@@ -2823,6 +2832,258 @@ impl Workspace {
         }
         files.sort();
         files
+    }
+
+    /// 設定DBエントリまたは企画書の現在テキストを安全に読む（パス検証＋ルート封じ込め＋通常ファイル確認。T5-11）。
+    pub fn read_entry_or_concept_text(&self, file: &str) -> Result<String, ProjectError> {
+        if !is_entry_or_concept_path(file) {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "企画書か設定DBのエントリのパスではありません",
+            ));
+        }
+        let path = self.entry_path(file)?;
+        self.ensure_inside_root(&path)?;
+        let meta = fs::metadata(&path).map_err(|source| ProjectError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if !meta.is_file() {
+            return Err(error(
+                &path,
+                io::ErrorKind::InvalidInput,
+                "通常ファイルではないため読めません",
+            ));
+        }
+        self.read_settings_file(&path)
+    }
+
+    /// 履歴・退避スナップショットから選んだ複数項目を一括復元する（T5-11、D099）。
+    /// `seen` で fail-closed に衝突検知し、重複ターゲット・`id` 改変・型不一致・フロントマター破損を拒否したうえで
+    /// 1 回の書込で反映し（再読込失敗時は自動ロールバック）、人手編集として出自を更新する。
+    pub fn restore_entry_fields_from_history(
+        &mut self,
+        file: &str,
+        items: &[crate::history::FieldRestoreItem],
+        seen: &str,
+    ) -> Result<EntryEdit, ProjectError> {
+        if !is_entry_or_concept_path(file) {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "企画書か設定DBのエントリのパスではありません",
+            ));
+        }
+        if items.is_empty() {
+            return Ok(EntryEdit::Unsupported {
+                message: "復元する項目が選ばれていません".to_owned(),
+            });
+        }
+        let mut target_seen: BTreeSet<(bool, &str)> = BTreeSet::new();
+        for item in items {
+            if !target_seen.insert((item.is_body, item.key.as_str())) {
+                return Ok(EntryEdit::Unsupported {
+                    message: format!("復元対象の項目 {} が重複しています", item.key),
+                });
+            }
+            if item.is_body {
+                if !item.present || !item.value.is_string() {
+                    return Ok(EntryEdit::Unsupported {
+                        message: "本文の復元値が文字列ではありません".to_owned(),
+                    });
+                }
+            } else {
+                let k = item.key.as_str();
+                if k == "id" {
+                    return Ok(EntryEdit::Unsupported {
+                        message:
+                            "id は部分復元できません（ID の変更は「IDを変える」を使ってください）"
+                                .to_owned(),
+                    });
+                }
+                if k.is_empty() || k != k.trim() || k.chars().any(char::is_control) {
+                    return Ok(EntryEdit::Unsupported {
+                        message: format!("項目名 {k:?} は復元できません"),
+                    });
+                }
+            }
+        }
+        let path = self.entry_path(file)?;
+        self.ensure_inside_root(&path)?;
+        let current = self.read_settings_file(&path)?;
+        if has_unterminated_front(&current) {
+            return Ok(EntryEdit::Unsupported {
+                message: "フロントマター（---）が閉じていないため復元できません".to_owned(),
+            });
+        }
+        let orig_has_front = has_front(&current);
+        let orig_front = front_fields(&current);
+        // fail-closed な衝突検知：構文破損・フロントマター構造変化・id 変化・対象項目の変化があれば拒否する。
+        if current != seen {
+            if has_unterminated_front(seen) {
+                let _ = self.reload_settings();
+                return Ok(EntryEdit::Conflict { text: current });
+            }
+            let seen_has_front = has_front(seen);
+            let seen_front = front_fields(seen);
+            let (Ok(cur_map), Ok(seen_map)) = (&orig_front, &seen_front) else {
+                let _ = self.reload_settings();
+                return Ok(EntryEdit::Conflict { text: current });
+            };
+            if orig_has_front != seen_has_front || cur_map.get("id") != seen_map.get("id") {
+                let _ = self.reload_settings();
+                return Ok(EntryEdit::Conflict { text: current });
+            }
+            for item in items {
+                let changed = if item.is_body {
+                    body_of(seen).replace("\r\n", "\n") != body_of(&current).replace("\r\n", "\n")
+                } else {
+                    seen_map.contains_key(&item.key) != cur_map.contains_key(&item.key)
+                        || seen_map.get(&item.key) != cur_map.get(&item.key)
+                };
+                if changed {
+                    let _ = self.reload_settings();
+                    return Ok(EntryEdit::Conflict { text: current });
+                }
+            }
+        }
+
+        // 型定義または企画書の既知スキーマに対して復元値の妥当性を事前検証する。
+        let type_id = (file != CONCEPT_FILE).then(|| {
+            self.project
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.path == file)
+                .map(|e| e.type_id.clone())
+                .or_else(|| file.split('/').nth(2).map(str::to_owned))
+        });
+        let type_id = type_id.flatten();
+        let type_fields = type_id.as_deref().and_then(|tid| {
+            self.project
+                .bible
+                .types
+                .iter()
+                .find(|t| t.id == tid)
+                .map(|t| t.fields.clone())
+        });
+
+        for item in items {
+            if item.is_body || !item.present {
+                continue;
+            }
+            if file == CONCEPT_FILE {
+                let valid = match item.key.as_str() {
+                    "logline" | "theme" | "tone" => item.value.is_null() || item.value.is_string(),
+                    "volume" => item.value.is_null() || item.value.is_object(),
+                    "main_characters" | "endings" => item.value.is_null() || item.value.is_array(),
+                    _ => true,
+                };
+                if !valid {
+                    return Ok(EntryEdit::Unsupported {
+                        message: format!(
+                            "企画書の項目 {} の型が一致しないため復元できません",
+                            item.key
+                        ),
+                    });
+                }
+            } else {
+                if item.key == "name" {
+                    let ok = item
+                        .value
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && !s.contains(['\r', '\n']));
+                    if !ok {
+                        return Ok(EntryEdit::Unsupported {
+                            message: "name は空でない1行の文字列である必要があります".to_owned(),
+                        });
+                    }
+                }
+                if let (Some(tid), Some(defs)) = (type_id.as_deref(), type_fields.as_ref())
+                    && let Some(def) = defs.iter().find(|f| f.key == item.key)
+                {
+                    let payoff = tid == FORESHADOW_TYPE && def.key == FORESHADOW_PAYOFF;
+                    if !payoff
+                        && let Some(problem) = check_value(&def.kind, &def.options, &item.value)
+                    {
+                        return Ok(EntryEdit::Unsupported {
+                            message: format!("{} は{problem}", item.key),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut next = current.clone();
+        for item in items {
+            if item.is_body {
+                let Some(body) = item.value.as_str() else {
+                    return Ok(EntryEdit::Unsupported {
+                        message: "本文の復元値が文字列ではありません".to_owned(),
+                    });
+                };
+                next = set_body(&next, body);
+            } else if !item.present {
+                match remove_field(&next, &item.key) {
+                    Ok(updated) => next = updated,
+                    Err(e) => {
+                        return Ok(EntryEdit::Unsupported {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            } else {
+                match set_field(&next, &item.key, &item.value) {
+                    Ok(updated) => next = updated,
+                    Err(e) => {
+                        return Ok(EntryEdit::Unsupported {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 書込前にフロントマター整合性・id 不変性を検証する（本文による偽フロントマター注入等を遮断）。
+        if has_unterminated_front(&next) {
+            return Ok(EntryEdit::Unsupported {
+                message: "復元後に未終端のフロントマターになるため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        }
+        let after_has_front = has_front(&next);
+        let Ok(after_front) = front_fields(&next) else {
+            return Ok(EntryEdit::Unsupported {
+                message:
+                    "復元後のフロントマターを読めないため反映しませんでした（ソース表示で直します）"
+                        .to_owned(),
+            });
+        };
+        let touched_front = items.iter().any(|i| !i.is_body);
+        if let Ok(before_front) = &orig_front
+            && ((!touched_front && after_has_front != orig_has_front)
+                || (orig_has_front && !after_has_front)
+                || after_front.get("id") != before_front.get("id"))
+        {
+            return Ok(EntryEdit::Unsupported {
+                message: "復元でフロントマターの構造や id が変わるため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        }
+
+        if next != current {
+            self.ensure_inside_root(&path)?;
+            write_source(&self.root, file, &next)?;
+            if let Err(err) = self.reload_settings() {
+                let _ = write_source(&self.root, file, &current);
+                let _ = self.reload_settings();
+                return Err(err);
+            }
+            self.settings_written.insert(file.to_owned(), next.clone());
+            self.record_edited_ai_fields(file, &current, &next);
+        }
+        Ok(EntryEdit::Saved { text: next })
     }
 
     /// エントリの1つの項目の値を書き換える（[`set_field`]）。`seen` は、フロントが知っているディスクの中身。
@@ -3220,7 +3481,21 @@ impl Workspace {
             path: dir.clone(),
             source,
         })?;
-        self.write_settings_file(CATALOG_FILE, &text)?;
+        let catalog_path = self.root.join(CATALOG_FILE);
+        self.ensure_inside_root(&catalog_path)?;
+        let had_file = catalog_path.exists();
+        write_source(&self.root, CATALOG_FILE, &text)?;
+        if let Err(err) = self.reload_settings() {
+            if had_file {
+                let _ = write_source(&self.root, CATALOG_FILE, &current);
+            } else {
+                let _ = fs::remove_file(&catalog_path);
+            }
+            let _ = self.reload_settings();
+            return Err(err);
+        }
+        self.settings_written
+            .insert(CATALOG_FILE.to_owned(), text.clone());
         Ok(CatalogEdit::Saved { text })
     }
 
@@ -3272,6 +3547,151 @@ impl Workspace {
                 &relative,
             )
         })
+    }
+
+    /// D&D で渡されたファイルを素材へ割り当てる（T5-12、D099）。
+    /// `assets/` 内のファイルはそのまま割り当て、`assets/` 外のファイルは種別フォルダへ非破壊コピーしてから割り当てる。
+    /// 未登録の意味名も（立ち絵は登録済みキャラであれば）カタログ追加と同時に割り当てる。
+    pub fn import_and_assign_asset_file(
+        &mut self,
+        item: &AssetKey,
+        source: &Path,
+    ) -> Result<(CatalogEdit, Option<String>), ProjectError> {
+        let Ok(meta) = fs::symlink_metadata(source) else {
+            return Ok((
+                CatalogEdit::Unsupported {
+                    message: format!("ファイルが見つかりません：{}", source.display()),
+                },
+                None,
+            ));
+        };
+        if meta.file_type().is_symlink() {
+            return Ok((
+                CatalogEdit::Unsupported {
+                    message:
+                        "シンボリックリンクではなく、実体の画像または音声ファイルをドロップしてください"
+                            .to_owned(),
+                },
+                None,
+            ));
+        }
+        if !meta.is_file() {
+            return Ok((
+                CatalogEdit::Unsupported {
+                    message: "フォルダではなく、画像または音声ファイルをドロップしてください"
+                        .to_owned(),
+                },
+                None,
+            ));
+        }
+        if !crate::assets::is_allowed_asset_extension(&item.kind, source) {
+            let expected = match item.kind.as_str() {
+                "background" | "expression" => "画像ファイル（png / jpg / webp / gif / avif）",
+                "bgm" | "se" => "音声ファイル（ogg / mp3 / wav / m4a / flac / opus）",
+                _ => "対応する素材ファイル",
+            };
+            return Ok((
+                CatalogEdit::Unsupported {
+                    message: format!("この素材には {expected} をドロップしてください"),
+                },
+                None,
+            ));
+        }
+        if item.kind == "expression" {
+            let registered = item
+                .character
+                .as_deref()
+                .is_some_and(|cid| self.project.characters.iter().any(|c| c.id == cid));
+            if !registered {
+                return Ok((
+                    CatalogEdit::Unsupported {
+                        message: "キャラクターが設定DBに未登録のため割り当てできません。先にキャラクターを登録してください"
+                            .to_owned(),
+                    },
+                    None,
+                ));
+            }
+        }
+
+        let (relative, copied_rel, created_path) = if let Some(existing_rel) =
+            assets_relative(source, &self.root)
+        {
+            (existing_rel, None, None)
+        } else {
+            let catalog_path = self.root.join(crate::assets::CATALOG_FILE);
+            if catalog_path.exists() {
+                self.ensure_inside_root(&catalog_path)?;
+            }
+            let catalog_text = self.catalog_text()?.unwrap_or_default();
+            let subdir = match crate::assets::target_subdir_for_import(
+                &item.kind,
+                item.character.as_deref(),
+                &catalog_text,
+            ) {
+                Ok(dir) => dir,
+                Err(message) => return Ok((CatalogEdit::Unsupported { message }, None)),
+            };
+            let (dest_path, newly_created) = match crate::assets::copy_into_assets_non_destructive(
+                &self.root, &subdir, source,
+            ) {
+                Ok(pair) => pair,
+                Err(message) => return Ok((CatalogEdit::Unsupported { message }, None)),
+            };
+            let Some(rel) = assets_relative(&dest_path, &self.root) else {
+                if newly_created {
+                    let _ = fs::remove_file(&dest_path);
+                }
+                return Ok((
+                    CatalogEdit::Unsupported {
+                        message: "コピー先が assets/ の中として確認できませんでした".to_owned(),
+                    },
+                    None,
+                ));
+            };
+            let created = newly_created.then_some(dest_path);
+            (rel.clone(), Some(format!("assets/{rel}")), created)
+        };
+
+        let edit_result = self.edit_catalog(|text| {
+            match set_file(
+                text,
+                &item.kind,
+                item.character.as_deref(),
+                &item.name,
+                &relative,
+            ) {
+                Ok(updated) => Ok(updated),
+                Err(CatalogEditError::NotFound(_)) => {
+                    let added = add_entry(text, &item.kind, item.character.as_deref(), &item.name)?;
+                    set_file(
+                        &added,
+                        &item.kind,
+                        item.character.as_deref(),
+                        &item.name,
+                        &relative,
+                    )
+                }
+                Err(e) => Err(e),
+            }
+        });
+
+        match edit_result {
+            Ok(edit @ CatalogEdit::Saved { .. }) | Ok(edit @ CatalogEdit::Unchanged) => {
+                Ok((edit, copied_rel))
+            }
+            Ok(edit @ CatalogEdit::Unsupported { .. }) => {
+                if let Some(created) = created_path {
+                    let _ = fs::remove_file(created);
+                }
+                Ok((edit, None))
+            }
+            Err(e) => {
+                if let Some(created) = created_path {
+                    let _ = fs::remove_file(created);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// フロー図の配置を保存する（[`update_layout`]）。書いた中身を覚え、その監視の知らせを無視する
@@ -3914,6 +4334,17 @@ impl Workspace {
         tags: &[String],
         status: &str,
     ) -> Result<(String, String), ProjectError> {
+        self.create_idea_with_created(body, tags, status, None)
+    }
+
+    /// 状態と任意の `created` タイムスタンプを指定してアイデアメモを作成する（設定スナップショット用。T5-11）。
+    fn create_idea_with_created(
+        &mut self,
+        body: &str,
+        tags: &[String],
+        status: &str,
+        created: Option<&str>,
+    ) -> Result<(String, String), ProjectError> {
         let dir = self.root.join(IDEAS_DIR);
         if body.trim().is_empty() {
             return Err(error(
@@ -3934,6 +4365,12 @@ impl Workspace {
                 } else {
                     set_field(&t, "status", &serde_json::Value::String(status.to_owned()))
                 }
+            })
+            .and_then(|t| match created {
+                Some(stamp) => {
+                    set_field(&t, "created", &serde_json::Value::String(stamp.to_owned()))
+                }
+                None => Ok(t),
             })
             .map_err(|e| error(&dir, io::ErrorKind::InvalidInput, &e.to_string()))?;
         self.ensure_inside_root(&dir)?;
