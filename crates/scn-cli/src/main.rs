@@ -141,6 +141,16 @@ enum Command {
     /// 言語サーバー（LSP）を標準入出力で動かす（VS Code 拡張などのエディタから使う。診断、補完、定義へ移動、
     /// 参照、名前の変更、ホバー）
     Lsp,
+    /// 作品専用の MCP サーバーを標準入出力（stdio JSON-RPC 2.0）で動かす（外部 AI エージェントから
+    /// 検証・逆引き・影響スキャン・設定DB安全更新・行ID付与・出自記録を呼ぶ。T5-16、D101）
+    Mcp {
+        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// 読み取り専用モード（設定DB更新・行ID付与・出自記録ツールを無効にする）
+        #[arg(long)]
+        read_only: bool,
+    },
     /// 書き出す（台本など）
     #[command(
         after_help = "ほかの名前は、作品フォルダの出力プロファイル export/<名前>.yaml のプラグイン（template か \
@@ -169,7 +179,7 @@ enum Command {
         #[arg(long, requires = "provenance")]
         model: Option<String>,
     },
-    /// AIが書いた行（出自の記録で ai か ai-edited の行）の一覧を出す。賞や公募の申告に使う
+    /// AIが書いた行（出自の記録で ai か ai-edited の行）の一覧を出す。`--record` で設定DB・企画書等の項目出自も追記できる
     Provenance {
         /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
         #[arg(default_value = ".")]
@@ -180,6 +190,21 @@ enum Command {
         /// 一覧を CSV（UTF-8 の BOM 付き、CRLF）で書き出す先。`-` なら標準出力
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// 項目出自を記録するファイル（concept.md、bible/entries/<型>/<ID>.md、ideas/*.md、plot/*.md。T5-16）
+        #[arg(long, value_name = "FILE", conflicts_with = "output")]
+        record: Option<String>,
+        /// `--record` で出自を記録する項目キー（複数指定可。本文は `#body`）
+        #[arg(long, value_name = "KEY", requires = "record")]
+        key: Vec<String>,
+        /// `--record` で記録する出自の種類（ai / ai-edited / human）
+        #[arg(long, default_value = "ai", requires = "record")]
+        origin: String,
+        /// `--record` で記録するタスク名（外部エージェントは `external:<名前>`）
+        #[arg(long, requires = "record")]
+        task: Option<String>,
+        /// `--record` で記録するモデル名
+        #[arg(long, requires = "record")]
+        model: Option<String>,
     },
 }
 
@@ -237,6 +262,18 @@ enum ExportCommand {
         /// AI下書き（status: ai-draft）のシーンの台詞と地の文を省く（流れは残し、省いたことを地の文で示す）
         #[arg(long)]
         no_ai_drafts: bool,
+        /// 書き出すキャラクター（ID または名前。複数指定可。T5-15）
+        #[arg(long, value_name = "CHAR")]
+        character: Vec<String>,
+        /// 再収録候補（基準から変わった行と基準後に追加された行）だけを書き出す（T5-15）
+        #[arg(long)]
+        retakes_only: bool,
+        /// キャラクターごとに別ファイル（export/script_<キャラID>.csv/.xlsx）へ分割書き出しする（T5-15）
+        #[arg(long, conflicts_with = "output")]
+        split_by_character: bool,
+        /// 行コメント（notes/comments.yaml）を備考列へ転記する（T5-15）
+        #[arg(long)]
+        with_comments: bool,
         /// 書き出す先。省くと作品フォルダの export/script.csv（Excel 形式は export/script.xlsx）。`-` なら標準出力
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -268,6 +305,9 @@ enum ExportCommand {
         /// AI下書き（status: ai-draft）のシーンの台詞と地の文を省く（流れは残し、省いたことを地の文で示す）
         #[arg(long)]
         no_ai_drafts: bool,
+        /// 多言語翻訳ファイル（i18n/<言語>.yaml）の訳文を適用して書き出す（T5-15）
+        #[arg(long, value_name = "LANG")]
+        lang: Option<String>,
         /// 書き出すファイル（`--route` か `--ending` で1つの道を選んだときだけ使える）。省くと
         /// export/text/<道の名前>.txt。`-` なら標準出力
         #[arg(long, short)]
@@ -443,6 +483,7 @@ fn run(command: Command) -> Result<u8, CliError> {
         } => run_graph(&project, level.into(), json),
         Command::New { dir, title } => run_new(&dir, title.as_deref()),
         Command::Lsp => run_lsp(),
+        Command::Mcp { project, read_only } => run_mcp(&project, read_only),
         Command::FormatDoc { project, check } => run_format_doc(&project, check),
         Command::Fmt {
             project,
@@ -460,7 +501,26 @@ fn run(command: Command) -> Result<u8, CliError> {
             project,
             json,
             output,
-        } => run_provenance(&project, json, output.as_deref()),
+            record,
+            key,
+            origin,
+            task,
+            model,
+        } => {
+            if let Some(file) = record {
+                run_provenance_record(
+                    &project,
+                    &file,
+                    &key,
+                    &origin,
+                    task.as_deref().unwrap_or(""),
+                    model.as_deref().unwrap_or(""),
+                    json,
+                )
+            } else {
+                run_provenance(&project, json, output.as_deref())
+            }
+        }
         Command::Ai {
             what:
                 AiCommand::Context {
@@ -494,6 +554,10 @@ fn run(command: Command) -> Result<u8, CliError> {
                     format,
                     baseline,
                     no_ai_drafts,
+                    character,
+                    retakes_only,
+                    split_by_character,
+                    with_comments,
                     output,
                 },
         } => run_export_script(
@@ -501,6 +565,12 @@ fn run(command: Command) -> Result<u8, CliError> {
             format.into(),
             baseline,
             no_ai_drafts,
+            scn_core::script::ScriptFilter {
+                characters: character,
+                retakes_only,
+                with_comments,
+            },
+            split_by_character,
             output.as_deref(),
         ),
         Command::Export {
@@ -547,6 +617,7 @@ fn run(command: Command) -> Result<u8, CliError> {
                     ending,
                     no_notes,
                     no_ai_drafts,
+                    lang,
                     output,
                 },
         } => run_export_text(
@@ -555,6 +626,7 @@ fn run(command: Command) -> Result<u8, CliError> {
             ending.as_deref(),
             !no_notes,
             no_ai_drafts,
+            lang.as_deref(),
             output.as_deref(),
         ),
     }
@@ -834,17 +906,29 @@ fn run_export_script(
     format: scn_core::script::ScriptFormat,
     baseline: bool,
     no_ai_drafts: bool,
+    filter: scn_core::script::ScriptFilter,
+    split_by_character: bool,
     output: Option<&Path>,
 ) -> Result<u8, CliError> {
-    use scn_core::script::{mark_retakes, read_baseline, write_baseline};
+    use scn_core::comments::read_comments;
+    use scn_core::script::{
+        apply_comments, filter_script, mark_retakes, read_baseline, write_baseline,
+        write_script_split_by_character,
+    };
+    if baseline && (no_ai_drafts || !filter.characters.is_empty() || filter.retakes_only) {
+        return Err(CliError::Refused(
+            "--baseline は絞り込み（--character / --retakes-only / --no-ai-drafts）と同時には使えません（作品全体の基準が欠けるため）"
+                .to_owned(),
+        ));
+    }
     let project = load_project(dir).map_err(CliError::Project)?;
     let ir = analyze_for_export(&project, no_ai_drafts);
-    let mut sheet = scn_core::script::script(&project, &ir);
+    let mut full_sheet = scn_core::script::script(&project, &ir);
     let code = exit_code(&ir.diagnostics);
     match read_baseline(dir) {
         Ok(Some(base)) => {
-            mark_retakes(&mut sheet, &base);
-            if let Some(r) = &sheet.retakes {
+            mark_retakes(&mut full_sheet, &base);
+            if let Some(r) = &full_sheet.retakes {
                 eprintln!(
                     "scn: 収録の基準から、変わった台詞 {} 行（再収録候補）、足した台詞 {} 行、無くなった台詞 {} 行",
                     r.changed, r.added, r.removed
@@ -855,8 +939,28 @@ fn run_export_script(
             }
         }
         Ok(None) => {}
-        Err(problem) => eprintln!("scn: {problem}（再収録候補を付けずに書き出します）"),
+        Err(problem) => {
+            if filter.retakes_only {
+                return Err(CliError::Refused(format!(
+                    "収録の基準を読めないため --retakes-only で絞り込めません：{problem}"
+                )));
+            }
+            eprintln!("scn: {problem}（再収録候補を付けずに書き出します）");
+        }
     }
+    if filter.with_comments {
+        let comments = read_comments(dir);
+        if let Some(problem) = &comments.problem {
+            eprintln!("scn: {problem}（行コメントを付けずに書き出します）");
+        } else {
+            apply_comments(&mut full_sheet, &comments.comments);
+        }
+    }
+    let sheet = if !filter.characters.is_empty() || filter.retakes_only {
+        filter_script(&full_sheet, &filter).map_err(CliError::Project)?
+    } else {
+        full_sheet.clone()
+    };
     if sheet.missing_line_ids > 0 {
         eprintln!(
             "scn: 行IDの無い（または形の合わない）台詞が {} 行あります。ボイスファイル名を空にしました（scn check で確かめ、scn fmt で行IDを付けられます）",
@@ -870,6 +974,29 @@ fn run_export_script(
         .count();
     if errors > 0 {
         eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+    }
+    if split_by_character {
+        let files =
+            write_script_split_by_character(dir, &sheet, format).map_err(CliError::Project)?;
+        if files.is_empty() {
+            eprintln!("scn: 条件に一致する台詞が 0 行のため、ファイルは書き出しませんでした");
+            return Ok(code);
+        }
+        if baseline {
+            let written = write_baseline(dir, &full_sheet).map_err(CliError::Project)?;
+            eprintln!("scn: 収録の基準を {} に記録しました", written.display());
+        }
+        let mut out = io::stdout().lock();
+        let res = files.iter().try_for_each(|f| {
+            writeln!(
+                out,
+                "{}（{}・{}行）",
+                display_path(dir, &f.path),
+                f.character,
+                f.rows
+            )
+        });
+        return finish(res, code);
     }
     let bytes = format.bytes(&sheet).map_err(CliError::Project)?;
     let path = match output {
@@ -891,7 +1018,7 @@ fn run_export_script(
         }
     };
     if baseline {
-        let written = write_baseline(dir, &sheet).map_err(CliError::Project)?;
+        let written = write_baseline(dir, &full_sheet).map_err(CliError::Project)?;
         eprintln!("scn: 収録の基準を {} に記録しました", written.display());
     }
     let Some(path) = path else {
@@ -961,11 +1088,20 @@ fn run_export_text(
     ending: Option<&str>,
     notes: bool,
     no_ai_drafts: bool,
+    lang: Option<&str>,
     output: Option<&Path>,
 ) -> Result<u8, CliError> {
-    use scn_core::plaintext::{plain_text, write_plain_text};
+    use scn_core::i18n::read_existing_translations;
+    use scn_core::plaintext::{plain_text_with_translations, safe_text_stem, write_plain_text};
     use scn_core::route::{ReadingTarget, Variables, read, reading_choices, target_label};
     let project = load_project(dir).map_err(CliError::Project)?;
+    let translations = match lang {
+        Some(code_lang) => {
+            let entries = read_existing_translations(dir, code_lang).map_err(CliError::Project)?;
+            Some((code_lang.trim().to_owned(), entries))
+        }
+        None => None,
+    };
     let ir = analyze_for_export(&project, no_ai_drafts);
     let code = exit_code(&ir.diagnostics);
     let targets: Vec<ReadingTarget> = match (route, ending) {
@@ -989,6 +1125,7 @@ fn run_export_text(
         ));
     }
     let mut out = io::stdout().lock();
+    let mut used_stems = std::collections::BTreeSet::new();
     for target in &targets {
         let reading = read(&project, &ir, target, &Variables::new());
         let label = target_label(&ir, target);
@@ -1000,7 +1137,25 @@ fn run_export_text(
             eprintln!("scn: {label}：{message}");
             continue;
         }
-        let text = plain_text(&project, &reading, &label, notes);
+        let text = plain_text_with_translations(
+            &project,
+            &reading,
+            &label,
+            notes,
+            translations.as_ref().map(|(_, map)| map),
+        );
+        let base_label = match &translations {
+            Some((code_lang, _)) => format!("{label}_{code_lang}"),
+            None => label,
+        };
+        let mut file_label = base_label.clone();
+        if output.is_none() {
+            let mut suffix = 2usize;
+            while !used_stems.insert(safe_text_stem(&file_label).to_lowercase()) {
+                file_label = format!("{base_label}_{suffix}");
+                suffix += 1;
+            }
+        }
         match output {
             Some(path) if path == Path::new("-") => {
                 return finish(out.write_all(text.as_bytes()), code);
@@ -1019,7 +1174,7 @@ fn run_export_text(
                 return finish(writeln!(out, "{}", path.display()), code);
             }
             None => {
-                let path = write_plain_text(dir, &label, &text).map_err(CliError::Project)?;
+                let path = write_plain_text(dir, &file_label, &text).map_err(CliError::Project)?;
                 if let Err(e) = writeln!(out, "{}（{}）", path.display(), reading.stop) {
                     return finish(Err(e), code);
                 }
@@ -1774,6 +1929,53 @@ fn run_ai_context(
         ),
         code,
     )
+}
+
+/// 作品専用の MCP サーバーを標準入出力（stdio JSON-RPC 2.0）で動かす（T5-16、D101）。
+fn run_mcp(dir: &Path, read_only: bool) -> Result<u8, CliError> {
+    // 起動時に作品フォルダ（project.toml 存在）を確かめる。
+    let _ = load_project(dir).map_err(CliError::Project)?;
+    let server = scn_core::mcp::McpServer::new(dir.to_owned(), read_only);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    server
+        .serve(stdin.lock(), stdout.lock())
+        .map_err(CliError::Write)?;
+    Ok(SUCCESS)
+}
+
+/// 外部エージェント等が編集した設定DB・企画書・メモ・あらすじ項目の出自を追記する（T5-16、D101、Y7）。
+fn run_provenance_record(
+    dir: &Path,
+    file: &str,
+    keys: &[String],
+    origin: &str,
+    task: &str,
+    model: &str,
+    json: bool,
+) -> Result<u8, CliError> {
+    let _ = load_project(dir).map_err(CliError::Project)?;
+    let records =
+        scn_core::provenance::record_field_provenance(dir, file, keys, origin, task, model)
+            .map_err(CliError::Project)?;
+    let mut out = io::stdout().lock();
+    if json {
+        let body = serde_json::to_string_pretty(&records).map_err(|e| CliError::Write(e.into()))?;
+        return finish(writeln!(out, "{body}"), SUCCESS);
+    }
+    let res = records.iter().try_for_each(|r| {
+        writeln!(
+            out,
+            "{} {} {} {} {} {}",
+            display_path(dir, r.file.as_deref().unwrap_or("")),
+            r.key.as_deref().unwrap_or(""),
+            r.origin,
+            r.task,
+            r.model,
+            r.at
+        )
+    });
+    finish(res, SUCCESS)
 }
 
 /// AIが書いた行の一覧を出す（T3-4、D065）。`-o` で CSV に書き出す。出自の記録の読めない行と数を標準エラーに。

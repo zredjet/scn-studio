@@ -34,10 +34,13 @@ fn csv_quoting() {
         line_id: "k3f9".into(),
         scene: "s001 屋上".into(),
         character: "灯".into(),
+        speaker_id: "akari".into(),
         text: "一行目\n二行目".into(),
         narration: "「a, b」".into(),
         voice: "akari_k3f9".into(),
+        voice_file: None,
         note: "\"引用\"".into(),
+        retake: None,
     };
     let csv = script_csv(&ScriptSheet {
         rows: vec![row],
@@ -158,10 +161,13 @@ fn row(id: &str, voice: &str, text: &str) -> ScriptRow {
         line_id: id.into(),
         scene: "s001".into(),
         character: "灯".into(),
+        speaker_id: "akari".into(),
         text: text.into(),
         narration: String::new(),
         voice: voice.into(),
+        voice_file: None,
         note: String::new(),
+        retake: None,
     }
 }
 

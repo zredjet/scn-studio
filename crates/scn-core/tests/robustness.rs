@@ -456,10 +456,13 @@ proptest! {
                 line_id: c.first().cloned().unwrap_or_default(),
                 scene: c.get(1).cloned().unwrap_or_default(),
                 character: c.get(2).cloned().unwrap_or_default(),
+                speaker_id: String::new(),
                 text: c.get(3).cloned().unwrap_or_default(),
                 narration: c.get(4).cloned().unwrap_or_default(),
                 voice: c.get(5).cloned().unwrap_or_default(),
+                voice_file: None,
                 note: c.get(6).cloned().unwrap_or_default(),
+                retake: None,
             })
             .collect();
         let bytes = script_xlsx(&ScriptSheet { rows, missing_line_ids: 0, retakes: None }).unwrap();

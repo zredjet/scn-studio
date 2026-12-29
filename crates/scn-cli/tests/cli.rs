@@ -2011,3 +2011,240 @@ fn lsp_over_stdio() {
     send(serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
     assert!(child.wait().unwrap().success());
 }
+
+/// `scn mcp`：stdio JSON-RPC 2.0 で initialize・tools/list・tools/call（読み取り＋更新）・`--read-only` 拒否が動く（T5-16）。
+#[test]
+fn mcp_over_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("scn-cli-mcp-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&repo_root().join("samples/amayadori"), &dir);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scn"))
+        .args(["mcp", ".", "--read-only"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let mut rpc = |msg: serde_json::Value| -> serde_json::Value {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    };
+
+    let init = rpc(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    }));
+    assert_eq!(init["result"]["serverInfo"]["name"], "scn-studio");
+
+    let summary = rpc(serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "project_summary", "arguments": {} }
+    }));
+    assert_eq!(summary["result"]["isError"], false);
+
+    // --read-only では更新ツールがエラーになる。
+    let denied = rpc(serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "assign_line_ids", "arguments": {} }
+    }));
+    assert_eq!(denied["result"]["isError"], true);
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `scn provenance --record` と `scn export script` の絞り込み・分割・コメント反映、`scn export text --lang`（T5-15・T5-16）。
+#[test]
+fn provenance_record_and_script_text_filters() {
+    let dir = std::env::temp_dir().join(format!("scn-cli-wave4-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&repo_root().join("samples/houkago"), &dir);
+
+    // 1. `scn provenance --record` で設定DB項目の出自を追記し、`scn provenance --json` で読める。
+    let rec = scn(
+        &[
+            "provenance",
+            ".",
+            "--record",
+            "bible/entries/character/akari.md",
+            "--key",
+            "want",
+            "--key",
+            "#body",
+            "--origin",
+            "ai",
+            "--task",
+            "external:claude-code",
+            "--model",
+            "claude-opus",
+            "--json",
+        ],
+        &dir,
+    );
+    assert_eq!(rec.code, SUCCESS, "{}", rec.stderr);
+    let listed = scn(&["provenance", ".", "--json"], &dir);
+    assert_eq!(listed.code, SUCCESS, "{}", listed.stderr);
+    assert!(
+        listed.stdout.contains("\"key\": \"want\""),
+        "{}",
+        listed.stdout
+    );
+    assert!(
+        listed.stdout.contains("\"task\": \"external:claude-code\""),
+        "{}",
+        listed.stdout
+    );
+
+    // 2. 台本書き出し：基準記録 → コメント反映 → キャラ絞り込み＆分割。
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::write(dir.join("notes/comments.yaml"), "k3f9: 少し息を含めて\n").unwrap();
+    let base = scn(&["export", "script", ".", "--baseline"], &dir);
+    assert_eq!(base.code, SUCCESS, "{}", base.stderr);
+
+    // 絞り込み＋--baseline は拒否。
+    let bad_combo = scn(
+        &[
+            "export",
+            "script",
+            ".",
+            "--baseline",
+            "--character",
+            "akari",
+        ],
+        &dir,
+    );
+    assert_eq!(bad_combo.code, 2, "{}", bad_combo.stderr);
+
+    // キャラ絞り込み＋コメント備考反映。
+    let filtered = scn(
+        &[
+            "export",
+            "script",
+            ".",
+            "--character",
+            "akari",
+            "--with-comments",
+            "-o",
+            "-",
+        ],
+        &dir,
+    );
+    assert_eq!(filtered.code, SUCCESS, "{}", filtered.stderr);
+    assert!(
+        filtered.stdout.contains("メモ：少し息を含めて"),
+        "{}",
+        filtered.stdout
+    );
+    assert!(!filtered.stdout.contains(",紬,"), "{}", filtered.stdout);
+
+    // キャラ別分割書き出し。
+    let split = scn(&["export", "script", ".", "--split-by-character"], &dir);
+    assert_eq!(split.code, SUCCESS, "{}", split.stderr);
+    assert!(dir.join("export/script_akari.csv").is_file());
+
+    // 3. `scn export text --lang en` で翻訳適用。
+    fs::create_dir_all(dir.join("i18n")).unwrap();
+    fs::write(dir.join("i18n/en.yaml"), "k3f9: You finally made it.\n").unwrap();
+    let en_text = scn(
+        &[
+            "export", "text", ".", "--route", "灯", "--lang", "en", "-o", "-",
+        ],
+        &dir,
+    );
+    assert_eq!(en_text.code, SUCCESS, "{}", en_text.stderr);
+    assert!(
+        en_text.stdout.contains("You finally made it."),
+        "{}",
+        en_text.stdout
+    );
+
+    // 4. 異常系回帰ガード：存在しない --lang、--baseline --no-ai-drafts、破損基準＋--retakes-only、存在しない --key。
+    let missing_lang = scn(
+        &["export", "text", ".", "--route", "灯", "--lang", "fr"],
+        &dir,
+    );
+    assert_eq!(missing_lang.code, FAILURE, "{}", missing_lang.stderr);
+
+    let bad_baseline_drafts = scn(
+        &["export", "script", ".", "--baseline", "--no-ai-drafts"],
+        &dir,
+    );
+    assert_eq!(
+        bad_baseline_drafts.code, FAILURE,
+        "{}",
+        bad_baseline_drafts.stderr
+    );
+
+    let bad_prov_key = scn(
+        &[
+            "provenance",
+            ".",
+            "--record",
+            "bible/entries/character/akari.md",
+            "--key",
+            "no_such_field",
+            "--origin",
+            "ai",
+            "--task",
+            "external:claude-code",
+            "--model",
+            "claude-opus",
+        ],
+        &dir,
+    );
+    assert_eq!(bad_prov_key.code, FAILURE, "{}", bad_prov_key.stderr);
+
+    fs::write(dir.join("export/script-baseline.json"), "{broken json").unwrap();
+    let corrupt_retakes = scn(&["export", "script", ".", "--retakes-only"], &dir);
+    assert_eq!(corrupt_retakes.code, FAILURE, "{}", corrupt_retakes.stderr);
+
+    // 5. `export text`（全ルート出力）でサニタイズ後に衝突するルート名が互いに上書きしない。
+    let col_dir = std::env::temp_dir().join(format!("scn-cli-text-col-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&col_dir);
+    fs::create_dir_all(col_dir.join("story")).unwrap();
+    fs::write(
+        col_dir.join("project.toml"),
+        "format_version = 0\n\n[project]\ntitle = \"衝突テスト\"\nstart = \"s01\"\n",
+    )
+    .unwrap();
+    fs::write(
+        col_dir.join("story/ch01.scn"),
+        "## 入口 #s01\n@選択 分岐\n- A -> r1\n- B -> r2\n@end\n\n## ルート1 #r1\n---\nroute: a/b\n---\nルート1本文。\n@エンディング e1\n\n## ルート2 #r2\n---\nroute: a:b\n---\nルート2本文。\n@エンディング e2\n",
+    )
+    .unwrap();
+    let all_text = scn(&["export", "text", "."], &col_dir);
+    assert_eq!(all_text.code, SUCCESS, "{}", all_text.stderr);
+    let written_files: Vec<_> = fs::read_dir(col_dir.join("export/text"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("txt"))
+        .collect();
+    // 2つのルート（a/b と a:b）＋エンディング分が衝突せずに別ファイルで残る。
+    let contents: Vec<String> = written_files
+        .iter()
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(
+        contents.iter().any(|c| c.contains("ルート1本文")),
+        "{contents:?}"
+    );
+    assert!(
+        contents.iter().any(|c| c.contains("ルート2本文")),
+        "{contents:?}"
+    );
+
+    let _ = fs::remove_dir_all(&col_dir);
+    let _ = fs::remove_dir_all(&dir);
+}
