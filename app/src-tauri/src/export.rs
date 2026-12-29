@@ -153,43 +153,123 @@ pub(crate) fn playthrough(state: State<'_, AppState>) -> Result<Response, String
 
 /// 台本（出力の画面で、書き出す前に中身を見る）。保存していない本文も含む。収録の基準があれば、変わった台詞を
 /// 再収録候補にする（`baseline_problem` は基準を読めなかったわけ）。
+/// `with_comments` が true のとき `notes/comments.yaml` の行コメントを備考欄へ合流する（T5-15）。
 #[tauri::command]
-pub(crate) fn script_sheet(
+pub(crate) async fn script_sheet(
     ai_drafts: Option<bool>,
+    with_comments: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let mut sheet = script_of(workspace.project(), ai_drafts.unwrap_or(true))?;
-    let problem = with_retakes(workspace.root(), &mut sheet);
-    let mut value = to_json(&sheet, "台本")?;
-    if let Value::Object(map) = &mut value {
-        map.insert("baseline_problem".to_owned(), json!(problem));
-    }
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let ai_drafts = ai_drafts.unwrap_or(true);
+    let with_comments = with_comments.unwrap_or(false);
+    let value = tauri::async_runtime::spawn_blocking(move || {
+        let mut sheet = script_of(&project, ai_drafts)?;
+        let problem = with_retakes(&root, &mut sheet);
+        script::attach_voices(&root, &mut sheet);
+        let comments_problem = if with_comments {
+            let comments = scn_core::comments::read_comments(&root);
+            script::apply_comments(&mut sheet, &comments.comments);
+            comments.problem
+        } else {
+            None
+        };
+        let mut value = to_json(&sheet, "台本")?;
+        if let Value::Object(map) = &mut value {
+            map.insert("baseline_problem".to_owned(), json!(problem));
+            map.insert("comments_problem".to_owned(), json!(comments_problem));
+        }
+        Ok::<_, String>(value)
+    })
+    .await
+    .map_err(|e| format!("台本を作れません：{e}"))??;
     json_response(&value)
 }
 
 /// 台本を作品フォルダの `export/script.csv`（Excel 形式は `export/script.xlsx`）に書き出す（`scn export script`
-/// と同じ）。`baseline` なら、書き出した台本を収録の基準として記録する。書いたパスと行数を返す。
+/// と同じ）。`baseline` なら、書き出した台本を収録の基準として記録する（絞り込み中は基準更新を拒否する）。
+/// `split_by_character` が true のときは話者ごとに別ファイルへ分割出力する（T5-15）。
 #[tauri::command]
-pub(crate) fn export_script(
+pub(crate) async fn export_script(
     format: script::ScriptFormat,
     baseline: bool,
     ai_drafts: Option<bool>,
+    filter: Option<script::ScriptFilter>,
+    split_by_character: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let mut sheet = script_of(workspace.project(), ai_drafts.unwrap_or(true))?;
-    with_retakes(workspace.root(), &mut sheet);
-    let path = script::write_script(workspace.root(), &sheet, format).map_err(|e| e.to_string())?;
-    if baseline {
-        script::write_baseline(workspace.root(), &sheet).map_err(|e| e.to_string())?;
+    let filter = filter.unwrap_or_default();
+    let ai_drafts = ai_drafts.unwrap_or(true);
+    if baseline && (!filter.characters.is_empty() || filter.retakes_only || !ai_drafts) {
+        return Err(
+            "絞り込み中（キャラクター・再収録候補のみ・AI下書き除外）は、収録の基準を更新できません（全行の台本で基準を記録してください）"
+                .to_owned(),
+        );
     }
-    json_response(&json!({
-        "path": path.display().to_string(),
-        "rows": sheet.rows.len(),
-    }))
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let split = split_by_character.unwrap_or(false);
+    let payload = tauri::async_runtime::spawn_blocking(move || {
+        let mut sheet = script_of(&project, ai_drafts)?;
+        let baseline_problem = with_retakes(&root, &mut sheet);
+        if filter.retakes_only && baseline_problem.is_some() {
+            return Err(format!(
+                "収録の基準を読めないため、再収録候補のみに絞り込めません：{}",
+                baseline_problem.unwrap_or_default()
+            ));
+        }
+        if filter.with_comments {
+            let comments = scn_core::comments::read_comments(&root);
+            if let Some(problem) = comments.problem {
+                return Err(format!("行コメントを読めません：{problem}"));
+            }
+            script::apply_comments(&mut sheet, &comments.comments);
+        }
+        let filtered = script::filter_script(&sheet, &filter).map_err(|e| e.to_string())?;
+        if split {
+            let files = script::write_script_split_by_character(&root, &filtered, format)
+                .map_err(|e| e.to_string())?;
+            if files.is_empty() {
+                return Ok::<_, String>(json!({
+                    "path": "",
+                    "files": files,
+                    "rows": 0,
+                }));
+            }
+            if baseline {
+                script::write_baseline(&root, &sheet).map_err(|e| e.to_string())?;
+            }
+            let path = if files.len() == 1 {
+                root.join(&files[0].path).display().to_string()
+            } else {
+                root.join("export").display().to_string()
+            };
+            return Ok(json!({
+                "path": path,
+                "files": files,
+                "rows": filtered.rows.len(),
+            }));
+        }
+        let path = script::write_script(&root, &filtered, format).map_err(|e| e.to_string())?;
+        if baseline {
+            script::write_baseline(&root, &sheet).map_err(|e| e.to_string())?;
+        }
+        Ok(json!({
+            "path": path.display().to_string(),
+            "files": [],
+            "rows": filtered.rows.len(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("台本を書き出せません：{e}"))??;
+    json_response(&payload)
 }
 
 // ---- カーソル位置から再生と、プレビューの別ウィンドウ（T2-4、D055） ----
@@ -336,27 +416,53 @@ pub(crate) fn read_route(
 }
 
 /// 通読の道を、作品フォルダの `export/text/<道の名前>.txt` に書き出す（`scn export text` と同じ）。
+/// `lang` が指定されたときは `i18n/<lang>.yaml` の訳文を適用し、`<道の名前>_<lang>.txt` へ書き出す（T5-15）。
 #[tauri::command]
-pub(crate) fn export_text(
+pub(crate) async fn export_text(
     target: route::ReadingTarget,
     notes: bool,
     ai_drafts: Option<bool>,
+    lang: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let (project, root) = (workspace.project(), workspace.root());
-    let (label, text, message) = with_export_ir(project, ai_drafts.unwrap_or(true), |ir| {
-        let reading = route::read(project, ir, &target, &route::Variables::new());
-        let label = route::target_label(ir, &target);
-        let text = scn_core::plaintext::plain_text(project, &reading, &label, notes);
-        Ok((label, text, reading.message))
-    })?;
-    if let Some(message) = message {
-        return Err(format!("{label}：{message}"));
-    }
-    let path =
-        scn_core::plaintext::write_plain_text(root, &label, &text).map_err(|e| e.to_string())?;
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let ai_drafts = ai_drafts.unwrap_or(true);
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        let lang = lang.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
+        let translations = match lang.as_deref() {
+            Some(lang_code) => Some(
+                scn_core::i18n::read_existing_translations(&root, lang_code)
+                    .map_err(|e| e.to_string())?,
+            ),
+            None => None,
+        };
+        let (label, text, message) = with_export_ir(&project, ai_drafts, |ir| {
+            let reading = route::read(&project, ir, &target, &route::Variables::new());
+            let label = route::target_label(ir, &target);
+            let text = scn_core::plaintext::plain_text_with_translations(
+                &project,
+                &reading,
+                &label,
+                notes,
+                translations.as_ref(),
+            );
+            Ok((label, text, reading.message))
+        })?;
+        if let Some(message) = message {
+            return Err(format!("{label}：{message}"));
+        }
+        let file_label = match &lang {
+            Some(l) => format!("{label}_{l}"),
+            None => label,
+        };
+        scn_core::plaintext::write_plain_text(&root, &file_label, &text).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("テキストを書き出せません：{e}"))??;
     json_response(&json!({ "path": path.display().to_string() }))
 }
 

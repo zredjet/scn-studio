@@ -10,7 +10,7 @@ use scn_core::ai::{self, SystemKeys};
 use scn_core::analyze;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use super::{
     ai_settings_file, ensure_known_connection, key_for, read_machine_settings_strict,
@@ -346,16 +346,19 @@ pub(crate) fn ai_prepare(
 /// 結果は `.cache/summaries.json` に入れる。`run` は画面が付けた回の番号（取り消しに使う）。`digest` は人が
 /// 確かめた送る中身の要約値（`ai_prepare`）。クラウドの接続先では、組み立て直した中身と同じときだけ送る。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_run(
     task: String,
     scene: Option<String>,
     route: Option<String>,
     run: u64,
     digest: Option<String>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (cancel, _registered) = register_ai_run(&state, run)?;
+    let owner = window.label().to_owned();
+    let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
     let (project, root) = {
         let mut guard = locked(&state.workspace)?;
         let workspace = open_workspace(&mut guard)?;
@@ -395,7 +398,7 @@ pub(crate) async fn ai_run(
                         if changed || last.elapsed() >= Duration::from_millis(200) {
                             last = std::time::Instant::now();
                             let _ = emitter.emit_to(
-                                "main",
+                                &owner,
                                 "ai-run-progress",
                                 json!({ "run": run, "chars": received, "thinking": thinking }),
                             );
@@ -436,14 +439,23 @@ pub(crate) async fn ai_run(
 /// 走っている回（「接続を試す」と AI タスクの実行）を取り消す（次のデータの合間で止まる）。まだ始まっていなければ、
 /// 始まったときに止める。
 #[tauri::command]
-pub(crate) fn cancel_ai(run: u64, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn cancel_ai(
+    run: u64,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     /// 覚えておく、始まる前の取り消しの数。
     const EARLY_LIMIT: usize = 16;
+    let owner = window.label();
     let mut slot = locked(&state.ai_cancel)?;
-    if let Some((_, cancel)) = slot.running.iter().find(|(r, _)| *r == run) {
+    if let Some((_, _, cancel)) = slot
+        .running
+        .iter()
+        .find(|(o, r, _)| o == owner && *r == run)
+    {
         cancel.store(true, Ordering::Relaxed);
     } else {
-        slot.early.push(run);
+        slot.early.push((owner.to_owned(), run));
         let over = slot.early.len().saturating_sub(EARLY_LIMIT);
         slot.early.drain(..over);
     }

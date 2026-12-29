@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -32,8 +33,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::settings::after_settings_write;
 use crate::{
-    ANALYZE_STACK_SIZE, Analyzed, AppState, analyze_summary, brackets, json_response, locked,
-    measuring, open_workspace, refuse_during_auto, remember_recent, title_of, to_json, with_ir,
+    AI_WINDOW, ANALYZE_STACK_SIZE, Analyzed, AppState, analyze_summary, brackets,
+    cancel_runs_for_window, json_response, locked, measuring, open_workspace, refuse_during_auto,
+    remember_recent, title_of, to_json, with_ir,
 };
 
 /// ファイルの監視の知らせを、まとめて取り込むまで待つ時間。
@@ -53,7 +55,9 @@ pub(crate) fn open_project(
         summary, checks, ..
     } = analyze_summary(workspace.project(), true, None)?;
     let title = title_of(&workspace);
+    let session_id = state.workspace_session.fetch_add(1, Ordering::AcqRel) + 1;
     let opened = json!({
+        "session_id": session_id,
         "root": root.display().to_string(),
         "title": title,
         "files": workspace
@@ -70,6 +74,19 @@ pub(crate) fn open_project(
     });
     *locked(&state.watcher)? = Some(watch(&app, &root)?);
     *locked(&state.workspace)? = Some(workspace);
+    *locked(&state.ai_context)? = None;
+    *locked(&state.preview_request)? = None;
+    cancel_runs_for_window(&state, AI_WINDOW);
+    if app.get_webview_window(AI_WINDOW).is_some() {
+        let _ = app.emit_to(
+            AI_WINDOW,
+            "ai-project-changed",
+            json!({
+                "session_id": session_id,
+                "root": root.display().to_string(),
+            }),
+        );
+    }
     // プレビューの素材（`assets/` の中だけ）をアセットプロトコルで見せる（T1-11、D050）。前に開いた作品の
     // `assets/` は、開き直しても許したまま（このアプリを閉じるまで）。
     // 開いた後に `assets/` を作っても見せられるよう、無くても許す。

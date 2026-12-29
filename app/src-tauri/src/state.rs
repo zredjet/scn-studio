@@ -1,7 +1,7 @@
 //! アプリ全体の共有状態（[`AppState`]）と自律実行の排他ロック・共通レスポンス補助。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use notify::RecommendedWatcher;
@@ -17,16 +17,22 @@ pub(crate) const ANALYZE_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// プレビューの別ウィンドウのラベル。
 pub(crate) const PREVIEW_WINDOW: &str = "preview";
+/// AI ワークスペースの別ウィンドウのラベル（T5-17、D101）。
+pub(crate) const AI_WINDOW: &str = "ai";
 
 /// 開いている作品フォルダ。
 #[derive(Default)]
 pub(crate) struct AppState {
     pub(crate) workspace: Mutex<Option<Workspace>>,
+    /// 作品を開き直すたびに単調増加するセッション ID（マルチウィンドウ間の古い操作を拒否する。T5-17）。
+    pub(crate) workspace_session: AtomicU64,
     /// ファイルの監視。作品フォルダを開き直すと、前の監視を止める（捨てる）。
     pub(crate) watcher: Mutex<Option<RecommendedWatcher>>,
     pub(crate) generator: Mutex<Option<LineIdGenerator>>,
     /// プレビューのウィンドウを開いたときに渡す、再生の頼み（ウィンドウが読み込みを終えてから受け取る）。
     pub(crate) preview_request: Mutex<Option<Value>>,
+    /// AI ワークスペース別ウィンドウへ同期する現在のコンテキスト（T5-17、D101）。
+    pub(crate) ai_context: Mutex<Option<Value>>,
     /// 「接続を試す」の取り消し（T3-5）。
     pub(crate) ai_cancel: Mutex<AiCancel>,
     /// 端末の AI 設定（`ai.toml`）の読み書きを直列化するロック（D093）。
@@ -108,26 +114,70 @@ impl Drop for AutoGuard<'_> {
     }
 }
 
-/// 「接続を試す」の取り消し。画面が付けた回の番号で照らす（取り消しと次の回の頼みが前後して届いても、
-/// 違う回を止めない。始まる前に届いた取り消しも覚えておく）。
+/// Git ブランチで自律実行している間、行メモ・翻訳ファイルの書き込みを止める（T5-15）。
+pub(crate) fn refuse_notes_during_branch_auto(state: &AppState, root: &Path) -> Result<(), String> {
+    let auto = locked(&state.auto)?;
+    if auto.as_ref().is_some_and(|t| t.root == root && t.branch) {
+        return Err(
+            "自律で実行しています（Git のブランチに書いています）。終わってから保存します"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 呼び出し元が期待する作品セッション ID と現在のセッション ID が一致するか確かめる（T5-17）。
+pub(crate) fn verify_workspace_session(
+    state: &AppState,
+    expected: Option<u64>,
+) -> Result<(), String> {
+    if let Some(expected_id) = expected {
+        let current = state.workspace_session.load(Ordering::Acquire);
+        if current != expected_id {
+            return Err(
+                "別の作品フォルダが開かれているため操作を中止しました（画面を更新してからやり直してください）"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 指定ウィンドウが開始した進行中の AI 実行をすべて取り消す（別ウィンドウ閉鎖・作品切替時）。
+pub(crate) fn cancel_runs_for_window(state: &AppState, owner: &str) {
+    if let Ok(mut slot) = state.ai_cancel.lock() {
+        for (o, _, flag) in &slot.running {
+            if o == owner {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        slot.early.retain(|(o, _)| o != owner);
+    }
+}
+
+/// 「接続を試す」や AI タスク実行の取り消し。ウィンドウラベルと画面が付けた回の番号で照らす
+/// （取り消しと次の回の頼みが前後して届いても、別ウィンドウの同じ回番号を止めない）。
 #[derive(Default)]
 pub(crate) struct AiCancel {
-    /// 走っている回と、その取り消しの旗。
-    pub(crate) running: Vec<(u64, Arc<AtomicBool>)>,
-    /// 始まる前に取り消された回（新しいものを数件だけ）。
-    pub(crate) early: Vec<u64>,
+    /// 走っている回（ウィンドウラベル・回番号）と、その取り消しの旗。
+    pub(crate) running: Vec<(String, u64, Arc<AtomicBool>)>,
+    /// 始まる前に取り消された回（ウィンドウラベル・回番号。新しいものを数件だけ）。
+    pub(crate) early: Vec<(String, u64)>,
 }
 
 /// 走っている回の登録。外れるときに消す。
 pub(crate) struct AiRunGuard<'a> {
     pub(crate) state: &'a AppState,
+    pub(crate) owner: String,
     pub(crate) run: u64,
 }
 
 impl Drop for AiRunGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut cancel) = self.state.ai_cancel.lock() {
-            cancel.running.retain(|(r, _)| *r != self.run);
+            cancel
+                .running
+                .retain(|(o, r, _)| !(o == &self.owner && *r == self.run));
         }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use super::{
     ai_settings_file, ensure_known_connection, key_for, known_endpoint, project_ai_settings,
@@ -175,7 +175,9 @@ pub(crate) fn set_ai_key(
         );
     }
     known_endpoint(&state, &app, &endpoint)?;
-    SystemKeys.set(&endpoint, &key).map_err(|e| e.to_string())
+    SystemKeys.set(&endpoint, &key).map_err(|e| e.to_string())?;
+    let _ = app.emit("ai-connections-changed", ());
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -188,7 +190,9 @@ pub(crate) fn delete_ai_key(
         return Err("CLI 経由の接続先では API キーを使いません".to_owned());
     }
     known_endpoint(&state, &app, &endpoint)?;
-    SystemKeys.delete(&endpoint).map_err(|e| e.to_string())
+    SystemKeys.delete(&endpoint).map_err(|e| e.to_string())?;
+    let _ = app.emit("ai-connections-changed", ());
+    Ok(())
 }
 
 /// 接続先に入っているモデルの一覧（OpenAI 互換・Anthropic API・AGY CLI。T4-23、D093、D094）。
@@ -244,11 +248,12 @@ pub(crate) async fn ai_test(
     name: String,
     run: u64,
     confirmed_destination: Option<String>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
     // 取り消しの旗は最初に登録する（作品やキーチェーンを読む間に届いた取り消しも効くように）。
-    let (cancel, _registered) = register_ai_run(&state, run)?;
+    let (cancel, _registered) = register_ai_run(&state, window.label(), run)?;
     let settings = project_ai_settings(&state)?;
     ensure_known_connection(&settings, &name)?;
     let machine = read_machine_settings_strict(&app)?;

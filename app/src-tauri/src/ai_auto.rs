@@ -12,7 +12,7 @@ use scn_core::line_id::LineIdGenerator;
 use scn_core::workspace::Workspace;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::ai::{
     ai_settings_file, key_for, read_machine_settings_strict_at, register_ai_run, task_connection,
@@ -20,7 +20,7 @@ use crate::ai::{
 use crate::settings::ai_field_list;
 use crate::{
     Analyzed, AppState, AutoGuard, AutoTarget, analyze_summary, json_response, locked,
-    open_workspace, refuse_during_auto, to_json,
+    open_workspace, refuse_during_auto, to_json, verify_workspace_session,
 };
 
 /// 自律の実行を、アプリの作品フォルダにつなぐ（T3-9）。LLM を呼ぶ間はワークスペースをロックせず、書き込むときだけ
@@ -31,6 +31,7 @@ struct AppAutoHost<'a> {
     root: PathBuf,
     settings_path: PathBuf,
     cancel: Arc<AtomicBool>,
+    owner: String,
     run: u64,
     task: String,
     model: String,
@@ -158,9 +159,10 @@ impl ai::AutoHost for AppAutoHost<'_> {
                 summary, checks, ..
             } = analyze_summary(workspace.project(), true, None)?;
             let _ = self.app.emit_to(
-                "main",
+                &self.owner,
                 "ai-draft-written",
                 json!({
+                    "run": self.run,
                     "file": file,
                     "before": before,
                     "text": saved.text,
@@ -169,6 +171,13 @@ impl ai::AutoHost for AppAutoHost<'_> {
                     "checks": checks,
                 }),
             );
+            if self.owner != "main" && !self.branch {
+                let _ = self.app.emit_to(
+                    "main",
+                    "ai-window-mutated",
+                    json!({ "kind": "story", "file": file }),
+                );
+            }
         }
         Ok(written.ids)
     }
@@ -205,7 +214,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
 
     fn event(&mut self, event: ai::AutoEvent) {
         let _ = self.app.emit_to(
-            "main",
+            &self.owner,
             "ai-auto-progress",
             json!({ "run": self.run, "event": event }),
         );
@@ -228,10 +237,12 @@ pub(crate) async fn ai_auto(
     branch: bool,
     confirmed_cloud: Vec<String>,
     stages: Option<ai::AutoStages>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (cancel, _registered) = register_ai_run(&state, run)?;
+    let owner = window.label().to_owned();
+    let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
     if locked(&state.auto)?.is_some() {
         return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
     }
@@ -398,6 +409,7 @@ pub(crate) async fn ai_auto(
             root: root_for_host,
             settings_path,
             cancel,
+            owner,
             run,
             task: task_id,
             model,
@@ -422,6 +434,9 @@ pub(crate) async fn ai_auto(
         let refreshed = (|| -> Result<Value, String> {
             let mut guard = locked(&state.workspace)?;
             let workspace = open_workspace(&mut guard)?;
+            if workspace.root() != root {
+                return Err("別の作品フォルダが開かれています".to_owned());
+            }
             let _ = workspace.reload_settings();
             let Analyzed {
                 summary, checks, ..
@@ -515,9 +530,14 @@ pub(crate) fn ai_branch_diff(name: String, state: State<'_, AppState>) -> Result
 
 /// AI のブランチを今のブランチに取り込む。保存していない変更があれば取り込まない（ファイルが変わるため）。
 #[tauri::command]
-pub(crate) fn ai_branch_merge(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn ai_branch_merge(
+    name: String,
+    expected_session: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let root = {
         let mut guard = locked(&state.workspace)?;
+        verify_workspace_session(&state, expected_session)?;
         let workspace = open_workspace(&mut guard)?;
         refuse_during_auto(&state, workspace.root(), None)?;
         if workspace
@@ -535,10 +555,17 @@ pub(crate) fn ai_branch_merge(name: String, state: State<'_, AppState>) -> Resul
 
 /// AI のブランチを取り込まずに捨てる。
 #[tauri::command]
-pub(crate) fn ai_branch_delete(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn ai_branch_delete(
+    name: String,
+    expected_session: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let root = {
         let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.root().to_owned()
+        verify_workspace_session(&state, expected_session)?;
+        let workspace = open_workspace(&mut guard)?;
+        refuse_during_auto(&state, workspace.root(), None)?;
+        workspace.root().to_owned()
     };
     scn_core::gitops::delete_branch(&root, &name)
 }

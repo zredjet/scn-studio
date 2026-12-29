@@ -10,7 +10,7 @@ use scn_core::line_id::LineIdGenerator;
 use scn_core::workspace::{FileChange, Workspace};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use super::tasks::task_for;
 use super::{
@@ -445,10 +445,12 @@ pub(crate) async fn ai_summarize(
     file: String,
     run: u64,
     confirmed_cloud: Vec<String>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (cancel, _registered) = register_ai_run(&state, run)?;
+    let owner = window.label().to_owned();
+    let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
     let (project, root) = {
         let mut guard = locked(&state.workspace)?;
         let workspace = open_workspace(&mut guard)?;
@@ -533,7 +535,7 @@ pub(crate) async fn ai_summarize(
                         break;
                     }
                     let _ = emitter.emit_to(
-                        "main",
+                        &owner,
                         "ai-summarize-progress",
                         json!({ "run": run, "scene": scene, "done": i, "total": total }),
                     );

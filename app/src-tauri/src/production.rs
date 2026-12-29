@@ -1,0 +1,273 @@
+//! 実制作支援（行コメント・多言語翻訳・収録ボイス解決）と AI 別ウィンドウ連携の Tauri コマンド（T5-15・T5-17、D101）。
+
+use std::sync::atomic::Ordering;
+
+use scn_core::assist::completion_data;
+use scn_core::{comments, i18n, voice};
+use serde_json::{Value, json};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{
+    AI_WINDOW, Analyzed, AppState, analyze_summary, brackets, json_response, locked,
+    open_workspace, refuse_notes_during_branch_auto, title_of, to_json, with_ir,
+};
+
+// ---- 行コメント（notes/comments.yaml） ----
+
+/// 作品の行コメント（`notes/comments.yaml`）を読む。
+#[tauri::command]
+pub(crate) fn read_comments(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let data = comments::read_comments(workspace.root());
+    json_response(&to_json(&data, "行コメント")?)
+}
+
+/// 行コメントを追加・更新・削除する（`text` が空白のみなら削除）。
+#[tauri::command]
+pub(crate) fn set_comment(
+    line_id: String,
+    text: String,
+    kind: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_notes_during_branch_auto(&state, workspace.root())?;
+    let data = workspace
+        .set_comment(&line_id, &text, kind.as_deref())
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&data, "行コメント")?)
+}
+
+// ---- 多言語翻訳（i18n/<lang>.yaml） ----
+
+/// 作品フォルダの `i18n/*.yaml` に定義された言語コード一覧を返す。
+#[tauri::command]
+pub(crate) fn list_i18n_languages(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let langs = i18n::list_languages(workspace.root()).map_err(|e| e.to_string())?;
+    json_response(&json!(langs))
+}
+
+/// 指定言語の翻訳ファイル（`i18n/<lang>.yaml`）を読む。
+#[tauri::command]
+pub(crate) fn read_translations(
+    lang: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let data = i18n::read_translations(workspace.root(), &lang).map_err(|e| e.to_string())?;
+    json_response(&to_json(&data, "翻訳データ")?)
+}
+
+/// 新しい言語の空ファイル（`i18n/<lang>.yaml`）を作成する。
+#[tauri::command]
+pub(crate) fn create_language(
+    lang: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_notes_during_branch_auto(&state, workspace.root())?;
+    let data = workspace
+        .create_language(&lang)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&data, "翻訳データ")?)
+}
+
+/// 指定言語の行訳を追加・更新・削除する（`text` が空白のみなら削除）。
+#[tauri::command]
+pub(crate) fn set_translation(
+    lang: String,
+    line_id: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_notes_during_branch_auto(&state, workspace.root())?;
+    let data = workspace
+        .set_translation(&lang, &line_id, &text)
+        .map_err(|e| e.to_string())?;
+    json_response(&to_json(&data, "翻訳データ")?)
+}
+
+/// 指定言語の翻訳進捗（全体・シーン別の翻訳済み件数、孤立 ID）を返す。
+#[tauri::command(async)]
+pub(crate) fn translation_status(
+    lang: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let status = with_ir(&project, |ir| {
+        let report = i18n::translation_status(ir, &root, &lang).map_err(|e| e.to_string())?;
+        to_json(&report, "翻訳の進捗")
+    })?;
+    json_response(&status)
+}
+
+// ---- 収録済みボイス解決 ----
+
+/// 話者 ID と行 ID から、作品フォルダ内の収録済み音声ファイルの絶対パスを解決する。
+#[tauri::command]
+pub(crate) fn resolve_voice(
+    speaker_id: String,
+    line_id: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let found = voice::resolve_voice_file(workspace.root(), &speaker_id, &line_id);
+    json_response(&json!(found))
+}
+
+// ---- AI ワークスペース別ウィンドウ（T5-17、D101） ----
+
+/// 現在開いている作品のスナップショット（`OpenedProject` と同形＋ディスク基準 `disk`・`dirty`・`session_id`）を返す。
+/// 別ウィンドウ（AI ワークスペース）がファイル監視や履歴を触らずに現在の作品情報を復元するために使う。
+#[tauri::command]
+pub(crate) async fn current_project_snapshot(
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let captured = {
+        let mut guard = locked(&state.workspace)?;
+        let Some(workspace) = guard.as_mut() else {
+            return json_response(&Value::Null);
+        };
+        let session_id = state.workspace_session.load(Ordering::Acquire);
+        let root = workspace.root().display().to_string();
+        let title = title_of(workspace);
+        let project = workspace.project().clone();
+        let files: Vec<Value> = project
+            .files
+            .iter()
+            .map(|f| {
+                json!({
+                    "path": f.path,
+                    "text": f.text,
+                    "disk": workspace.disk_text(&f.path),
+                    "dirty": workspace.is_dirty(&f.path),
+                })
+            })
+            .collect();
+        (session_id, root, title, project, files)
+    };
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        let (session_id, root, title, project, files) = captured;
+        let Analyzed {
+            summary, checks, ..
+        } = analyze_summary(&project, true, None)?;
+        Ok::<_, String>(json!({
+            "session_id": session_id,
+            "root": root,
+            "title": title,
+            "files": files,
+            "brackets": brackets(&project),
+            "editor": project.settings.editor,
+            "assist": completion_data(&project),
+            "summary": summary,
+            "checks": checks,
+        }))
+    })
+    .await
+    .map_err(|e| format!("作品スナップショットを作れません：{e}"))??;
+    json_response(&snapshot)
+}
+
+/// 同期されてきた AI コンテキストが現在開いている作品のものか確かめる。
+fn context_matches_workspace(state: &AppState, context: &Value) -> Result<bool, String> {
+    let guard = locked(&state.workspace)?;
+    let Some(workspace) = guard.as_ref() else {
+        return Ok(context.get("projectRoot").is_none_or(Value::is_null));
+    };
+    match context.get("projectRoot").and_then(Value::as_str) {
+        Some(ctx_root) => Ok(ctx_root == workspace.root().display().to_string()),
+        None => Ok(true),
+    }
+}
+
+/// AI ワークスペースを別ウィンドウで開く（すでに開いていればコンテキストを同期して前に出す）。
+/// ウィンドウ作成は Windows でのデッドロックを避けるため非同期コマンドで行う。
+#[tauri::command]
+pub(crate) async fn open_ai_window(
+    context: Option<Value>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let valid_context = match context {
+        Some(ctx) if context_matches_workspace(&state, &ctx)? => Some(ctx),
+        _ => None,
+    };
+    if valid_context.is_some() {
+        locked(&state.ai_context)?.clone_from(&valid_context);
+    }
+    if let Some(window) = app.get_webview_window(AI_WINDOW) {
+        if let Some(context) = valid_context {
+            app.emit_to(AI_WINDOW, "ai-context-sync", context)
+                .map_err(|e| format!("AI ウィンドウにコンテキストを送れません：{e}"))?;
+        }
+        let _ = window.unminimize();
+        return window
+            .set_focus()
+            .map_err(|e| format!("AI ウィンドウを前に出せません：{e}"));
+    }
+    tauri::WebviewWindowBuilder::new(&app, AI_WINDOW, tauri::WebviewUrl::default())
+        .title("AI ワークスペース — scn-studio")
+        .inner_size(1040.0, 760.0)
+        .min_inner_size(720.0, 520.0)
+        .build()
+        .map_err(|e| format!("AI ウィンドウを開けません：{e}"))?;
+    Ok(())
+}
+
+/// 最後に同期された AI ウィンドウのコンテキストを返す（未設定なら null）。
+#[tauri::command]
+pub(crate) fn read_ai_context(state: State<'_, AppState>) -> Result<Response, String> {
+    let context = locked(&state.ai_context)?.clone();
+    json_response(&context.unwrap_or(Value::Null))
+}
+
+/// メインウィンドウの現在地（作品・画面・シーン・設定エントリ・未保存状態など）を AI ウィンドウへ同期する。
+#[tauri::command]
+pub(crate) fn sync_ai_context(
+    context: Value,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if !context_matches_workspace(&state, &context)? {
+        return Ok(());
+    }
+    *locked(&state.ai_context)? = Some(context.clone());
+    if app.get_webview_window(AI_WINDOW).is_some() {
+        app.emit_to(AI_WINDOW, "ai-context-sync", context)
+            .map_err(|e| format!("AI ウィンドウへ同期できません：{e}"))?;
+    }
+    Ok(())
+}
+
+/// AI ウィンドウ側で行った書き込み（設定・アイデア・プロット・本文採用など）をメインウィンドウへ通知する。
+#[tauri::command]
+pub(crate) fn notify_ai_window_mutation(event: Value, app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "ai-window-mutated", event)
+        .map_err(|e| format!("メインウィンドウへ変更を通知できません：{e}"))
+}
+
+/// AI ウィンドウ側からメインウィンドウの指定画面・シーン・エントリへ移動し、メインウィンドウを前面に出す。
+#[tauri::command]
+pub(crate) fn notify_ai_window_navigate(target: Value, app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "ai-window-navigate", target)
+        .map_err(|e| format!("メインウィンドウへ移動を通知できません：{e}"))?;
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+    Ok(())
+}

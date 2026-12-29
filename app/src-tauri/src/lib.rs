@@ -11,6 +11,7 @@ mod ai_auto;
 mod analyze;
 mod export;
 mod prefs;
+mod production;
 mod settings;
 mod state;
 mod story;
@@ -22,9 +23,10 @@ pub(crate) use analyze::{
 };
 pub(crate) use prefs::{measuring, remember_recent};
 pub(crate) use state::{
-    ANALYZE_STACK_SIZE, AiRunGuard, AppState, AutoGuard, AutoTarget, PREVIEW_WINDOW, brackets,
-    json_response, locked, open_workspace, refuse_during_auto, refuse_settings_during_auto,
-    title_of,
+    AI_WINDOW, ANALYZE_STACK_SIZE, AiRunGuard, AppState, AutoGuard, AutoTarget, PREVIEW_WINDOW,
+    brackets, cancel_runs_for_window, json_response, locked, open_workspace, refuse_during_auto,
+    refuse_notes_during_branch_auto, refuse_settings_during_auto, title_of,
+    verify_workspace_session,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -42,6 +44,14 @@ pub fn run() {
                     let _ = window
                         .app_handle()
                         .emit_to("main", "preview-window-closed", ());
+                } else if window.label() == AI_WINDOW {
+                    let app = window.app_handle();
+                    let state = app.state::<AppState>();
+                    cancel_runs_for_window(&state, AI_WINDOW);
+                    if let Ok(mut ctx) = state.ai_context.lock() {
+                        *ctx = None;
+                    }
+                    let _ = app.emit_to("main", "ai-window-closed", ());
                 }
             }
         })
@@ -172,6 +182,20 @@ pub fn run() {
             export::export_text,
             export::open_preview_window,
             export::take_preview_request,
+            production::read_comments,
+            production::set_comment,
+            production::list_i18n_languages,
+            production::read_translations,
+            production::create_language,
+            production::set_translation,
+            production::translation_status,
+            production::resolve_voice,
+            production::current_project_snapshot,
+            production::open_ai_window,
+            production::read_ai_context,
+            production::sync_ai_context,
+            production::notify_ai_window_mutation,
+            production::notify_ai_window_navigate,
             settings::add_catalog_entries,
             settings::assign_asset_file,
             settings::import_and_assign_asset_file,

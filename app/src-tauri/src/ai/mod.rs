@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use scn_core::Project;
 use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AiRunGuard, AppState, locked, open_workspace};
 
@@ -99,22 +99,33 @@ pub(super) fn update_ai_settings(
     }
     change(&mut machine);
     ai::write_machine_settings(&path, &machine)
-        .map_err(|e| format!("AIの端末の設定を書けません：{e}"))
+        .map_err(|e| format!("AIの端末の設定を書けません：{e}"))?;
+    let _ = app.emit("ai-connections-changed", ());
+    Ok(())
 }
 
 /// 走る回の取り消しの旗を登録する（外れるときに消す）。始まる前に届いた取り消しも拾う。
-pub(crate) fn register_ai_run(
-    state: &AppState,
+pub(crate) fn register_ai_run<'a>(
+    state: &'a AppState,
+    owner: &str,
     run: u64,
-) -> Result<(Arc<AtomicBool>, AiRunGuard<'_>), String> {
+) -> Result<(Arc<AtomicBool>, AiRunGuard<'a>), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut slot = locked(&state.ai_cancel)?;
-    if let Some(at) = slot.early.iter().position(|r| *r == run) {
+    if let Some(at) = slot.early.iter().position(|(o, r)| o == owner && *r == run) {
         slot.early.remove(at);
         cancel.store(true, Ordering::Relaxed);
     }
-    slot.running.push((run, Arc::clone(&cancel)));
-    Ok((cancel, AiRunGuard { state, run }))
+    slot.running
+        .push((owner.to_owned(), run, Arc::clone(&cancel)));
+    Ok((
+        cancel,
+        AiRunGuard {
+            state,
+            owner: owner.to_owned(),
+            run,
+        },
+    ))
 }
 
 /// 接続先のキー。クラウドの送信が無効ならキーチェーンには触れずエラーにする。
