@@ -211,6 +211,9 @@ enum AiCommand {
         /// 掛け合い相手の設定DBエントリのパス（試し掛け合いのタスクで）
         #[arg(long)]
         partner: Option<String>,
+        /// 変更内容または方針転換の指示（一括見直し・影響範囲スキャンのタスクで）
+        #[arg(long)]
+        change: Option<String>,
         /// JSONで出す
         #[arg(long)]
         json: bool,
@@ -469,6 +472,7 @@ fn run(command: Command) -> Result<u8, CliError> {
                     route,
                     entry,
                     partner,
+                    change,
                     json,
                 },
         } => run_ai_context(
@@ -478,6 +482,7 @@ fn run(command: Command) -> Result<u8, CliError> {
             route.as_deref(),
             entry.as_deref(),
             partner.as_deref(),
+            change.as_deref(),
             tokens,
             output_tokens,
             json,
@@ -1523,6 +1528,7 @@ fn run_ai_context(
     route: Option<&str>,
     entry: Option<&str>,
     partner: Option<&str>,
+    change: Option<&str>,
     tokens: Option<u64>,
     output_tokens: Option<u64>,
     json: bool,
@@ -1591,20 +1597,29 @@ fn run_ai_context(
     let sources = ai::read_sources(dir);
     let task = &if let Some(entry_path) = entry {
         match task.output {
-            ai::TaskOutput::FieldCandidates => ai::with_field_candidates_request(
-                task,
-                &project,
-                &ai::FieldCandidatesRequest::Candidates(ai::EntryCandidatesRequest {
-                    entry: entry_path.to_owned(),
-                    ..Default::default()
-                }),
-            )
-            .map_err(CliError::Refused)?,
+            ai::TaskOutput::FieldCandidates => {
+                let req = if task.id == "character_overhaul" {
+                    ai::FieldCandidatesRequest::Overhaul(ai::EntryOverhaulRequest {
+                        entry: entry_path.to_owned(),
+                        direction: change.unwrap_or_default().to_owned(),
+                        ..Default::default()
+                    })
+                } else {
+                    ai::FieldCandidatesRequest::Candidates(ai::EntryCandidatesRequest {
+                        entry: entry_path.to_owned(),
+                        direction: change.map(str::to_owned),
+                        ..Default::default()
+                    })
+                };
+                ai::with_field_candidates_request(task, &project, &req)
+                    .map_err(CliError::Refused)?
+            }
             ai::TaskOutput::EntryQuestions => ai::with_entry_questions_request(
                 task,
                 &project,
                 &ai::EntryQuestionsRequest {
                     entry: entry_path.to_owned(),
+                    focus: change.map(str::to_owned),
                     ..Default::default()
                 },
             )
@@ -1615,11 +1630,25 @@ fn run_ai_context(
                 &ai::DialogueRequest {
                     entry: entry_path.to_owned(),
                     partner_entry: partner.map(str::to_owned),
+                    topic: change.map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+            .map_err(CliError::Refused)?,
+            ai::TaskOutput::ImpactFindings => ai::with_impact_scan_request(
+                task,
+                &project,
+                &ai::ImpactScanRequest {
+                    entry: entry_path.to_owned(),
+                    change_summary: change.map(str::to_owned),
                     ..Default::default()
                 },
             )
             .map_err(CliError::Refused)?,
             ai::TaskOutput::Entries => {
+                if change.is_some() {
+                    eprintln!("{} では --change を使いません", task.id);
+                }
                 ai::with_entry_target(task, &project, entry_path).map_err(CliError::Refused)?
             }
             _ => {
@@ -1627,12 +1656,18 @@ fn run_ai_context(
                     "{} は対象の設定DBエントリを使うタスクではないので、--entry を使いません",
                     task.id
                 );
+                if change.is_some() {
+                    eprintln!("{} では --change を使いません", task.id);
+                }
                 task.clone()
             }
         }
     } else {
         if partner.is_some() {
             eprintln!("--partner は --entry と一緒に指定します");
+        }
+        if change.is_some() {
+            eprintln!("--change は --entry と一緒に指定します");
         }
         match route {
             Some(route) if ai::is_skeleton(task) => ai::with_route(task, route),

@@ -149,6 +149,7 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
         return Ok(());
     }
     let path = root.join(PROVENANCE_FILE);
+    crate::project::ensure_inside_root(root, &path)?;
     let current = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -170,11 +171,13 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
         text.push_str(nl);
     }
     if let Some(dir) = path.parent() {
+        crate::project::ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
             path: dir.to_owned(),
             source,
         })?;
     }
+    crate::project::ensure_inside_root(root, &path)?;
     write_source(root, PROVENANCE_FILE, &text)
 }
 

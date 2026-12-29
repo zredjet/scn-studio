@@ -27,6 +27,9 @@ const MAX_QUESTIONS: usize = 6;
 /// 回答から作る更新案の既定と上限。
 const DEFAULT_ANSWER_CANDIDATES: usize = 1;
 const MAX_ANSWER_CANDIDATES: usize = 3;
+/// 一括見直し案の既定と上限（T4-40）。
+const DEFAULT_OVERHAUL_CANDIDATES: usize = 1;
+const MAX_OVERHAUL_CANDIDATES: usize = 3;
 /// 試し掛け合いの行数の既定と範囲。
 const DEFAULT_DIALOGUE_LINES: usize = 8;
 const MIN_DIALOGUE_LINES: usize = 4;
@@ -141,6 +144,23 @@ pub struct DialogueReflectRequest {
     pub direction: Option<String>,
 }
 
+/// 方針転換・大幅見直しの一括提案リクエスト（T4-40、D096）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryOverhaulRequest {
+    pub entry: String,
+    /// どう見直すかの方針転換の指示（必須）。
+    pub direction: String,
+    /// 変えずに守る項目キー（プロンプトと `target_keys` 除外の両方で強制）。
+    #[serde(default)]
+    pub keep_keys: Vec<String>,
+    /// 明示的に見直す対象項目（空なら `keep_keys` を除く全編集可能項目＋本文）。
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// 案数（既定 1、上限 3）。
+    #[serde(default)]
+    pub count: Option<usize>,
+}
+
 /// `output: field_candidates` タスクへ渡すリクエスト種別。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -148,9 +168,10 @@ pub enum FieldCandidatesRequest {
     Candidates(EntryCandidatesRequest),
     Answers(EntryAnswersRequest),
     DialogueReflect(DialogueReflectRequest),
+    Overhaul(EntryOverhaulRequest),
 }
 
-fn find_entry<'a>(project: &'a Project, path: &str) -> Result<&'a Entry, String> {
+pub(super) fn find_entry<'a>(project: &'a Project, path: &str) -> Result<&'a Entry, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("対象のエントリが選ばれていません".to_owned());
@@ -163,7 +184,7 @@ fn find_entry<'a>(project: &'a Project, path: &str) -> Result<&'a Entry, String>
         .ok_or_else(|| format!("設定DBのエントリ {trimmed} がありません"))
 }
 
-fn entry_display_name(entry: &Entry) -> String {
+pub(super) fn entry_display_name(entry: &Entry) -> String {
     entry
         .fields
         .get("name")
@@ -174,7 +195,7 @@ fn entry_display_name(entry: &Entry) -> String {
 }
 
 /// 型の編集対象項目（`id`・`name`・`status` を除く）。
-fn editable_fields<'a>(project: &'a Project, type_id: &str) -> Vec<&'a FieldDef> {
+pub(super) fn editable_fields<'a>(project: &'a Project, type_id: &str) -> Vec<&'a FieldDef> {
     project
         .bible
         .types
@@ -247,8 +268,36 @@ fn normalize_requested_keys(defs: &[&FieldDef], raw: &[String]) -> Vec<String> {
     out
 }
 
+/// 「守る項目（`keep_keys`）」を厳密に正規化する。未知のキーや同じ表示名で曖昧なラベルは黙って捨てずエラーにする（fail-closed。T4-40）。
+fn resolve_keep_keys(defs: &[&FieldDef], raw: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for k in raw {
+        let trimmed = k.trim();
+        if trimmed.is_empty() || matches!(trimmed, "id" | "name" | "status") {
+            continue;
+        }
+        match canonical_key(defs, trimmed) {
+            Some(canon) => {
+                if !out.contains(&canon) {
+                    out.push(canon);
+                }
+            }
+            None => {
+                let label_hits = defs.iter().filter(|f| f.label == trimmed).count();
+                if label_hits > 1 {
+                    return Err(format!(
+                        "守る項目「{trimmed}」は同じ表示名の項目が複数あり特定できません（項目のキーで指定してください）"
+                    ));
+                }
+                return Err(format!("守る項目「{trimmed}」はこの型に存在しません"));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// 元の `prompt` があるときだけ追記する（`prompt: None` の破損カスタム YAML を勝手に有効化しない）。
-fn append_prompt(prompt: Option<String>, extra: &[String]) -> Option<String> {
+pub(super) fn append_prompt(prompt: Option<String>, extra: &[String]) -> Option<String> {
     prompt.map(|base| format!("{}\n\n{}", base.trim_end(), extra.join("\n")))
 }
 
@@ -420,6 +469,86 @@ pub fn with_field_candidates_request(
                 partner: None,
             });
             t.target_keys = (!keys.is_empty()).then_some(keys);
+            t.prompt = append_prompt(t.prompt, &extra);
+            Ok(t)
+        }
+        FieldCandidatesRequest::Overhaul(req) => {
+            let entry = find_entry(project, &req.entry)?;
+            if task.id.starts_with("character_") && entry.type_id != project.bible.character_type()
+            {
+                return Err(format!(
+                    "対象はキャラクターのエントリを選びます（{} は {}）",
+                    entry.path, entry.type_id
+                ));
+            }
+            let direction = req.direction.trim();
+            if direction.is_empty() {
+                return Err("方針転換の指示を入力してください".to_owned());
+            }
+            let defs = editable_fields(project, &entry.type_id);
+            let keep_keys = resolve_keep_keys(&defs, &req.keep_keys)?;
+            let all_keys: Vec<String> = defs
+                .iter()
+                .map(|d| d.key.clone())
+                .chain(std::iter::once(BODY_KEY.to_owned()))
+                .collect();
+            let base_keys = if req.keys.is_empty() {
+                all_keys
+            } else {
+                let normalized = normalize_requested_keys(&defs, &req.keys);
+                if normalized.is_empty() {
+                    return Err("指定された項目はこの型に存在しません".to_owned());
+                }
+                normalized
+            };
+            let allowed_keys: Vec<String> = base_keys
+                .into_iter()
+                .filter(|k| !keep_keys.contains(k))
+                .collect();
+            if allowed_keys.is_empty() {
+                return Err(
+                    "すべての項目が「守る項目」に指定されているため見直し対象がありません"
+                        .to_owned(),
+                );
+            }
+            let count = req
+                .count
+                .unwrap_or(DEFAULT_OVERHAUL_CANDIDATES)
+                .clamp(1, MAX_OVERHAUL_CANDIDATES);
+            let mut extra = vec![
+                format!(
+                    "対象：{}（{}、{}）",
+                    entry_display_name(entry),
+                    entry.id,
+                    entry.path
+                ),
+                format!("方針転換の指示：{direction}"),
+            ];
+            if !keep_keys.is_empty() {
+                extra.push(format!(
+                    "守る項目（変えてはいけない制約）：{}",
+                    describe_keys(&defs, &keep_keys)
+                ));
+                extra.push(
+                    "守る項目の現在の値を前提として維持し、守る項目自体は提案に含めないでください。"
+                        .to_owned(),
+                );
+            }
+            if !req.keys.is_empty() || !keep_keys.is_empty() {
+                extra.push(format!(
+                    "見直し対象の項目：{}",
+                    describe_keys(&defs, &allowed_keys)
+                ));
+            }
+            extra.push(format!(
+                "案の数：{count}案（方針転換に伴って更新が必要な関連項目だけを整合させて提案してください）"
+            ));
+            let mut t = task.clone();
+            t.target_entry = Some(EntryTarget {
+                path: entry.path.clone(),
+                partner: None,
+            });
+            t.target_keys = Some(allowed_keys);
             t.prompt = append_prompt(t.prompt, &extra);
             Ok(t)
         }
@@ -609,7 +738,7 @@ fn is_ascii_id(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn extract_paren_id(s: &str) -> Option<&str> {
+pub(super) fn extract_paren_id(s: &str) -> Option<&str> {
     for (open, close) in [('（', '）'), ('(', ')')] {
         if let Some(rest) = s.strip_suffix(close)
             && let Some((_, inner)) = rest.rsplit_once(open)
@@ -1151,6 +1280,9 @@ pub fn parse_dialogue(text: &str) -> Option<String> {
 pub(crate) fn target_entry_parts(
     project: &Project,
     target: &EntryTarget,
+    diffs: Option<&[super::impact::FieldDiffItem]>,
+    change_summary: Option<&str>,
+    include_related: bool,
 ) -> Option<(String, Option<String>, BTreeSet<String>)> {
     let entry = project
         .bible
@@ -1191,8 +1323,15 @@ pub(crate) fn target_entry_parts(
             self_lines.push(format!("- {k}：{rendered}"));
         }
     }
+    let body_in_diffs = diffs.is_some_and(|list| list.iter().any(|d| d.key == BODY_KEY));
     if !entry.body.trim().is_empty() {
-        self_lines.push(format!("\n本文：\n{}", entry.body.trim()));
+        let trimmed_body = entry.body.trim();
+        // `#body` の差分が下の「設定の変更差分」に出る長い本文は三重記載を避ける（8K 予算保護）。
+        if body_in_diffs && trimmed_body.chars().count() > 300 {
+            self_lines.push("\n本文：（長文のため下の「設定の変更差分」を参照）".to_owned());
+        } else {
+            self_lines.push(format!("\n本文：\n{trimmed_body}"));
+        }
     } else {
         empty_keys.push(format!("本文（{BODY_KEY}）"));
     }
@@ -1229,32 +1368,41 @@ pub(crate) fn target_entry_parts(
         blocks.push(render_related_entry(project, "掛け合い相手", partner));
     }
 
-    // 4. 直接関連するエントリは別節 `target_related` に分け、8K ローカル予算で超過する前に削れるようにする。
-    let mut related: Vec<(&'static str, &Entry)> = Vec::new();
-    for other in &project.bible.entries {
-        if other.path == entry.path || included_paths.contains(&other.path) {
-            continue;
-        }
-        if entry_references(project, other, &entry.type_id, &entry.id) {
-            let role = if other.type_id == "relationship" {
-                "関係性"
-            } else {
-                "関連エントリ（被参照）"
-            };
-            related.push((role, other));
-        }
+    if let Some(diff_block) =
+        super::impact::render_diff_block(project, entry, diffs, change_summary)
+    {
+        blocks.push(diff_block);
     }
-    related.sort_by_key(|(role, _)| if *role == "関係性" { 0 } else { 1 });
-    for (target_type, ref_id) in outgoing_refs(project, entry) {
-        if let Some(other) = project
-            .bible
-            .entries
-            .iter()
-            .find(|e| e.type_id == target_type && e.id == ref_id)
-            && !included_paths.contains(&other.path)
-            && !related.iter().any(|(_, e)| e.path == other.path)
-        {
-            related.push(("関連エントリ（参照先）", other));
+
+    // 4. 直接関連するエントリは別節 `target_related` に分け、8K ローカル予算で超過する前に削れるようにする。
+    // （`impact_scope` を併用するタスクでは `impact_scope` 側に関連設定を詳しく載せるため重複させない。）
+    let mut related: Vec<(&'static str, &Entry)> = Vec::new();
+    if include_related {
+        for other in &project.bible.entries {
+            if other.path == entry.path || included_paths.contains(&other.path) {
+                continue;
+            }
+            if entry_references(project, other, &entry.type_id, &entry.id) {
+                let role = if other.type_id == "relationship" {
+                    "関係性"
+                } else {
+                    "関連エントリ（被参照）"
+                };
+                related.push((role, other));
+            }
+        }
+        related.sort_by_key(|(role, _)| if *role == "関係性" { 0 } else { 1 });
+        for (target_type, ref_id) in outgoing_refs(project, entry) {
+            if let Some(other) = project
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.type_id == target_type && e.id == ref_id)
+                && !included_paths.contains(&other.path)
+                && !related.iter().any(|(_, e)| e.path == other.path)
+            {
+                related.push(("関連エントリ（参照先）", other));
+            }
         }
     }
     let mut related_blocks = Vec::new();
@@ -1287,7 +1435,7 @@ pub(crate) fn is_related_to_any_character(project: &Project, entry: &Entry) -> b
         })
 }
 
-fn outgoing_refs(project: &Project, entry: &Entry) -> Vec<(String, String)> {
+pub(super) fn outgoing_refs(project: &Project, entry: &Entry) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for def in editable_fields(project, &entry.type_id) {
         let Some(val) = entry.fields.get(&def.key) else {
@@ -1322,7 +1470,7 @@ fn entry_references(project: &Project, entry: &Entry, target_type: &str, target_
         .any(|(t, id)| t == target_type && id == target_id)
 }
 
-fn render_plain(value: &Value) -> Option<String> {
+pub(super) fn render_plain(value: &Value) -> Option<String> {
     let text = match value {
         Value::Null => return None,
         Value::String(s) => s.trim().to_owned(),
@@ -1349,7 +1497,7 @@ fn render_ref(project: &Project, target: &str, id: &str) -> String {
         )
 }
 
-fn render_value(project: &Project, ty: &FieldType, value: &Value) -> Option<String> {
+pub(super) fn render_value(project: &Project, ty: &FieldType, value: &Value) -> Option<String> {
     match ty {
         FieldType::Ref { target } => match value {
             Value::String(id) => {

@@ -392,6 +392,51 @@ pub(crate) fn without_bom(text: &str) -> &str {
 /// 本文のファイルを書き換える（`scn fmt`、保存）。`file` はプロジェクトの根からの相対パス
 /// （`SourceFile::path`）。中身は渡したバイトのまま書く。
 ///
+/// 書き込み先パス（および未作成なら最も近い既存の親フォルダ）が、シンボリックリンク経由で
+/// 作品フォルダの外に出ていないか確かめる（fail-closed。T4-39・T4-40）。
+pub(crate) fn ensure_inside_root(root: &Path, path: &Path) -> Result<(), ProjectError> {
+    let canon_root = fs::canonicalize(root).map_err(|source| ProjectError::Write {
+        path: root.to_owned(),
+        source,
+    })?;
+    let mut probe = path;
+    loop {
+        match probe.symlink_metadata() {
+            Ok(_) => {
+                let canon = fs::canonicalize(probe).map_err(|_| ProjectError::Write {
+                    path: path.to_owned(),
+                    source: io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "リンク先を確認できないシンボリックリンクには書けません",
+                    ),
+                })?;
+                if !canon.starts_with(&canon_root) {
+                    return Err(ProjectError::Write {
+                        path: path.to_owned(),
+                        source: io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "作品フォルダの外を指すシンボリックリンクには書けません",
+                        ),
+                    });
+                }
+                return Ok(());
+            }
+            Err(_) => {
+                let Some(parent) = probe.parent() else {
+                    return Err(ProjectError::Write {
+                        path: path.to_owned(),
+                        source: io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "書き込み先の親フォルダを確認できません",
+                        ),
+                    });
+                };
+                probe = parent;
+            }
+        }
+    }
+}
+
 /// 同じフォルダに一時ファイルを書き、ディスクへ書き出してから置き換えるので、途中でプロセスが
 /// 止まっても、元のファイルは壊れない。読み取り専用のファイルは書き換えない（OSによらず）。
 /// シンボリックリンクは、リンクを残したまま、リンク先を書き換える。

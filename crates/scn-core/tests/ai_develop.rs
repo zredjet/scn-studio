@@ -16,12 +16,13 @@ use std::thread;
 
 use scn_core::ai::{
     self, CallOptions, Connection, DialogueReflectRequest, DialogueRequest, EntryAnswerItem,
-    EntryAnswersRequest, EntryCandidatesRequest, EntryQuestionsRequest, FieldCandidatesRequest,
-    Provider, TaskOutput, TokenBudget, Via,
+    EntryAnswersRequest, EntryCandidatesRequest, EntryOverhaulRequest, EntryQuestionsRequest,
+    FieldCandidatesRequest, ImpactScanRequest, ImpactTargetKind, Provider, TaskOutput, TokenBudget,
+    Via,
 };
 use scn_core::bible::{front_fields, has_front};
-use scn_core::provenance::{AI, BODY_KEY, read_provenance};
-use scn_core::workspace::{EntryEdit, FieldAdoptItem, FieldAdoptMode, Workspace};
+use scn_core::provenance::{AI, BODY_KEY, HUMAN, read_provenance};
+use scn_core::workspace::{AdoptEdit, FieldAdoptItem, FieldAdoptMode, Workspace};
 use scn_core::{analyze, load_project};
 use serde_json::json;
 
@@ -694,7 +695,20 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
         )
         .unwrap();
     let saved_text = match edit {
-        EntryEdit::Saved { text } => text,
+        AdoptEdit::Saved {
+            text,
+            changes,
+            diffs,
+            prior_provenance,
+        } => {
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].path, akari);
+            assert_eq!(changes[0].before.as_deref(), Some(initial.as_str()));
+            assert_eq!(changes[0].after.as_deref(), Some(text.as_str()));
+            assert_eq!(diffs.len(), 4);
+            assert_eq!(prior_provenance.len(), 4);
+            text
+        }
         other => panic!("expected Saved, got {other:?}"),
     };
     let entry = ws
@@ -739,7 +753,15 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
             "m",
         )
         .unwrap();
-    assert!(matches!(noop, EntryEdit::Saved { .. }));
+    assert!(matches!(
+        noop,
+        AdoptEdit::Saved {
+            changes,
+            diffs,
+            prior_provenance,
+            ..
+        } if changes.is_empty() && diffs.is_empty() && prior_provenance.is_empty()
+    ));
     assert_eq!(
         read_provenance(&dir).unwrap().records.len(),
         prov_before,
@@ -824,7 +846,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
             "m",
         )
         .unwrap();
-    assert!(matches!(conflict, EntryEdit::Conflict { .. }));
+    assert!(matches!(conflict, AdoptEdit::Conflict { .. }));
     assert_eq!(
         ws.project()
             .bible
@@ -853,7 +875,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
             "m",
         )
         .unwrap();
-    assert!(matches!(broken_res, EntryEdit::Conflict { .. }));
+    assert!(matches!(broken_res, AdoptEdit::Conflict { .. }));
 
     // 7. 閉じ `---` の後ろに改行が無いファイルに `#body` を書いてもフロントマターが壊れない！
     let unterminated = "---\r\nid: akari\r\nname: 灯\r\n---";
@@ -880,7 +902,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
         )
         .unwrap();
     let unterm_saved = match unterm_res {
-        EntryEdit::Saved { text } => text,
+        AdoptEdit::Saved { text, .. } => text,
         other => panic!("expected Saved, got {other:?}"),
     };
     assert!(has_front(&unterm_saved));
@@ -904,7 +926,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
             "m",
         )
         .unwrap();
-    assert!(matches!(inject, EntryEdit::Unsupported { .. }));
+    assert!(matches!(inject, AdoptEdit::Unsupported { .. }));
     assert_eq!(fs::read_to_string(&no_front_path).unwrap(), "ただの本文\n");
 
     // 9. Unix: 作品フォルダの外を指すシンボリックリンクには書き込まない。
@@ -936,4 +958,1112 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overhaul_mock_server_and_keep_keys_enforcement() {
+    let project = load_project(&houkago_dir()).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&houkago_dir());
+    let akari = "bible/entries/character/akari.md";
+
+    let base = task_of(&project, "character_overhaul");
+    assert_eq!(base.output, TaskOutput::FieldCandidates);
+
+    // 方針転換の指示が空なら拒否、非キャラクターエントリも拒否。
+    assert!(
+        ai::with_field_candidates_request(
+            &base,
+            &project,
+            &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+                entry: akari.to_owned(),
+                direction: "   ".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        ai::with_field_candidates_request(
+            &base,
+            &project,
+            &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+                entry: "bible/entries/foreshadow/hairpin.md".to_owned(),
+                direction: "変更".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .is_err()
+    );
+
+    // keep_keys で守った項目（first_person）はプロンプトにも明記され、応答に含まれても強制除外される。
+    let task = ai::with_field_candidates_request(
+        &base,
+        &project,
+        &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+            entry: akari.to_owned(),
+            direction: "臆病な優等生から、罪悪感を抱えた皮肉屋へ路線変更する".to_owned(),
+            keep_keys: vec!["first_person".to_owned()],
+            keys: Vec::new(),
+            count: Some(1),
+        }),
+    )
+    .unwrap();
+    assert!(
+        task.prompt
+            .as_deref()
+            .unwrap()
+            .contains("守る項目（変えてはいけない制約）：first_person")
+    );
+    assert!(
+        !task
+            .target_keys
+            .as_ref()
+            .unwrap()
+            .contains(&"first_person".to_owned())
+    );
+
+    let reply = json!({
+        "candidates": [{
+            "label": "罪悪感を隠す皮肉屋へ転換",
+            "reason": "一人称は保ちつつ、欲求・葛藤・口調を皮肉な防衛機制へ揃えた",
+            "fields": [
+                {"key": "first_person", "value": "俺"},
+                {"key": "want", "value": "過去の過ちを誰にも知られずに部室を畳みたい"},
+                {"key": "conflict", "value": "本音を隠して突き放すほど、紬を傷つけてしまう"},
+                {"key": "speech", "value": "丁寧語を崩さず、皮肉を混ぜて距離を取る"}
+            ]
+        }]
+    })
+    .to_string();
+    let (url, h) = start_mock_openai_server(&reply);
+    let out = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &task,
+        None,
+        &local_conn(&url),
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = h.join().unwrap();
+    assert_eq!(out.field_candidates.len(), 1);
+    let keys: Vec<&str> = out.field_candidates[0]
+        .fields
+        .iter()
+        .map(|f| f.key.as_str())
+        .collect();
+    assert_eq!(keys, vec!["want", "conflict", "speech"]);
+    assert!(
+        out.unread.iter().any(|n| n.contains("first_person")),
+        "kept field returned by LLM must be reported as skipped: {:?}",
+        out.unread
+    );
+}
+
+#[test]
+fn snapshot_entry_and_adopt_undo_roundtrip_with_provenance() {
+    let dir = std::env::temp_dir().join(format!("scn-dev-undo-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir_all(&houkago_dir(), &dir);
+    let mut ws = Workspace::open(&dir).unwrap();
+    let akari = "bible/entries/character/akari.md";
+
+    // 本文にバッククォート3連を含めても、スナップショット退避のコードフェンスが壊れない。
+    let initial_raw = fs::read_to_string(dir.join(akari)).unwrap();
+    let with_fence = format!("{initial_raw}\n```note\nメモ\n```\n");
+    fs::write(dir.join(akari), &with_fence).unwrap();
+    ws.reload_settings().unwrap();
+
+    // 1. 先に conflict だけ AI 出自にしておき、Undo 時に human と ai の両方が正確に復元されることを確かめる。
+    let first_adopt = ws
+        .adopt_field_proposals(
+            akari,
+            &[FieldAdoptItem {
+                key: "conflict".to_owned(),
+                value: json!("以前のAI案の葛藤"),
+                mode: FieldAdoptMode::Replace,
+            }],
+            &with_fence,
+            "character_candidates",
+            "old-model",
+        )
+        .unwrap();
+    let pre_overhaul_text = match first_adopt {
+        AdoptEdit::Saved { text, .. } => text,
+        other => panic!("expected Saved, got {other:?}"),
+    };
+
+    // 2. 見直し前スナップショットを退避（status: 保留、タグに「設定スナップショット」、人手出自）。
+    let (snap_file, snap_text) = ws
+        .snapshot_entry(akari, Some("皮肉屋への大幅見直し前"))
+        .unwrap();
+    assert!(snap_file.starts_with("ideas/"));
+    assert!(snap_text.contains("status: 保留"), "{snap_text}");
+    assert!(snap_text.contains("設定スナップショット"), "{snap_text}");
+    assert!(snap_text.contains("皮肉屋への大幅見直し前"), "{snap_text}");
+    assert!(snap_text.contains("````markdown"), "{snap_text}");
+    assert!(snap_text.contains("```note"), "{snap_text}");
+    let prov_after_snap = read_provenance(&dir).unwrap();
+    assert!(
+        !prov_after_snap
+            .latest_fields()
+            .get(&(snap_file.as_str(), BODY_KEY))
+            .is_some_and(|r| r.origin == AI),
+        "snapshot must not be marked AI provenance"
+    );
+    // 非設定ファイルは退避拒否。
+    assert!(ws.snapshot_entry("story/chapter01.scn", None).is_err());
+
+    // 3. 大幅見直しの一括採用（want は元が human、conflict は元が old-model の AI）。
+    let overhaul_edit = ws
+        .adopt_field_proposals(
+            akari,
+            &[
+                FieldAdoptItem {
+                    key: "want".to_owned(),
+                    value: json!("見直し後の欲求"),
+                    mode: FieldAdoptMode::Replace,
+                },
+                FieldAdoptItem {
+                    key: "conflict".to_owned(),
+                    value: json!("見直し後の葛藤"),
+                    mode: FieldAdoptMode::Replace,
+                },
+            ],
+            &pre_overhaul_text,
+            "character_overhaul",
+            "new-model",
+        )
+        .unwrap();
+    let (after_text, changes, diffs, prior_provenance) = match overhaul_edit {
+        AdoptEdit::Saved {
+            text,
+            changes,
+            diffs,
+            prior_provenance,
+        } => (text, changes, diffs, prior_provenance),
+        other => panic!("expected Saved, got {other:?}"),
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(diffs.len(), 2);
+    assert!(diffs.iter().any(|d| d.key == "want"));
+    assert!(diffs.iter().any(|d| d.key == "conflict"));
+    assert_eq!(prior_provenance.len(), 2);
+
+    // 4. 一括 Undo（restore_entry_files）：ファイル内容と出自が元の状態へ戻り、退避メモは残る。
+    ws.restore_entry_files(&changes, &prior_provenance).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(akari)).unwrap(),
+        pre_overhaul_text
+    );
+    assert!(
+        dir.join(&snap_file).exists(),
+        "snapshot memo must stay on disk"
+    );
+    let prov_after_undo = read_provenance(&dir).unwrap();
+    let latest = prov_after_undo.latest_fields();
+    assert_eq!(
+        latest.get(&(akari, "want")).map(|r| r.origin.as_str()),
+        Some(HUMAN),
+        "want must revert to human origin"
+    );
+    let restored_conflict = latest.get(&(akari, "conflict")).unwrap();
+    assert_eq!(restored_conflict.origin, AI);
+    assert_eq!(restored_conflict.task, "character_candidates");
+    assert_eq!(restored_conflict.model, "old-model");
+
+    // 5. すでに元に戻した（ディスクが `after` と違う）状態での再 Undo は拒否される。
+    assert!(ws.restore_entry_files(&changes, &prior_provenance).is_err());
+
+    // 6. 採用後にディスクで手編集された場合も Undo は拒否し、手編集を上書きしない。
+    fs::write(dir.join(akari), format!("{after_text}\n手動追記\n")).unwrap();
+    assert!(ws.restore_entry_files(&changes, &prior_provenance).is_err());
+    assert!(
+        fs::read_to_string(dir.join(akari))
+            .unwrap()
+            .contains("手動追記")
+    );
+
+    // 7. 非設定ファイル（章ファイル）や不正な origin は拒否される。
+    assert!(
+        ws.restore_entry_files(
+            &[scn_core::workspace::FileChange {
+                path: "story/chapter01.scn".to_owned(),
+                before: Some("a".to_owned()),
+                after: Some("b".to_owned()),
+            }],
+            &[],
+        )
+        .is_err()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn impact_scope_diff_and_mock_scan_with_strict_schema_and_8k_budget() {
+    let project = load_project(&houkago_dir()).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&houkago_dir());
+    let akari = "bible/entries/character/akari.md";
+
+    // 1. impact_findings_schema は OpenAI / Codex strict JSON Schema 互換。
+    let schema = ai::output_schema(TaskOutput::ImpactFindings).unwrap();
+    let strict = ai::codex_strict_schema(&schema.schema).unwrap();
+    assert_eq!(strict["additionalProperties"], json!(false));
+
+    // 2. diff_entry_texts：変更前後の差分抽出、CRLF 無視、壊れた YAML 拒否。
+    let before = fs::read_to_string(houkago_dir().join(akari)).unwrap();
+    let crlf_same = before.replace('\n', "\r\n");
+    assert!(
+        ai::diff_entry_texts(&project, akari, &before, &crlf_same)
+            .unwrap()
+            .is_empty()
+    );
+    let after_changed = scn_core::bible::set_field(&before, "first_person", &json!("僕")).unwrap();
+    let diffs = ai::diff_entry_texts(&project, akari, &before, &after_changed).unwrap();
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0].key, "first_person");
+    assert_eq!(diffs[0].after, Some(json!("僕")));
+    assert!(ai::diff_entry_texts(&project, akari, "---\nbad: [\n---\n", &before).is_err());
+
+    // 3. compute_impact_scope：逆引きで登場シーン・あらすじ・関連設定（伏線・他キャラ）・変数を取得。
+    let scope = ai::compute_impact_scope(&project, &ir, &sources, akari, diffs.clone()).unwrap();
+    assert!(!scope.scenes.is_empty(), "akari must have appearing scenes");
+    assert!(
+        !scope.synopses.is_empty(),
+        "houkago must have matching synopses"
+    );
+    assert!(
+        scope
+            .related_entries
+            .iter()
+            .any(|r| r.target_kind == ImpactTargetKind::Foreshadow),
+        "shared-scene or referencing foreshadow must be discovered: {:?}",
+        scope.related_entries
+    );
+
+    // 4. 8K ローカル予算でも target_entry（差分込み）が保護され、impact_excerpts が優先的に削られる。
+    let base = task_of(&project, "character_impact_scan");
+    let task = ai::with_impact_scan_request(
+        &base,
+        &project,
+        &ImpactScanRequest {
+            entry: akari.to_owned(),
+            diffs: diffs.clone(),
+            before_text: None,
+            change_summary: Some("一人称を僕に変え、防衛的な口調にする".to_owned()),
+            focus: Some("既存シーンの台詞と伏線".to_owned()),
+        },
+    )
+    .unwrap();
+    let assembled_full = ai::assemble(&project, &ir, &sources, &task, None, 200_000);
+    assert!(
+        assembled_full.problem.is_none(),
+        "{:?}",
+        assembled_full.problem
+    );
+    assert!(
+        assembled_full
+            .sections
+            .iter()
+            .any(|s| s.item == "target_entry" && s.text.contains("設定の変更差分")),
+        "diff must live inside protected target_entry"
+    );
+    assert!(
+        assembled_full
+            .sections
+            .iter()
+            .any(|s| s.item == "impact_scope")
+    );
+    assert!(
+        assembled_full
+            .sections
+            .iter()
+            .any(|s| s.item == "impact_excerpts")
+    );
+    // 狭い予算では concept・impact_excerpts が削られ、target_entry と impact_scope は残る。
+    let tight_limit = assembled_full.tokens.saturating_sub(420);
+    let assembled_tight = ai::assemble(
+        &project,
+        &ir,
+        &sources,
+        &task,
+        None,
+        TokenBudget {
+            context_tokens: tight_limit + 500,
+            output_tokens: Some(500),
+        },
+    );
+    assert!(
+        assembled_tight.problem.is_none(),
+        "tight local budget should succeed by trimming concept/excerpts: {:?}",
+        assembled_tight.problem
+    );
+    assert!(
+        assembled_tight
+            .sections
+            .iter()
+            .any(|s| s.item == "target_entry")
+    );
+    assert!(
+        assembled_tight
+            .sections
+            .iter()
+            .any(|s| s.item == "impact_scope")
+    );
+    assert!(
+        assembled_tight
+            .trimmed
+            .iter()
+            .any(|t| t.item == "impact_excerpts"),
+        "impact_excerpts should trim before target_entry/impact_scope: {:?}",
+        assembled_tight.trimmed
+    );
+
+    // 5. 模擬 HTTP サーバーで全種別の指摘解決と架空対象の unresolved 判定を検証。
+    let first_scene = &scope.scenes[0].scene;
+    let first_syn = &scope.synopses[0].file;
+    let first_line_id = scn_core::index::build_index(&project, &ir)
+        .line_ids
+        .iter()
+        .find(|l| l.location.scene == *first_scene)
+        .unwrap()
+        .id
+        .clone();
+    let reply = json!({
+        "findings": [
+            {
+                "target_kind": "scene",
+                "target": first_scene,
+                "line": format!("^{first_line_id}"),
+                "severity": "error",
+                "message": "台詞の一人称が旧設定のままです",
+                "suggestion": "一人称を「僕」へ直す"
+            },
+            {
+                "target_kind": "scene",
+                "target": first_scene,
+                "line": "zzzz99",
+                "severity": "warning",
+                "message": "架空の行IDを含むシーン指摘",
+                "suggestion": null
+            },
+            {
+                "target_kind": "synopsis",
+                "target": first_syn,
+                "line": null,
+                "severity": "warning",
+                "message": "あらすじの性格描写が旧設定のまま",
+                "suggestion": "あらすじの記述を合わせる"
+            },
+            {
+                "target_kind": "foreshadow",
+                "target": "hairpin",
+                "line": null,
+                "severity": "info",
+                "message": "伏線の動機を見直す余地あり",
+                "suggestion": "truth を更新する"
+            },
+            {
+                "target_kind": "character",
+                "target": "tsumugi",
+                "line": null,
+                "severity": "warning",
+                "message": "紬との関係温度差が変わる",
+                "suggestion": "紬側の口調・印象を調整"
+            },
+            {
+                "target_kind": "scene",
+                "target": "s999_ghost",
+                "line": null,
+                "severity": "error",
+                "message": "存在しないシーンへのハルシネーション指摘",
+                "suggestion": null
+            }
+        ]
+    })
+    .to_string();
+    let (url, h) = start_mock_openai_server(&reply);
+    let out = ai::run_task(
+        &project,
+        &ir,
+        &sources,
+        &task,
+        None,
+        &local_conn(&url),
+        None,
+        None,
+        &CallOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = h.join().unwrap();
+    assert!(out.unread.is_empty(), "{:?}", out.unread);
+    assert_eq!(out.impact_findings.len(), 6);
+    // 1. 実在行IDで解決。
+    assert_eq!(out.impact_findings[0].target_kind, ImpactTargetKind::Scene);
+    assert!(!out.impact_findings[0].unresolved);
+    assert!(out.impact_findings[0].file.is_some());
+    assert!(out.impact_findings[0].span.is_some());
+    assert_eq!(
+        out.impact_findings[0].line.as_deref(),
+        Some(first_line_id.as_str())
+    );
+    // 2. 実在シーン＋架空行IDは unresolved: true（シーン位置は案内できる）。
+    assert!(out.impact_findings[1].unresolved);
+    assert!(out.impact_findings[1].file.is_some());
+    // 3. 実在あらすじへ解決。
+    assert_eq!(
+        out.impact_findings[2].target_kind,
+        ImpactTargetKind::Synopsis
+    );
+    assert!(!out.impact_findings[2].unresolved);
+    assert_eq!(
+        out.impact_findings[2].file.as_deref(),
+        Some(first_syn.as_str())
+    );
+    // 4. 実在伏線へ解決。
+    assert_eq!(
+        out.impact_findings[3].target_kind,
+        ImpactTargetKind::Foreshadow
+    );
+    assert!(!out.impact_findings[3].unresolved);
+    assert_eq!(
+        out.impact_findings[3].file.as_deref(),
+        Some("bible/entries/foreshadow/hairpin.md")
+    );
+    // 5. 実在キャラへ解決。
+    assert_eq!(
+        out.impact_findings[4].target_kind,
+        ImpactTargetKind::Character
+    );
+    assert!(!out.impact_findings[4].unresolved);
+    assert_eq!(
+        out.impact_findings[4].file.as_deref(),
+        Some("bible/entries/character/tsumugi.md")
+    );
+    // 6. 架空シーンは unresolved: true かつ file: None。
+    assert!(out.impact_findings[5].unresolved);
+    assert!(out.impact_findings[5].file.is_none());
+
+    // 変更差分も変更概要も空なら拒否。
+    assert!(
+        ai::with_impact_scan_request(
+            &base,
+            &project,
+            &ImpactScanRequest {
+                entry: akari.to_owned(),
+                diffs: Vec::new(),
+                before_text: None,
+                change_summary: None,
+                focus: None,
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn tri_review_regressions_impact_scope_8k_mentions_and_strict_resolution() {
+    let dir = std::env::temp_dir().join(format!("scn-dev-tri-impact-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir_all(&houkago_dir(), &dir);
+
+    let akari = "bible/entries/character/akari.md";
+
+    // 0. まずサンプルそのままの houkago で言及のみシーン s011 が必ず拾われることを検証。
+    let base_project = load_project(&dir).unwrap();
+    let base_ir = analyze(&base_project);
+    let base_sources = ai::read_sources(&dir);
+    let base_scope =
+        ai::compute_impact_scope(&base_project, &base_ir, &base_sources, akari, Vec::new())
+            .unwrap();
+    let s011 = base_scope
+        .scenes
+        .iter()
+        .find(|s| s.scene == "s011")
+        .expect("mention-only scene s011 must be discovered for akari");
+    assert!(s011.mention_only, "s011 must be flagged mention_only");
+
+    // 1. 複合語誤爆防止（街灯・点灯）、ID話者（akari「…」）、旧呼び名言及、遅い位置のあらすじ言及、
+    //    関係性・汎用エントリ・13本の長文あらすじ・2000文字本文差分を仕込む。
+    let extra_chapter = r#"## 街灯だけのシーン #s901
+街灯の下で点灯を確認しただけ。 ^z901
+-> s902
+
+## ID話者シーン #s902
+akari「だれ？ ID話者テスト」 ^z902
+-> s903
+
+## 旧あだ名シーン #s903
+紬「旧あだ名の頃を覚えてる？」 ^z903
+-> s010
+"#;
+    fs::write(dir.join("story/chapter99_extra.scn"), extra_chapter).unwrap();
+
+    // 関係性エントリと汎用場所エントリを追加。
+    fs::create_dir_all(dir.join("bible/entries/relationship")).unwrap();
+    fs::write(
+        dir.join("bible/entries/relationship/minato_akari.md"),
+        "---\nid: minato_akari\nname: 湊と灯\nfrom: minato\nto: akari\nsummary: 放課後に屋上で話す間柄\n---\n静かな信頼関係。\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("bible/entries/place")).unwrap();
+    fs::write(
+        dir.join("bible/entries/place/rooftop_ext.md"),
+        "---\nid: rooftop_ext\nname: 旧校舎の屋上\n---\n夕日が差す。\n",
+    )
+    .unwrap();
+    // 13本の長文あらすじ（700文字超の後半にだけ「灯」が出るあらすじを含む）とルート未設定あらすじを作成。
+    fs::write(
+        dir.join("plot/unnamed.md"),
+        "---\n---\nルート未設定の共通あらすじで灯が言及される。\n",
+    )
+    .unwrap();
+    let filler = "物語の背景説明が静かに続く。".repeat(55); // ~715 chars
+    for i in 1..=13 {
+        let body = format!(
+            "---\nroute: extra_{i}\n---\n{filler}\n後半の重要段落：灯が転校の真意を語る（あらすじ{i}）。\n"
+        );
+        fs::write(dir.join(format!("plot/extra_{i:02}.md")), body).unwrap();
+    }
+
+    // 2,000文字の本文を書き込んだうえで #body 差分と旧呼び名・削除済み独自キーを組み立てる。
+    let orig_akari = fs::read_to_string(dir.join(akari)).unwrap();
+    let long_before_body = "変更前の長文メモ。".repeat(220);
+    let long_after_body = format!("{long_before_body}\nここだけ新しく変わった方針転換の結論。");
+    let akari_after = format!("{orig_akari}\n{long_after_body}\n");
+    fs::write(dir.join(akari), &akari_after).unwrap();
+
+    let project = load_project(&dir).unwrap();
+    let ir = analyze(&project);
+    let sources = ai::read_sources(&dir);
+
+    let diffs = vec![
+        ai::FieldDiffItem {
+            key: "aliases".to_owned(),
+            before: Some(json!(["あかり", "灯ちゃん", "旧あだ名"])),
+            after: Some(json!(["あかり", "灯ちゃん"])),
+        },
+        ai::FieldDiffItem {
+            key: "notes_private".to_owned(),
+            before: Some(json!("削除された独自メモ")),
+            after: None,
+        },
+        ai::FieldDiffItem {
+            key: BODY_KEY.to_owned(),
+            before: Some(json!(long_before_body)),
+            after: Some(json!(long_after_body)),
+        },
+    ];
+
+    // 2. 逆引き検証：街灯は誤爆せず、ID話者と旧あだ名は拾われ、削除済み独自キーも保持される。
+    let scope = ai::compute_impact_scope(&project, &ir, &sources, akari, diffs.clone()).unwrap();
+    assert!(
+        !scope.scenes.iter().any(|s| s.scene == "s901"),
+        "compound words 街灯/点灯 must not match single-char name 灯"
+    );
+    assert!(
+        scope
+            .scenes
+            .iter()
+            .any(|s| s.scene == "s902" && !s.mention_only),
+        "ID speaker scene s902 must be discovered as appearance"
+    );
+    assert!(
+        scope
+            .scenes
+            .iter()
+            .any(|s| s.scene == "s903" && s.mention_only),
+        "removed alias scene s903 must be discovered via diffs"
+    );
+
+    let base = task_of(&project, "character_impact_scan");
+    let task = ai::with_impact_scan_request(
+        &base,
+        &project,
+        &ImpactScanRequest {
+            entry: akari.to_owned(),
+            diffs,
+            before_text: None,
+            change_summary: None,
+            focus: None,
+        },
+    )
+    .unwrap();
+    // 削除された独自キー `notes_private` が消えずに残っている。
+    assert!(
+        task.target_diffs
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|d| d.key == "notes_private"),
+        "deleted custom field diff must survive normalization"
+    );
+
+    // 3. 十分な予算で ID 話者の ^z902 が抜粋に入り、700文字超の後半あらすじ文も窓抜き出しされる。
+    let full = ai::assemble(&project, &ir, &sources, &task, None, 200_000);
+    assert!(full.problem.is_none(), "{:?}", full.problem);
+    let excerpts = full
+        .sections
+        .iter()
+        .find(|s| s.item == "impact_excerpts")
+        .expect("impact_excerpts must exist");
+    assert!(
+        excerpts.text.contains("^z902"),
+        "ID speaker line ^z902 must appear in excerpts: {}",
+        excerpts.text
+    );
+    let scope_sec = full
+        .sections
+        .iter()
+        .find(|s| s.item == "impact_scope")
+        .unwrap();
+    assert!(
+        scope_sec
+            .text
+            .contains("後半の重要段落：灯が転校の真意を語る"),
+        "late synopsis match past 600 chars must be windowed into impact_scope"
+    );
+
+    // 4. 実固定の 8K 予算（8192 / 2048 -> 入力上限 6144）で 13 長文あらすじ＋2000字本文差分でも
+    //    impact_scope が段階短縮で必ず生き残り、根拠ゼロの偽クリーンにならない！
+    let budget_8k = TokenBudget {
+        context_tokens: 8192,
+        output_tokens: Some(2048),
+    };
+    let at_8k = ai::assemble(&project, &ir, &sources, &task, None, budget_8k);
+    assert!(
+        at_8k.problem.is_none(),
+        "8K budget with 13 synopses and 2000-char body diff must fit via shortening: {:?}",
+        at_8k.problem
+    );
+    assert!(at_8k.tokens <= 6144, "tokens={}", at_8k.tokens);
+    assert!(
+        at_8k.sections.iter().any(|s| s.item == "impact_scope"),
+        "impact_scope MUST NOT be removed on 8K"
+    );
+    assert!(
+        at_8k
+            .trimmed
+            .iter()
+            .any(|t| t.item == "impact_scope" && t.how == "shortened"),
+        "impact_scope should be shortened rather than removed: {:?}",
+        at_8k.trimmed
+    );
+    // 極小予算では impact_scope を削って通すのではなく problem で実行拒否する。
+    let too_small = ai::assemble(
+        &project,
+        &ir,
+        &sources,
+        &task,
+        None,
+        TokenBudget {
+            context_tokens: 500,
+            output_tokens: Some(100),
+        },
+    );
+    assert!(
+        too_small.problem.is_some(),
+        "impossibly tiny budget must refuse rather than running without impact_scope"
+    );
+    assert!(too_small.sections.iter().any(|s| s.item == "impact_scope"));
+
+    // 5. カスタムタスク（context: [impact_scope] のみ、target_entry 無し）でも差分ブロックが消えない。
+    let mut custom_task = task.clone();
+    custom_task.context = vec![scn_core::ai::ContextItem::ImpactScope];
+    let custom_asm = ai::assemble(&project, &ir, &sources, &custom_task, None, 200_000);
+    let custom_scope = custom_asm
+        .sections
+        .iter()
+        .find(|s| s.item == "impact_scope")
+        .unwrap();
+    assert!(
+        custom_scope.text.contains("設定の変更差分"),
+        "custom impact_scope-only task must still include diff values"
+    );
+
+    // 6. 生の impact_findings_schema() が closed かつ nullable で、codex_strict_schema とも整合する。
+    let raw_schema = ai::impact_findings_schema().schema;
+    assert_eq!(raw_schema["additionalProperties"], json!(false));
+    let item_schema = &raw_schema["properties"]["findings"]["items"];
+    assert_eq!(item_schema["additionalProperties"], json!(false));
+    assert_eq!(
+        item_schema["properties"]["line"]["type"],
+        json!(["string", "null"])
+    );
+    assert_eq!(
+        item_schema["properties"]["suggestion"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(ai::codex_strict_schema(&raw_schema).is_some());
+
+    // 7. ターゲット解決の厳密性・全6種別・矛盾行ID・型不一致・空/途中切れ応答の検証。
+    let idx = scn_core::index::build_index(&project, &ir);
+    let s010_line = idx
+        .line_ids
+        .iter()
+        .find(|l| l.location.scene == "s010")
+        .unwrap()
+        .id
+        .clone();
+    let cases = json!({
+        "findings": [
+            // 別シーンの行IDは s012 のまま unresolved: true（s010 へ勝手に書き換えない）
+            { "target_kind": "scene", "target": "s012", "line": format!("^{s010_line}"), "severity": "error", "message": "別シーン行ID" },
+            // あらすじにシーン行IDが付いても Scene へ乗っ取らず unresolved: true
+            { "target_kind": "synopsis", "target": "plot/akari.md（ルート：灯）", "line": &s010_line, "severity": "warning", "message": "あらすじ+行ID" },
+            // キャラに架空行IDが付いたら unresolved: true（黙って捨てない）
+            { "target_kind": "character", "target": "akari", "line": "absent99", "severity": "warning", "message": "キャラ+架空行ID" },
+            // 型不一致：character 指定で伏線 hairpin を渡しても解決しない
+            { "target_kind": "character", "target": "hairpin", "line": null, "severity": "warning", "message": "型不一致" },
+            // 全6種別のうち未テストだった relationship と汎用 entry（見出し表記も含む）
+            { "target_kind": "relationship", "target": "[relationship] 湊と灯（minato_akari、bible/entries/relationship/minato_akari.md / 参照）", "line": null, "severity": "critical", "message": "関係性" },
+            { "target_kind": "entry", "target": "rooftop_ext", "line": null, "severity": "info", "message": "汎用場所" },
+            // ルートの無いシーンのあらすじ表現も解決する
+            { "target_kind": "synopsis", "target": "ルートの無いシーン", "line": null, "severity": "info", "message": "共通あらすじ" }
+        ]
+    })
+    .to_string();
+    let (resolved, unread) = ai::parse_and_resolve_impact_findings(&cases, &project, &ir, &sources);
+    assert!(unread.is_empty(), "{unread:?}");
+    assert_eq!(resolved.len(), 7);
+    assert_eq!(resolved[0].target_id.as_deref(), Some("s012"));
+    assert!(resolved[0].unresolved);
+    assert_eq!(resolved[1].target_kind, ImpactTargetKind::Synopsis);
+    assert!(resolved[1].unresolved);
+    assert_eq!(resolved[2].target_kind, ImpactTargetKind::Character);
+    assert!(resolved[2].unresolved);
+    assert!(resolved[3].unresolved && resolved[3].file.is_none());
+    assert_eq!(resolved[4].target_kind, ImpactTargetKind::Relationship);
+    assert!(!resolved[4].unresolved);
+    assert_eq!(resolved[4].severity, ai::FindingSeverity::Error);
+    assert_eq!(resolved[5].target_kind, ImpactTargetKind::Entry);
+    assert!(!resolved[5].unresolved);
+    assert_eq!(
+        resolved[5].file.as_deref(),
+        Some("bible/entries/place/rooftop_ext.md")
+    );
+    assert_eq!(resolved[6].target_kind, ImpactTargetKind::Synopsis);
+    assert!(!resolved[6].unresolved);
+
+    // 単一オブジェクトラッパー `{"findings": {...}}` も読める。
+    let single = json!({
+        "findings": {
+            "target_kind": "scene",
+            "target": "s010",
+            "line": null,
+            "severity": "重大",
+            "message": "単一オブジェクト"
+        }
+    })
+    .to_string();
+    let (single_f, single_u) =
+        ai::parse_and_resolve_impact_findings(&single, &project, &ir, &sources);
+    assert!(single_u.is_empty());
+    assert_eq!(single_f.len(), 1);
+    assert_eq!(single_f[0].severity, ai::FindingSeverity::Error);
+
+    // 空応答・途中切れ JSON は必ず unread に残し、偽の「矛盾なし」にしない。
+    for broken in [
+        "",
+        "   \n",
+        "[",
+        "]",
+        "{\"findings\": [{\"target\": \"s010\"",
+    ] {
+        let (f, u) = ai::parse_and_resolve_impact_findings(broken, &project, &ir, &sources);
+        assert!(f.is_empty());
+        assert!(
+            !u.is_empty(),
+            "broken reply {broken:?} must populate unread"
+        );
+    }
+    // 明示的な空配列・空 findings はクリーン。
+    for clean in [
+        r#"{"findings": []}"#,
+        "[]",
+        "```json\n{\"findings\": []}\n```",
+    ] {
+        let (f, u) = ai::parse_and_resolve_impact_findings(clean, &project, &ir, &sources);
+        assert!(f.is_empty() && u.is_empty(), "clean={clean:?} u={u:?}");
+    }
+    // 前置き文 + `{"findings": []}` ではラッパー本体を unread に落とさない。
+    let (pf, pu) = ai::parse_and_resolve_impact_findings(
+        "確認しました。\n{\"findings\": []}",
+        &project,
+        &ir,
+        &sources,
+    );
+    assert!(pf.is_empty());
+    assert_eq!(pu, vec!["確認しました。".to_owned()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
+    let dir = std::env::temp_dir().join(format!("scn-dev-tri-ws-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("scn-dev-tri-out-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+    copy_dir_all(&houkago_dir(), &dir);
+    fs::create_dir_all(&outside).unwrap();
+
+    let akari = "bible/entries/character/akari.md";
+    let tsumugi = "bible/entries/character/tsumugi.md";
+    let mut ws = Workspace::open(&dir).unwrap();
+
+    // 1. keep_keys の未知キー・曖昧な重複ラベルを fail-closed で拒否する。
+    let overhaul_task = task_of(ws.project(), "character_overhaul");
+    let unknown_keep = ai::with_field_candidates_request(
+        &overhaul_task,
+        ws.project(),
+        &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+            entry: akari.to_owned(),
+            direction: "方針転換".to_owned(),
+            keep_keys: vec!["no_such_key".to_owned()],
+            keys: Vec::new(),
+            count: Some(1),
+        }),
+    );
+    assert!(unknown_keep.is_err(), "unknown keep_key must be rejected");
+    let mut dup_project = ws.project().clone();
+    if let Some(ch_type) = dup_project
+        .bible
+        .types
+        .iter_mut()
+        .find(|t| t.id == "character")
+    {
+        for f in &mut ch_type.fields {
+            if f.key == "want" || f.key == "conflict" {
+                f.label = "同じ表示名".to_owned();
+            }
+        }
+    }
+    let dup_keep = ai::with_field_candidates_request(
+        &overhaul_task,
+        &dup_project,
+        &FieldCandidatesRequest::Overhaul(EntryOverhaulRequest {
+            entry: akari.to_owned(),
+            direction: "方針転換".to_owned(),
+            keep_keys: vec!["同じ表示名".to_owned()],
+            keys: Vec::new(),
+            count: Some(1),
+        }),
+    );
+    assert!(
+        dup_keep.is_err(),
+        "ambiguous keep_key label must be rejected"
+    );
+
+    // 2. 未終端フロントマターへの本文採用と diff_entry_texts を拒否する。
+    let unterm_path = dir.join(tsumugi);
+    let orig_tsumugi = fs::read_to_string(&unterm_path).unwrap();
+    let unterm_text = "---\nid: tsumugi\nname: 紬\nwant: keep\n";
+    fs::write(&unterm_path, unterm_text).unwrap();
+    let unterm_res = ws
+        .adopt_field_proposals(
+            tsumugi,
+            &[FieldAdoptItem {
+                key: BODY_KEY.to_owned(),
+                value: json!("replacement"),
+                mode: FieldAdoptMode::Replace,
+            }],
+            unterm_text,
+            "character_overhaul",
+            "m",
+        )
+        .unwrap();
+    assert!(matches!(unterm_res, AdoptEdit::Unsupported { .. }));
+    assert_eq!(fs::read_to_string(&unterm_path).unwrap(), unterm_text);
+    assert!(ai::diff_entry_texts(ws.project(), tsumugi, unterm_text, &orig_tsumugi).is_err());
+    fs::write(&unterm_path, &orig_tsumugi).unwrap();
+    ws.reload_settings().unwrap();
+
+    // 3. スナップショットはディスク上の最新内容から要約を作り、末尾改行なし／空行を区別する。
+    let orig_akari = fs::read_to_string(dir.join(akari)).unwrap();
+    let updated_no_nl = scn_core::bible::set_field(&orig_akari, "first_person", &json!("あたし"))
+        .unwrap()
+        .trim_end_matches('\n')
+        .to_owned();
+    // reload_settings を呼ばずに外部変更されたディスク状態からスナップショットを撮る。
+    fs::write(dir.join(akari), &updated_no_nl).unwrap();
+    let (_, snap_text) = ws.snapshot_entry(akari, Some("整合確認")).unwrap();
+    assert!(
+        snap_text.contains("一人称：あたし"),
+        "snapshot summary must reflect current disk revision: {snap_text}"
+    );
+    assert!(
+        snap_text.contains("末尾改行なし"),
+        "snapshot must distinguish missing trailing newline: {snap_text}"
+    );
+    fs::write(dir.join(akari), &orig_akari).unwrap();
+    ws.reload_settings().unwrap();
+
+    // 4. 2ファイル一括 Undo での途中失敗ロールバック・不正出自/未変更キー拒否・汎用 restore_files の設定拒否。
+    let akari_after = scn_core::bible::set_field(&orig_akari, "want", &json!("新欲求A")).unwrap();
+    let tsumugi_after =
+        scn_core::bible::set_field(&orig_tsumugi, "want", &json!("新欲求T")).unwrap();
+    fs::write(dir.join(akari), &akari_after).unwrap();
+    fs::write(dir.join(tsumugi), &tsumugi_after).unwrap();
+    ws.reload_settings().unwrap();
+
+    let two_changes = vec![
+        scn_core::workspace::FileChange {
+            path: akari.to_owned(),
+            before: Some(orig_akari.clone()),
+            after: Some(akari_after.clone()),
+        },
+        scn_core::workspace::FileChange {
+            path: tsumugi.to_owned(),
+            before: Some(orig_tsumugi.clone()),
+            after: Some(tsumugi_after.clone()),
+        },
+    ];
+    // 汎用 restore_files は設定ファイルを拒否する。
+    assert!(ws.restore_files(&two_changes).is_err());
+    // 不正な origin、未変更キー speech への出自偽造、壊れた YAML before を拒否する。
+    assert!(
+        ws.restore_entry_files(
+            &two_changes,
+            &[scn_core::workspace::PriorFieldProvenance {
+                file: akari.to_owned(),
+                key: "want".to_owned(),
+                origin: Some("bogus".to_owned()),
+                task: String::new(),
+                model: String::new(),
+            }],
+        )
+        .is_err()
+    );
+    assert!(
+        ws.restore_entry_files(
+            &two_changes,
+            &[scn_core::workspace::PriorFieldProvenance {
+                file: akari.to_owned(),
+                key: "speech".to_owned(),
+                origin: Some(AI.to_owned()),
+                task: "forged".to_owned(),
+                model: "forged".to_owned(),
+            }],
+        )
+        .is_err()
+    );
+    assert!(
+        ws.restore_entry_files(
+            &[scn_core::workspace::FileChange {
+                path: akari.to_owned(),
+                before: Some("---\nbad: [\n---\n".to_owned()),
+                after: Some(akari_after.clone()),
+            }],
+            &[],
+        )
+        .is_err()
+    );
+
+    // 片方が読み取り専用のときは 2 ファイルとも変更されず、書き込み可に戻せば再試行できる。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let akari_full = dir.join(akari);
+        let orig_perm = fs::metadata(&akari_full).unwrap().permissions();
+        fs::set_permissions(&akari_full, fs::Permissions::from_mode(0o444)).unwrap();
+        let err = ws.restore_entry_files(&two_changes, &[]);
+        assert!(err.is_err(), "read-only entry must fail restore");
+        assert_eq!(
+            fs::read_to_string(dir.join(tsumugi)).unwrap(),
+            tsumugi_after,
+            "tsumugi must remain unmodified when akari cannot be restored"
+        );
+        fs::set_permissions(&akari_full, orig_perm).unwrap();
+
+        // provenance が読み取り専用のときもファイル巻き戻し＋エラー（出自不整合のまま成功にしない）。
+        let prov_full = dir.join("ai/provenance.jsonl");
+        let prov_perm = fs::metadata(&prov_full).unwrap().permissions();
+        fs::set_permissions(&prov_full, fs::Permissions::from_mode(0o444)).unwrap();
+        let prov_err = ws.restore_entry_files(
+            &two_changes,
+            &[scn_core::workspace::PriorFieldProvenance {
+                file: akari.to_owned(),
+                key: "want".to_owned(),
+                origin: None,
+                task: String::new(),
+                model: String::new(),
+            }],
+        );
+        assert!(prov_err.is_err(), "read-only provenance must fail restore");
+        assert_eq!(
+            fs::read_to_string(dir.join(akari)).unwrap(),
+            akari_after,
+            "akari must stay at after when provenance cannot be written"
+        );
+        fs::set_permissions(&prov_full, prov_perm).unwrap();
+    }
+
+    // 権限を戻せば同じ two_changes で正常に復元できる。
+    ws.restore_entry_files(
+        &two_changes,
+        &[scn_core::workspace::PriorFieldProvenance {
+            file: akari.to_owned(),
+            key: "want".to_owned(),
+            origin: None,
+            task: String::new(),
+            model: String::new(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(dir.join(akari)).unwrap(), orig_akari);
+    assert_eq!(fs::read_to_string(dir.join(tsumugi)).unwrap(), orig_tsumugi);
+
+    // 5. 壊れた provenance.jsonl があるときは adopt_field_proposals が fail-closed で中止する。
+    let prov_full = dir.join("ai/provenance.jsonl");
+    let orig_prov = fs::read_to_string(&prov_full).unwrap();
+    fs::write(&prov_full, format!("{orig_prov}\n{{壊れたJSON\n")).unwrap();
+    let corrupt_res = ws.adopt_field_proposals(
+        akari,
+        &[FieldAdoptItem {
+            key: "want".to_owned(),
+            value: json!("変更"),
+            mode: FieldAdoptMode::Replace,
+        }],
+        &orig_akari,
+        "character_overhaul",
+        "m",
+    );
+    assert!(
+        corrupt_res.is_err(),
+        "corrupt provenance.jsonl must abort adoption rather than fabricating human prior"
+    );
+    assert_eq!(fs::read_to_string(dir.join(akari)).unwrap(), orig_akari);
+    fs::write(&prov_full, &orig_prov).unwrap();
+
+    // 6. ideas/ が作品フォルダ外へのシンボリックリンクならスナップショット退避を拒否する。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let ideas_dir = dir.join("ideas");
+        let _ = fs::remove_dir_all(&ideas_dir);
+        symlink(&outside, &ideas_dir).unwrap();
+        let sym_res = ws.snapshot_entry(akari, Some("脱出テスト"));
+        assert!(
+            sym_res.is_err(),
+            "symlinked ideas/ outside root must be rejected"
+        );
+        assert!(
+            fs::read_dir(&outside).unwrap().next().is_none(),
+            "nothing may be written outside project root"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
 }

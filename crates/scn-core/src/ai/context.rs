@@ -311,10 +311,14 @@ pub fn context_limit(context_tokens: u64) -> u64 {
     context_tokens.saturating_sub(default_output_tokens(context_tokens))
 }
 
-/// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`style` は指摘と提案のタスクだけ。
+/// ルートの無いあらすじに付けるラベル（`plot_text` と `impact::resolve_synopsis` で共有する）。
+pub(super) const NO_ROUTE_LABEL: &str = "ルートの無いシーン";
+
+/// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`impact_scope` は1度目で一覧のみ、
+/// 2度目で最小見出しに短くし、節ごとは削らない（根拠ゼロのままスキャンしない。T4-41）。`style` は指摘と提案のタスクだけ。
 /// `plot_order`（プロットの並び。T4-38）は入れない：箱の数と順番はコアが計算したものだけを渡すので削らない（入らなけ
 /// れば実行しない）。
-pub const TRIM_ORDER: [&str; 17] = [
+pub const TRIM_ORDER: [&str; 20] = [
     "previous_summaries",
     "scene_summaries",
     "chapter_summaries",
@@ -328,7 +332,10 @@ pub const TRIM_ORDER: [&str; 17] = [
     "types",
     "plot",
     "concept",
+    "impact_excerpts",
     "target_related",
+    "impact_scope",
+    "impact_scope",
     "missing_entries",
     "style",
     // 今のシーンは削らない（印として置く）。
@@ -336,7 +343,7 @@ pub const TRIM_ORDER: [&str; 17] = [
 ];
 
 /// 節を並べる順（上から下へ）。`target_entry` は `TRIM_ORDER` に入れず削らない（T4-39）。
-const SECTION_ORDER: [&str; 18] = [
+const SECTION_ORDER: [&str; 20] = [
     "concept",
     "plot",
     "plot_order",
@@ -353,6 +360,8 @@ const SECTION_ORDER: [&str; 18] = [
     "missing_entries",
     "variables",
     "target_related",
+    "impact_excerpts",
+    "impact_scope",
     "target_entry",
     "scene",
 ];
@@ -435,6 +444,10 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         TaskOutput::Dialogue => {
             "試し掛け合いの本文だけを返してください。台詞は .scn と同じ `話者「台詞」` の形で書き、必要最小限の短いト書き（地の文）だけ混ぜて構いません。
 見出し・メタ情報・行ID・前置き・解説は書かないでください。"
+        }
+        TaskOutput::ImpactFindings => {
+            "影響範囲スキャンの指摘を、1つの JSON で返してください：{\"findings\": [{\"target_kind\": \"scene|synopsis|character|relationship|foreshadow|entry\", \"target\": \"シーンID・あらすじファイル／ルート名・エントリのパスまたはID\", \"line\": \"該当する行ID（^ を除く。シーン内の特定行があるときだけ）\", \"severity\": \"error|warning|info\", \"message\": \"どの変更とどこが矛盾・食い違っているか\", \"suggestion\": \"整合を取るための直し方のヒント\"}]}。
+文脈にある実在のシーン・行ID・あらすじ・エントリだけを対象にしてください。問題が無ければ {\"findings\": []} を返してください。"
         }
     }
 }
@@ -670,6 +683,8 @@ struct Builder<'a> {
     scene: Option<&'a str>,
     /// `target_entry` と `target_related` の組み立て結果（1回だけ構築し、重複除外にも使う）。
     target_parts: Option<(String, Option<String>, BTreeSet<String>)>,
+    /// `impact_scope`（段階短縮版）と `impact_excerpts`・重複除外パス（T4-41）。
+    impact_parts: Option<super::impact::ImpactScopeParts>,
     notes: Vec<String>,
 }
 
@@ -731,7 +746,7 @@ impl Builder<'_> {
             .map(|s| {
                 format!(
                     "## あらすじ（ルート：{}。{}）\n\n{}",
-                    s.route.as_deref().unwrap_or("ルートの無いシーン"),
+                    s.route.as_deref().unwrap_or(NO_ROUTE_LABEL),
                     s.file,
                     s.body.trim()
                 )
@@ -747,6 +762,12 @@ impl Builder<'_> {
                 .target_parts
                 .as_ref()
                 .is_some_and(|(_, rel, _)| rel.is_some());
+        }
+        if name == "impact_excerpts" {
+            return self
+                .impact_parts
+                .as_ref()
+                .is_some_and(|p| p.excerpts.is_some());
         }
         self.task.context.iter().any(|i| i.name() == name)
             || (name == "style" && writes_body(self.task))
@@ -792,6 +813,16 @@ impl Builder<'_> {
         }
     }
 
+    fn is_excluded_path(&self, path: &str) -> bool {
+        self.target_parts
+            .as_ref()
+            .is_some_and(|(_, _, paths)| paths.contains(path))
+            || self
+                .impact_parts
+                .as_ref()
+                .is_some_and(|p| p.related_paths.contains(path))
+    }
+
     fn characters(&self, brief: bool) -> Option<Section> {
         let fields = self.characters_fields()?;
         let shape = match (brief, fields) {
@@ -799,11 +830,10 @@ impl Builder<'_> {
             (false, None) => EntryShape::Full,
             (false, Some(keys)) => EntryShape::Fields(keys),
         };
-        let excluded = self.target_parts.as_ref().map(|(_, _, paths)| paths);
         let blocks: Vec<String> = self
             .character_entries()
             .into_iter()
-            .filter(|e| excluded.is_none_or(|paths| !paths.contains(&e.path)))
+            .filter(|e| !self.is_excluded_path(&e.path))
             .map(|e| {
                 render_entry(
                     &format!("{}（{}）", entry_name(e), e.id),
@@ -984,14 +1014,13 @@ impl Builder<'_> {
                 let source = self
                     .scene
                     .and_then(|s| scene_source(self.project, self.ir, s));
-                let excluded = self.target_parts.as_ref().map(|(_, _, paths)| paths);
                 let blocks: Vec<String> = self
                     .project
                     .bible
                     .entries
                     .iter()
                     .filter(|e| e.type_id != character_type)
-                    .filter(|e| excluded.is_none_or(|paths| !paths.contains(&e.path)))
+                    .filter(|e| !self.is_excluded_path(&e.path))
                     .filter(|e| source.is_none_or(|text| mentions(text, &entry_words(e))))
                     .map(|e| {
                         let type_name = self
@@ -1049,6 +1078,14 @@ impl Builder<'_> {
             "target_related" => {
                 let text = self.target_parts.as_ref()?.1.clone()?;
                 Some(section("target_related", "対象に関連する設定", text))
+            }
+            "impact_excerpts" => {
+                let text = self.impact_parts.as_ref()?.excerpts.clone()?;
+                Some(section("impact_excerpts", "影響範囲の抜粋", text))
+            }
+            "impact_scope" => {
+                let text = self.impact_parts.as_ref()?.full.clone();
+                Some(section("impact_scope", "影響範囲の一覧", text))
             }
             "target_entry" => {
                 let text = self.target_parts.as_ref()?.0.clone();
@@ -1152,7 +1189,9 @@ pub fn assemble(
         ));
         return out;
     }
-    if task.context.contains(&ContextItem::TargetEntry) {
+    let needs_target = task.context.contains(&ContextItem::TargetEntry)
+        || task.context.contains(&ContextItem::ImpactScope);
+    if needs_target {
         match task.target_entry.as_ref() {
             None => {
                 out.problem = Some(format!(
@@ -1175,10 +1214,33 @@ pub fn assemble(
             }
         }
     }
-    let target_parts = if task.context.contains(&ContextItem::TargetEntry) {
-        task.target_entry
-            .as_ref()
-            .and_then(|t| super::develop::target_entry_parts(project, t))
+    let has_impact = task.context.contains(&ContextItem::ImpactScope);
+    let has_target_entry = task.context.contains(&ContextItem::TargetEntry);
+    let target_parts = if has_target_entry {
+        task.target_entry.as_ref().and_then(|t| {
+            super::develop::target_entry_parts(
+                project,
+                t,
+                task.target_diffs.as_deref(),
+                task.change_summary.as_deref(),
+                !has_impact,
+            )
+        })
+    } else {
+        None
+    };
+    let impact_parts = if has_impact {
+        task.target_entry.as_ref().and_then(|t| {
+            super::impact::impact_scope_parts(
+                project,
+                ir,
+                sources,
+                t,
+                task.target_diffs.as_deref(),
+                task.change_summary.as_deref(),
+                !has_target_entry,
+            )
+        })
     } else {
         None
     };
@@ -1189,6 +1251,7 @@ pub fn assemble(
         task,
         scene,
         target_parts,
+        impact_parts,
         notes: Vec::new(),
     };
     let mut sections: Vec<Section> = Vec::new();
@@ -1230,6 +1293,7 @@ pub fn assemble(
         estimate_tokens(&system) + estimate_tokens(&user_text(sections, prompt, target.as_deref()))
     };
     let mut shortened = false;
+    let mut impact_shortened: u8 = 0;
     for step in TRIM_ORDER {
         if measure(&sections) <= limit {
             break;
@@ -1258,6 +1322,33 @@ pub fn assemble(
                 continue;
             }
         }
+        // `impact_scope` は節ごと消すと根拠ゼロで誤って「矛盾なし」になるため、段階短縮のみ行い削除しない（T4-41）。
+        if step == "impact_scope" {
+            let next_text = builder
+                .impact_parts
+                .as_ref()
+                .and_then(|p| match impact_shortened {
+                    0 => Some(p.compact.clone()),
+                    1 => Some(p.minimal.clone()),
+                    _ => None,
+                });
+            impact_shortened = impact_shortened.saturating_add(1);
+            if let Some(text) = next_text {
+                let shrunk = section("impact_scope", "影響範囲の一覧", text);
+                if shrunk.tokens < old.tokens {
+                    out.trimmed.push(Trimmed {
+                        item: old.item,
+                        title: old.title.clone(),
+                        tokens: old.tokens.saturating_sub(shrunk.tokens),
+                        how: "shortened",
+                    });
+                    if let Some(slot) = sections.get_mut(at) {
+                        *slot = shrunk;
+                    }
+                }
+            }
+            continue;
+        }
         sections.remove(at);
         out.trimmed.push(Trimmed {
             item: old.item,
@@ -1274,6 +1365,7 @@ pub fn assemble(
         );
     } else if out.tokens > limit {
         let style_kept = writes_body(task) && sections.iter().any(|s| s.item == "style");
+        let impact_kept = sections.iter().any(|s| s.item == "impact_scope") && this.is_none();
         let entry_kept = sections.iter().any(|s| s.item == "target_entry") && this.is_none();
         // 返す分の上限を減らせば本当に収まる場合だけ案内を添える（T4-10・T4-39）。
         let output_hint = if budget.output_tokens.is_some() && out.tokens < context_tokens {
@@ -1284,6 +1376,11 @@ pub fn assemble(
         out.problem = Some(if style_kept {
             format!(
                 "文脈が上限（{limit}）に入りきりません（見積もり {}）。生成のタスクでは文体（文体見本）を削りません。接続先の context_tokens を増やすか、style.md を短くします{output_hint}",
+                out.tokens
+            )
+        } else if impact_kept {
+            format!(
+                "文脈が上限（{limit}）に入りきりません（見積もり {}）。影響範囲の一覧を削ると根拠が無くなるため実行しません。接続先の context_tokens を増やすか、変更内容を絞ります{output_hint}",
                 out.tokens
             )
         } else if entry_kept {
@@ -1350,12 +1447,21 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
     let full = entry_parts(project, entry, &EntryShape::Full);
     let effective = super::task::effective_tasks_for(project);
     let related_to_char = !character && super::develop::is_related_to_any_character(project, entry);
+    let impact_scene_linked = !character
+        && matches!(
+            entry.type_id.as_str(),
+            "relationship" | crate::bible::FORESHADOW_TYPE
+        )
+        && !super::impact::entry_scene_refs(project, entry).is_empty();
+    let impact_parts = (!character && (related_to_char || impact_scene_linked))
+        .then(|| super::impact::impact_related_parts(project, entry));
     let tasks = effective
         .iter()
         .filter_map(|task| {
             let has_target = task.context.contains(&ContextItem::TargetEntry);
+            let has_impact = task.context.contains(&ContextItem::ImpactScope);
             let parts = if character {
-                if has_target {
+                if has_target || has_impact {
                     full.clone()
                 } else {
                     let fields = task.context.iter().find_map(|i| match i {
@@ -1367,9 +1473,12 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
                         Some(keys) => entry_parts(project, entry, &EntryShape::Fields(keys)),
                     }
                 }
-            } else if task.context.contains(&ContextItem::Terms) || (has_target && related_to_char)
+            } else if task.context.contains(&ContextItem::Terms)
+                || (has_target && !has_impact && related_to_char)
             {
                 full.clone()
+            } else if has_impact && let Some(ref ip) = impact_parts {
+                ip.clone()
             } else {
                 return None;
             };

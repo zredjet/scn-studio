@@ -784,6 +784,15 @@ pub fn has_front(text: &str) -> bool {
     find_front(text).is_some()
 }
 
+/// 先頭（BOM を除く）が `---` 行で始まるのに閉じの `---` が無い（未終端のフロントマター）か。
+pub fn has_unterminated_front(text: &str) -> bool {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(first) = body.split_inclusive('\n').next() else {
+        return false;
+    };
+    first.trim_end() == "---" && find_front(text).is_none()
+}
+
 /// フロントマターの後ろの本文を差し替える。フロントマターと、ファイルの改行の種類を残す。
 pub fn set_body(text: &str, body: &str) -> String {
     let nl = newline_of(text);

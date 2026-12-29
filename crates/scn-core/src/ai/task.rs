@@ -76,6 +76,9 @@ pub enum TaskOutput {
     EntryQuestions,
     /// キャラクターの試し掛け合い（自由テキスト。提案の段階。T4-39、D095）。
     Dialogue,
+    /// 設定変更の影響範囲スキャン指摘（指摘の段階。T4-41、D096）。
+    #[serde(rename = "impact_findings")]
+    ImpactFindings,
 }
 
 impl TaskOutput {
@@ -95,6 +98,7 @@ impl TaskOutput {
             "field_candidates" => Some(Self::FieldCandidates),
             "entry_questions" => Some(Self::EntryQuestions),
             "dialogue" => Some(Self::Dialogue),
+            "impact_findings" => Some(Self::ImpactFindings),
             _ => None,
         }
     }
@@ -103,7 +107,11 @@ impl TaskOutput {
         match level {
             TaskLevel::Review => matches!(
                 self,
-                Self::Findings | Self::Summary | Self::Ideas | Self::EntryQuestions
+                Self::Findings
+                    | Self::Summary
+                    | Self::Ideas
+                    | Self::EntryQuestions
+                    | Self::ImpactFindings
             ),
             TaskLevel::Propose => {
                 matches!(
@@ -168,6 +176,8 @@ pub enum ContextItem {
     MissingEntries,
     /// 対象の設定DBエントリ全文・型の定義・直接関連エントリ（削らない保護節。T4-39、D095）。
     TargetEntry,
+    /// 対象エントリの影響範囲（コアの逆引き計算：登場シーン・あらすじ・関連設定・変数。T4-41、D096）。
+    ImpactScope,
 }
 
 impl ContextItem {
@@ -191,6 +201,7 @@ impl ContextItem {
             Self::Types => "types",
             Self::MissingEntries => "missing_entries",
             Self::TargetEntry => "target_entry",
+            Self::ImpactScope => "impact_scope",
         }
     }
 
@@ -213,6 +224,7 @@ impl ContextItem {
             "types" => Self::Types,
             "missing_entries" => Self::MissingEntries,
             "target_entry" => Self::TargetEntry,
+            "impact_scope" => Self::ImpactScope,
             _ => return None,
         })
     }
@@ -260,9 +272,15 @@ pub struct AiTask {
     /// `field_candidates` で対象を絞る項目キーの一覧（定義のファイルには書かない。T4-39）。
     #[serde(skip)]
     pub target_keys: Option<Vec<String>>,
+    /// 影響範囲スキャンで渡す「変更前 → 変更後」差分（定義のファイルには書かない。T4-41）。
+    #[serde(skip)]
+    pub target_diffs: Option<Vec<super::impact::FieldDiffItem>>,
+    /// 影響範囲スキャンで渡す変更概要テキスト（定義のファイルには書かない。T4-41）。
+    #[serde(skip)]
+    pub change_summary: Option<String>,
 }
 
-/// 組み込みの AI タスク定義（24種。ひな形から読む。D093・D095）。
+/// 組み込みの AI タスク定義（26種。ひな形から読む。D093・D095・D096）。
 pub fn builtin_tasks() -> Vec<AiTask> {
     crate::scaffold::builtin_task_templates()
         .into_iter()
@@ -334,7 +352,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
+                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions・impact_findings、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -343,7 +361,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue）ではありません。既定の形にします"
+                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue・impact_findings）ではありません。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -469,6 +487,8 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             target_at: None,
             target_entry: None,
             target_keys: None,
+            target_diffs: None,
+            change_summary: None,
         },
         problems,
     )
@@ -499,7 +519,7 @@ fn context_items(
             problems.push((
                 "context",
                 format!(
-                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・plot_order・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries・target_entry）。読み飛ばします"
+                    "{path} の context の「{name}」は知らない項目です（scene・characters・characters.<項目>・terms・variables・previous_summaries・concept・plot・plot_order・style・route_summaries・chapter_summaries・scene_summaries・structure・ideas・types・missing_entries・target_entry・impact_scope）。読み飛ばします"
                 ),
             ));
             continue;

@@ -5,8 +5,8 @@
 //! （マージはフェーズ2）。自分で書いたファイルの知らせは、中身がディスクの中身と同じなので無視する。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::assets::{CATALOG_FILE, CatalogEditError, add_entry, assets_relative, set_file};
 use crate::bible::{
     FORESHADOW_PAYOFF, FORESHADOW_TYPE, FieldType, body_of, check_value, front_fields, has_front,
-    set_body, set_field, yaml_scalar,
+    has_unterminated_front, set_body, set_field, yaml_scalar,
 };
 use crate::concept::CONCEPT_FILE;
 use crate::flowedit::{
@@ -31,13 +31,13 @@ use crate::layout::{
 use crate::line_id::{AssignedLineId, LineIdGenerator, assign_line_ids};
 use crate::merge::{Choice, Merge, merge_scn, merge_text};
 use crate::project::{
-    Project, ProjectError, SourceFile, load_project, parse_entry_type, scn_paths, without_bom,
-    write_source,
+    Project, ProjectError, SourceFile, ensure_inside_root as check_inside_root, load_project,
+    parse_entry_type, scn_paths, without_bom, write_source,
 };
 use crate::projectedit::{SettingEdit, edit_project_toml};
 use crate::provenance::{
-    AI, PROVENANCE_FILE, Record, append_provenance, edited_ai_fields, edited_ai_lines,
-    is_field_file, moved_field_records, now as provenance_now, read_provenance,
+    AI, AI_EDITED, HUMAN, PROVENANCE_FILE, Record, append_provenance, edited_ai_fields,
+    edited_ai_lines, is_field_file, moved_field_records, now as provenance_now, read_provenance,
     reset_field_records,
 };
 use crate::rename::{RenameTarget, plan_rename};
@@ -228,6 +228,36 @@ pub struct FieldAdoptItem {
     pub value: serde_json::Value,
     #[serde(default)]
     pub mode: FieldAdoptMode,
+}
+
+/// 項目採用前の出自スナップショット（一括 Undo で `ai/provenance.jsonl` を正確に巻き戻す。T4-40、D096）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorFieldProvenance {
+    pub file: String,
+    pub key: String,
+    /// 変更前の出自（`None` は人手＝記録なし）。
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub task: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+/// AI の項目案を一括採用した結果（T4-39・T4-40、D095・D096）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AdoptEdit {
+    /// 書いた（または無変更だった）。変更があれば `changes`・`diffs`・`prior_provenance` を返す。
+    Saved {
+        text: String,
+        changes: Vec<FileChange>,
+        diffs: Vec<crate::ai::FieldDiffItem>,
+        prior_provenance: Vec<PriorFieldProvenance>,
+    },
+    /// 外で同じ項目が変わっていたため書かなかった。`text` は今のディスクの中身。
+    Conflict { text: String },
+    /// フォームでは書き換えられない書き方なので書かなかった。
+    Unsupported { message: String },
 }
 
 /// 企画書・エントリに AI の下書きを書いた結果（T4-4・T4-5）。
@@ -1614,6 +1644,7 @@ impl Workspace {
     /// 設定ファイルを書き、覚えて（監視の知らせを無視するため）、設定を読み直す。アイデアメモは設定ではない
     /// ので、読み直さない。
     fn write_settings_file(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
+        self.ensure_inside_root(&self.root.join(file))?;
         write_source(&self.root, file, text)?;
         self.settings_written
             .insert(file.to_owned(), text.to_owned());
@@ -1623,28 +1654,9 @@ impl Workspace {
         self.reload_settings()
     }
 
-    /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確かめる（T4-39）。
+    /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確かめる（fail-closed。T4-39・T4-40）。
     fn ensure_inside_root(&self, path: &Path) -> Result<(), ProjectError> {
-        let Ok(root) = fs::canonicalize(&self.root) else {
-            return Ok(());
-        };
-        let mut probe = path;
-        while probe.symlink_metadata().is_err() {
-            let Some(parent) = probe.parent() else {
-                break;
-            };
-            probe = parent;
-        }
-        if let Ok(canon) = fs::canonicalize(probe)
-            && !canon.starts_with(&root)
-        {
-            return Err(error(
-                path,
-                io::ErrorKind::PermissionDenied,
-                "作品フォルダの外を指すシンボリックリンクには書けません",
-            ));
-        }
-        Ok(())
+        check_inside_root(&self.root, path)
     }
 
     /// 人が企画書かエントリを書いた後に、直した AI の項目を記録する（T4-3）。書けなかったら、わけを
@@ -1903,7 +1915,7 @@ impl Workspace {
         seen: &str,
         task: &str,
         model: &str,
-    ) -> Result<EntryEdit, ProjectError> {
+    ) -> Result<AdoptEdit, ProjectError> {
         if !is_field_file(file) {
             return Err(error(
                 &self.root.join(file),
@@ -1944,21 +1956,33 @@ impl Workspace {
         self.ensure_inside_root(&path)?;
         let current = self.read_settings_file(&path)?;
 
+        // 未終端の `---` フロントマターを持つファイルに本文置換等を当てるとフロントマターごと消えるため拒否する。
+        if has_unterminated_front(&current) {
+            return Ok(AdoptEdit::Unsupported {
+                message: "フロントマターに閉じの `---` が無いため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        }
+
         let orig_has_front = has_front(&current);
         let orig_front = front_fields(&current);
         if current != seen {
+            if has_unterminated_front(seen) {
+                let _ = self.reload_settings();
+                return Ok(AdoptEdit::Conflict { text: current });
+            }
             let seen_has_front = has_front(seen);
             let seen_front = front_fields(seen);
             let (Ok(cur_map), Ok(seen_map)) = (&orig_front, &seen_front) else {
                 let _ = self.reload_settings();
-                return Ok(EntryEdit::Conflict { text: current });
+                return Ok(AdoptEdit::Conflict { text: current });
             };
             if orig_has_front != seen_has_front
                 || cur_map.get("id") != seen_map.get("id")
                 || cur_map.get("name") != seen_map.get("name")
             {
                 let _ = self.reload_settings();
-                return Ok(EntryEdit::Conflict { text: current });
+                return Ok(AdoptEdit::Conflict { text: current });
             }
             for item in items {
                 let changed = if item.key == crate::provenance::BODY_KEY {
@@ -1968,7 +1992,7 @@ impl Workspace {
                 };
                 if changed {
                     let _ = self.reload_settings();
-                    return Ok(EntryEdit::Conflict { text: current });
+                    return Ok(AdoptEdit::Conflict { text: current });
                 }
             }
         }
@@ -2050,7 +2074,7 @@ impl Workspace {
                         ));
                     }
                 };
-                if next_body == cur_norm {
+                if next_body.trim() == cur_norm.trim() {
                     continue;
                 }
                 text = set_body(&text, &next_body);
@@ -2215,7 +2239,7 @@ impl Workspace {
                     written_keys.push(item.key.clone());
                 }
                 Err(e) => {
-                    return Ok(EntryEdit::Unsupported {
+                    return Ok(AdoptEdit::Unsupported {
                         message: e.to_string(),
                     });
                 }
@@ -2223,13 +2247,24 @@ impl Workspace {
         }
 
         if written_keys.is_empty() {
-            return Ok(EntryEdit::Saved { text: current });
+            return Ok(AdoptEdit::Saved {
+                text: current,
+                changes: Vec::new(),
+                diffs: Vec::new(),
+                prior_provenance: Vec::new(),
+            });
         }
 
         // 本文経由の偽フロントマター注入や未終端 `---` 破損が無いことを書く前に検証する。
+        if has_unterminated_front(&text) {
+            return Ok(AdoptEdit::Unsupported {
+                message: "書き換え後に未終端のフロントマターになるため反映しませんでした（ソース表示で直します）"
+                    .to_owned(),
+            });
+        }
         let after_has_front = has_front(&text);
         let Ok(after_front) = front_fields(&text) else {
-            return Ok(EntryEdit::Unsupported {
+            return Ok(AdoptEdit::Unsupported {
                 message: "書き換え後のフロントマターを読めないため反映しませんでした（ソース表示で直します）"
                     .to_owned(),
             });
@@ -2240,19 +2275,93 @@ impl Workspace {
                 || after_front.get("name") != before_front.get("name")
                 || after_front.get("status") != before_front.get("status"))
         {
-            return Ok(EntryEdit::Unsupported {
+            return Ok(AdoptEdit::Unsupported {
                 message: "書き換えでフロントマターの構造や識別子が変わるため反映しませんでした（ソース表示で直します）"
                     .to_owned(),
             });
         }
 
-        // 準備中に外部編集が入っていれば上書きせず Conflict を返す。
+        // 出自の読込と差分計算は、最終ディスク一致検証の「前」に済ませて TOCTOU 窓を最小化する。
+        // 出自記録が読めない・壊れているときは元の出自を human と偽造せず採用を中止する（fail-closed）。
+        let prov_path = self.root.join(PROVENANCE_FILE);
+        self.ensure_inside_root(&prov_path)?;
+        let prov = read_provenance(&self.root)?;
+        if !prov.problems.is_empty() {
+            return Err(error(
+                &prov_path,
+                io::ErrorKind::InvalidData,
+                "出自の記録（ai/provenance.jsonl）に壊れた行があるため、安全に一括採用できません",
+            ));
+        }
+        let latest = prov.latest_fields();
+        let prior_provenance: Vec<PriorFieldProvenance> = written_keys
+            .iter()
+            .map(|key| match latest.get(&(file, key.as_str())) {
+                Some(rec) => PriorFieldProvenance {
+                    file: file.to_owned(),
+                    key: key.clone(),
+                    origin: Some(rec.origin.clone()),
+                    task: rec.task.clone(),
+                    model: rec.model.clone(),
+                },
+                None => PriorFieldProvenance {
+                    file: file.to_owned(),
+                    key: key.clone(),
+                    origin: None,
+                    task: String::new(),
+                    model: String::new(),
+                },
+            })
+            .collect();
+
+        // 変更前→変更後の項目差分を組み立てる（第3段の影響範囲スキャンへ渡せる形。T4-41）。
+        let diffs: Vec<crate::ai::FieldDiffItem> =
+            if let Ok(d) = crate::ai::diff_entry_texts(&self.project, file, &current, &text) {
+                d
+            } else {
+                written_keys
+                    .iter()
+                    .map(|key| {
+                        let (before, after) = if key == crate::provenance::BODY_KEY {
+                            let b = body_of(&current).replace("\r\n", "\n");
+                            let a = body_of(&text).replace("\r\n", "\n");
+                            (
+                                (!b.trim().is_empty())
+                                    .then(|| serde_json::Value::String(b.trim().to_owned())),
+                                (!a.trim().is_empty())
+                                    .then(|| serde_json::Value::String(a.trim().to_owned())),
+                            )
+                        } else {
+                            (
+                                orig_front.as_ref().ok().and_then(|m| m.get(key).cloned()),
+                                after_front.get(key).cloned(),
+                            )
+                        };
+                        crate::ai::FieldDiffItem {
+                            key: key.clone(),
+                            before,
+                            after,
+                        }
+                    })
+                    .collect()
+            };
+
+        let changes = vec![FileChange {
+            path: file.to_owned(),
+            before: Some(current.clone()),
+            after: Some(text.clone()),
+        }];
+
+        // 書き込み直前にシンボリックリンクと外部変更を最終確認する。
+        self.ensure_inside_root(&path)?;
+        self.ensure_inside_root(&prov_path)?;
         let latest_disk = self.read_settings_file(&path)?;
         if latest_disk != current {
             let _ = self.reload_settings();
-            return Ok(EntryEdit::Conflict { text: latest_disk });
+            return Ok(AdoptEdit::Conflict { text: latest_disk });
         }
 
+        self.field_provenance_problem = None;
         write_source(&self.root, file, &text)?;
         self.settings_written.insert(file.to_owned(), text.clone());
         self.field_provenance_problem = self
@@ -2261,7 +2370,328 @@ impl Workspace {
         if !is_idea_path(file) && !is_plot_path(file) {
             self.reload_settings()?;
         }
-        Ok(EntryEdit::Saved { text })
+        Ok(AdoptEdit::Saved {
+            text,
+            changes,
+            diffs,
+            prior_provenance,
+        })
+    }
+
+    /// 設定DBエントリ・企画書の現在内容をアイデアメモ（`ideas/idea-NNN.md`、`status: 保留`、人手出自）へ
+    /// 可読かつ無損失に退避する（大幅見直し前のスナップショット。T4-40、D096）。
+    pub fn snapshot_entry(
+        &mut self,
+        file: &str,
+        reason: Option<&str>,
+    ) -> Result<(String, String), ProjectError> {
+        if !is_entry_or_concept_path(file) {
+            return Err(error(
+                &self.root.join(file),
+                io::ErrorKind::InvalidInput,
+                "企画書か設定DBのエントリのパスではありません",
+            ));
+        }
+        let path = self.entry_path(file)?;
+        self.ensure_inside_root(&path)?;
+        let raw = self.read_settings_file(&path)?;
+
+        // 要約と全文退避でリビジョンが食い違わないよう、いま読んだディスク本文（`raw`）から要約を作る。
+        let parsed_front = (!has_unterminated_front(&raw))
+            .then(|| front_fields(&raw).ok())
+            .flatten();
+        let raw_body = body_of(&raw).trim();
+        let (display_name, mut summary_lines) = if file == CONCEPT_FILE {
+            ("企画書".to_owned(), Vec::new())
+        } else {
+            let entry_meta = self.project.bible.entries.iter().find(|e| e.path == file);
+            let type_id_owned = entry_meta
+                .map(|e| e.type_id.clone())
+                .or_else(|| file.split('/').nth(2).map(str::to_owned));
+            let fallback_id = entry_meta.map(|e| e.id.clone()).unwrap_or_else(|| {
+                Path::new(file)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.to_owned())
+            });
+            let name = parsed_front
+                .as_ref()
+                .and_then(|m| m.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or(fallback_id);
+            let mut lines = Vec::new();
+            if let Some(ref map) = parsed_front {
+                let defs = type_id_owned
+                    .as_deref()
+                    .and_then(|tid| self.project.bible.types.iter().find(|t| t.id == tid))
+                    .map(|t| t.fields.as_slice())
+                    .unwrap_or_default();
+                let mut seen_keys = BTreeSet::new();
+                for def in defs {
+                    if matches!(def.key.as_str(), "id" | "name" | "status") {
+                        continue;
+                    }
+                    seen_keys.insert(def.key.as_str());
+                    if let Some(val) = map.get(&def.key)
+                        && let Some(rendered) = snapshot_plain_value(val)
+                    {
+                        lines.push(format!("- {}：{rendered}", def.label));
+                    }
+                }
+                for (k, val) in map {
+                    if !matches!(k.as_str(), "id" | "name" | "status")
+                        && !seen_keys.contains(k.as_str())
+                        && let Some(rendered) = snapshot_plain_value(val)
+                    {
+                        lines.push(format!("- {k}：{rendered}"));
+                    }
+                }
+            }
+            if !raw_body.is_empty() {
+                lines.push(format!("- 本文：{raw_body}"));
+            }
+            (name, lines)
+        };
+
+        let mut body_parts = vec![format!("【設定スナップショット】{display_name}（{file}）")];
+        if let Some(reason) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            body_parts.push(format!("見直し前の退避：{reason}"));
+        }
+        if !summary_lines.is_empty() {
+            let mut section = vec!["### 退避時点の主な設定".to_owned()];
+            section.append(&mut summary_lines);
+            body_parts.push(section.join("\n"));
+        }
+        let fence = safe_markdown_fence(&raw);
+        let raw_block = if raw.ends_with('\n') {
+            format!("### 元のファイル全文\n{fence}markdown\n{raw}{fence}")
+        } else {
+            format!("### 元のファイル全文（末尾改行なし）\n{fence}markdown\n{raw}\n{fence}")
+        };
+        body_parts.push(raw_block);
+        let body = body_parts.join("\n\n");
+        let tags = vec!["設定スナップショット".to_owned(), display_name];
+        self.create_idea_as(&body, &tags, "保留")
+    }
+
+    /// 設定DBエントリ・企画書への一括採用（`FileChange` ベース）を原子的に取り消し、
+    /// `ai/provenance.jsonl` の項目出自も変更前の状態へ追記式で巻き戻す（T4-40、D096）。
+    /// 途中のファイル書込または出自追記に失敗した場合は、書き終えたファイルを `after` へロールバックしてエラーを返す。
+    pub fn restore_entry_files(
+        &mut self,
+        changes: &[FileChange],
+        prior_provenance: &[PriorFieldProvenance],
+    ) -> Result<(), ProjectError> {
+        let refused = ProjectError::Refused;
+        if changes.is_empty() {
+            return Err(refused("取り消す変更がありません".to_owned()));
+        }
+        let mut seen_paths = BTreeSet::new();
+        let mut changed_keys: BTreeSet<(&str, String)> = BTreeSet::new();
+
+        // 1. 全件のパス・YAML 整合・シンボリックリンク・現在内容・書込権限を先に検証する。
+        for change in changes {
+            let path_str = change.path.as_str();
+            if !is_entry_or_concept_path(path_str) {
+                return Err(refused(format!(
+                    "{path_str} は設定DBエントリでも企画書でもないので、戻せません"
+                )));
+            }
+            if !seen_paths.insert(path_str) {
+                return Err(refused(format!(
+                    "{path_str} が取り消し対象に重複しています"
+                )));
+            }
+            let (Some(before), Some(after)) = (&change.before, &change.after) else {
+                return Err(refused(format!(
+                    "{path_str} は設定ファイルなので、作ったり消したりして戻せません"
+                )));
+            };
+            if has_unterminated_front(before) {
+                return Err(refused(format!(
+                    "{path_str} の戻し先に未終端のフロントマターがあるため戻せません"
+                )));
+            }
+            let before_map = front_fields(before).map_err(|e| {
+                refused(format!(
+                    "{path_str} の戻し先のフロントマターを YAML として読めないため戻せません：{e}"
+                ))
+            })?;
+            let after_map = front_fields(after).unwrap_or_default();
+            for key in before_map.keys().chain(after_map.keys()) {
+                if before_map.get(key) != after_map.get(key) {
+                    changed_keys.insert((path_str, key.clone()));
+                }
+            }
+            let b_body = body_of(before).replace("\r\n", "\n");
+            let a_body = body_of(after).replace("\r\n", "\n");
+            if b_body.trim() != a_body.trim() {
+                changed_keys.insert((path_str, crate::provenance::BODY_KEY.to_owned()));
+            }
+
+            let full = self.root.join(path_str);
+            self.ensure_inside_root(&full)?;
+            match read_disk(&full) {
+                Disk::Text(on_disk) if on_disk == *after => {}
+                Disk::Unreadable => {
+                    return Err(refused(format!("{path_str} を読めないので、戻せません")));
+                }
+                _ => {
+                    return Err(refused(format!(
+                        "{path_str} が書いた後に変わっているので、戻せません"
+                    )));
+                }
+            }
+            if fs::metadata(&full).is_ok_and(|m| m.permissions().readonly()) {
+                return Err(error(
+                    &full,
+                    io::ErrorKind::PermissionDenied,
+                    "読み取り専用のファイルのため戻せません",
+                ));
+            }
+        }
+
+        let prov_path = self.root.join(PROVENANCE_FILE);
+        self.ensure_inside_root(&prov_path)?;
+        if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(error(
+                &prov_path,
+                io::ErrorKind::PermissionDenied,
+                "出自の記録（ai/provenance.jsonl）が読み取り専用のため戻せません",
+            ));
+        }
+
+        // 2. 出自復元レコードを検証・事前構築する（未変更キーへの出自偽造や不正な出自値を拒否する）。
+        let at = provenance_now();
+        let mut records = Vec::new();
+        let mut covered: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for prior in prior_provenance {
+            if !seen_paths.contains(prior.file.as_str()) {
+                return Err(refused(format!(
+                    "取り消し対象外のファイル {} の出自は復元できません",
+                    prior.file
+                )));
+            }
+            if prior.key.is_empty() || prior.key.chars().any(char::is_control) {
+                return Err(refused("出自の項目名が不正です".to_owned()));
+            }
+            if let Some(origin) = prior.origin.as_deref()
+                && !matches!(origin, HUMAN | AI | AI_EDITED)
+            {
+                return Err(refused(format!("知らない出自「{origin}」は復元できません")));
+            }
+            if !changed_keys.contains(&(prior.file.as_str(), prior.key.clone())) {
+                return Err(refused(format!(
+                    "{} の項目 {} は変更されていないため出自を復元できません",
+                    prior.file, prior.key
+                )));
+            }
+            if !covered.insert((prior.file.as_str(), prior.key.as_str())) {
+                continue;
+            }
+            let (origin, task, model) = match prior.origin.as_deref() {
+                None | Some(HUMAN) => (HUMAN.to_owned(), String::new(), String::new()),
+                Some(AI) => (AI.to_owned(), prior.task.clone(), prior.model.clone()),
+                Some(AI_EDITED) => (
+                    AI_EDITED.to_owned(),
+                    prior.task.clone(),
+                    prior.model.clone(),
+                ),
+                Some(_) => unreachable!(),
+            };
+            records.push(Record {
+                file: Some(prior.file.clone()),
+                key: Some(prior.key.clone()),
+                origin,
+                task,
+                model,
+                at: at.clone(),
+                ..Record::default()
+            });
+        }
+        if let Ok(prov) = read_provenance(&self.root) {
+            for change in changes {
+                if let (Some(after), Some(before)) = (&change.after, &change.before) {
+                    for rec in edited_ai_fields(&change.path, after, before, &prov, &at) {
+                        if let Some(key) = rec.key.as_deref()
+                            && !covered.contains(&(change.path.as_str(), key))
+                        {
+                            records.push(rec);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 逆順にファイルを復元し、途中で失敗したら既に書き換えたファイルを `after` へロールバックする。
+        let mut committed: Vec<(&str, &str, &str)> = Vec::new();
+        let rollback_committed = |root: &Path, written: &[(&str, &str, &str)]| -> Vec<String> {
+            let mut failed = Vec::new();
+            for (p, _, after_text) in written.iter().rev() {
+                if let Err(e) = write_source(root, p, after_text) {
+                    failed.push(format!("{p}: {e}"));
+                }
+            }
+            failed
+        };
+
+        for change in changes.iter().rev() {
+            let path_str = change.path.as_str();
+            let Some(before) = change.before.as_deref() else {
+                continue;
+            };
+            let Some(after) = change.after.as_deref() else {
+                continue;
+            };
+            let full = self.root.join(path_str);
+            let step_err = self
+                .ensure_inside_root(&full)
+                .and_then(|()| match read_disk(&full) {
+                    Disk::Text(on_disk) if on_disk == after => Ok(()),
+                    _ => Err(refused(format!(
+                        "{path_str} が戻す直前に変わったため取り消しませんでした"
+                    ))),
+                })
+                .and_then(|()| write_source(&self.root, path_str, before));
+            if let Err(err) = step_err {
+                let rb_errs = rollback_committed(&self.root, &committed);
+                if rb_errs.is_empty() {
+                    return Err(err);
+                }
+                return Err(refused(format!(
+                    "{err}（さらに巻き戻しにも失敗しました：{}）",
+                    rb_errs.join("、")
+                )));
+            }
+            committed.push((path_str, before, after));
+        }
+
+        // 4. 出自を追記する。失敗したら全ファイルを `after` へロールバックしてエラーを返し、
+        //    出自不整合のまま成功扱いにしない（T4-40）。
+        self.field_provenance_problem = None;
+        if !records.is_empty()
+            && let Err(err) = append_provenance(&self.root, &records)
+        {
+            let rb_errs = rollback_committed(&self.root, &committed);
+            let _ = self.reload_settings();
+            if rb_errs.is_empty() {
+                return Err(err);
+            }
+            return Err(refused(format!(
+                "出自の復元に失敗しました（{err}）。さらに巻き戻しにも失敗しました：{}",
+                rb_errs.join("、")
+            )));
+        }
+
+        for (path_str, before, _) in &committed {
+            self.settings_written
+                .insert((*path_str).to_owned(), (*before).to_owned());
+        }
+        self.reload_settings()?;
+        Ok(())
     }
 
     /// AI が書いた項目の出自を記録する（T4-4）。
@@ -3452,12 +3882,48 @@ impl Workspace {
                 }
             })
             .map_err(|e| error(&dir, io::ErrorKind::InvalidInput, &e.to_string()))?;
+        self.ensure_inside_root(&dir)?;
         fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
             path: dir.clone(),
             source,
         })?;
-        let file = new_idea_file(&self.root);
-        self.write_settings_file(&file, &text)?;
+        self.ensure_inside_root(&dir)?;
+        let initial = new_idea_file(&self.root);
+        let start_num: usize = initial
+            .strip_prefix("ideas/idea-")
+            .and_then(|s| s.strip_suffix(".md"))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let mut chosen: Option<String> = None;
+        for offset in 0..10_000usize {
+            let file = format!("{IDEAS_DIR}/idea-{:03}.md", start_num + offset);
+            let full = self.root.join(&file);
+            self.ensure_inside_root(&full)?;
+            match OpenOptions::new().write(true).create_new(true).open(&full) {
+                Ok(mut f) => {
+                    f.write_all(text.as_bytes())
+                        .and_then(|()| f.sync_all())
+                        .map_err(|source| ProjectError::Write {
+                            path: full.clone(),
+                            source,
+                        })?;
+                    chosen = Some(file);
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(source) => {
+                    return Err(ProjectError::Write { path: full, source });
+                }
+            }
+        }
+        let file = chosen.ok_or_else(|| {
+            error(
+                &dir,
+                io::ErrorKind::AlreadyExists,
+                "アイデアメモの新しいファイル名を確保できませんでした",
+            )
+        })?;
+        self.settings_written.insert(file.clone(), text.clone());
         // 前に同じ名前のメモが AI のものだった記録が残っていれば打ち消す（T4-29）。
         self.reset_stale_fields(&file);
         Ok((file, text))
@@ -4239,9 +4705,10 @@ impl Workspace {
         })
     }
 
-    /// プロット表示の操作を取り消す（T4-35）：`changes` のファイルがすべて書いた後のまま（`after`）なら、前の中身
-    /// （`before`。`None` なら消す）に戻す。本文の章（保存していない変更も、取り込んでいない外の変更も無いこと）と
-    /// アイデアメモだけ。1つでも変わっていれば、どれも戻さない。戻した章を返す。
+    /// プロット表示の操作を取り消す（T4-35）：`changes` のファイルがすべて書いた後のまま（`after`）なら、
+    /// 前の中身（`before`。`None` なら消す）に戻す。本文の章（保存していない変更も、取り込んでいない外の変更も無いこと）・
+    /// アイデアメモ・あらすじだけ。設定DBエントリ／企画書は出自復元を伴う [`Self::restore_entry_files`] を使う。
+    /// 1つでも変わっていれば、どれも戻さない。戻した章を返す。
     pub fn restore_files(
         &mut self,
         changes: &[FileChange],
@@ -4268,6 +4735,7 @@ impl Workspace {
                     )));
                 }
             } else if is_idea_path(path) || is_plot_path(path) {
+                self.ensure_inside_root(&self.root.join(path))?;
                 let on_disk = match read_disk(&self.root.join(path)) {
                     Disk::Text(t) => Some(t),
                     Disk::Missing => None,
@@ -4304,6 +4772,7 @@ impl Workspace {
                     Some(before) => self.write_settings_file(path, before)?,
                     None => {
                         let full = self.root.join(path);
+                        self.ensure_inside_root(&full)?;
                         fs::remove_file(&full).map_err(|source| ProjectError::Write {
                             path: full.clone(),
                             source,
@@ -4428,4 +4897,44 @@ fn copied_type(source: &str, type_id: &str, name: &str) -> Result<String, Projec
         Some(to) if to.name == name && to.builtin.is_none() && to.fields == from.fields => Ok(text),
         _ => Err(unsupported()),
     }
+}
+
+/// 設定DBのエントリ（`bible/entries/<型>/<ID>.md`）または企画書（`concept.md`）の安全な相対パスか。
+fn is_entry_or_concept_path(file: &str) -> bool {
+    let parts: Vec<&str> = file.split('/').collect();
+    let safe = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.contains('\\');
+    match parts.as_slice() {
+        [CONCEPT_FILE] => true,
+        ["bible", "entries", type_id, name] => safe(type_id) && safe(name) && name.ends_with(".md"),
+        _ => false,
+    }
+}
+
+fn snapshot_plain_value(value: &serde_json::Value) -> Option<String> {
+    let text = match value {
+        serde_json::Value::Null => return None,
+        serde_json::Value::String(s) => s.trim().to_owned(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(snapshot_plain_value)
+            .collect::<Vec<_>>()
+            .join("、"),
+        other => other.to_string(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// 本文内に連続バッククォートが含まれていても壊れない Markdown コードフェンス文字列を返す。
+fn safe_markdown_fence(text: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run.max(2) + 1)
 }

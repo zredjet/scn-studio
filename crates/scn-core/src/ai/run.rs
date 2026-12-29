@@ -33,7 +33,7 @@ use crate::ir::Ir;
 use crate::project::Project;
 
 /// 指摘の重さ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FindingSeverity {
     Error,
@@ -42,10 +42,12 @@ pub enum FindingSeverity {
 }
 
 impl FindingSeverity {
-    fn parse(text: &str) -> Self {
+    pub(super) fn parse(text: &str) -> Self {
         match text.trim().to_ascii_lowercase().as_str() {
-            "error" | "エラー" | "誤り" => Self::Error,
-            "warning" | "warn" | "警告" => Self::Warning,
+            "error" | "critical" | "high" | "エラー" | "誤り" | "重大" | "矛盾" => {
+                Self::Error
+            }
+            "warning" | "warn" | "medium" | "警告" => Self::Warning,
             _ => Self::Info,
         }
     }
@@ -104,50 +106,68 @@ fn finding_of(value: &Value) -> Option<RawFinding> {
     })
 }
 
-/// JSON の配列か `{"<key>": [...]}` として読む。読めなければ `None`。
+/// JSON の配列・`{"<key>": [...]}`・`{"<key>": {...}}` として読む。読めなければ `None`。
+/// 第3要素は `{"<key>": ...}` のラッパー形式だったか（前置き文付き空配列の判定に使う）。
 fn items_of_json<T>(
     text: &str,
     key: &str,
     item: &dyn Fn(&Value) -> Option<T>,
-) -> Option<(Vec<T>, Vec<String>)> {
+) -> Option<(Vec<T>, Vec<String>, bool)> {
     let value = serde_json::from_str::<Value>(text.trim()).ok()?;
-    let items = value
-        .as_array()
-        .or_else(|| value.get(key).and_then(Value::as_array))?;
-    let mut found = Vec::new();
-    let mut unread = Vec::new();
-    for value in items {
-        match item(value) {
-            Some(f) => found.push(f),
-            None => unread.push(value.to_string()),
+    if let Some(items) = value.as_array() {
+        let mut found = Vec::new();
+        let mut unread = Vec::new();
+        for value in items {
+            match item(value) {
+                Some(f) => found.push(f),
+                None => unread.push(value.to_string()),
+            }
+        }
+        return Some((found, unread, false));
+    }
+    if let Some(slot) = value.get(key) {
+        if let Some(items) = slot.as_array() {
+            let mut found = Vec::new();
+            let mut unread = Vec::new();
+            for value in items {
+                match item(value) {
+                    Some(f) => found.push(f),
+                    None => unread.push(value.to_string()),
+                }
+            }
+            return Some((found, unread, true));
+        }
+        if slot.is_object() {
+            return Some(match item(slot) {
+                Some(f) => (vec![f], Vec::new(), true),
+                None => (Vec::new(), vec![slot.to_string()], true),
+            });
         }
     }
-    Some((found, unread))
+    None
 }
 
-/// 応答の文から、1行に1つの JSON の項目を読む（指摘と提案に共通）。JSON の配列・`{"<key>": [...]}`・
-/// コードブロックの囲み・前置きの文・箇条書きの印・末尾のカンマも読む。読めなかった行（空でないもの）も返す。
-pub fn parse_json_items<T>(
+/// [`parse_json_items`] と同じ読み方で、有効な JSON コンテナ（配列・ラッパー・項目）を認識できたかも返す。
+pub(super) fn parse_json_items_strict<T>(
     text: &str,
     key: &str,
     item: &dyn Fn(&Value) -> Option<T>,
-) -> (Vec<T>, Vec<String>) {
+) -> (Vec<T>, Vec<String>, bool) {
     let text = without_fences(text);
-    // まるごと JSON の配列か、`{"<key>": [...]}` なら、それを読む。前置きの文があれば、最初の `[`（`{`）から
-    // 最後の `]`（`}`）までを読んでみる（整形した配列を、行ごとには読めないため）。
-    if let Some(read) = items_of_json(&text, key, item) {
-        return read;
+    // まるごと JSON の配列か、`{"<key>": [...]}` / `{"<key>": {...}}` なら、それを読む。
+    if let Some((found, unread, _)) = items_of_json(&text, key, item) {
+        return (found, unread, true);
     }
     for (open, close) in [('{', '}'), ('[', ']')] {
-        // 項目が1つ以上読めたときだけ採る（文の中の `[…]` を配列と取り違えない）。
+        // 配列は項目が1つ以上読めたときだけ採る（文の中の `[…]` を配列と取り違えない）。
+        // `{"<key>": [...]}` のラッパー形式は空配列でも明示的な構造応答として採る。
         if let (Some(start), Some(end)) = (text.find(open), text.rfind(close))
             && let Some(inner) = text.get(start..=end)
-            && let Some(read) =
-                items_of_json(inner, key, item).filter(|(found, _)| !found.is_empty())
+            && let Some((found, mut unread, is_wrapped)) = items_of_json(inner, key, item)
+            && (!found.is_empty() || (open == '{' && is_wrapped))
         {
             let before = text.get(..start).unwrap_or_default().trim();
             let after = text.get(end + 1..).unwrap_or_default().trim();
-            let (found, mut unread) = read;
             for rest in [before, after] {
                 unread.extend(
                     rest.lines()
@@ -156,7 +176,7 @@ pub fn parse_json_items<T>(
                         .map(str::to_owned),
                 );
             }
-            return (found, unread);
+            return (found, unread, true);
         }
     }
     if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}'))
@@ -176,7 +196,7 @@ pub fn parse_json_items<T>(
                     .map(str::to_owned),
             );
         }
-        return (vec![f], unread);
+        return (vec![f], unread, true);
     }
     let mut found = Vec::new();
     let mut unread = Vec::new();
@@ -199,6 +219,18 @@ pub fn parse_json_items<T>(
             None => unread.push(trimmed.to_owned()),
         }
     }
+    let recognized = !found.is_empty();
+    (found, unread, recognized)
+}
+
+/// 応答の文から、1行に1つの JSON の項目を読む（指摘と提案に共通）。JSON の配列・`{"<key>": [...]}`・
+/// コードブロックの囲み・前置きの文・箇条書きの印・末尾のカンマも読む。読めなかった行（空でないもの）も返す。
+pub fn parse_json_items<T>(
+    text: &str,
+    key: &str,
+    item: &dyn Fn(&Value) -> Option<T>,
+) -> (Vec<T>, Vec<String>) {
+    let (found, unread, _) = parse_json_items_strict(text, key, item);
     (found, unread)
 }
 
@@ -309,6 +341,8 @@ pub struct RunOutcome {
     pub entry_questions: Vec<super::develop::EntryQuestion>,
     /// 試し掛け合いの本文（`output: dialogue`。T4-39、D095）。
     pub dialogue: Option<String>,
+    /// 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。
+    pub impact_findings: Vec<super::impact::ImpactFinding>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -441,6 +475,7 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
         TaskOutput::Entries => return Some(entries_schema()),
         TaskOutput::FieldCandidates => return Some(super::develop::field_candidates_schema()),
         TaskOutput::EntryQuestions => return Some(super::develop::entry_questions_schema()),
+        TaskOutput::ImpactFindings => return Some(super::impact::impact_findings_schema()),
         TaskOutput::Summary
         | TaskOutput::Proposals
         | TaskOutput::Draft
@@ -547,6 +582,7 @@ pub fn run_task(
     let mut field_candidates = Vec::new();
     let mut entry_questions = Vec::new();
     let mut dialogue = None;
+    let mut impact_findings = Vec::new();
     let unread_if = |empty: bool| {
         if empty && !text.trim().is_empty() {
             vec![text.trim().to_owned()]
@@ -645,6 +681,12 @@ pub fn run_task(
             dialogue = super::develop::parse_dialogue(&text);
             (Vec::new(), None, unread_if(dialogue.is_none()))
         }
+        TaskOutput::ImpactFindings => {
+            let (found, unread) =
+                super::impact::parse_and_resolve_impact_findings(&text, project, ir, sources);
+            impact_findings = found;
+            (Vec::new(), None, unread)
+        }
         _ => {
             let (raw, unread) = parse_findings(&text);
             (resolve_findings(project, ir, raw, scene), None, unread)
@@ -670,6 +712,7 @@ pub fn run_task(
         field_candidates,
         entry_questions,
         dialogue,
+        impact_findings,
         unread,
         text,
         completion,

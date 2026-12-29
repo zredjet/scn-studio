@@ -93,7 +93,7 @@ cd my-novel
 scn check
 ```
 
-作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク24個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
+作るもの：`project.toml`、`CLAUDE.md`（AI エージェント向けの指示書）、`FORMAT.md`（形式と規約）、`SCN.md`（この説明）、`concept.md`（企画書）、`style.md`（文体）、`variables.yaml`、`story/chapter01.scn`（スタブのシーン1つ）、`bible/types/`（設定DBの型：キャラクター、場所、組織、アイテム、用語、出来事、世界観の決まり、関係、伏線、種族、能力、文化、モチーフ。要らない型はファイルを消してよい）と `bible/entries/character/`、`ai/`（組み込みの AI タスク26個と出自の記録）、`.gitignore`、`.gitattributes`（改行を LF にそろえる、出自の記録の取り込み方）。作った直後の `scn check` は、スタブの行き止まりの警告（W503）が1つだけ出る。
 
 アプリの「新しい作品」も同じものを作る。
 
@@ -179,20 +179,21 @@ story/chapter01.scn:63:1 ^k3fa ai-edited draft_stub [モデル名] 2026-10-06T21
 
 `-o ai-lines.csv` で CSV（UTF-8 の BOM 付き、CRLF）に書く（`-o -` で標準出力）。出自の記録（`ai/provenance.jsonl`）は手で直さない（規約の9節）。
 
-### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--tokens N] [--output-tokens N] [--json]`
+### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--tokens N] [--output-tokens N] [--json]`
 
 AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に渡す中身（指示と依頼）を出す。LLM は呼ばない（呼ぶのはアプリの「AI」の画面）。タスクの定義を直したときや、ローカルの LLM の文脈の長さに入るかを確かめるときに使う。入れた節・削った節・知らせは標準エラーに出る。
 
 - `--scene`：今のシーン（文脈に今のシーンや前のシーンの要約を入れるタスクで要る）。
 - `--route`：対象のルート（ルートの骨格、あらすじのタスク（`draft_plot`・`plot_sync`）、箱の案（`plot_alternatives`）、ネタ出し（`idea_brainstorm`）で。文脈のあらすじとプロットの並びもそのルートのものになる。箱の案では、`--scene` の箱の差し替えの案の文脈になる）。
-- `--entry`：対象の設定DBエントリのパス（例：`bible/entries/character/akari.md`。キャラクター深掘りAIの5タスクや設定の下書き `draft_entries` で使う。T4-39）。
+- `--entry`：対象の設定DBエントリのパス（例：`bible/entries/character/akari.md`。キャラクター深掘りAIの7タスクや設定の下書き `draft_entries` で使う。T4-39〜T4-41）。
 - `--partner`：掛け合い相手キャラクターのパス（`character_dialogue` で `--entry` と一緒に指定する。T4-39）。
+- `--change`：方針転換の指示や変更内容（`character_overhaul`・`character_impact_scan` では `--entry` と一緒に必須。`character_candidates`・`character_questions`・`character_dialogue` でも方向性やお題として渡せる。T4-40・T4-41）。
 - `--tokens`：文脈の長さ（省くとタスクの接続先の `context_tokens`）。返す分（答えの分）を取っておき、残りに入らない節を決まった順で削る。
 - `--output-tokens`：返す分の上限（省くとタスクの接続先の `output_tokens`。それも無ければ文脈の長さの4分の1、多くて4096。`--tokens` だけを渡しても、接続先に `output_tokens` があればそれを使う）。考えるモデルは考える分も返す分に数えるので、大きく取る（16384 など）。
 - 標準エラーの1行目に、文脈の長さ、返す分、文脈の上限（文脈の長さ − 返す分）、見積もりが出る。
-- 終了コード：実行できない（シーンが要るのに無い、削っても入りきらない、返す分の上限が文脈の長さ以上）と1、無いタスクは2。
+- 終了コード：文脈の組み立てで実行できない（シーンが要るのに無い、削っても入りきらない、返す分の上限が文脈の長さ以上）と1、無いタスクや引数指定の誤り（`--change` 必須タスクでの省略など）は2。
 
-組み込みのタスク24個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
+組み込みのタスク26個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
 
 | タスク | 中身 | 既定の接続先 |
 | --- | --- | --- |
@@ -220,6 +221,8 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 | `character_from_answers` | 回答からキャラ設定を更新提案 | cloud |
 | `character_dialogue` | キャラの試し掛け合い（5〜10行） | cloud |
 | `character_dialogue_reflect` | 掛け合いから口調・口癖を反映案に | cloud |
+| `character_overhaul` | キャラ設定の一括見直し（方針転換の整合提案） | cloud |
+| `character_impact_scan` | キャラ変更の影響範囲スキャン（矛盾洗い出し） | cloud |
 
 接続先（`local`・`cloud`）は `project.toml` に書かなくても組み込みで用意される（共有したい場合や追加したい場合だけ `[ai.<名前>]` を書く。規約の2節）。この端末だけの接続先の上書き（接続の種類・URL・モデル・文脈の長さ・返す分の上限・全タスク一括切替）とキーは、アプリの環境設定で行う。CLI はこの端末の上書きを読まないので、確かめるときは `--tokens`・`--output-tokens` で渡す。
 

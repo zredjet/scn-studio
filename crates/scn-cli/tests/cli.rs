@@ -1805,6 +1805,77 @@ fn ai_context() {
         "{char_ctx}"
     );
 
+    // キャラクター大幅見直し・影響範囲スキャン（T4-40・T4-41）：--entry と --change で文脈を組み立てられる。
+    let out = scn(
+        &[
+            "ai",
+            "context",
+            "character_overhaul",
+            ".",
+            "--entry",
+            "bible/entries/character/akari.md",
+            "--change",
+            "優等生から皮肉屋へ方針転換する",
+            "--json",
+        ],
+        &dir,
+    );
+    assert_eq!(out.code, SUCCESS, "{}", out.stderr);
+    let overhaul_ctx: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(overhaul_ctx["task"], "character_overhaul");
+    assert!(
+        overhaul_ctx["user"]
+            .as_str()
+            .unwrap()
+            .contains("方針転換の指示：優等生から皮肉屋へ方針転換する"),
+        "{overhaul_ctx}"
+    );
+
+    let out = scn(
+        &[
+            "ai",
+            "context",
+            "character_impact_scan",
+            ".",
+            "--entry",
+            "bible/entries/character/akari.md",
+            "--change",
+            "一人称を「私」から「僕」へ変更した",
+            "--json",
+        ],
+        &dir,
+    );
+    assert_eq!(out.code, SUCCESS, "{}", out.stderr);
+    let impact_ctx: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(impact_ctx["task"], "character_impact_scan");
+    assert!(
+        impact_ctx["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["item"] == "impact_scope"),
+        "{impact_ctx}"
+    );
+    // `--change` を使わないタスク（draft_entries）に渡した場合は標準エラーで知らせる。
+    let unused_change = scn(
+        &[
+            "ai",
+            "context",
+            "draft_entries",
+            ".",
+            "--entry",
+            "bible/entries/character/akari.md",
+            "--change",
+            "不要な指定",
+        ],
+        &dir,
+    );
+    assert!(
+        unused_change.stderr.contains("--change を使いません"),
+        "{}",
+        unused_change.stderr
+    );
+
     // 破損した ai/tone_check.yaml があるとき、組み込みタスクで黙って置き換えず失敗させる（D093）。
     let broken_dir = temp_dir("cli-broken-ai-task", &[]);
     let created = scn(&["new", broken_dir.to_str().unwrap()], &repo_root());

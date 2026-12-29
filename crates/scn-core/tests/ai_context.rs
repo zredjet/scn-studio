@@ -546,7 +546,7 @@ fn builtin_tasks_match_templates() {
         .map(|e| e.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 26);
     for sample_name in ["houkago", "amayadori"] {
         let mut matched = 0usize;
         for name in &names {
@@ -566,9 +566,9 @@ fn builtin_tasks_match_templates() {
         }
         assert_eq!(matched, 19, "{sample_name}");
     }
-    // houkago には独自タスク draft_route があるため、組み込み24 + 独自1 = 25件になる。
+    // houkago には独自タスク draft_route があるため、組み込み26 + 独自1 = 27件になる。
     let (project, _) = houkago();
-    assert_eq!(ai::effective_tasks_for(&project).len(), 25);
+    assert_eq!(ai::effective_tasks_for(&project).len(), 27);
 }
 
 /// 言及された用語：名前か呼び名が今のシーンの本文に出るエントリだけ（s021 の「髪留め」。北風高校は出ない）。
