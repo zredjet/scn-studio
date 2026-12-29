@@ -708,6 +708,40 @@ pub(crate) fn editor_definition(
     json_response(&target)
 }
 
+/// エディタのホバー辞書（T5-09、D099）：未保存の編集を含む現在章テキストと UTF-8 バイト位置を受け取り、
+/// キャラクター・変数・シーン・設定DBエントリの構造化ホバー情報を返す。
+/// シーン参照以外では全章 IR 解析を省略し、非同期スレッドプール上で実行して UI スレッドを塞がない。
+#[tauri::command(async)]
+pub(crate) fn editor_hover(
+    file: String,
+    text: String,
+    offset: usize,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut project = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.project().clone()
+    };
+    let Some(slot) = project.files.iter_mut().find(|f| f.path == file) else {
+        return json_response(&serde_json::Value::Null);
+    };
+    slot.text = text.clone();
+    let info = if navigate::hover_needs_ir(&project, &text, offset) {
+        with_ir(&project, |ir| {
+            to_json(
+                &navigate::hover_info_in_source_opt(&project, Some(ir), &text, offset),
+                "ホバー情報",
+            )
+        })?
+    } else {
+        to_json(
+            &navigate::hover_info_in_source_opt(&project, None, &text, offset),
+            "ホバー情報",
+        )?
+    };
+    json_response(&info)
+}
+
 /// 名前の変更の見積もり（変わる本文の数と、ファイル）。名前が正しくなければ誤りの文。
 #[tauri::command]
 pub(crate) fn rename_preview(
@@ -791,6 +825,42 @@ pub(crate) fn route_stats(state: State<'_, AppState>) -> Result<Response, String
         to_json(&route::route_stats(project, ir), "ルートの文字数")
     })?;
     json_response(&stats)
+}
+
+/// 指定ファイルの履歴一覧（Git コミット＋設定DBの退避スナップショット。T5-11、D099）。
+#[tauri::command(async)]
+pub(crate) fn file_history(
+    path: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let history = scn_core::history::list_file_history(&root, &path, limit.unwrap_or(40))?;
+    json_response(&to_json(&history, "ファイル履歴")?)
+}
+
+/// 本文ファイルの過去コミットと現在エディタ本文のハンク差分を返す（T5-11、D099）。
+#[tauri::command(async)]
+pub(crate) fn history_story_diff(
+    path: String,
+    rev: String,
+    current_text: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let source = scn_core::history::HistorySourceRef::Git { hash: rev };
+    let old_text = scn_core::history::read_history_source(&root, &path, &source)?;
+    let hunks = scn_core::history::diff_line_hunks(&old_text, &current_text, 2);
+    json_response(&json!({
+        "old_text": old_text,
+        "hunks": hunks,
+    }))
 }
 
 /// ファイルの監視を始める。知らせは少し待ってまとめ、コアの `Workspace` で取り込み、

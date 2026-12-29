@@ -174,6 +174,48 @@ pub(crate) fn restore_bible_files(
     after_settings_write(workspace, json!({ "kind": "restored", "paths": paths }))
 }
 
+/// 設定DBエントリ・企画書の過去版（Git コミットまたは退避スナップショット）と現在内容の項目差分を返す（T5-11、D099）。
+#[tauri::command(async)]
+pub(crate) fn history_entry_diff(
+    file: String,
+    source: scn_core::history::HistorySourceRef,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let (root, project, current_text) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        let root = workspace.root().to_owned();
+        let current = workspace
+            .read_entry_or_concept_text(&file)
+            .map_err(|e| e.to_string())?;
+        (root, workspace.project().clone(), current)
+    };
+    let old_text = scn_core::history::read_history_source(&root, &file, &source)?;
+    let fields = scn_core::history::diff_entry_fields(&project, &file, &old_text, &current_text)?;
+    json_response(&json!({
+        "old_text": old_text,
+        "current_text": current_text,
+        "fields": fields,
+    }))
+}
+
+/// 履歴・退避スナップショットから選んだ設定DB項目を一括部分復元する（T5-11、D099）。
+#[tauri::command]
+pub(crate) fn restore_entry_fields_from_history(
+    file: String,
+    items: Vec<scn_core::history::FieldRestoreItem>,
+    seen: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
+    let edit = workspace
+        .restore_entry_fields_from_history(&file, &items, &seen)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "復元した結果")?)
+}
+
 /// 設定DBエントリ・企画書の現在内容をアイデアメモ（`ideas/idea-NNN.md`、`status: 保留`、人手出自）へ退避する（T4-40、D096）。
 #[tauri::command]
 pub(crate) fn snapshot_entry(
@@ -844,6 +886,31 @@ pub(crate) fn assign_asset_file(
         .assign_asset_file(&item, Path::new(&path))
         .map_err(|e| e.to_string())?;
     after_catalog_write(workspace, to_json(&edit, "書いた結果")?)
+}
+
+/// D&D で渡されたファイルを素材へ割り当てる（作品外ファイルは `assets/<種別>/` へ非破壊コピー。T5-12、D099）。
+#[tauri::command(async)]
+pub(crate) fn import_and_assign_asset_file(
+    item: AssetKey,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let (edit, copied) = workspace
+        .import_and_assign_asset_file(&item, Path::new(&path))
+        .map_err(|e| e.to_string())?;
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "edit": to_json(&edit, "書いた結果")?,
+        "copied": copied,
+        "assets": asset_list_of(workspace)?,
+        "assist": completion_data(workspace.project()),
+        "summary": summary,
+        "checks": checks,
+    }))
 }
 
 /// 発注リストを作品フォルダの `export/orders.csv` に書き出す（`scn export orders` と同じ）。

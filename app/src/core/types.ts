@@ -200,6 +200,8 @@ export interface Summary {
   readonly edges: readonly IrEdge[];
   /** 読み込み・構文解析・意味解析の診断（段階0）。 */
   readonly diagnostics: readonly IrDiagnostic[];
+  /** 企画書の想定文字数（`concept.md` の `volume.chars`。T5-11、D099）。 */
+  readonly target_chars?: number | null;
 }
 
 /** 台詞の括弧（project.toml の [dialogue.brackets]）。 */
@@ -1594,6 +1596,8 @@ export type CatalogEdit =
 /** カタログを書いた後に受け取るもの。 */
 export interface CatalogWritten {
   readonly edit: CatalogEdit;
+  /** 作品外からドロップして `assets/` へコピーしたときの相対パス（T5-12）。 */
+  readonly copied?: string | null;
   readonly assets: AssetList;
   readonly assist: AssistData;
   readonly summary: Summary;
@@ -2051,6 +2055,130 @@ export type DefinitionTarget =
       readonly symbol: string;
       readonly message: string;
     };
+
+/** エディタ内ホバー辞書の対象種別（コアの `navigate::HoverKind`。T5-09、D099）。 */
+export type HoverKind = "scene" | "character" | "entry" | "variable";
+
+/** エディタ内ホバー辞書の構造化情報（コアの `navigate::HoverInfo`。T5-09、D099）。 */
+export interface HoverInfo {
+  readonly kind: HoverKind;
+  readonly badge: string;
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly facts: readonly string[];
+  readonly summary: string | null;
+  readonly span: readonly [number, number];
+}
+
+/** エディタ連動ミニライブステージの立ち絵スロット（T5-10、D099）。 */
+export interface SpriteSlot {
+  readonly character: string;
+  readonly expression: string;
+}
+
+/** シーン開始時点の引き継ぎ舞台状態（コアの `preview::EntryStage`。T5-10、D099）。 */
+export interface EntryStage {
+  readonly background: string | null;
+  readonly sprites: Readonly<
+    Partial<Record<"left" | "center" | "right", SpriteSlot>>
+  >;
+  readonly bgm: string | null;
+  readonly inherited: boolean;
+}
+
+/** エディタ連動ミニライブステージ用の素材・キャラ設定（コアの `preview::MiniStageAssets`。T5-10、D099）。 */
+export interface MiniStageAssets {
+  readonly screen: { readonly width: number; readonly height: number };
+  readonly brackets: readonly {
+    readonly open: string;
+    readonly close: string;
+    readonly style: string;
+  }[];
+  readonly characters: readonly {
+    readonly id: string;
+    readonly name: string;
+  }[];
+  readonly assets: {
+    readonly backgrounds: Readonly<Record<string, string | null>>;
+    readonly expressions: Readonly<
+      Record<string, Readonly<Record<string, string | null>>>
+    >;
+    readonly bgm: Readonly<
+      Record<string, { readonly file: string | null; readonly loop: boolean }>
+    >;
+    readonly se: Readonly<
+      Record<string, { readonly file: string | null; readonly loop: boolean }>
+    >;
+  };
+}
+
+/** 履歴一覧の 1 項目（Git コミットまたは `ideas/` 退避スナップショット。T5-11、D099）。 */
+export type HistoryItem =
+  | {
+      readonly kind: "git";
+      readonly hash: string;
+      readonly short_hash: string;
+      readonly date: string;
+      readonly author: string;
+      readonly subject: string;
+    }
+  | {
+      readonly kind: "snapshot";
+      readonly idea_file: string;
+      readonly date: string;
+      readonly reason: string | null;
+      readonly title: string;
+    };
+
+export interface FileHistory {
+  readonly is_git: boolean;
+  readonly items: readonly HistoryItem[];
+}
+
+export type HistorySourceRef =
+  | { readonly kind: "git"; readonly hash: string }
+  | { readonly kind: "snapshot"; readonly idea_file: string };
+
+export interface EntryFieldDiff {
+  readonly key: string;
+  readonly label: string;
+  readonly is_body: boolean;
+  readonly old_present: boolean;
+  readonly current_present: boolean;
+  readonly old_value: JsonValue;
+  readonly current_value: JsonValue;
+  readonly changed: boolean;
+}
+
+export interface FieldRestoreItem {
+  readonly key: string;
+  readonly is_body: boolean;
+  readonly present: boolean;
+  readonly value: JsonValue;
+}
+
+export interface LineHunk {
+  readonly id: number;
+  readonly old_start: number;
+  readonly old_count: number;
+  readonly new_start: number;
+  readonly new_count: number;
+  readonly old_lines: readonly string[];
+  readonly new_lines: readonly string[];
+  readonly context_before: readonly string[];
+  readonly context_after: readonly string[];
+}
+
+export interface StoryHistoryDiff {
+  readonly old_text: string;
+  readonly hunks: readonly LineHunk[];
+}
+
+export interface EntryHistoryDiff {
+  readonly old_text: string;
+  readonly current_text: string;
+  readonly fields: readonly EntryFieldDiff[];
+}
 
 /** カーソル位置の続き提案 1 案（`output: continuation_candidates`。T5-07、D098）。 */
 export interface ContinuationCandidate {

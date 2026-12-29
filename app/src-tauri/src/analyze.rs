@@ -37,6 +37,8 @@ struct Summary<'a> {
     edges: &'a [Edge],
     /// 解析の診断と、はみ出し（W203）。はみ出しは書いている最中に波線を引くため、入力が止まるたびに出す（D047）。
     diagnostics: Vec<&'a IrDiagnostic>,
+    /// 企画書の想定文字数（`concept.md` の `volume.chars`。執筆進捗バー用。T5-11、D099）。
+    target_chars: Option<u64>,
 }
 
 /// 解析の結果（JSONにしたもの）。
@@ -89,6 +91,7 @@ pub(crate) fn analyze_summary(
                             .collect(),
                         edges: &ir.edges,
                         diagnostics: ir.diagnostics.iter().chain(&overflow).collect(),
+                        target_chars: project.concept.as_ref().and_then(|c| c.volume_chars),
                     },
                     "解析の結果",
                 )?;

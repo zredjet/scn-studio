@@ -47,15 +47,21 @@ import type {
   EditorCompletion,
   EntriesDraft,
   EntriesWrittenResult,
+  EntryHistoryDiff,
   EntrySnapshotResult,
+  EntryStage,
   EntryUsage,
   FieldAdoptItem,
   FieldDiffItem,
   FieldProposal,
+  FieldRestoreItem,
   FieldsWrittenResult,
   FileChange,
+  FileHistory,
   FlowEdge,
   GraphLevel,
+  HistorySourceRef,
+  HoverInfo,
   Idea,
   IdeaCandidate,
   ImpactScope,
@@ -66,6 +72,7 @@ import type {
   MergeApplied,
   MergeChoice,
   MergeView,
+  MiniStageAssets,
   MovePreview,
   OpenedProject,
   Playthrough,
@@ -100,6 +107,7 @@ import type {
   SearchRanges,
   SettingEdit,
   SkeletonScene,
+  StoryHistoryDiff,
   StoryWrittenResult,
   StubPlace,
   SummarizeResult,
@@ -1352,6 +1360,71 @@ export function assignAssetFile(
   return invoke<CatalogWritten>("assign_asset_file", { item, path });
 }
 
+/** D&D で渡されたファイルを素材へ割り当てる（作品外ファイルは `assets/` へ非破壊コピー。T5-12、D099）。 */
+export function importAndAssignAssetFile(
+  item: AssetKey,
+  path: string,
+): Promise<CatalogWritten> {
+  return invoke<CatalogWritten>("import_and_assign_asset_file", { item, path });
+}
+
+export type AssetDragDropEvent =
+  | {
+      readonly type: "enter";
+      readonly paths: readonly string[];
+      readonly position: { readonly x: number; readonly y: number };
+    }
+  | {
+      readonly type: "over";
+      readonly position: { readonly x: number; readonly y: number };
+    }
+  | {
+      readonly type: "drop";
+      readonly paths: readonly string[];
+      readonly position: { readonly x: number; readonly y: number };
+    }
+  | { readonly type: "leave" };
+
+/**
+ * Tauri の物理ピクセル座標を CSS ピクセル座標へ換算する実効スケール（`physicalWidth / innerWidth`）を返す。
+ * macOS の `pageZoom` や Windows/Linux の 100% 未満ズームでも `devicePixelRatio` のずれを補正する（T5-12）。
+ */
+export async function getWindowPixelScale(): Promise<number> {
+  try {
+    const size = await getCurrentWindow().innerSize();
+    if (
+      typeof window !== "undefined" &&
+      window.innerWidth > 0 &&
+      size.width > 0
+    ) {
+      return size.width / window.innerWidth;
+    }
+  } catch {
+    // テスト環境やブラウザ実行時は devicePixelRatio へフォールバック。
+  }
+  return typeof window !== "undefined" && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1;
+}
+
+/** WebView のネイティブファイルドラッグ＆ドロップイベントを購読する（T5-12）。 */
+export function onAssetDragDrop(
+  handler: (event: AssetDragDropEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWebview().onDragDropEvent((event) => {
+    const p = event.payload;
+    if (p.type === "enter") {
+      handler({ type: "enter", paths: p.paths, position: p.position });
+    } else if (p.type === "over") {
+      handler({ type: "over", position: p.position });
+    } else if (p.type === "drop") {
+      handler({ type: "drop", paths: p.paths, position: p.position });
+    } else {
+      handler({ type: "leave" });
+    }
+  });
+}
+
 /** 発注リストを `export/orders.csv` に書き出す。 */
 export function exportOrders(): Promise<{ path: string; rows: number }> {
   return invoke<{ path: string; rows: number }>("export_orders");
@@ -1653,5 +1726,67 @@ export function editorDefinition(
     file,
     text,
     offset,
+  });
+}
+
+/** エディタ内ホバー辞書（コアの `navigate::hover_info_in_source`。T5-09、D099）。 */
+export function editorHover(
+  file: string,
+  text: string,
+  offset: number,
+): Promise<HoverInfo | null> {
+  return invoke<HoverInfo | null>("editor_hover", {
+    file,
+    text,
+    offset,
+  });
+}
+
+/** エディタ連動ミニライブステージの素材カタログ・キャラ一覧（T5-10、D099）。 */
+export function miniStageAssets(): Promise<MiniStageAssets> {
+  return invoke<MiniStageAssets>("mini_stage_assets");
+}
+
+/** シーン開始時点の引き継ぎ舞台状態（開始シーンからの最短経路で算出。T5-10、D099）。 */
+export function sceneEntryStage(scene: string): Promise<EntryStage> {
+  return invoke<EntryStage>("scene_entry_stage", { scene });
+}
+
+/** 指定ファイルの履歴一覧（Git コミット＋退避スナップショット。T5-11、D099）。 */
+export function fileHistory(path: string, limit = 40): Promise<FileHistory> {
+  return invoke<FileHistory>("file_history", { path, limit });
+}
+
+/** 本文ファイルの過去コミットと現在エディタ本文のハンク差分（T5-11、D099）。 */
+export function historyStoryDiff(
+  path: string,
+  rev: string,
+  currentText: string,
+): Promise<StoryHistoryDiff> {
+  return invoke<StoryHistoryDiff>("history_story_diff", {
+    path,
+    rev,
+    currentText,
+  });
+}
+
+/** 設定DBエントリ・企画書の過去版（Git／退避）と現在の項目差分（T5-11、D099）。 */
+export function historyEntryDiff(
+  file: string,
+  source: HistorySourceRef,
+): Promise<EntryHistoryDiff> {
+  return invoke<EntryHistoryDiff>("history_entry_diff", { file, source });
+}
+
+/** 履歴・退避スナップショットから選んだ設定DB項目を一括部分復元する（T5-11、D099）。 */
+export function restoreEntryFieldsFromHistory(
+  file: string,
+  items: readonly FieldRestoreItem[],
+  seen: string,
+): Promise<BibleWritten> {
+  return invoke<BibleWritten>("restore_entry_fields_from_history", {
+    file,
+    items,
+    seen,
   });
 }

@@ -233,6 +233,35 @@ pub(crate) fn route_to_scene(
     json_response(&route)
 }
 
+/// エディタ連動ミニライブステージ用の素材カタログ・キャラ一覧（IR 解析なしで即座に返す。T5-10、D099）。
+#[tauri::command]
+pub(crate) fn mini_stage_assets(state: State<'_, AppState>) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    let data = preview::mini_stage_assets(workspace.project(), workspace.root());
+    json_response(&to_json(&data, "ミニステージ素材")?)
+}
+
+/// シーン開始時点の引き継ぎ舞台状態（開始シーンからの最短経路で算出。T5-10、D099）。
+/// ロックを解放してから非同期スレッドプール上で IR 解析・経路探索を実行し、UI スレッドを塞がない。
+#[tauri::command(async)]
+pub(crate) fn scene_entry_stage(
+    scene: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let project = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.project().clone()
+    };
+    let stage = with_ir(&project, |ir| {
+        to_json(
+            &route::scene_entry_stage(&project, ir, &scene),
+            "シーン開始時の舞台",
+        )
+    })?;
+    json_response(&stage)
+}
+
 /// プレビューを別ウィンドウで開く（開いていれば前に出す）。`request` は再生の頼み：いつも預けて
 /// （ウィンドウは読み込みを終えたときに `take_preview_request` で受け取る）、開いていれば知らせる（知らせを
 /// 受けたウィンドウも、預けたものを受け取って消す）。読み込みの途中で知らせが届かなくても、失われない。
