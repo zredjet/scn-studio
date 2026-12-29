@@ -572,8 +572,44 @@ pub(crate) fn create_type(
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
     let file = workspace
         .create_type(&type_id, &name, &source)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, json!({ "kind": "created", "path": file }))
+}
+
+/// 相関図から新しい関係エントリを原子的に作成する（T5-14、D100）。
+/// 関係型が無ければ標準テンプレートから同時に作成し、`expected_root` が現在作品と異なれば拒否する。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_relationship(
+    id: String,
+    from: String,
+    to: String,
+    kind: String,
+    from_view: Option<String>,
+    to_view: Option<String>,
+    expected_root: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    if let Some(root) = expected_root
+        && workspace.root() != Path::new(&root)
+    {
+        return Err("別の作品フォルダへ切り替わったため、関係の作成を中止しました".to_owned());
+    }
+    let file = workspace
+        .create_relationship(
+            &id,
+            &from,
+            &to,
+            &kind,
+            from_view.as_deref(),
+            to_view.as_deref(),
+        )
         .map_err(|e| e.to_string())?;
     after_settings_write(workspace, json!({ "kind": "created", "path": file }))
 }

@@ -175,9 +175,12 @@ export interface LayoutPoint {
   readonly y: number;
 }
 
-/** フロー図の配置（`layout.json`。D048）。 */
+/** `layout.json` の粒度（フロー図 3 種 ＋ 相関図 `relation`。D100）。 */
+export type LayoutLevel = GraphLevel | "relation";
+
+/** フロー図・相関図の配置（`layout.json`。D048・D100）。 */
 export type Layout = Readonly<
-  Record<GraphLevel, Readonly<Record<string, LayoutPoint>>>
+  Record<LayoutLevel, Readonly<Record<string, LayoutPoint>>>
 >;
 
 /** `read_layout` の結果。`problem` は読み飛ばしたもの。 */
@@ -2185,4 +2188,227 @@ export interface ContinuationCandidate {
   readonly label: string;
   readonly reason: string | null;
   readonly text: string;
+}
+
+// ---- Wave 3：俯瞰ダッシュボード（T5-13）・キャラクター相関図（T5-14）（D100） ----
+
+export type Span = readonly [number, number];
+export type VarValue = boolean | number | string;
+
+export interface OverviewChapter {
+  readonly file: string;
+  readonly title: string | null;
+  readonly scene_count: number;
+  readonly dialogue_lines: number;
+}
+
+export interface OverviewScene {
+  readonly order: number;
+  readonly id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly is_stub: boolean;
+}
+
+export interface AppearanceSceneHit {
+  readonly scene_id: string;
+  readonly title: string;
+  readonly route: string | null;
+  readonly lines: number;
+  readonly shows: number;
+}
+
+export interface AppearanceCell {
+  readonly chapter: string;
+  readonly lines: number;
+  readonly shows: number;
+  readonly scenes: readonly AppearanceSceneHit[];
+}
+
+export interface AppearanceCharacter {
+  readonly id: string;
+  readonly name: string;
+  readonly registered: boolean;
+  readonly entry_path: string | null;
+  readonly total_lines: number;
+  readonly total_shows: number;
+  readonly scene_count: number;
+  readonly first_scene: string | null;
+  readonly cells: readonly AppearanceCell[];
+}
+
+export interface AppearanceMatrix {
+  readonly characters: readonly AppearanceCharacter[];
+  readonly total_lines: number;
+  readonly max_cell_lines: number;
+}
+
+export type ForeshadowStatus =
+  | "resolved"
+  | "unpaid"
+  | "no_setup"
+  | "out_of_order"
+  | "broken_ref"
+  | "empty";
+
+export interface ForeshadowPin {
+  readonly scene_id: string;
+  readonly exists: boolean;
+  readonly order: number | null;
+  readonly title: string | null;
+  readonly file: string | null;
+  readonly route: string | null;
+}
+
+export interface ForeshadowRelated {
+  readonly id: string;
+  readonly name: string;
+  readonly entry_path: string | null;
+}
+
+export interface ForeshadowItem {
+  readonly id: string;
+  readonly path: string;
+  readonly name: string;
+  readonly hint: string;
+  readonly truth: string;
+  readonly related: readonly ForeshadowRelated[];
+  readonly setups: readonly ForeshadowPin[];
+  readonly payoffs: readonly ForeshadowPin[];
+  readonly status: ForeshadowStatus;
+  readonly span_scenes: number | null;
+  readonly bypassable: boolean;
+  readonly bypass_example: readonly string[] | null;
+}
+
+export interface ForeshadowTimeline {
+  readonly items: readonly ForeshadowItem[];
+  readonly total_scenes: number;
+  readonly complete: boolean;
+  readonly limit: string | null;
+}
+
+export interface OverviewVariable {
+  readonly key: string;
+  readonly type: string;
+  readonly declared: boolean;
+  readonly scope: string | null;
+  readonly initial: VarValue | null;
+  readonly range: readonly [number, number] | null;
+  readonly desc: string | null;
+}
+
+export type TrackKind = "ending" | "route";
+
+export interface TrackScene {
+  readonly step: number;
+  readonly scene_id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+}
+
+export interface TrackVarChange {
+  readonly scene_step: number;
+  readonly scene_id: string;
+  readonly file: string;
+  readonly span: Span;
+  readonly var: string;
+  readonly before: VarValue | null;
+  readonly after: VarValue;
+}
+
+export interface ReplayReset {
+  readonly scene_step: number;
+  readonly values: Readonly<Record<string, VarValue>>;
+}
+
+export interface VariableTrack {
+  readonly id: string;
+  readonly kind: TrackKind;
+  readonly label: string;
+  readonly reached: boolean;
+  readonly choices: readonly string[];
+  readonly scenes: readonly TrackScene[];
+  readonly changes: readonly TrackVarChange[];
+  readonly replay_resets: readonly ReplayReset[];
+  readonly final_values: Readonly<Record<string, VarValue>>;
+  readonly truncated: boolean;
+}
+
+export interface VariableOverview {
+  readonly complete: boolean;
+  readonly limit: string | null;
+  readonly variables: readonly OverviewVariable[];
+  readonly tracks: readonly VariableTrack[];
+}
+
+export interface ProjectOverview {
+  readonly chapters: readonly OverviewChapter[];
+  readonly routes: readonly string[];
+  readonly scenes: readonly OverviewScene[];
+  readonly appearances: AppearanceMatrix;
+  readonly foreshadows: ForeshadowTimeline;
+  readonly variables: VariableOverview;
+}
+
+export type RelationEdgeKind = "relationship" | "reference" | "co_appearance";
+
+export interface RelationSceneRef {
+  readonly id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly exists: boolean;
+}
+
+export interface RelationNode {
+  readonly id: string;
+  readonly path: string;
+  readonly name: string;
+  readonly role: string | null;
+  readonly portrait: string | null;
+  readonly scene_count: number;
+  readonly line_count: number;
+  readonly relation_count: number;
+  readonly scenes: readonly RelationSceneRef[];
+}
+
+export interface RelationEdge {
+  readonly id: string;
+  readonly kind: RelationEdgeKind;
+  readonly from: string;
+  readonly to: string;
+  readonly label: string;
+  readonly bidirectional: boolean;
+  readonly entry_id: string | null;
+  readonly entry_path: string | null;
+  readonly entry_name: string | null;
+  readonly relation_kind: string | null;
+  readonly from_view: string | null;
+  readonly to_view: string | null;
+  readonly start: string | null;
+  readonly change: string | null;
+  readonly secret: string | null;
+  readonly field_key: string | null;
+  readonly weight: number | null;
+  readonly scenes: readonly RelationSceneRef[];
+}
+
+export interface RelationWarning {
+  readonly entry_id: string;
+  readonly entry_path: string;
+  readonly message: string;
+}
+
+export interface RelationGraph {
+  readonly character_type_id: string;
+  readonly relationship_type_id: string | null;
+  readonly relationship_kinds: readonly string[];
+  readonly existing_relationship_ids: readonly string[];
+  readonly nodes: readonly RelationNode[];
+  readonly edges: readonly RelationEdge[];
+  readonly co_appearance_truncated: boolean;
+  readonly warnings: readonly RelationWarning[];
 }

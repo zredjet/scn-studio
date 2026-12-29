@@ -68,6 +68,7 @@ import type {
   IrDiagnostic,
   JsonValue,
   KeptFile,
+  LayoutLevel,
   LoadedLayout,
   MergeApplied,
   MergeChoice,
@@ -84,6 +85,7 @@ import type {
   PreviewRequest,
   PriorFieldProvenance,
   PriorLineProvenance,
+  ProjectOverview,
   ProjectSettings,
   ProjectSettingsWritten,
   PromotedWritten,
@@ -92,6 +94,7 @@ import type {
   ReadingResult,
   ReadingTarget,
   RecentProject,
+  RelationGraph,
   ReloadedFile,
   RenamePreview,
   RenameSymbol,
@@ -625,21 +628,58 @@ export function sceneGraph(level: GraphLevel): Promise<SceneGraphData> {
   return invoke<SceneGraphData>("scene_graph", { level });
 }
 
-/** フロー図の配置（`layout.json`）を読む。 */
+/** 俯瞰ダッシュボード（出番マトリクス・伏線タイムライン・ルート別変数推移。T5-13、D100）。 */
+export function projectOverview(): Promise<ProjectOverview> {
+  return invoke<ProjectOverview>("project_overview");
+}
+
+/** キャラクター相関図（キャラクターノード・関係／参照／共演エッジ。T5-14、D100）。 */
+export function relationGraph(): Promise<RelationGraph> {
+  return invoke<RelationGraph>("relation_graph");
+}
+
+/** フロー図・相関図の配置（`layout.json`）を読む。 */
 export function readLayout(): Promise<LoadedLayout> {
   return invoke<LoadedLayout>("read_layout");
 }
 
+/** 相関図から新しい関係エントリを原子的に作成する（型が無ければ同時作成。T5-14、D100）。 */
+export function createRelationship(params: {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly kind: string;
+  readonly fromView?: string | null;
+  readonly toView?: string | null;
+  readonly expectedRoot?: string | null;
+}): Promise<BibleWritten> {
+  return invoke<BibleWritten>("create_relationship", {
+    id: params.id,
+    from: params.from,
+    to: params.to,
+    kind: params.kind,
+    fromView: params.fromView ?? null,
+    toView: params.toView ?? null,
+    expectedRoot: params.expectedRoot ?? null,
+  });
+}
+
 /**
- * フロー図の配置を書く。`positions` をその粒度の位置に重ねる。`replace` なら、その粒度の位置を
- * 捨ててから書く（自動整列）。
+ * フロー図・相関図の配置を書く。`positions` をその粒度の位置に重ねる。`replace` なら、その粒度の位置を
+ * 捨ててから書く（自動整列）。`expectedRoot` が現在作品と異なれば無視する。
  */
 export function writeLayout(
-  level: GraphLevel,
+  level: LayoutLevel,
   positions: Readonly<Record<string, readonly [number, number]>>,
   replace: boolean,
+  expectedRoot?: string | null,
 ): Promise<void> {
-  return invoke<void>("write_layout", { level, positions, replace });
+  return invoke<void>("write_layout", {
+    level,
+    positions,
+    replace,
+    expectedRoot: expectedRoot ?? null,
+  });
 }
 
 /** 最近開いた作品フォルダ（新しい順）。 */

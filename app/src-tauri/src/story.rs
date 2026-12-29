@@ -7,7 +7,6 @@ use std::thread;
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use scn_core::analyze;
 use scn_core::assist::completion_data;
 use scn_core::complete::{self, CompleteOptions, utf8_to_utf16};
 use scn_core::flowedit::{FlowEdge, StubMeta, StubPlace};
@@ -17,13 +16,16 @@ use scn_core::layout::{Point, read_layout as read_layout_file};
 use scn_core::line_id::LineIdGenerator;
 use scn_core::merge::{Choice, merge_text};
 use scn_core::navigate;
+use scn_core::overview::build_overview;
 use scn_core::preview;
+use scn_core::relations::build_relation_graph;
 use scn_core::rename::{self, RenameTarget};
 use scn_core::route;
 use scn_core::scaffold::create_project as scaffold_project;
 use scn_core::workspace::{
     Change, FileChange, PriorFieldProvenance, PriorLineProvenance, SaveOutcome, Workspace,
 };
+use scn_core::{analyze, analyze_with_chapters};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -296,6 +298,65 @@ pub(crate) fn scene_graph(level: String, state: State<'_, AppState>) -> Result<R
     json_response(&graph)
 }
 
+/// 俯瞰ダッシュボード（T5-13、D100）：章×キャラ出番マトリクス・伏線タイムライン・ルート別変数推移。
+/// ロックを解放してから `spawn_blocking` ＋ 64 MiB スタックスレッドで計算し、非同期ワーカーを塞がない。
+#[tauri::command]
+pub(crate) async fn project_overview(state: State<'_, AppState>) -> Result<Response, String> {
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let ws = open_workspace(&mut guard)?;
+        (ws.project().clone(), ws.root().to_owned())
+    };
+    let overview = tauri::async_runtime::spawn_blocking(move || {
+        thread::Builder::new()
+            .name("overview".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn(move || {
+                let (ir, chapters) = analyze_with_chapters(&project);
+                to_json(
+                    &build_overview(&project, &ir, &chapters, Some(&root)),
+                    "俯瞰データ",
+                )
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "解析が途中で止まりました".to_owned())?
+    })
+    .await
+    .map_err(|e| format!("解析タスクが中断されました：{e}"))??;
+    json_response(&overview)
+}
+
+/// キャラクター相関図（T5-14、D100）：キャラクターノード、`relationship`・参照・共演エッジ。
+/// ロックを解放してから `spawn_blocking` ＋ 64 MiB スタックスレッドで計算し、非同期ワーカーを塞がない。
+#[tauri::command]
+pub(crate) async fn relation_graph(state: State<'_, AppState>) -> Result<Response, String> {
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let ws = open_workspace(&mut guard)?;
+        (ws.project().clone(), ws.root().to_owned())
+    };
+    let graph = tauri::async_runtime::spawn_blocking(move || {
+        thread::Builder::new()
+            .name("relations".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn(move || {
+                let ir = analyze(&project);
+                let index = build_index(&project, &ir);
+                to_json(
+                    &build_relation_graph(&project, &ir, &index, &root),
+                    "相関図",
+                )
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "解析が途中で止まりました".to_owned())?
+    })
+    .await
+    .map_err(|e| format!("解析タスクが中断されました：{e}"))??;
+    json_response(&graph)
+}
+
 /// フロー図の配置（`layout.json`）を読む。壊れていても止めず、読めた分と、読み飛ばしたことを返す。
 #[tauri::command]
 pub(crate) fn read_layout(state: State<'_, AppState>) -> Result<Response, String> {
@@ -304,17 +365,24 @@ pub(crate) fn read_layout(state: State<'_, AppState>) -> Result<Response, String
     json_response(&to_json(&read_layout_file(&root), "配置")?)
 }
 
-/// フロー図の配置を書く。`positions` をその粒度の位置に重ねる。`replace` なら、その粒度の位置を
+/// フロー図・相関図の配置を書く。`positions` をその粒度の位置に重ねる。`replace` なら、その粒度の位置を
 /// すべて捨ててから書く（自動整列）。ほかの粒度と、無いシーンを指す位置は残す（コアの `update_layout`）。
+/// `expected_root` が渡され、現在開いている作品フォルダと一致しなければ古いプロジェクトからの遅延書込として無視する。
 #[tauri::command]
 pub(crate) fn write_layout(
     level: String,
     positions: BTreeMap<String, (f64, f64)>,
     replace: bool,
+    expected_root: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
+    if let Some(root) = expected_root
+        && workspace.root() != Path::new(&root)
+    {
+        return Ok(());
+    }
     let positions = positions
         .into_iter()
         .map(|(id, (x, y))| (id, Point { x, y }))
