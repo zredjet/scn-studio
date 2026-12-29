@@ -26,6 +26,7 @@ import {
   createType,
   entryUsage,
   readBible,
+  restoreEntryFieldsFromHistory,
   setEntryBody,
   setEntryField,
   typeTemplates,
@@ -47,6 +48,7 @@ import type {
   Summary,
   TypeTemplate,
 } from "../core/types.ts";
+import { HistoryModal } from "../history/HistoryModal.tsx";
 import { Icon } from "../shell/icons.tsx";
 import {
   PanelResizeHandle,
@@ -181,6 +183,10 @@ export function BibleScreen({
   const [path, setPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"form" | "source">("form");
+  const [historyFile, setHistoryFile] = useState<{
+    readonly path: string;
+    readonly title: string;
+  } | null>(null);
   /** キャラクター表示時の右カラムのタブ（逆引き／キャラ深掘りAI。T4-39、D095）。 */
   const [rightTab, setRightTab] = useState<"usage" | "ai">("usage");
   /** キャラ深掘りAIのサブタブ。 */
@@ -389,6 +395,12 @@ export function BibleScreen({
   // 逆引きを取り直す（エントリを選んだとき、設定や本文が変わったとき）。
   const entryPath = entry?.path ?? null;
   const entryText = file?.text ?? null;
+  const activeFilePath = file?.path ?? null;
+  // 別エントリへ切り替わったら開いている履歴モーダルを自動的に閉じる。
+  useEffect(() => {
+    void activeFilePath;
+    setHistoryFile(null);
+  }, [activeFilePath]);
   useEffect(() => {
     void scenes;
     void data;
@@ -1164,6 +1176,24 @@ export function BibleScreen({
                       ? status.message
                       : ""}
               </span>
+              {entry !== null && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="Git 履歴や退避スナップショットと項目比較・部分復元"
+                  onClick={() =>
+                    guard(() => {
+                      setView("form");
+                      setHistoryFile({
+                        path: file.path,
+                        title: fileLabel(file),
+                      });
+                    })
+                  }
+                >
+                  履歴・退避
+                </button>
+              )}
               <fieldset className="mode-switch" aria-label="表示モード">
                 <button
                   type="button"
@@ -1556,6 +1586,26 @@ export function BibleScreen({
           onOpenRef={openUsageRef}
         />
       )}
+      {historyFile !== null &&
+        file !== null &&
+        historyFile.path === file.path && (
+          <HistoryModal
+            kind="entry"
+            file={historyFile.path}
+            title={historyFile.title}
+            onRestoreEntry={(targetPath, items, seen) =>
+              enqueue(() =>
+                restoreEntryFieldsFromHistory(targetPath, items, seen),
+              ).then((edit) => {
+                if (edit !== null && edit.kind === "saved") {
+                  clearTransientDiffs(targetPath);
+                }
+                return edit;
+              })
+            }
+            onClose={() => setHistoryFile(null)}
+          />
+        )}
     </div>
   );
 }

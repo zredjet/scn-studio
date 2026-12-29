@@ -61,6 +61,7 @@ import type {
   Summary,
   Synopses,
 } from "../core/types.ts";
+import { WritingProgressBar } from "../scenes/WritingProgressBar.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { flowStatus } from "../shell/status.ts";
 import { LabeledEdge } from "./edges.tsx";
@@ -304,6 +305,28 @@ export function SceneGraph({
     readonly to: string;
   } | null>(null);
   const [graph, setGraph] = useState<SceneGraphData | null>(null);
+  const [themeKey, setThemeKey] = useState<string>(() =>
+    typeof document === "undefined"
+      ? "light"
+      : (document.documentElement.dataset.theme ?? "light"),
+  );
+  useEffect(() => {
+    if (
+      typeof document === "undefined" ||
+      typeof MutationObserver === "undefined"
+    ) {
+      return;
+    }
+    const root = document.documentElement;
+    const sync = () => setThemeKey(root.dataset.theme ?? "light");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
   const [layout, setLayout] = useState<Layout>(EMPTY_LAYOUT);
   const [problem, setProblem] = useState<string | null>(null);
   /** まだ保存していない、動かした位置（粒度ごと）。 */
@@ -640,8 +663,9 @@ export function SceneGraph({
   useEffect(() => setNodes(built), [built, setNodes]);
   const builtIds = useMemo(() => new Set(built.map((n) => n.id)), [built]);
 
-  const edges: Edge[] = useMemo(
-    () => [
+  const edges: Edge[] = useMemo(() => {
+    void themeKey;
+    return [
       ...(flow?.edges ?? []).map((e) => ({
         id: e.id,
         source: e.source,
@@ -669,9 +693,8 @@ export function SceneGraph({
           height: 16,
         },
       })),
-    ],
-    [flow, overlay],
-  );
+    ];
+  }, [flow, overlay, themeKey]);
 
   /** まだ書いていない位置を、すぐに書く。 */
   const flush = useCallback(() => {
@@ -773,26 +796,34 @@ export function SceneGraph({
               </button>
             </fieldset>
             {view === "plot" && (
-              <label className="flow-filter">
-                ルート
-                <select
-                  value={plotRoute ?? "\u0000"}
-                  onChange={(event) =>
-                    setPlotRoute(
-                      event.target.value === "\u0000"
-                        ? null
-                        : event.target.value,
-                    )
-                  }
-                >
-                  <option value={"\u0000"}>すべて</option>
-                  {plotColumns.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <>
+                <label className="flow-filter">
+                  ルート
+                  <select
+                    value={plotRoute ?? "\u0000"}
+                    onChange={(event) =>
+                      setPlotRoute(
+                        event.target.value === "\u0000"
+                          ? null
+                          : event.target.value,
+                      )
+                    }
+                  >
+                    <option value={"\u0000"}>すべて</option>
+                    {plotColumns.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <WritingProgressBar
+                  compact
+                  scenes={summary.scenes}
+                  chapters={summary.chapters}
+                  targetChars={summary.target_chars ?? null}
+                />
+              </>
             )}
             {view === "graph" && level === "scene" && (
               <label className="flow-filter">

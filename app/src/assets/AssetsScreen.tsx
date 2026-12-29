@@ -3,7 +3,7 @@
 // `assets/` の中のファイルを割り当て、発注リスト（CSV）を書き出す。カタログはコアがテキストの行を足すか
 // 1行を差し替えて書く（ほかの行は変えない）。
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addCatalogEntries,
   assetList,
@@ -12,6 +12,9 @@ import {
   assignAssetFile,
   copyText,
   exportOrders,
+  getWindowPixelScale,
+  importAndAssignAssetFile,
+  onAssetDragDrop,
   pickAssetFile,
 } from "../core/api.ts";
 import type {
@@ -21,6 +24,7 @@ import type {
   SceneSummary,
   Summary,
 } from "../core/types.ts";
+import { placeholderColors } from "../preview/placeholder.ts";
 import { Icon } from "../shell/icons.tsx";
 import {
   PanelResizeHandle,
@@ -30,14 +34,18 @@ import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { assetsStatus } from "../shell/status.ts";
 import {
   type AssetTab,
+  type AssetViewMode,
   addableKeys,
   assetKey,
+  canDropAssign,
   countAssets,
   displayName,
   expressionMatrix,
   filterRows,
+  isAllowedDropExtension,
   KIND_LABEL,
   ORDER_COLUMNS,
+  physicalToCssPoint,
   rowId,
   STATE_LABEL,
   TABS,
@@ -45,6 +53,30 @@ import {
 } from "./model.ts";
 
 const FILE = "assets/catalog.yaml";
+const VIEW_MODE_KEY = "scn-studio.assets.view-mode";
+
+function loadAssetViewMode(): AssetViewMode {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === "grid" ? "grid" : "table";
+  } catch {
+    return "table";
+  }
+}
+
+/** Tauri の物理ピクセル座標から `[data-asset-drop-key]` 要素を逆引きする。 */
+function dropTargetKeyAt(
+  pos: {
+    readonly x: number;
+    readonly y: number;
+  },
+  scale: number,
+): string | null {
+  if (typeof document === "undefined") return null;
+  const css = physicalToCssPoint(pos, scale);
+  const hit = document.elementFromPoint(css.x, css.y);
+  const el = hit?.closest<HTMLElement>("[data-asset-drop-key]") ?? null;
+  return el?.dataset.assetDropKey ?? null;
+}
 
 interface Props {
   /** 作品フォルダ（ファイルを選ぶときの初めの場所）。 */
@@ -60,6 +92,10 @@ interface Props {
   readonly onWritten: (result: CatalogWritten) => void;
   /** 使用箇所へ移る。 */
   readonly onOpenLocation: (file: string, offset: number) => void;
+  /** 画面が表示中か（KeepAlive 配下では DOM の `[hidden]` 祖先も合わせて確認する。T5-12）。 */
+  readonly visible?: boolean;
+  /** UI ズーム倍率（変更時に D&D 物理→CSS スケールを再取得する。T5-12）。 */
+  readonly uiZoom?: number;
   /** 選ぶ素材（パレットから。`seq` が変わったら、絞り込みを外して選ぶ。T4-20）。 */
   readonly request?: { readonly id: string; readonly seq: number } | null;
 }
@@ -106,8 +142,37 @@ export function AssetsScreen({
   shown,
   onWritten,
   onOpenLocation,
+  visible = true,
+  uiZoom = 1,
   request = null,
 }: Props) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scaleRef = useRef<number>(
+    typeof window !== "undefined" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1,
+  );
+  useEffect(() => {
+    void uiZoom;
+    void shown;
+    let alive = true;
+    const refreshScale = () => {
+      void getWindowPixelScale().then((s) => {
+        if (alive && Number.isFinite(s) && s > 0) scaleRef.current = s;
+      });
+    };
+    refreshScale();
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", refreshScale);
+      return () => {
+        alive = false;
+        window.removeEventListener("resize", refreshScale);
+      };
+    }
+    return () => {
+      alive = false;
+    };
+  }, [uiZoom, shown]);
   const [list, setList] = useState<AssetList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -149,9 +214,14 @@ export function AssetsScreen({
     });
   };
   const [tab, setTab] = useState<AssetTab>("all");
+  const [viewMode, setViewMode] = useState<AssetViewMode>(loadAssetViewMode);
   const [missingOnly, setMissingOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [dropHoverId, setDropHoverId] = useState<string | null>(null);
+  const rowsRef = useRef<readonly AssetRow[]>([]);
+  rowsRef.current = list?.rows ?? [];
+  const busyRef = useRef(false);
   const requestSeq = request?.seq ?? 0;
   const requestId = request?.id ?? null;
   useEffect(() => {
@@ -223,53 +293,133 @@ export function AssetsScreen({
   );
 
   /** カタログを書く。書けなければ、理由を出す。 */
-  const write = (run: () => Promise<CatalogWritten>, done: string) => {
-    setBusy(true);
-    run()
-      .then((result) => {
-        setList(result.assets);
-        onWritten(result);
-        switch (result.edit.kind) {
-          case "saved":
-            setNotice(done);
-            setError(null);
-            break;
-          case "unchanged":
-            setNotice("変わりませんでした（もうあります）");
-            setError(null);
-            break;
-          case "unsupported":
-            setNotice(null);
-            setError(result.edit.message);
-            break;
-        }
-      })
-      .catch((e: unknown) => setError(String(e)))
-      .finally(() => setBusy(false));
-  };
+  const write = useCallback(
+    (
+      run: () => Promise<CatalogWritten>,
+      done: string | ((result: CatalogWritten) => string),
+      bypassBusy = false,
+    ) => {
+      if (!bypassBusy && busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      run()
+        .then((result) => {
+          setList(result.assets);
+          onWritten(result);
+          switch (result.edit.kind) {
+            case "saved":
+              setNotice(typeof done === "function" ? done(result) : done);
+              setError(null);
+              break;
+            case "unchanged":
+              setNotice("変わりませんでした（もうあります）");
+              setError(null);
+              break;
+            case "unsupported":
+              setNotice(null);
+              setError(result.edit.message);
+              break;
+          }
+        })
+        .catch((e: unknown) => setError(String(e)))
+        .finally(() => {
+          busyRef.current = false;
+          setBusy(false);
+        });
+    },
+    [onWritten],
+  );
+
+  // T5-12：素材画面が表示中のみ Tauri ネイティブ D&D を受け取り、行・サムネイル・立ち絵セル・詳細欄へ割り当てる。
+  // KeepAlive 配下では `visible: true -> false` の再描画が抑止されるため、実 DOM の `[hidden]` 祖先も毎回確認する。
+  useEffect(() => {
+    if (!visible) {
+      setDropHoverId(null);
+      return;
+    }
+    let alive = true;
+    const unlisten = onAssetDragDrop((event) => {
+      if (!alive) return;
+      const rootEl = rootRef.current;
+      if (rootEl === null || rootEl.closest("[hidden]") !== null) {
+        setDropHoverId(null);
+        return;
+      }
+      if (event.type === "leave") {
+        setDropHoverId(null);
+        return;
+      }
+      if (event.type === "enter" || event.type === "over") {
+        setDropHoverId(dropTargetKeyAt(event.position, scaleRef.current));
+        return;
+      }
+      const key = dropTargetKeyAt(event.position, scaleRef.current);
+      setDropHoverId(null);
+      if (busyRef.current || key === null || event.paths.length === 0) return;
+      const target = rowsRef.current.find((r) => rowId(r) === key);
+      if (target === undefined) return;
+      if (!canDropAssign(target)) {
+        setError(
+          `${displayName(target)} のキャラクターが設定DBに未登録のため割り当てできません。先にキャラクターを登録してください`,
+        );
+        return;
+      }
+      const firstPath = event.paths[0];
+      if (firstPath === undefined) return;
+      if (!isAllowedDropExtension(target.kind, firstPath)) {
+        setError(
+          target.kind === "background" || target.kind === "expression"
+            ? `${displayName(target)} には画像ファイル（png / jpg / webp / gif / avif）をドロップしてください`
+            : `${displayName(target)} には音声ファイル（ogg / mp3 / wav / m4a / flac / opus）をドロップしてください`,
+        );
+        return;
+      }
+      const extraNote =
+        event.paths.length > 1
+          ? "（複数ドロップのため先頭1件を割り当てました）"
+          : "";
+      setSelected(key);
+      write(
+        () => importAndAssignAssetFile(assetKey(target), firstPath),
+        (res) =>
+          res.copied !== undefined && res.copied !== null
+            ? `${displayName(target)} へ ${res.copied} をコピーして割り当てました${extraNote}`
+            : `${displayName(target)} にファイルを割り当てました${extraNote}`,
+      );
+    }).catch(() => () => {});
+    return () => {
+      alive = false;
+      void unlisten.then((fn) => fn());
+    };
+  }, [visible, write]);
 
   const assign = (target: AssetRow) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     pickAssetFile(root, target.kind)
       .then((path) => {
         if (path === null) {
+          busyRef.current = false;
           setBusy(false);
           return;
         }
         write(
           () => assignAssetFile(assetKey(target), path),
           `${displayName(target)} にファイルを割り当てました`,
+          true,
         );
       })
       .catch((e: unknown) => {
         setError(String(e));
+        busyRef.current = false;
         setBusy(false);
       });
   };
 
   const firstUse = row === null ? null : (usesByScene(row)[0] ?? null);
   return (
-    <div className="assets-screen-body">
+    <div ref={rootRef} className="assets-screen-body">
       <main className="assets-main" aria-label="素材の一覧">
         <header className="work-head assets-head">
           <h1 className="h1">素材カタログ</h1>
@@ -334,6 +484,32 @@ export function AssetsScreen({
               </button>
             ))}
           </fieldset>
+          <fieldset className="mode-switch" aria-label="表示形式">
+            <button
+              type="button"
+              aria-pressed={viewMode === "table"}
+              onClick={() => {
+                setViewMode("table");
+                try {
+                  localStorage.setItem(VIEW_MODE_KEY, "table");
+                } catch {}
+              }}
+            >
+              一覧
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => {
+                setViewMode("grid");
+                try {
+                  localStorage.setItem(VIEW_MODE_KEY, "grid");
+                } catch {}
+              }}
+            >
+              サムネイル
+            </button>
+          </fieldset>
           <label className="check">
             <input
               type="checkbox"
@@ -392,6 +568,100 @@ export function AssetsScreen({
             素材がありません。本文の @背景・@立ち絵・@BGM・@SE
             で使うと、ここに出ます。
           </p>
+        ) : viewMode === "grid" ? (
+          <div className="assets-table-scroll">
+            <section className="assets-grid" aria-label="素材のサムネイル一覧">
+              {rows.map((r) => {
+                const id = rowId(r);
+                const isSelected = id === selected;
+                const isDropTarget = id === dropHoverId;
+                const visual =
+                  r.kind === "background" || r.kind === "expression";
+                const ph = visual ? placeholderColors(displayName(r)) : null;
+                return (
+                  <article
+                    key={id}
+                    data-asset-drop-key={id}
+                    className={[
+                      "asset-card",
+                      isSelected ? "is-selected" : "",
+                      r.state === "unregistered" ? "is-unregistered" : "",
+                      isDropTarget ? "is-drop-target" : "",
+                    ]
+                      .filter((c) => c !== "")
+                      .join(" ")}
+                  >
+                    <button
+                      type="button"
+                      className="asset-card-body"
+                      onClick={() => setSelected(id)}
+                    >
+                      <div
+                        className={`asset-card-preview is-${r.kind}`}
+                        style={
+                          visual && r.path === null && ph !== null
+                            ? {
+                                background: `linear-gradient(135deg, ${ph[0]}, ${ph[1]})`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {visual && r.path !== null ? (
+                          <img
+                            className={`asset-card-img is-${r.kind}`}
+                            src={assetUrl(r.path)}
+                            alt={displayName(r)}
+                            loading="lazy"
+                          />
+                        ) : visual ? (
+                          <span className="asset-card-ph-label">
+                            {isDropTarget
+                              ? "ここにドロップして割り当て"
+                              : displayName(r)}
+                          </span>
+                        ) : (
+                          <span className="asset-card-audio-badge">
+                            {r.kind === "bgm" ? "♪ BGM" : "✦ SE"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="asset-card-meta">
+                        <div className="asset-card-head">
+                          <span className="t-caption t-3">
+                            {KIND_LABEL[r.kind]}
+                          </span>
+                          <StateBadge row={r} />
+                        </div>
+                        <strong className="asset-card-title">
+                          {displayName(r)}
+                        </strong>
+                        <span className="asset-card-sub mono">
+                          {fileText(r)}
+                        </span>
+                      </div>
+                    </button>
+                    {!visual && r.path !== null && (
+                      // biome-ignore lint/a11y/useMediaCaption: 素材の音を確かめるだけで、字幕にする言葉が無い
+                      <audio
+                        className="asset-card-audio"
+                        controls
+                        preload="none"
+                        src={assetUrl(r.path)}
+                      />
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+            {rows.length === 0 && (
+              <p className="placeholder">条件に合う素材がありません。</p>
+            )}
+            <p className="assets-note">
+              Finder（Windows
+              はエクスプローラー）から画像・音声ファイルをカードや表の行へドラッグ＆ドロップすると直接割り当てできます（作品外のファイルは{" "}
+              <span className="mono">assets/</span> へ安全にコピーされます）。
+            </p>
+          </div>
         ) : (
           <div className="assets-table-scroll">
             <table className="table assets-table">
@@ -411,11 +681,16 @@ export function AssetsScreen({
                   const classes = [
                     id === selected ? "is-selected" : "",
                     r.state === "unregistered" ? "is-unregistered" : "",
+                    id === dropHoverId ? "is-drop-target" : "",
                   ]
                     .filter((c) => c !== "")
                     .join(" ");
                   return (
-                    <tr key={id} className={classes || undefined}>
+                    <tr
+                      key={id}
+                      data-asset-drop-key={id}
+                      className={classes || undefined}
+                    >
                       <td className="assets-kind">{KIND_LABEL[r.kind]}</td>
                       <td>
                         <button
@@ -461,7 +736,15 @@ export function AssetsScreen({
         <div className="panel-head">
           <h2 className="h-label">選んだ素材</h2>
         </div>
-        <section className="section assets-detail" aria-label="選んだ素材">
+        <section
+          className={
+            row !== null && rowId(row) === dropHoverId
+              ? "section assets-detail is-drop-target"
+              : "section assets-detail"
+          }
+          data-asset-drop-key={row === null ? undefined : rowId(row)}
+          aria-label="選んだ素材"
+        >
           {row === null ? (
             <p className="empty">
               素材を選ぶと、使っているシーンとファイルの割り当てが出ます。
@@ -594,6 +877,11 @@ export function AssetsScreen({
                   パスをコピー
                 </button>
               </div>
+              {canDropAssign(row) && (
+                <p className="assets-drop-hint">
+                  画像・音声ファイルをこの欄や一覧の行へドロップして割り当てできます
+                </p>
+              )}
               {row.state === "unregistered" && !row.addable && (
                 <p className="empty">
                   キャラクターが設定DBに無いので、カタログに足せません。先に設定DBにキャラクターを登録してください。
@@ -648,14 +936,28 @@ export function AssetsScreen({
                             <td key={column} className="mx-cell">
                               <button
                                 type="button"
-                                className={`mx-button ${MX_CLASS[cell.row.state]}${id === selected ? " is-selected" : ""}`}
-                                title={`${displayName(cell.row)}：${STATE_LABEL[cell.row.state]}、${cell.uses}回`}
+                                data-asset-drop-key={id}
+                                className={`mx-button ${MX_CLASS[cell.row.state]}${id === selected ? " is-selected" : ""}${id === dropHoverId ? " is-drop-target" : ""}${cell.row.path !== null ? " has-thumb" : ""}`}
+                                title={`${displayName(cell.row)}：${STATE_LABEL[cell.row.state]}、${cell.uses}回（画像ドロップで割当可）`}
                                 onClick={() => setSelected(id)}
                               >
-                                {cell.row.state === "unregistered" && (
-                                  <Icon name="warning" size={10} stroke={2.4} />
+                                {cell.row.path !== null ? (
+                                  <img
+                                    className="mx-thumb"
+                                    src={assetUrl(cell.row.path)}
+                                    alt={displayName(cell.row)}
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  cell.row.state === "unregistered" && (
+                                    <Icon
+                                      name="warning"
+                                      size={10}
+                                      stroke={2.4}
+                                    />
+                                  )
                                 )}
-                                {cell.uses}
+                                <span className="mx-uses">{cell.uses}</span>
                               </button>
                             </td>
                           );

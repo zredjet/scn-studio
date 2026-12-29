@@ -136,6 +136,7 @@ import { AskUnsavedContext } from "./shell/UnsavedContext.ts";
 import { UnsavedDialog } from "./shell/UnsavedDialog.tsx";
 import {
   loadViewPrefs,
+  observeTheme,
   saveViewPrefs,
   type ViewPrefs,
 } from "./shell/viewPrefs.ts";
@@ -240,6 +241,7 @@ export function App() {
       setError(`画面の倍率を変えられません：${String(e)}`),
     );
   }, [viewPrefs.zoom]);
+  useEffect(() => observeTheme(viewPrefs.theme), [viewPrefs.theme]);
 
   const [flowLevel, setFlowLevel] = useState<GraphLevel>("scene");
   const [flowView, setFlowView] = useState<FlowView>("graph");
@@ -1168,6 +1170,8 @@ export function App() {
                       visible={screen === "text"}
                       project={project}
                       openSeq={openSeq}
+                      settingsVersion={settingsVersion}
+                      savedVersion={savedVersion}
                       currentFile={currentFile}
                       currentText={currentText}
                       savedText={savedText}
@@ -1495,6 +1499,8 @@ export function App() {
                       >
                         <KeepAlive active={screen === "assets"}>
                           <AssetsScreen
+                            visible={screen === "assets"}
+                            uiZoom={viewPrefs.zoom}
                             root={project.root}
                             request={assetRequest}
                             summary={project.summary}

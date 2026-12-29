@@ -26,6 +26,7 @@ import { MergePanel } from "../editor/MergePanel.tsx";
 import { ModeBar } from "../editor/ModeBar.tsx";
 import type { Definition } from "../editor/navigate.ts";
 import type { FindSpec, FoundAll } from "../editor/projectSearch.ts";
+import { HistoryModal } from "../history/HistoryModal.tsx";
 import { outlineRows, sceneDiagnostics } from "../scenes/list.ts";
 import { SceneList } from "../scenes/SceneList.tsx";
 import { ContextPanel } from "../shell/ContextPanel.tsx";
@@ -37,6 +38,8 @@ export interface EditorWorkspaceProps {
   readonly visible: boolean;
   readonly project: ProjectView;
   readonly openSeq: number;
+  readonly settingsVersion: number;
+  readonly savedVersion?: number;
   readonly currentFile: string | null;
   readonly currentText: string;
   readonly savedText: string;
@@ -124,6 +127,8 @@ export function EditorWorkspace({
   visible,
   project,
   openSeq,
+  settingsVersion,
+  savedVersion = 0,
   currentFile,
   currentText,
   savedText,
@@ -185,6 +190,27 @@ export function EditorWorkspace({
   const [selection, setSelection] = useState<EditorSelectionSnapshot | null>(
     null,
   );
+  const [composing, setComposing] = useState(false);
+  const [liveDoc, setLiveDoc] = useState<{
+    readonly file: string;
+    readonly text: string;
+  } | null>(null);
+  const [historyModal, setHistoryModal] = useState<{
+    readonly file: string;
+    readonly text: string;
+  } | null>(null);
+  const docReaderRef = useRef<(() => string | null) | null>(null);
+  const applyDocumentRef = useRef<
+    | ((
+        file: string,
+        expected: string,
+        lines: readonly string[],
+      ) =>
+        | { readonly ok: true }
+        | { readonly ok: false; readonly message: string })
+    | null
+  >(null);
+  const playHereLiveRef = useRef<(() => void) | null>(null);
   const inlineSeqRef = useRef(0);
   const [inlineEdit, setInlineEdit] = useState<EditorInlineEdit | null>(null);
   // タブ切替で EditorAiPanel がアンマウントされても選択スナップショット・反映済み印・通知状態を保持する（openSeq で初期化）。
@@ -202,6 +228,9 @@ export function EditorWorkspace({
   useEffect(() => {
     void openSeq;
     setSelection(null);
+    setComposing(false);
+    setLiveDoc(null);
+    setHistoryModal(null);
     setInlineEdit(null);
     selectionByReqRef.current = new Map();
     setAppliedInlineKeys(new Set());
@@ -210,6 +239,9 @@ export function EditorWorkspace({
 
   useEffect(() => {
     void currentFile;
+    setComposing(false);
+    setLiveDoc(null);
+    setHistoryModal(null);
     setInlineFeedback(null);
   }, [currentFile]);
 
@@ -257,6 +289,7 @@ export function EditorWorkspace({
           files={project.files}
           scenes={project.summary.scenes}
           chapters={project.summary.chapters}
+          targetChars={project.summary.target_chars ?? null}
           currentFile={currentFile}
           currentScene={currentScene}
           outline={
@@ -294,6 +327,14 @@ export function EditorWorkspace({
             mode={mode}
             onSelect={(m) => onSelectMode(currentFile, m)}
             onSearch={onOpenSearch}
+            onOpenHistory={() => {
+              const latestText =
+                docReaderRef.current?.() ??
+                (liveDoc !== null && liveDoc.file === currentFile
+                  ? liveDoc.text
+                  : currentText);
+              setHistoryModal({ file: currentFile, text: latestText });
+            }}
             view={{
               focus: viewPrefs.focus,
               typewriter: viewPrefs.typewriter,
@@ -343,8 +384,14 @@ export function EditorWorkspace({
             analysis={analysis}
             focus={focus}
             replace={replace}
-            onIdle={onIdle}
-            onComposingChange={onComposingChange}
+            onIdle={(file, text) => {
+              setLiveDoc({ file, text });
+              return onIdle(file, text);
+            }}
+            onComposingChange={(flag) => {
+              setComposing(flag);
+              onComposingChange(flag);
+            }}
             onDirty={onDirty}
             onSave={onSave}
             onReplaceSkipped={onReplaceSkipped}
@@ -354,6 +401,9 @@ export function EditorWorkspace({
             onCursor={onCursor}
             onSelection={setSelection}
             inlineEdit={inlineEdit}
+            docReaderRef={docReaderRef}
+            applyDocumentRef={applyDocumentRef}
+            playHereLiveRef={playHereLiveRef}
             onInlineEditResult={handleInlineEditResult}
             onDefinition={onDefinition}
             onQuickOpen={onQuickOpen}
@@ -409,6 +459,59 @@ export function EditorWorkspace({
           appliedInlineKeys={appliedInlineKeys}
           inlineFeedback={inlineFeedback}
           onSetInlineFeedback={setInlineFeedback}
+          miniStage={
+            currentFile === null
+              ? undefined
+              : {
+                  openSeq,
+                  settingsVersion,
+                  savedVersion,
+                  text:
+                    liveDoc !== null && liveDoc.file === currentFile
+                      ? liveDoc.text
+                      : currentText,
+                  cursorUtf16:
+                    selection !== null && selection.file === currentFile
+                      ? selection.head
+                      : 0,
+                  composing,
+                  brackets: project.brackets,
+                  characters: assist?.characters ?? [],
+                  onPlayHere: () => {
+                    if (playHereLiveRef.current !== null) {
+                      playHereLiveRef.current();
+                      return;
+                    }
+                    if (!composing) {
+                      onPlayHere(
+                        currentFile,
+                        selection !== null && selection.file === currentFile
+                          ? selection.head
+                          : 0,
+                      );
+                    }
+                  },
+                }
+          }
+        />
+      )}
+      {historyModal !== null && (
+        <HistoryModal
+          kind="story"
+          file={historyModal.file}
+          title={historyModal.file.replace(/^story\//, "")}
+          currentText={historyModal.text}
+          onApplyLines={(expectedText, lines) =>
+            applyDocumentRef.current?.(
+              historyModal.file,
+              expectedText,
+              lines,
+            ) ?? {
+              ok: false,
+              message: "エディタが準備できていません。もう一度お試しください。",
+            }
+          }
+          onClose={() => setHistoryModal(null)}
         />
       )}
     </section>

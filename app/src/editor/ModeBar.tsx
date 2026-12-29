@@ -15,6 +15,8 @@ interface Props {
   readonly onSelect: (mode: ViewMode) => void;
   /** 検索と置換の欄を開く。 */
   readonly onSearch: () => void;
+  /** この章の Git 履歴と比較を開く（T5-11）。 */
+  readonly onOpenHistory?: () => void;
   /** 表示の切り替え（今の状態と、切り替える）。 */
   readonly view: {
     readonly focus: boolean;
@@ -37,6 +39,7 @@ export function ModeBar({
   mode,
   onSelect,
   onSearch,
+  onOpenHistory,
   view,
 }: Props) {
   const [menu, setMenu] = useState(false);
@@ -71,6 +74,16 @@ export function ModeBar({
       <kbd className="mode-shortcut" title="表示を切り替えるキー">
         {keyLabel("Mod-/", IS_MAC)}
       </kbd>
+      {onOpenHistory !== undefined && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          title="Git の過去コミットと差分比較・部分復元"
+          onClick={onOpenHistory}
+        >
+          履歴
+        </button>
+      )}
       <button
         type="button"
         className="btn btn-icon"

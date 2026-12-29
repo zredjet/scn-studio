@@ -11,7 +11,13 @@ import {
 } from "react";
 import { type FindingRecord, SEVERITY_LABEL } from "../ai/model.ts";
 import { CheckList } from "../check/CheckList.tsx";
-import type { IrDiagnostic, SceneInfo, SceneSummary } from "../core/types.ts";
+import type {
+  AssistData,
+  Bracket,
+  IrDiagnostic,
+  SceneInfo,
+  SceneSummary,
+} from "../core/types.ts";
 import type {
   EditorInlineEdit,
   EditorSelectionSnapshot,
@@ -20,6 +26,7 @@ import {
   type EditorAiAdapter,
   EditorAiPanel,
 } from "../editor/EditorAiPanel.tsx";
+import { MiniStage } from "../editor/MiniStage.tsx";
 import {
   type FoundAll,
   type FoundMatch,
@@ -80,6 +87,18 @@ interface Props {
   readonly onSetInlineFeedback?: (
     feedback: { readonly ok: boolean; readonly message: string } | null,
   ) => void;
+  /** T5-10：エディタ連動ミニライブステージ用。 */
+  readonly miniStage?: {
+    readonly openSeq: number;
+    readonly settingsVersion: number;
+    readonly savedVersion?: number;
+    readonly text: string;
+    readonly cursorUtf16: number;
+    readonly composing: boolean;
+    readonly brackets: readonly Bracket[];
+    readonly characters: AssistData["characters"];
+    readonly onPlayHere: () => void;
+  };
 }
 
 const ASSET_KIND = {
@@ -123,6 +142,7 @@ export function ContextPanel({
   appliedInlineKeys,
   inlineFeedback = null,
   onSetInlineFeedback,
+  miniStage,
 }: Props) {
   const [tab, setTab] = useState<"scene" | "ai">("scene");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -184,6 +204,22 @@ export function ContextPanel({
   const activeTab = editorAi === undefined ? "scene" : tab;
   const sceneBody = (
     <>
+      {miniStage !== undefined && currentFile !== null && (
+        <MiniStage
+          visible={visible && activeTab === "scene"}
+          openSeq={miniStage.openSeq}
+          settingsVersion={miniStage.settingsVersion}
+          savedVersion={miniStage.savedVersion ?? 0}
+          currentFile={currentFile}
+          sceneId={currentSceneSummary?.id ?? scene?.scene ?? null}
+          text={miniStage.text}
+          cursorUtf16={miniStage.cursorUtf16}
+          composing={miniStage.composing}
+          brackets={miniStage.brackets}
+          characters={miniStage.characters}
+          onPlayHere={miniStage.onPlayHere}
+        />
+      )}
       {scene !== null && (
         <>
           <section className="section" aria-label="登場キャラ">

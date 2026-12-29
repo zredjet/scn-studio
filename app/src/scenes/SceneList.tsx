@@ -17,6 +17,7 @@ import {
   sceneMark,
 } from "./list.ts";
 import { SceneMarkView } from "./SceneMark.tsx";
+import { WritingProgressBar } from "./WritingProgressBar.tsx";
 
 interface Props {
   /** 本文のファイル（`story/` の下の `*.scn`。下のフォルダも）。シーンの無い章も出す。 */
@@ -24,6 +25,8 @@ interface Props {
   readonly scenes: readonly SceneSummary[];
   /** 章の見出し。 */
   readonly chapters: readonly ChapterTitle[];
+  /** 企画書の想定文字数（執筆進捗バー用。T5-11）。 */
+  readonly targetChars?: number | null;
   readonly currentFile: string | null;
   /** カーソルのあるシーン（一覧で示す。T4-13、U8）。 */
   readonly currentScene: string | null;
@@ -52,6 +55,7 @@ export function SceneList({
   files,
   scenes,
   chapters,
+  targetChars = null,
   currentFile,
   currentScene,
   outline,
@@ -150,6 +154,11 @@ export function SceneList({
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
+      <WritingProgressBar
+        scenes={scenes}
+        chapters={chapters}
+        targetChars={targetChars}
+      />
       <div className="scene-chapters">
         {files.map((file) => {
           const inFile = shown.filter((s) => s.file === file);

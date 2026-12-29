@@ -11,6 +11,45 @@ import type {
 /** 種類のタブ。 */
 export type AssetTab = "all" | AssetKind;
 
+/** 素材画面の表示形式（一覧表／サムネイルグリッド。T5-12、D099）。 */
+export type AssetViewMode = "table" | "grid";
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "avif"]);
+const AUDIO_EXTS = new Set(["ogg", "mp3", "wav", "m4a", "flac", "opus"]);
+
+/**
+ * Tauri の物理ピクセル座標を CSS ピクセル座標へ変換する。
+ * ズーム倍率 < 100%（scale < 1）や macOS の WebView pageZoom でも正しく当たるよう
+ * `Math.max(1, ...)` で下限を切り上げずに正のスケールをそのまま割る。
+ */
+export function physicalToCssPoint(
+  pos: { readonly x: number; readonly y: number },
+  scale: number,
+): { readonly x: number; readonly y: number } {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return { x: pos.x / s, y: pos.y / s };
+}
+
+/** D&D されたファイルパスの拡張子が素材種別に合致するか判定する。 */
+export function isAllowedDropExtension(
+  kind: AssetKind,
+  filePath: string,
+): boolean {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  const base = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return false;
+  const ext = base.slice(dot + 1).toLowerCase();
+  return kind === "background" || kind === "expression"
+    ? IMAGE_EXTS.has(ext)
+    : AUDIO_EXTS.has(ext);
+}
+
+/** その素材行へ D&D でファイル割り当てできるか（未登録キャラの立ち絵のみ不可）。 */
+export function canDropAssign(row: AssetRow): boolean {
+  return row.state !== "unregistered" || row.addable;
+}
+
 export const TABS: readonly {
   readonly tab: AssetTab;
   readonly label: string;

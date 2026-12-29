@@ -5,10 +5,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addableKeys,
+  canDropAssign,
   countAssets,
   displayName,
   expressionMatrix,
   filterRows,
+  isAllowedDropExtension,
+  physicalToCssPoint,
   rowId,
   usesByScene,
 } from "../src/assets/model.ts";
@@ -186,4 +189,39 @@ test("使用箇所をシーンごとにまとめ、最初の位置へ移る", ()
 test("行の見分けは、種類・キャラクター・意味名で重ならない", () => {
   const ids = new Set(list.rows.map(rowId));
   assert.equal(ids.size, list.rows.length);
+});
+
+test("D&D 許可拡張子と割り当て可否の判定（T5-12）", () => {
+  assert.equal(isAllowedDropExtension("background", "/tmp/sky.PNG"), true);
+  assert.equal(
+    isAllowedDropExtension("expression", "C:\\img\\smile.webp"),
+    true,
+  );
+  assert.equal(isAllowedDropExtension("background", "/tmp/song.ogg"), false);
+  assert.equal(isAllowedDropExtension("bgm", "/tmp/theme.mp3"), true);
+  assert.equal(isAllowedDropExtension("se", "/tmp/click.wav"), true);
+  assert.equal(isAllowedDropExtension("se", "/tmp/pic.png"), false);
+  assert.equal(isAllowedDropExtension("background", "/tmp/.png"), false);
+  assert.equal(isAllowedDropExtension("background", "/tmp/noext"), false);
+  assert.equal(isAllowedDropExtension("background", "/tmp/vector.svg"), false);
+  assert.equal(isAllowedDropExtension("expression", "/tmp/icon.SVG"), false);
+
+  // 100% 未満のズーム倍率（scale < 1）や HiDPI + pageZoom でも物理→CSS 座標を正確に換算する。
+  assert.deepEqual(physicalToCssPoint({ x: 70, y: 140 }, 0.7), {
+    x: 100,
+    y: 200,
+  });
+  assert.deepEqual(physicalToCssPoint({ x: 240, y: 120 }, 2.4), {
+    x: 100,
+    y: 50,
+  });
+  assert.deepEqual(physicalToCssPoint({ x: 50, y: 60 }, 0), { x: 50, y: 60 });
+
+  const r0 = list.rows[0];
+  const r2 = list.rows[2];
+  const r6 = list.rows[6];
+  assert.ok(r0 !== undefined && r2 !== undefined && r6 !== undefined);
+  assert.equal(canDropAssign(r0), true);
+  assert.equal(canDropAssign(r2), true); // addable unregistered
+  assert.equal(canDropAssign(r6), false); // unregistered character expression
 });
