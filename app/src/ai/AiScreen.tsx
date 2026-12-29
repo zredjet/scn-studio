@@ -4,6 +4,12 @@
 // 骨格（対象のルートと書く章）、分岐案（提案ノード）、同期（要約のずれ）、メモの分類案。
 
 import { useEffect, useRef, useState } from "react";
+import type { CharacterDevStore } from "../app/useCharacterDevStore.ts";
+import type { CharacterDevAi } from "../bible/CharacterDevPanel.tsx";
+import {
+  IdeaBrainstorm,
+  type IdeaBrainstormAi,
+} from "../concept/IdeaBrainstorm.tsx";
 import type {
   AiBranches,
   AiConnectionChoice,
@@ -15,12 +21,16 @@ import type {
   AutoStages,
   FieldProposal,
   FieldsWritten,
+  IrDiagnostic,
   SceneSummary,
+  Summary,
 } from "../core/types.ts";
+import type { PlotAi as PlotPanelAi } from "../graph/PlotAiPanel.tsx";
 import { AiMark } from "../shell/AiMark.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { AutoPanel } from "./AutoPanel.tsx";
 import { BranchProposals } from "./BranchProposals.tsx";
+import { CharacterWorkbench } from "./CharacterWorkbench.tsx";
 import { type FieldDecision, FieldProposals } from "./FieldProposals.tsx";
 import {
   type AutoRun,
@@ -52,8 +62,14 @@ import {
   taskBlocker,
   trimmedText,
 } from "./model.ts";
+import { PlotWorkbench } from "./PlotWorkbench.tsx";
 import { ProposalPanel } from "./ProposalPanel.tsx";
 import { SyncPanel } from "./SyncPanel.tsx";
+import {
+  type BoundWorkbenchTasks,
+  standardNavTarget,
+  workbenchKind,
+} from "./workbench.ts";
 
 /** 書く章の選択肢で、新しい章を作るもの。 */
 const NEW_CHAPTER = "\u0000new";
@@ -162,6 +178,43 @@ interface Props {
   ) => void;
   /** プロットとフローへの支援（T3-10）。 */
   readonly plot: PlotAi;
+  /** 2 カラム統合ワークベンチ用のデータとハンドラ（T5-04・D097）。 */
+  readonly workbench: {
+    readonly summary: Summary;
+    readonly dirtyChapters: ReadonlySet<string>;
+    readonly settingsVersion: number;
+    readonly plotVersion: number;
+    readonly boundTasks: BoundWorkbenchTasks;
+    readonly characterDev: CharacterDevAi;
+    readonly characterDevStore: CharacterDevStore;
+    readonly plotAi: PlotPanelAi;
+    readonly adoptedSkeleton: {
+      readonly run: number;
+      readonly ids: ReadonlySet<string>;
+    } | null;
+    readonly onMarkAdoptedSkeleton: (
+      run: number,
+      addedIds: readonly string[],
+    ) => ReadonlySet<string>;
+    readonly brainstorm: IdeaBrainstormAi;
+    readonly onIdeasWritten: () => void;
+    readonly onPlotWritten: () => void;
+    readonly onStoryWritten: (result: {
+      readonly file: string;
+      readonly text: string;
+      readonly summary: Summary;
+      readonly checks: readonly IrDiagnostic[];
+    }) => void;
+    readonly onOpenScene: (scene: SceneSummary) => void;
+    readonly onOpenLocation: (file: string, offset: number) => void;
+    readonly onOpenEntry: (path: string) => void;
+    readonly onOpenPlot: (target?: {
+      readonly file: string | null;
+      readonly route: string | null;
+    }) => void;
+    readonly onOpenConcept: () => void;
+    readonly onOpenFlow: () => void;
+  };
 }
 
 export function AiScreen({
@@ -206,11 +259,13 @@ export function AiScreen({
   request,
   onRewriteSkeleton,
   plot,
+  workbench,
 }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   /** 開いている提案ファイル（選んでいればタスクの代わりに出す）。 */
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [scene, setScene] = useState<string | null>(currentScene);
+  const [metaOpen, setMetaOpen] = useState(false);
   const [prepared, setPrepared] = useState<AiPrepared | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
@@ -325,6 +380,10 @@ export function AiScreen({
     result === undefined
       ? []
       : findings.filter((f) => f.run === result.run && f.task === task.id);
+  const kind = workbenchKind(task, workbench.boundTasks);
+  const navTarget = standardNavTarget(task);
+  const selectedSceneSummary =
+    scene === null ? undefined : scenes.find((s) => s.id === scene);
 
   return (
     <div className="ai-screen-body">
@@ -501,715 +560,787 @@ export function AiScreen({
           </div>
         </main>
       ) : (
-        <>
-          <main className="ai-run-main" aria-label="実行">
-            <header className="work-head ai-run-head">
-              <div className="ai-run-title">
-                <span className="ai-run-title-row">
-                  <span className="tag tag-ai">{LEVEL_LABEL[task.level]}</span>
-                  <h1 className="h1">{task.name}</h1>
-                </span>
-                <span className="t-small t-2">
-                  {info.connection === null
-                    ? "接続先未設定"
-                    : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.source === "fallback" ? "・自動切替" : info.source === "global" ? "・一括" : info.source === "machine" ? "・個別" : ""}）`}
-                </span>
+        <main className="ai-run-main" aria-label="実行">
+          <header className="work-head ai-run-head">
+            <div className="ai-run-title">
+              <span className="ai-run-title-row">
+                <span className="tag tag-ai">{LEVEL_LABEL[task.level]}</span>
+                <h1 className="h1">{task.name}</h1>
+              </span>
+              <span className="t-small t-2">
+                {info.connection === null
+                  ? "接続先未設定"
+                  : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.source === "fallback" ? "・自動切替" : info.source === "global" ? "・一括" : info.source === "machine" ? "・個別" : ""}）`}
+              </span>
+            </div>
+            <span className="grow" />
+            <label className="ai-connection-choice">
+              <span>このタスクの接続先</span>
+              <select
+                className="select"
+                value={info.override ?? ""}
+                disabled={
+                  choosing || preparing || running !== null || autoRun !== null
+                }
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setChoosing(true);
+                  setChooseError(null);
+                  // 送る中身の確かめは、接続先ごと（選び直したら見直す）。
+                  setPrepared(null);
+                  setConfirming(false);
+                  onChooseConnection(task.id, value === "" ? null : value)
+                    .catch((err: unknown) => setChooseError(String(err)))
+                    .finally(() => setChoosing(false));
+                }}
+              >
+                {connectionOptions(info, connections, activeConnection).map(
+                  (o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-expanded={metaOpen}
+              aria-controls="ai-task-meta-panel"
+              onClick={() => setMetaOpen((v) => !v)}
+            >
+              {metaOpen ? "設定・文脈を閉じる" : "設定・文脈"}
+            </button>
+          </header>
+          {metaOpen && (
+            <section
+              id="ai-task-meta-panel"
+              className="ai-task-meta-panel"
+              aria-label="実行の設定と文脈"
+            >
+              <dl className="kv ai-task-meta-kv">
+                <div className="kv-row">
+                  <dt>関わり方</dt>
+                  <dd>{LEVEL_LABEL[task.level]}</dd>
+                </div>
+                <div className="kv-row">
+                  <dt>モデル</dt>
+                  <dd>
+                    {info.connection === null
+                      ? "なし"
+                      : `${info.connection.name} · ${info.connection.model}`}
+                  </dd>
+                </div>
+                <div className="kv-row">
+                  <dt>文脈の長さ</dt>
+                  <dd>
+                    {info.connection === null
+                      ? "—"
+                      : `${info.connection.context_tokens.toLocaleString("ja-JP")} トークン`}
+                  </dd>
+                </div>
+                {task.budget_tokens !== null && (
+                  <div className="kv-row">
+                    <dt>上限</dt>
+                    <dd>
+                      {task.budget_tokens.toLocaleString("ja-JP")} トークン
+                    </dd>
+                  </div>
+                )}
+                {task.max_iterations !== null && (
+                  <div className="kv-row">
+                    <dt>反復</dt>
+                    <dd>最大 {task.max_iterations}回</dd>
+                  </div>
+                )}
+                <div className="kv-row">
+                  <dt>文脈の項目</dt>
+                  <dd>{task.context.map((c) => c.kind).join("、")}</dd>
+                </div>
+                <div className="kv-row">
+                  <dt>定義</dt>
+                  <dd className="mono">{task.path}</dd>
+                </div>
+              </dl>
+              {task.scope !== null && (
+                <p className="t-small t-2 ai-side-note">
+                  書く範囲：スタブと空きのみ。人が書いた行は変更しません。変更が必要な場合は提案として出します。
+                </p>
+              )}
+            </section>
+          )}
+          <div className="ai-run-scroll">
+            {tasksSettingsProblem !== null && (
+              <p className="notice notice-warn">
+                {tasksSettingsProblem}
+                。直すか消すまで、AIの実行と端末設定の保存はできません。
+              </p>
+            )}
+            {chooseError !== null && (
+              <p className="notice notice-warn">{chooseError}</p>
+            )}
+            {taskBlocked !== null && (
+              <p className="notice notice-warn">{taskBlocked}</p>
+            )}
+            {kind === "character" ? (
+              <CharacterWorkbench
+                task={task}
+                scenes={scenes}
+                settingsVersion={workbench.settingsVersion}
+                characterDev={workbench.characterDev}
+                store={workbench.characterDevStore}
+                onOpenLocation={workbench.onOpenLocation}
+                onOpenEntry={workbench.onOpenEntry}
+                onOpenPlot={workbench.onOpenPlot}
+              />
+            ) : kind === "plot" ? (
+              <PlotWorkbench
+                summary={workbench.summary}
+                chapters={plot.chapters}
+                dirtyChapters={workbench.dirtyChapters}
+                plotVersion={workbench.plotVersion}
+                settingsVersion={workbench.settingsVersion}
+                plotAi={workbench.plotAi}
+                adoptedSkeleton={workbench.adoptedSkeleton}
+                onMarkAdoptedSkeleton={workbench.onMarkAdoptedSkeleton}
+                onPlotWritten={workbench.onPlotWritten}
+                onIdeasWritten={workbench.onIdeasWritten}
+                onStoryWritten={workbench.onStoryWritten}
+                onOpenScene={workbench.onOpenScene}
+                onOpenPlot={workbench.onOpenPlot}
+              />
+            ) : kind === "brainstorm" ? (
+              <div className="ai-workbench">
+                <div className="ai-workbench-target">
+                  <span className="t-small t-2">
+                    作品全体に向けたアイデア候補を出し、選んだ候補をアイデアメモ（未整理）として追加します。
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={workbench.onOpenConcept}
+                  >
+                    企画で開く
+                  </button>
+                </div>
+                <div className="ai-workbench-panel">
+                  <IdeaBrainstorm ai={workbench.brainstorm} />
+                </div>
               </div>
-              <span className="grow" />
-              <label className="ai-connection-choice">
-                <span>このタスクの接続先</span>
-                <select
-                  className="select"
-                  value={info.override ?? ""}
-                  disabled={
-                    choosing ||
-                    preparing ||
-                    running !== null ||
-                    autoRun !== null
-                  }
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setChoosing(true);
-                    setChooseError(null);
-                    // 送る中身の確かめは、接続先ごと（選び直したら見直す）。
-                    setPrepared(null);
-                    setConfirming(false);
-                    onChooseConnection(task.id, value === "" ? null : value)
-                      .catch((err: unknown) => setChooseError(String(err)))
-                      .finally(() => setChoosing(false));
-                  }}
-                >
-                  {connectionOptions(info, connections, activeConnection).map(
-                    (o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ),
-                  )}
-                </select>
-              </label>
-            </header>
-            <div className="ai-run-scroll">
-              {tasksSettingsProblem !== null && (
-                <p className="notice notice-warn">
-                  {tasksSettingsProblem}
-                  。直すか消すまで、AIの実行と端末設定の保存はできません。
-                </p>
-              )}
-              {chooseError !== null && (
-                <p className="notice notice-warn">{chooseError}</p>
-              )}
-              {taskBlocked !== null && (
-                <p className="notice notice-warn">{taskBlocked}</p>
-              )}
-              {(task.output === "plot" ||
-                task.output === "plot_candidates" ||
-                task.output === "field_candidates" ||
-                task.output === "entry_questions" ||
-                task.output === "dialogue" ||
-                task.output === "impact_findings") && (
-                <p className="notice">
-                  {task.output === "plot"
-                    ? "あらすじのタスクは、フローの画面のプロット表示の右の欄（プロットのAI）で、ルートを選んで頼みます。"
-                    : task.output === "plot_candidates"
-                      ? "箱の案のタスクは、フローの画面のプロット表示でカードを選び、右の欄（プロットのAI）で頼みます。"
-                      : "キャラクター深掘りのタスクは、設定DBのキャラクター画面の右の欄（キャラ深掘りAI）で、キャラクターを選んで頼みます。"}
-                </p>
-              )}
-              {task.level === "auto" ? (
-                <AutoPanel
-                  key={task.id}
-                  info={info}
-                  checks={tasks.filter((t) => task.checks.includes(t.task.id))}
-                  scenes={scenes}
-                  run={autoRun}
-                  result={autoResult}
-                  error={autoError}
-                  busy={isRunning || autoRun !== null || choosing}
-                  blocked={blocked}
-                  branches={branches}
-                  onRun={onRunAuto}
-                  onCancel={onCancelAuto}
-                  onDiff={onBranchDiff}
-                  onMerge={onBranchMerge}
-                  onDelete={onBranchDelete}
-                  stageTasks={{
-                    concept:
-                      tasks.find(
-                        (t) =>
-                          t.task.id === "draft_concept" &&
-                          t.task.output === "concept",
-                      ) ?? null,
-                    entries:
-                      tasks.find(
-                        (t) =>
-                          t.task.id === "draft_entries" &&
-                          t.task.output === "entries",
-                      ) ?? null,
-                  }}
-                  fieldDecisions={fieldDecisions}
-                  onAdoptField={onAdoptField}
-                  onRejectField={onRejectField}
-                />
-              ) : (
-                <>
-                  {sceneNeeded && (
-                    <label className="ai-scene-select">
-                      <span>対象のシーン</span>
-                      <select
-                        value={scene ?? ""}
-                        onChange={(e) =>
-                          setScene(
-                            e.target.value === "" ? null : e.target.value,
-                          )
-                        }
-                      >
-                        <option value="">選んでください</option>
-                        {scenes.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.id} {s.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  {skeleton && (
-                    <div className="ai-skeleton-target">
+            ) : task.level === "auto" ? (
+              <AutoPanel
+                key={task.id}
+                info={info}
+                checks={tasks.filter((t) => task.checks.includes(t.task.id))}
+                scenes={scenes}
+                run={autoRun}
+                result={autoResult}
+                error={autoError}
+                busy={isRunning || autoRun !== null || choosing}
+                blocked={blocked}
+                branches={branches}
+                onRun={onRunAuto}
+                onCancel={onCancelAuto}
+                onDiff={onBranchDiff}
+                onMerge={onBranchMerge}
+                onDelete={onBranchDelete}
+                stageTasks={{
+                  concept:
+                    tasks.find(
+                      (t) =>
+                        t.task.id === "draft_concept" &&
+                        t.task.output === "concept",
+                    ) ?? null,
+                  entries:
+                    tasks.find(
+                      (t) =>
+                        t.task.id === "draft_entries" &&
+                        t.task.output === "entries",
+                    ) ?? null,
+                }}
+                fieldDecisions={fieldDecisions}
+                onAdoptField={onAdoptField}
+                onRejectField={onRejectField}
+              />
+            ) : (
+              <>
+                {(sceneNeeded || navTarget !== null) && (
+                  <div className="ai-workbench-target">
+                    {sceneNeeded && (
                       <label className="ai-scene-select">
-                        <span>対象のルート</span>
-                        <input
-                          type="text"
-                          value={route}
-                          list="ai-route-names"
-                          placeholder="例：紬"
-                          onChange={(e) => setRoute(e.target.value)}
-                        />
-                        <datalist id="ai-route-names">
-                          {routeNames(scenes).map((r) => (
-                            <option key={r} value={r} />
-                          ))}
-                        </datalist>
-                      </label>
-                      <label className="ai-scene-select">
-                        <span>書く章</span>
+                        <span>対象のシーン</span>
                         <select
-                          value={chapter}
-                          onChange={(e) => setChapter(e.target.value)}
+                          className="select"
+                          value={scene ?? ""}
+                          onChange={(e) =>
+                            setScene(
+                              e.target.value === "" ? null : e.target.value,
+                            )
+                          }
                         >
-                          {plot.chapters.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
+                          <option value="">選んでください</option>
+                          {scenes.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.id} {s.title}
                             </option>
                           ))}
-                          <option value={NEW_CHAPTER}>新しい章を作る…</option>
                         </select>
                       </label>
-                      {chapter === NEW_CHAPTER && (
-                        <label className="ai-scene-select">
-                          <span>新しい章の名前</span>
-                          <input
-                            type="text"
-                            value={newChapter}
-                            placeholder="例：route_tsumugi.scn"
-                            onChange={(e) => setNewChapter(e.target.value)}
-                          />
-                        </label>
-                      )}
-                      <p className="context-faint ai-scope-note">
-                        足すのはスタブのシーン（見出し、summary・route、選択肢とジャンプ）だけで、今あるシーンは変えません。足したシーンは
-                        status: ai-draft
-                        になります。入口の辺は、フロー図で引きます。
-                      </p>
-                    </div>
-                  )}
-                  <div className="ai-run-actions">
-                    {thisRunning ? (
-                      <>
-                        <span className="ai-test-state" role="status">
-                          実行中 · {progressText(running)}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={onCancel}
-                        >
-                          取り消す
-                        </button>
-                      </>
-                    ) : (
+                    )}
+                    {navTarget === "scene" && (
                       <button
                         type="button"
-                        className="btn"
-                        disabled={
-                          blocked !== null ||
-                          choosing ||
-                          isRunning ||
-                          confirming ||
-                          (sceneNeeded && scene === null) ||
-                          skeletonMissing ||
-                          task.context.some(
-                            (c) =>
-                              c.kind === "target_entry" ||
-                              c.kind === "impact_scope",
-                          ) ||
-                          task.output === "plot" ||
-                          task.output === "plot_candidates" ||
-                          task.output === "field_candidates" ||
-                          task.output === "entry_questions" ||
-                          task.output === "dialogue" ||
-                          task.output === "impact_findings" ||
-                          shown?.assembled.problem != null
-                        }
-                        title={blocked ?? undefined}
+                        className="btn btn-sm"
+                        disabled={selectedSceneSummary === undefined}
                         onClick={() => {
-                          if (mustConfirm) {
-                            setConfirming(true);
-                            if (shown === null) prepare();
-                          } else runNow();
+                          if (selectedSceneSummary !== undefined) {
+                            workbench.onOpenScene(selectedSceneSummary);
+                          }
                         }}
                       >
-                        <AiMark locked={connectionBlocked !== null} />
-                        実行
+                        本文で開く
                       </button>
                     )}
+                    {navTarget === "concept" && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={workbench.onOpenConcept}
+                      >
+                        企画で開く
+                      </button>
+                    )}
+                    {navTarget === "bible" && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => workbench.onOpenEntry("")}
+                      >
+                        設定DBで開く
+                      </button>
+                    )}
+                    {navTarget === "flow" && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={workbench.onOpenFlow}
+                      >
+                        フローで開く
+                      </button>
+                    )}
+                  </div>
+                )}
+                {skeleton && (
+                  <div className="ai-skeleton-target">
+                    <label className="ai-scene-select">
+                      <span>対象のルート</span>
+                      <input
+                        type="text"
+                        value={route}
+                        list="ai-route-names"
+                        placeholder="例：紬"
+                        onChange={(e) => setRoute(e.target.value)}
+                      />
+                      <datalist id="ai-route-names">
+                        {routeNames(scenes).map((r) => (
+                          <option key={r} value={r} />
+                        ))}
+                      </datalist>
+                    </label>
+                    <label className="ai-scene-select">
+                      <span>書く章</span>
+                      <select
+                        value={chapter}
+                        onChange={(e) => setChapter(e.target.value)}
+                      >
+                        {plot.chapters.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                        <option value={NEW_CHAPTER}>新しい章を作る…</option>
+                      </select>
+                    </label>
+                    {chapter === NEW_CHAPTER && (
+                      <label className="ai-scene-select">
+                        <span>新しい章の名前</span>
+                        <input
+                          type="text"
+                          value={newChapter}
+                          placeholder="例：route_tsumugi.scn"
+                          onChange={(e) => setNewChapter(e.target.value)}
+                        />
+                      </label>
+                    )}
+                    <p className="context-faint ai-scope-note">
+                      足すのはスタブのシーン（見出し、summary・route、選択肢とジャンプ）だけで、今あるシーンは変えません。足したシーンは
+                      status: ai-draft
+                      になります。入口の辺は、フロー図で引きます。
+                    </p>
+                  </div>
+                )}
+                <div className="ai-run-actions">
+                  {thisRunning ? (
+                    <>
+                      <span className="ai-test-state" role="status">
+                        実行中 · {progressText(running)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={onCancel}
+                      >
+                        取り消す
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn"
                       disabled={
+                        blocked !== null ||
                         choosing ||
-                        preparing ||
+                        isRunning ||
+                        confirming ||
                         (sceneNeeded && scene === null) ||
+                        skeletonMissing ||
                         task.context.some(
                           (c) =>
                             c.kind === "target_entry" ||
                             c.kind === "impact_scope",
                         ) ||
+                        task.output === "plot" ||
+                        task.output === "plot_candidates" ||
                         task.output === "field_candidates" ||
                         task.output === "entry_questions" ||
                         task.output === "dialogue" ||
-                        task.output === "impact_findings"
+                        task.output === "impact_findings" ||
+                        shown?.assembled.problem != null
                       }
-                      onClick={prepare}
+                      title={blocked ?? undefined}
+                      onClick={() => {
+                        if (mustConfirm) {
+                          setConfirming(true);
+                          if (shown === null) prepare();
+                        } else runNow();
+                      }}
                     >
-                      送る中身を見る
+                      <AiMark locked={connectionBlocked !== null} />
+                      実行
                     </button>
-                    {isRunning && !thisRunning && (
-                      <span className="context-faint">
-                        ほかのタスクを実行しています
-                      </span>
-                    )}
-                  </div>
-                  {prepareError !== null && (
-                    <p className="notice notice-warn">{prepareError}</p>
                   )}
-                  {shown !== null && (
-                    <section className="ai-prepared" aria-label="送る中身">
-                      <p className="export-info">
-                        {estimateText(shown.assembled)}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={
+                      choosing ||
+                      preparing ||
+                      (sceneNeeded && scene === null) ||
+                      task.context.some(
+                        (c) =>
+                          c.kind === "target_entry" ||
+                          c.kind === "impact_scope",
+                      ) ||
+                      task.output === "field_candidates" ||
+                      task.output === "entry_questions" ||
+                      task.output === "dialogue" ||
+                      task.output === "impact_findings"
+                    }
+                    onClick={prepare}
+                  >
+                    送る中身を見る
+                  </button>
+                  {isRunning && !thisRunning && (
+                    <span className="context-faint">
+                      ほかのタスクを実行しています
+                    </span>
+                  )}
+                </div>
+                {prepareError !== null && (
+                  <p className="notice notice-warn">{prepareError}</p>
+                )}
+                {shown !== null && (
+                  <section className="ai-prepared" aria-label="送る中身">
+                    <p className="export-info">
+                      {estimateText(shown.assembled)}
+                    </p>
+                    {shown.assembled.problem !== null && (
+                      <p className="notice notice-warn">
+                        {shown.assembled.problem}
                       </p>
-                      {shown.assembled.problem !== null && (
-                        <p className="notice notice-warn">
-                          {shown.assembled.problem}
+                    )}
+                    {trimmedText(shown.assembled).map((t) => (
+                      <p key={t} className="context-faint ai-prepared-note">
+                        {t}
+                      </p>
+                    ))}
+                    {shown.assembled.notes.map((n) => (
+                      <p key={n} className="context-faint ai-prepared-note">
+                        {n}
+                      </p>
+                    ))}
+                    {shown.connection.structured && (
+                      <p className="context-faint ai-prepared-note">
+                        {STRUCTURED_NOTE}
+                      </p>
+                    )}
+                    {effortNote(shown.connection.effort) !== null && (
+                      <p className="context-faint ai-prepared-note">
+                        {effortNote(shown.connection.effort)}
+                      </p>
+                    )}
+                    {confirming && shown.assembled.problem === null && (
+                      <div className="ai-confirm">
+                        <p>
+                          クラウド（{shown.connection.name} ·{" "}
+                          {shown.connection.model}
+                          ）へ次の中身を送ります。
                         </p>
-                      )}
-                      {trimmedText(shown.assembled).map((t) => (
-                        <p key={t} className="context-faint ai-prepared-note">
-                          {t}
-                        </p>
-                      ))}
-                      {shown.assembled.notes.map((n) => (
-                        <p key={n} className="context-faint ai-prepared-note">
-                          {n}
-                        </p>
-                      ))}
-                      {shown.connection.structured && (
-                        <p className="context-faint ai-prepared-note">
-                          {STRUCTURED_NOTE}
-                        </p>
-                      )}
-                      {effortNote(shown.connection.effort) !== null && (
-                        <p className="context-faint ai-prepared-note">
-                          {effortNote(shown.connection.effort)}
-                        </p>
-                      )}
-                      {confirming && shown.assembled.problem === null && (
-                        <div className="ai-confirm">
-                          <p>
-                            クラウド（{shown.connection.name} ·{" "}
-                            {shown.connection.model}
-                            ）へ次の中身を送ります。
-                          </p>
-                          <div className="ai-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary"
-                              onClick={runNow}
-                            >
-                              送る
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => setConfirming(false)}
-                            >
-                              やめる
-                            </button>
-                          </div>
+                        <div className="ai-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={runNow}
+                          >
+                            送る
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setConfirming(false)}
+                          >
+                            やめる
+                          </button>
                         </div>
-                      )}
-                      <details open={confirming}>
-                        <summary>指示（system）と依頼（user）</summary>
-                        <pre className="ai-preview">
-                          {shown.assembled.system}
-                        </pre>
-                        <pre className="ai-preview">{shown.assembled.user}</pre>
-                      </details>
-                    </section>
-                  )}
-                  {confirming && shown === null && preparing && (
-                    <p className="context-faint">送る中身を組み立てています…</p>
-                  )}
-                  {result !== undefined && !thisRunning && (
-                    <section className="ai-result" aria-label="結果">
-                      <h2 className="h2 ai-section-head">
-                        結果{result.scene !== null ? `（${result.scene}）` : ""}
-                      </h2>
-                      {result.kind === "failed" && (
-                        <p className="notice notice-warn">{result.message}</p>
-                      )}
-                      {result.kind === "cancelled" && (
-                        <p className="context-faint">取り消しました。</p>
-                      )}
-                      {result.kind === "ok" && (
-                        <>
-                          <p className="context-faint">{result.tokens}</p>
-                          {result.written !== null && (
-                            <p
-                              className={
-                                result.wroteOk ? "notice" : "notice notice-warn"
-                              }
-                            >
-                              {result.written}
-                            </p>
+                      </div>
+                    )}
+                    <details open={confirming}>
+                      <summary>指示（system）と依頼（user）</summary>
+                      <pre className="ai-preview">{shown.assembled.system}</pre>
+                      <pre className="ai-preview">{shown.assembled.user}</pre>
+                    </details>
+                  </section>
+                )}
+                {confirming && shown === null && preparing && (
+                  <p className="context-faint">送る中身を組み立てています…</p>
+                )}
+                {result !== undefined && !thisRunning && (
+                  <section className="ai-result" aria-label="結果">
+                    <h2 className="h2 ai-section-head">
+                      結果{result.scene !== null ? `（${result.scene}）` : ""}
+                    </h2>
+                    {result.kind === "failed" && (
+                      <p className="notice notice-warn">{result.message}</p>
+                    )}
+                    {result.kind === "cancelled" && (
+                      <p className="context-faint">取り消しました。</p>
+                    )}
+                    {result.kind === "ok" && (
+                      <>
+                        <p className="context-faint">{result.tokens}</p>
+                        {result.written !== null && (
+                          <p
+                            className={
+                              result.wroteOk ? "notice" : "notice notice-warn"
+                            }
+                          >
+                            {result.written}
+                          </p>
+                        )}
+                        {result.notes.map((n) => (
+                          <p key={n} className="context-faint ai-prepared-note">
+                            {n}
+                          </p>
+                        ))}
+                        {result.fields.map((written) => (
+                          <FieldProposals
+                            key={written.file}
+                            written={written}
+                            run={result.run}
+                            decisions={fieldDecisions}
+                            onAdopt={(p) =>
+                              onAdoptField(
+                                result.run,
+                                p,
+                                written,
+                                task.id,
+                                result.model,
+                              )
+                            }
+                            onReject={(p) => onRejectField(result.run, p)}
+                          />
+                        ))}
+                        {skeleton &&
+                          !result.wroteOk &&
+                          result.skeleton.length > 0 &&
+                          skeletonTarget !== undefined && (
+                            <div className="ai-actions">
+                              <span className="context-faint">
+                                骨格 {result.skeleton.length}シーン（
+                                {result.skeleton.map((s) => s.id).join("、")}）
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={skeletonMissing || isRunning}
+                                onClick={() =>
+                                  onRewriteSkeleton(info, skeletonTarget)
+                                }
+                              >
+                                書く章を直して書き直す（LLM を呼ばずに）
+                              </button>
+                            </div>
                           )}
-                          {result.notes.map((n) => (
-                            <p
-                              key={n}
-                              className="context-faint ai-prepared-note"
-                            >
-                              {n}
+                        {task.output === "summary" &&
+                          (result.summary === null ? (
+                            <p className="notice notice-warn">
+                              要約を読めませんでした。
                             </p>
-                          ))}
-                          {result.fields.map((written) => (
-                            <FieldProposals
-                              key={written.file}
-                              written={written}
-                              run={result.run}
-                              decisions={fieldDecisions}
-                              onAdopt={(p) =>
-                                onAdoptField(
-                                  result.run,
-                                  p,
-                                  written,
-                                  task.id,
-                                  result.model,
-                                )
-                              }
-                              onReject={(p) => onRejectField(result.run, p)}
-                            />
-                          ))}
-                          {skeleton &&
-                            !result.wroteOk &&
-                            result.skeleton.length > 0 &&
-                            skeletonTarget !== undefined && (
-                              <div className="ai-actions">
-                                <span className="context-faint">
-                                  骨格 {result.skeleton.length}シーン（
-                                  {result.skeleton.map((s) => s.id).join("、")}
-                                  ）
-                                </span>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={skeletonMissing || isRunning}
-                                  onClick={() =>
-                                    onRewriteSkeleton(info, skeletonTarget)
-                                  }
-                                >
-                                  書く章を直して書き直す（LLM を呼ばずに）
-                                </button>
-                              </div>
-                            )}
-                          {task.output === "summary" &&
-                            (result.summary === null ? (
-                              <p className="notice notice-warn">
-                                要約を読めませんでした。
+                          ) : (
+                            <div className="export-info">
+                              <p className="ai-summary">{result.summary}</p>
+                              <p className="context-faint">
+                                {result.summaryProblem === null
+                                  ? "要約のキャッシュ（.cache/summaries.json）に入れました。要約を使うタスクの文脈に入ります。"
+                                  : result.summaryProblem}
                               </p>
+                            </div>
+                          ))}
+                        {task.output === "diff" && (
+                          <ProposalPanel
+                            set={{
+                              id: `run-${result.run}`,
+                              label: task.name,
+                              task: task.id,
+                              model: result.model,
+                              proposals: result.proposals,
+                            }}
+                            version={textVersion}
+                            onAdopt={onAdopt}
+                            onGoTo={onGoToProposal}
+                            rejected={
+                              rejected.get(`run-${result.run}`) ?? NO_REJECTED
+                            }
+                            onToggleReject={onToggleReject}
+                          />
+                        )}
+                        {task.output === "proposals" && (
+                          <BranchProposals
+                            result={result}
+                            scenes={scenes}
+                            hidden={plot.branchHidden}
+                            onAdopt={(proposal, key, model) =>
+                              plot.onAdoptBranch(proposal, key, model, task.id)
+                            }
+                            onReject={plot.onRejectBranch}
+                          />
+                        )}
+                        {task.output === "ideas" && (
+                          <div className="export-info">
+                            <p>
+                              分類案 {result.ideas.length}
+                              件。企画の画面の「AIの問い返し」で、メモに当てます。
+                            </p>
+                            <ul className="ai-idea-list">
+                              {result.ideas.map((s) => (
+                                <li key={s.file}>
+                                  <code>{s.file}</code>
+                                  {s.status !== null && ` → ${s.status}`}
+                                  {s.tags.length > 0 &&
+                                    `（タグ：${s.tags.join("・")}）`}
+                                  {s.reason !== null && `：${s.reason}`}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {task.output === "idea_candidates" && (
+                          <div className="export-info">
+                            <p>
+                              候補 {result.ideaCandidates.length}
+                              件。企画の画面の「ネタ出し」で選んで、メモにします（方向性もそこで書きます）。
+                            </p>
+                            <ul className="ai-idea-list">
+                              {result.ideaCandidates.map((c, i) => (
+                                // biome-ignore lint/suspicious/noArrayIndexKey: 候補は回の中で順番が変わらない
+                                <li key={i}>
+                                  {c.title !== "" && (
+                                    <strong>{c.title}：</strong>
+                                  )}
+                                  {c.body}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {task.output === "field_candidates" && (
+                          <div className="export-info">
+                            <p>
+                              設定の案 {(result.fieldCandidates ?? []).length}
+                              件。設定DBのキャラクター画面の「キャラ深掘りAI」から項目ごとに採用できます。
+                            </p>
+                            <ul className="ai-idea-list">
+                              {(result.fieldCandidates ?? []).map((c, i) => (
+                                // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順番が変わらない
+                                <li key={i}>
+                                  <strong>{c.label}</strong>（
+                                  {c.fields.map((f) => f.key).join("・")}）
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {task.output === "entry_questions" && (
+                          <div className="export-info">
+                            <p>
+                              質問 {(result.entryQuestions ?? []).length}
+                              問。設定DBのキャラクター画面の「キャラ深掘りAI」で回答して更新案を作れます。
+                            </p>
+                            <ul className="ai-idea-list">
+                              {(result.entryQuestions ?? []).map((q, i) => (
+                                // biome-ignore lint/suspicious/noArrayIndexKey: 質問は回の中で順番が変わらない
+                                <li key={i}>{q.question}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {task.output === "dialogue" && (
+                          <div className="export-info">
+                            {result.dialogue !== null &&
+                            result.dialogue !== undefined ? (
+                              <>
+                                <p>
+                                  試し掛け合い。設定DBのキャラクター画面の「キャラ深掘りAI」から口調・口癖への抽出やメモ保存ができます。
+                                </p>
+                                <pre className="char-dev-dialogue-text">
+                                  {result.dialogue}
+                                </pre>
+                              </>
                             ) : (
-                              <div className="export-info">
-                                <p className="ai-summary">{result.summary}</p>
-                                <p className="context-faint">
-                                  {result.summaryProblem === null
-                                    ? "要約のキャッシュ（.cache/summaries.json）に入れました。要約を使うタスクの文脈に入ります。"
-                                    : result.summaryProblem}
-                                </p>
-                              </div>
-                            ))}
-                          {task.output === "diff" && (
-                            <ProposalPanel
-                              set={{
-                                id: `run-${result.run}`,
-                                label: task.name,
-                                task: task.id,
-                                model: result.model,
-                                proposals: result.proposals,
-                              }}
-                              version={textVersion}
-                              onAdopt={onAdopt}
-                              onGoTo={onGoToProposal}
-                              rejected={
-                                rejected.get(`run-${result.run}`) ?? NO_REJECTED
-                              }
-                              onToggleReject={onToggleReject}
-                            />
-                          )}
-                          {task.output === "proposals" && (
-                            <BranchProposals
-                              result={result}
-                              scenes={scenes}
-                              hidden={plot.branchHidden}
-                              onAdopt={(proposal, key, model) =>
-                                plot.onAdoptBranch(
-                                  proposal,
-                                  key,
-                                  model,
-                                  task.id,
-                                )
-                              }
-                              onReject={plot.onRejectBranch}
-                            />
-                          )}
-                          {task.output === "ideas" && (
-                            <div className="export-info">
-                              <p>
-                                分類案 {result.ideas.length}
-                                件。企画の画面の「AIの問い返し」で、メモに当てます。
-                              </p>
-                              <ul className="ai-idea-list">
-                                {result.ideas.map((s) => (
-                                  <li key={s.file}>
-                                    <code>{s.file}</code>
-                                    {s.status !== null && ` → ${s.status}`}
-                                    {s.tags.length > 0 &&
-                                      `（タグ：${s.tags.join("・")}）`}
-                                    {s.reason !== null && `：${s.reason}`}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {task.output === "idea_candidates" && (
-                            <div className="export-info">
-                              <p>
-                                候補 {result.ideaCandidates.length}
-                                件。企画の画面の「ネタ出し」で選んで、メモにします（方向性もそこで書きます）。
-                              </p>
-                              <ul className="ai-idea-list">
-                                {result.ideaCandidates.map((c, i) => (
-                                  // biome-ignore lint/suspicious/noArrayIndexKey: 候補は回の中で順番が変わらない
-                                  <li key={i}>
-                                    {c.title !== "" && (
-                                      <strong>{c.title}：</strong>
-                                    )}
-                                    {c.body}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {task.output === "field_candidates" && (
-                            <div className="export-info">
-                              <p>
-                                設定の案 {(result.fieldCandidates ?? []).length}
-                                件。設定DBのキャラクター画面の「キャラ深掘りAI」から項目ごとに採用できます。
-                              </p>
-                              <ul className="ai-idea-list">
-                                {(result.fieldCandidates ?? []).map((c, i) => (
-                                  // biome-ignore lint/suspicious/noArrayIndexKey: 案は回の中で順番が変わらない
-                                  <li key={i}>
-                                    <strong>{c.label}</strong>（
-                                    {c.fields.map((f) => f.key).join("・")}）
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {task.output === "entry_questions" && (
-                            <div className="export-info">
-                              <p>
-                                質問 {(result.entryQuestions ?? []).length}
-                                問。設定DBのキャラクター画面の「キャラ深掘りAI」で回答して更新案を作れます。
-                              </p>
-                              <ul className="ai-idea-list">
-                                {(result.entryQuestions ?? []).map((q, i) => (
-                                  // biome-ignore lint/suspicious/noArrayIndexKey: 質問は回の中で順番が変わらない
-                                  <li key={i}>{q.question}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {task.output === "dialogue" && (
-                            <div className="export-info">
-                              {result.dialogue !== null &&
-                              result.dialogue !== undefined ? (
-                                <>
-                                  <p>
-                                    試し掛け合い。設定DBのキャラクター画面の「キャラ深掘りAI」から口調・口癖への抽出やメモ保存ができます。
-                                  </p>
-                                  <pre className="char-dev-dialogue-text">
-                                    {result.dialogue}
-                                  </pre>
-                                </>
-                              ) : (
-                                <p className="notice notice-warn">
-                                  掛け合いの本文を読み取れませんでした。
-                                </p>
-                              )}
-                            </div>
-                          )}
-                          {task.output === "impact_findings" && (
-                            <div className="export-info">
-                              <p>
-                                影響範囲スキャンの指摘{" "}
-                                {(result.impactFindings ?? []).length}
-                                件。設定DBのキャラクター画面の「キャラ深掘りAI →
-                                影響確認」から該当箇所へ移動やメモ保存ができます。
-                              </p>
-                              {(result.impactFindings ?? []).length > 0 && (
-                                <ul className="ai-idea-list">
-                                  {(result.impactFindings ?? []).map((f, i) => (
-                                    // biome-ignore lint/suspicious/noArrayIndexKey: 指摘は回の中で順番が変わらない
-                                    <li key={i}>
-                                      <strong>{f.target_label}</strong>：
-                                      {f.message}
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-                          )}
-                          {task.output === "findings" &&
-                            resultFindings.length === 0 && (
-                              <p className="context-empty">
-                                指摘はありません（閉じた指摘は出しません）。
+                              <p className="notice notice-warn">
+                                掛け合いの本文を読み取れませんでした。
                               </p>
                             )}
-                          {resultFindings.map((r) => (
-                            <div key={r.id} className="ai-finding-card">
-                              <span>
-                                <span
-                                  className={`ai-severity ${r.finding.severity}`}
-                                >
-                                  {SEVERITY_LABEL[r.finding.severity]}
+                          </div>
+                        )}
+                        {task.output === "impact_findings" && (
+                          <div className="export-info">
+                            <p>
+                              影響範囲スキャンの指摘{" "}
+                              {(result.impactFindings ?? []).length}
+                              件。設定DBのキャラクター画面の「キャラ深掘りAI →
+                              影響確認」から該当箇所へ移動やメモ保存ができます。
+                            </p>
+                            {(result.impactFindings ?? []).length > 0 && (
+                              <ul className="ai-idea-list">
+                                {(result.impactFindings ?? []).map((f, i) => (
+                                  // biome-ignore lint/suspicious/noArrayIndexKey: 指摘は回の中で順番が変わらない
+                                  <li key={i}>
+                                    <strong>{f.target_label}</strong>：
+                                    {f.message}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+                        {task.output === "findings" &&
+                          resultFindings.length === 0 && (
+                            <p className="context-empty">
+                              指摘はありません（閉じた指摘は出しません）。
+                            </p>
+                          )}
+                        {resultFindings.map((r) => (
+                          <div key={r.id} className="ai-finding-card">
+                            <span>
+                              <span
+                                className={`ai-severity ${r.finding.severity}`}
+                              >
+                                {SEVERITY_LABEL[r.finding.severity]}
+                              </span>
+                              {r.finding.line !== null && (
+                                <span className="context-mono">
+                                  {" "}
+                                  ^{r.finding.line}{" "}
                                 </span>
-                                {r.finding.line !== null && (
+                              )}
+                              {r.finding.line === null &&
+                                r.finding.scene !== null && (
                                   <span className="context-mono">
                                     {" "}
-                                    ^{r.finding.line}{" "}
+                                    {r.finding.scene}{" "}
                                   </span>
                                 )}
-                                {r.finding.line === null &&
-                                  r.finding.scene !== null && (
-                                    <span className="context-mono">
-                                      {" "}
-                                      {r.finding.scene}{" "}
-                                    </span>
-                                  )}
-                                {r.finding.message}
-                                {r.finding.unresolved && (
-                                  <span className="context-faint">
-                                    （本文に無い行ID・シーンです）
-                                  </span>
-                                )}
-                              </span>
-                              <div className="ai-finding-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={
-                                    r.finding.file === null ||
-                                    r.finding.span === null
-                                  }
-                                  onClick={() => onGoToFinding(r)}
-                                >
-                                  行へ移動
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  onClick={() => onDismissFinding(r.id)}
-                                >
-                                  閉じる
-                                </button>
-                              </div>
+                              {r.finding.message}
+                              {r.finding.unresolved && (
+                                <span className="context-faint">
+                                  （本文に無い行ID・シーンです）
+                                </span>
+                              )}
+                            </span>
+                            <div className="ai-finding-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={
+                                  r.finding.file === null ||
+                                  r.finding.span === null
+                                }
+                                onClick={() => onGoToFinding(r)}
+                              >
+                                行へ移動
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => onDismissFinding(r.id)}
+                              >
+                                閉じる
+                              </button>
                             </div>
-                          ))}
-                          {result.unread.length > 0 && (
-                            <details>
-                              <summary>
-                                応答のうち読めなかった行（{result.unread.length}
-                                行）
-                              </summary>
-                              <pre className="ai-preview">
-                                {result.unread.join("\n")}
-                              </pre>
-                            </details>
-                          )}
-                        </>
-                      )}
-                    </section>
-                  )}
-                  {task.output === "summary" && (
-                    <SyncPanel
-                      key={task.id}
-                      info={info}
-                      chapters={plot.chapters}
-                      drift={plot.drift}
-                      pending={plot.driftPending}
-                      driftError={plot.driftError}
-                      hidden={plot.driftHidden}
-                      running={plot.summarizeRun}
-                      busy={isRunning || choosing}
-                      result={plot.summarizeResult}
-                      error={plot.summarizeError}
-                      onSummarize={(file, confirmed) =>
-                        plot.onSummarize(task.id, file, confirmed)
-                      }
-                      onCancel={plot.onCancelSummarize}
-                      onAdopt={plot.onAdoptDrift}
-                      onReject={plot.onRejectDrift}
-                    />
-                  )}
-                </>
-              )}
-            </div>
-          </main>
-          <aside className="ai-run-settings ctx-column" aria-label="実行の設定">
-            <div className="panel-head">
-              <h2 className="h-label">実行の設定</h2>
-            </div>
-            <section className="section" aria-label="接続と上限">
-              <dl className="kv ai-run-kv">
-                <dt>関わり方</dt>
-                <dd>{LEVEL_LABEL[task.level]}</dd>
-                <dt>モデル</dt>
-                <dd>
-                  {info.connection === null
-                    ? "なし"
-                    : `${info.connection.name} · ${info.connection.model}`}
-                </dd>
-                <dt>文脈の長さ</dt>
-                <dd>
-                  {info.connection === null
-                    ? "—"
-                    : `${info.connection.context_tokens.toLocaleString("ja-JP")} トークン`}
-                </dd>
-                {task.budget_tokens !== null && (
-                  <>
-                    <dt>上限</dt>
-                    <dd>
-                      {task.budget_tokens.toLocaleString("ja-JP")} トークン
-                    </dd>
-                  </>
+                          </div>
+                        ))}
+                        {result.unread.length > 0 && (
+                          <details>
+                            <summary>
+                              応答のうち読めなかった行（{result.unread.length}
+                              行）
+                            </summary>
+                            <pre className="ai-preview">
+                              {result.unread.join("\n")}
+                            </pre>
+                          </details>
+                        )}
+                      </>
+                    )}
+                  </section>
                 )}
-                {task.max_iterations !== null && (
-                  <>
-                    <dt>反復</dt>
-                    <dd>最大 {task.max_iterations}回</dd>
-                  </>
+                {task.output === "summary" && (
+                  <SyncPanel
+                    key={task.id}
+                    info={info}
+                    chapters={plot.chapters}
+                    drift={plot.drift}
+                    pending={plot.driftPending}
+                    driftError={plot.driftError}
+                    hidden={plot.driftHidden}
+                    running={plot.summarizeRun}
+                    busy={isRunning || choosing}
+                    result={plot.summarizeResult}
+                    error={plot.summarizeError}
+                    onSummarize={(file, confirmed) =>
+                      plot.onSummarize(task.id, file, confirmed)
+                    }
+                    onCancel={plot.onCancelSummarize}
+                    onAdopt={plot.onAdoptDrift}
+                    onReject={plot.onRejectDrift}
+                  />
                 )}
-              </dl>
-            </section>
-            {task.scope !== null && (
-              <section className="section" aria-label="書く範囲">
-                <h3 className="h-label">書く範囲</h3>
-                <p className="t-small ai-side-note">
-                  スタブと空きのみ。人が書いた行は変更しません。変更が必要な場合は提案として出します。
-                </p>
-              </section>
+              </>
             )}
-            <section className="section" aria-label="文脈の項目">
-              <h3 className="h-label">文脈の項目</h3>
-              <p className="t-small t-2 ai-side-note">
-                {task.context.map((c) => c.kind).join("、")}
-              </p>
-            </section>
-            <section className="section" aria-label="定義">
-              <h3 className="h-label">定義</h3>
-              <span className="mono t-small t-2">{task.path}</span>
-            </section>
-          </aside>
-        </>
+          </div>
+        </main>
       )}
     </div>
   );

@@ -1,0 +1,251 @@
+# フェーズ5 作業手順：AI 駆動ワークスペースと執筆・可視化・実制作の拡張（Wave 0〜4）
+
+フェーズ5では、AI パネルの広幅化・ワークベンチ化と土台整備（Wave 0）を起点に、AI 共作の完成（Wave 1）、執筆体験・エディタ UX の磨き込み（Wave 2）、長編・分岐の可視化（Wave 3）、実制作・外部連携・別ウィンドウ（Wave 4）を段階的に実装する。
+
+状態：Wave 0（T5-01〜T5-04、D097）完了（2026-12-30）。次は Wave 1（T5-05〜T5-07）の設計判断を確認して着手する。
+
+---
+
+## 共通方針・制約
+
+1. **scn-studio の原則を守る**：テキストが正（重い独自 DB は持たない）、AI は共作者（人が書いた行・値を黙って上書きせず提案として出す）、ローカル LLM／クラウド API／外部 CLI（`claude`・`codex`・`agy`）の全対応、定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要（D093・D094）。
+2. **サンプル作品は一切変更しない**：`samples/houkago/` と `samples/amayadori/` には手を付けない。
+3. **計画と決定記録の整備**：各 Wave の着手前に詳細仕様と設計判断を整理し、合意後に `docs/decisions.md`（D097 以降）へ記録してから実装に入る。
+4. **検証とレビューの運用**：
+   - 開発中は変更箇所に絞ったテスト（`cargo test -p scn-core --test integration <対象>`、`cargo clippy -p <対象>`、`pnpm -C app test` 等）のみを実行し、`./scripts/check-all` は各 Wave のコミット前最終ゲートで **1 回だけ** 通す。
+   - 各 Wave 完了時に `/tri-review`（Gemini 敵対的サブエージェント＋Codex CLI＋Claude CLI の 3 者並列。外部レビューの品質が低い場合は Gemini のレビューを厚くする）を実施し、有効指摘を全件修正＋回帰テストを追加する。
+   - 10〜15 ファイル単位の論理コミットに分割してローカル `main` へ積む（`git push` は指示があるまで行わない）。
+5. **デザイン・IME の既存規約**：
+   - 画面 CSS はすべて `tokens.css` のトークン経由（`app/test/styles.test.ts` の制約を守る）。
+   - 日本語入力（IME）の変換中は解析・補完・ショートカット・画面差し替えを発火させない（`.claude/rules/frontend.md`）。
+
+---
+
+## 全体ロードマップ（Wave 0〜4）
+
+```
+Wave 0（土台整備 ＋ AI 画面広幅化）
+  T5-01 巨大ファイルの機能別分割 [13]
+  T5-02 補完・定義へ移動の scn-core 一本化 [13 / X11]
+  T5-03 右パネルのドラッグリサイズ・幅プリセット・Container Queries ＋ AI フォーカスモード [AI-1, AI-2]
+  T5-04 「AI」画面（AiScreen）のワークベンチ化 [AI-3]
+        │
+        ▼
+Wave 1（AI 共作の完成）
+  T5-05 影響確認（T4-41）の指摘から修正案生成へ直接接続 [2]
+  T5-06 深掘り・見直し・影響確認を設定DBの他型へ横展開 [1]
+  T5-07 本文エディタ右パネルでの 1 クリック AI 支援 [3]
+        │
+        ▼
+Wave 2（執筆体験・エディタ UX の磨き込み）
+  T5-08 テーマ切替（ライト／ダーク／セピア等の紙色モード） [7]
+  T5-09 エディタ内ホバー辞書 ＋ 企画書エンディングのフォーム直接編集 [8]
+  T5-10 エディタ連動ミニライブステージ [4]
+  T5-11 執筆進捗バー ＋ Git 履歴／退避スナップショットの差分比較＆部分復元 [9]
+  T5-12 素材画面のサムネイル一覧 ＋ D&D ファイル割り当て [10]
+        │
+        ▼
+Wave 3（長編・分岐の可視化）
+  T5-13 俯瞰ダッシュボード（出番マトリクス・伏線タイムライン・変数推移） [5]
+  T5-14 キャラクター相関図（@xyflow/react 自動描画・設定DB双方向ジャンプ） [6]
+        │
+        ▼
+Wave 4（実制作・外部連携・別窓）
+  T5-15 行コメント・多言語翻訳・収録ボイス再生・台本絞り込み [11 / X9, N7]
+  T5-16 作品専用 MCP サーバー（scn mcp）＋ scn provenance --record [12 / X5, Y7]
+  T5-17 AI パネルの別ウィンドウ切り出し [AI-4]
+```
+
+| Wave | ID | 要件番号 | 内容 | 主な対象層 |
+| --- | --- | --- | --- | --- |
+| Wave 0 | T5-01 | `[13]` | 巨大ファイルの機能別分割 | `scn-core`, `scn-app`, `app` |
+| Wave 0 | T5-02 | `[13]` (X11) | 補完・定義へ移動の `scn-core` 一本化 | `scn-core`, `scn-app`, `app` |
+| Wave 0 | T5-03 | `AI-1, AI-2` | 右パネルのリサイズ・幅プリセット・広幅レイアウト ＋ AI フォーカスモード | `app` |
+| Wave 0 | T5-04 | `AI-3` | 「AI」画面（`AiScreen`）のワークベンチ化 | `app` |
+| Wave 1 | T5-05 | `[2]` | 影響確認の指摘カードから修正案生成（`diff` / `field_candidates` / `plot`）へ直接接続 | `scn-core`, `scn-app`, `app` |
+| Wave 1 | T5-06 | `[1]` | 深掘り・一括見直し・影響確認を設定DB他型（`relationship`・`foreshadow`・世界観・組織等）へ横展開 | `scn-core`, `scn-cli`, `scn-app`, `app` |
+| Wave 1 | T5-07 | `[3]` | 本文エディタ右パネルの 1 クリック AI 支援（口調・設定矛盾・選択言い換え・続き3方向・スタブ下書き） | `scn-core`, `scn-app`, `app` |
+| Wave 2 | T5-08 | `[7]` | テーマ切替（ライト／ダーク／セピア等の紙色モード、`tokens.css` 拡張） | `app` |
+| Wave 2 | T5-09 | `[8]` | エディタ内ホバー辞書（`navigate::hover`）＋ 企画書エンディングのフォーム直接編集 | `scn-core`, `scn-app`, `app` |
+| Wave 2 | T5-10 | `[4]` | エディタ連動ミニライブステージ（右パネル上部でカーソル行の舞台をリアルタイム表示） | `scn-core`, `scn-app`, `app` |
+| Wave 2 | T5-11 | `[9]` | 執筆進捗バー（想定文字数に対する全体／ルート／章進捗・スタブ残数）＋ Git 履歴／スナップショット差分比較＆部分復元 | `scn-core`, `scn-app`, `app` |
+| Wave 2 | T5-12 | `[10]` | 素材画面のサムネイル一覧（背景・立ち絵差分グリッド）＋ D&D ファイル割り当て | `scn-core`, `scn-app`, `app` |
+| Wave 3 | T5-13 | `[5]` | 俯瞰ダッシュボード（章×キャラ出番マトリクス・伏線タイムライン・ルート別変数推移） | `scn-core`, `scn-app`, `app` |
+| Wave 3 | T5-14 | `[6]` | キャラクター相関図（`@xyflow/react` 自動描画・設定DB双方向ジャンプ） | `scn-core`, `scn-app`, `app` |
+| Wave 4 | T5-15 | `[11]` (X9, N7) | 行IDベース行コメント・多言語翻訳（`i18n/<lang>.yaml`）・収録ボイス再生・台本絞り込み | `scn-core`, `scn-cli`, `scn-app`, `app` |
+| Wave 4 | T5-16 | `[12]` (X5, Y7) | 作品専用 MCP サーバー（`scn mcp`）＋ `scn provenance --record` | `scn-core`, `scn-cli` |
+| Wave 4 | T5-17 | `AI-4` | AI パネルの別ウィンドウ切り出し（マルチウィンドウ同期） | `scn-app`, `app` |
+
+---
+
+## Wave 0 詳細仕様（土台整備 ＋ AI 画面広幅化）
+
+Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レイアウトの上で進めるための基盤整備。まず以下の 4 タスクを順に実装する。
+
+### T5-01 巨大ファイルの機能別分割（`[13]` 前半）
+
+**目的**：読み込み・編集・レビューコストの高い巨大ファイルを責務ごとに分割し、Wave 1 以降の改修を安全かつ高速に行えるようにする。外部 API・振る舞いは一切変えない（純粋リファクタリング）。
+
+**対象と分割構成（実測行数ベース）**
+
+1. **`app/src/App.tsx`（2,560 行 → 1,871 行、関連フックと共有ストアを分離）**
+   - `app/src/app/useWorkspaceSession.ts`：作品を開く・作る・最近開いた作品・ファイル監視（`workspace-changed`）・章バッファ／保存／外部変更マージ・閉じる前の未保存確認
+   - `app/src/app/usePanelLayout.ts`：窓幅監視（`isNarrow`）・右パネル開閉／ドロワー・画面別リサイズ幅・AI フォーカスモード（T5-03 の土台）
+   - `app/src/app/useGlobalShortcuts.ts`：グローバルキーボードショートカット（`⌘K`・`⌘P`・`⌘⇧F`・`⌥⌘B`・`⌥⌘A`・`⌘1〜9`・`⌘,`・`⌘O`・`⌘N`・IME 変換中ガード）
+   - `app/src/app/EditorWorkspace.tsx`：本文画面（左 `SceneList`・中央 `ModeBar`/`ConflictBar`/`Editor`/`MergePanel`・右 `ContextPanel`）のレンダリング切り出し
+   - `app/src/app/useCharacterDevStore.ts`（T5-04 で共有抽出）：設定DB と AI ワークベンチ間で共有するキャラ深掘り状態・採用キュー・Undo・差分
+2. **`app/src-tauri/src/lib.rs`（786 行 → 290 行）および `app/src-tauri/src/ai.rs`（1,385 行 → 4 モジュール）**
+   - `app/src-tauri/src/state.rs`：`AppState`・`AutoTarget`・`AutoGuard`・`AiCancel`・`AiRunGuard`・排他チェック（`refuse_during_auto` / `refuse_settings_during_auto`）・`locked` / `open_workspace` / `json_response`
+   - `app/src-tauri/src/analyze.rs`：`analyze_summary`・`with_ir`・`with_export_ir`・`with_index`・`export_ir`（64MB スタックスレッド解析）
+   - `app/src-tauri/src/prefs.rs`：`recent_projects`・`view_modes` / `set_view_mode`・`dev_settings` / `dev_report`
+   - `app/src-tauri/src/ai/`（モジュールディレクトリ化）：
+     - `mod.rs`（共有定数・設定ロック・`ai_settings_file`）
+     - `connections.rs`（接続状態・端末設定保存・API キー・モデル一覧・接続テスト・CLI 検出）
+     - `tasks.rs`（タスク一覧・接続選択・`task_for` リクエスト解釈・`ai_prepare`・`ai_run`・キャンセル）
+     - `adopt.rs`（提案ファイル読込・差分採用・項目採用・あらすじ採用・分岐／骨格採用・要約同期）
+3. **`crates/scn-core/src/ai/connection.rs`（1,579 行 → 5 モジュール）**（`pub use` で既存の外部パス `scn_core::ai::connection::*` と `scn_core::ai::*` を 100% 維持）
+   - `mod.rs`（定数・基本 enum `Provider`/`Effort`/`Via`・公開 re-export）
+   - `machine.rs`（`MachineSettings`・`CliOverride`・`Override`・`TaskOverride`・`CloudSettings`・`ai.toml` 読み書き）
+   - `resolve.rs`（`Connection`・`builtin_connection_decls`・`effective_decls*`・`resolve*`・ホスト／ループバック判定・プレースホルダモデル検証）
+   - `routing.rs`（`ready_connections*`・フォールバック解決・`task_connection*`・`default_connection`）
+   - `status.rs`（`ConnectionStatus`・`connection_statuses*`）
+4. **`app/src/preferences/PreferencesScreen.tsx`（1,237 行 → 353 行）**
+   - `app/src/preferences/ConnectionCard.tsx`（接続先 1 件分の編集カード：API / 外部 CLI 切替、キーチェーン、CLI 確認・接続テスト）
+   - `app/src/preferences/ConnectionOverrideFields.tsx`（端末上書き詳細：接続の種類、URL、モデル一覧取得、文脈・出力上限、考える量、構造化出力）
+   - `PreferencesScreen.tsx` 本体はページ構成・表示設定・作品設定・キー一覧と状態調停のみ（353 行）
+
+**完了条件**
+- [x] 分割後の各モジュールが単一責務になり、公開シンボルと既存挙動に退行がない
+- [x] 分割前と同等の Rust / フロント全テストが通る
+
+---
+
+### T5-02 補完・定義へ移動の `scn-core` 一本化（`[13]` 後半・X11）
+
+**目的**：アプリ（TS）とコア／LSP（Rust）の 2 か所に重複していた補完規則と定義解決を `scn-core`（`complete.rs`・`navigate.rs`）へ一本化し、今後の Wave 1〜4（ホバー辞書・翻訳・コメント・新ディレクティブ等）での仕様乖離を根絶する。
+
+**設計**
+1. **`crates/scn-core/src/complete.rs` の拡張**
+   - `CompleteOptions { allow_create_stub: bool }` を追加（LSP は `false`、アプリは `true`）。
+   - `Completion` に `action: CompletionAction`（`Insert` | `CreateStub { scene_id: String }`）と UTF-16 オフセット変換用フィールド（または Tauri 境界で UTF-16 `from`/`to`/`cursor` へ変換）を追加。
+   - 行単位で呼べる軽量関数 `complete_line(project, scenes, before, after, opts)` を切り出し、既存の `complete_at` はその薄いラッパーにする。これによりアプリからの補完リクエストは「現在行の `before` / `after`（数十〜数百バイト）」だけを送ればよく、章全文の再転送やプロジェクト再解析を避けて 1〜2ms 程度で応答できる。
+   - `scenes` は最新エディタ内の未保存見出しも含められるよう、アプリから現在章のシーン一覧または Workspace 内の最新解析結果を使う。
+2. **`crates/scn-core/src/navigate.rs` の拡張**
+   - `DefinitionTarget` enum を追加：`Scene { id, file, span }` / `Entry { type_id, id, path, span }` / `Variable { key, file, span }`。
+   - 既存の `definition()` は `definition_target()` から `Place` を組み立てる形に統一。
+   - アプリで未保存編集中の章でも正確に解決できるよう、必要なら対象ファイルの最新バッファテキストを受け取って解決するヘルパー（`definition_in_buffer`）を用意。
+3. **Tauri IPC（`app/src-tauri/src/story.rs`）**
+   - `editor_complete(before, after, scenes)`：現在行に対する補完候補（UTF-16 置換範囲・挿入文字列・カーソル位置・`create_stub` 種別）を返す軽量コマンド。
+   - `editor_definition(file, text, offset)`：フロント側 `PositionMap.utf16ToByte` で CRLF ズレなく変換した UTF-8 バイト位置を受け取り、`DefinitionTarget` を返す（`Scene` ならエディタ内ジャンプ、`Entry` なら設定DBで該当エントリを開く、`Variable` なら変数画面で該当変数を選択・スクロール）。
+4. **フロント側（`app/src/editor/complete.ts`・`navigate.ts`・`Editor.tsx`）**
+   - `complete.ts` の重複した全規則（ディレクティブ・引数・キャラ・変数・シーンID・`{se`・`suggestSceneIds`）を削除し、`editor_complete` IPC を呼ぶ薄い非同期 `CompletionSource` へ置き換える（`stubText` の適用と `context.aborted`／IME 変換中ガード・章切替競合ガードを維持）。
+   - `navigate.ts` の Lezer 依存ロジックを削除し、`editor_definition` IPC へ統一。F12 / ⌘-クリックで **シーン・キャラ（話者だけでなく `@立ち絵`・`@退場` も）・設定DBエントリ・変数宣言** すべてへジャンプできるようにする。
+   - 既存の `app/test/assist.test.ts` はコア側テスト（`crates/scn-core/tests/navigate.rs`）＋アダプタ単体テストへ移行・拡充し、LSP とアプリの規則一致を保証する。
+
+**完了条件**
+- [x] `scn-core::complete` / `scn-core::navigate` がアプリと `scn-lsp` の単一ソースになる
+- [x] アプリの補完（スタブ作成候補・キャラ括弧展開・命令連続補完・IME 安全）と定義へ移動（シーン・キャラ・エントリ・変数）に自動テストがある
+- [x] 補完 IPC が現在行のみ転送する軽量パスであり、変換中に発火しない
+
+---
+
+### T5-03 右パネルのリサイズ・幅プリセット・広幅レイアウト ＋ 「AI フォーカス」モード（AI-1, AI-2）
+
+**目的**：全画面の `.ctx-column` の `300px` 固定幅を解消し、AI 駆動作業で複数案比較・差分確認・影響スキャンをストレスなく行えるようにする。
+
+**設計**
+1. **右パネルのドラッグリサイズ ＋ 幅の記憶（AI-1）**
+   - 共通コンテキスト・部品 `app/src/shell/PanelLayoutContext.tsx`（`<PanelResizeHandle />`・`<PanelWidthBar />`）と状態管理 `app/src/shell/layout.ts` 拡張を導入。
+   - 対象：`CONTEXT_SCREENS` の全画面の `.ctx-column`。
+   - **リサイズハンドル**：`.ctx-column` 左端に `6px` 幅の操作帯（視覚的には `1px` 境界線、ホバー／ドラッグ時に `--accent` ハイライト、`role="separator"`・`aria-orientation="vertical"`・キーボード左右矢印 `±24px`、`Home`/`End` で標準／最大にも対応）。
+   - **幅の範囲とクランプ**：最小 `300px`、最大は `min(ウィンドウ幅 × 0.65, ウィンドウ幅 - レール幅 - 左一覧幅 - 中央最小幅 340px)`。ウィンドウリサイズ時も安全にクランプし、中央ペインが潰れないようにする。
+   - **記憶**：画面ごと（`Record<Screen, number>`）に `localStorage`（`scn-studio.panel-widths`）へ保存。
+   - **CSS 変数**：`tokens.css` に `--ctx-width: var(--w-context);` を追加（`styles.test.ts` 準拠）し、`.app .ctx-column` の幅を `var(--ctx-width)` で制御。
+2. **ワンクリック幅プリセット ＋ Container Queries による広幅自動レイアウト（AI-1）**
+   - 右パネルのヘッダ（`.panel-head` 右端）にコンパクトな幅切替コントロールを配置：
+     - **標準**（`320px`）
+     - **半々**（作業領域の `50%`）
+     - **ワイド**（作業領域の `62%`）
+   - `.ctx-column` に `container-type: inline-size; container-name: ctx-panel;` を設定。
+   - **`@container ctx-panel (min-width: 520px)` 以降の自動広幅化**：
+     - 複数案カード（`CharacterDevPanel` の案出し・`IdeaBrainstorm`・`PlotAiPanel` の箱の案）：2 列グリッド（`grid-template-columns: repeat(2, minmax(0, 1fr))`）
+     - 変更前後の差分表示（`CharacterOverhaulTab`・`FieldProposals`・`ProposalPanel`・`SyncPanel`）：縦積みから「変更前（左）｜変更後（右）」の 2 カラム比較へ自動切替
+     - `CharacterImpactTab` の影響サマリカード（4 列）と指摘カードのアクション配置・逆引きリストの横並び最適化
+     - `720px` 以上では項目キー選択チップやフォーム上部コントロールの 2〜3 列配置を適用
+   - すべての CSS は `tokens.css` 準拠（直書き色・px フォント・影なし）とし `styles.test.ts` を通す。
+3. **「AI フォーカス（主役化）」モード（AI-2）**
+   - **対象画面**：AI パネルを持つ 4 画面（企画 `concept`・プロット/フロー `flow`・設定DB `bible`・本文 `text`）。
+   - **起動**：各画面の右パネルヘッダにある「AI フォーカス」トグルボタン、コマンドパレット、またはショートカット **`⌥⌘A`（`Alt-Mod-A`）**。
+   - **レイアウト動作**：
+     - `.app[data-ai-focus="on"]` により、その画面の左一覧（`.list-column`）を自動で折りたたみ、中央の対象ペイン（フォーム／本文／プロット／企画）と右 AI パネルを **`40% : 60%`** の 2 ペインへ切替（リサイズハンドルで比率の微調整も可）。
+     - 右パネルが閉じていた場合は自動で開く。
+     - 集中モード（`viewPrefs.focus`）とは相互排他または AI フォーカス優先（本文画面で集中モード中に AI フォーカスを押したら右 AI パネルを出した 2 ペインへ移る）。
+   - **復帰**：トグルボタン再クリック、`⌥⌘A`、**`Esc`**（IME 変換中・モーダル／オーバーレイ／入力欄内メニューが開いているときはそちらを優先し誤爆しない）、または別画面への遷移で、直前の左一覧と画面ごとのリサイズ幅へきれいに復帰。
+
+**完了条件**
+- [x] 全画面の `.ctx-column` がドラッグ＆キーボードでリサイズでき、画面ごとに幅を記憶する
+- [x] 幅プリセット（標準／半々／ワイド）と Container Queries（520px 以上で 2 列案カード・左右比較差分）が動作する
+- [x] 企画・プロット・設定DB・本文の 4 画面で「AI フォーカス（40:60＋左一覧自動折りたたみ）」と `Esc`／再クリック復帰が動作する
+- [x] `layout.ts` の幅クランプ・プリセット・AI フォーカス状態遷移テストと `styles.test.ts` が通る
+
+---
+
+### T5-04 「AI」画面（`AiScreen`）のワークベンチ化（AI-3）
+
+**目的**：現在の「AI」画面でキャラ深掘り・見直し・影響確認・プロット AI タスクを選んだときに「設定DB／プロット画面で実行してください」という案内止まり（`AiScreen.tsx:565-578`）になっている制約を解消し、広い中央領域で全種類の AI タスクをそのまま実行・比較・採用・Undo できる統合ワークベンチへ進化させる。
+
+**設計**
+1. **対象セレクタバー（中央ワークベンチ上部）**
+   - 選択中のタスク種別に応じて対象セレクタを動的に表示：
+     - **設定DB／キャラ深掘り系**（`character_candidates` / `character_questions` / `character_from_answers` / `character_dialogue` / `character_dialogue_reflect` / `character_overhaul` / `character_impact_scan`）：キャラクター（将来 Wave 1 では任意のエントリ）選択ドロップダウン ＋ 「設定DBで開く →」ジャンプボタン ＋ 対象キャラの現在設定サマリ折りたたみプレビュー
+     - **プロット AI 系**（`draft_plot` / `plot_sync` / `plot_alternatives` / `plot_review` / `route_skeleton`）：ルート（列）選択・（`plot_alternatives` では）基準カード選択 ＋ 「プロットで開く →」ジャンプボタン
+     - **本文系**（`scene` を要求する指摘・言い換え・分岐案・スタブ下書き・要約）：既存のシーンセレクタ ＋ 「本文で開く →」ジャンプボタン
+     - **企画系**（`concept_questions` / `idea_sort` / `idea_brainstorm` / `draft_concept`）：企画書・アイデアメモ件数サマリ ＋ 「企画で開く →」ジャンプボタン
+2. **中央領域での直接実行・比較・採用（二重実装しない共有設計）**
+   - 中央領域 `.ai-run-main` にも `container-type: inline-size; container-name: ctx-panel;` を付与し、T5-03 の Container Queries（2 列案カード・左右比較差分）をそのまま共有する。
+   - **キャラ深掘り系タスク**：`CharacterDevPanel` を「単一サブタブ表示（タスクに連動）または 5 タブ切替」できる共有コンポーネントとして `AiScreen` へ組み込み、状態（`useAiAdapters`・採用・Undo・スナップショット・影響スキャン）を `BibleScreen` と同一ソースで共有する（`AiScreen` で採用した内容や Undo スタックが `BibleScreen` とも整合する）。
+   - **プロット AI 系タスク**：`PlotAiPanel` のセクション（あらすじ／箱割り／箱の案／点検／ネタ出し）を `AiScreen` の中央領域でそのまま実行・採用・差し替えできるように接続する。
+   - **本文・企画・設定下書き・自律**：既存の実行・差分採用・フィールド採用・自律パネルも Container Queries で左右比較対応にし、1 画面で全 AI ワークフローが完結するようにする。
+3. **右カラム（「実行の設定」）の整理（D097 確定）**
+   - 「実行の設定」は常設の右 300px カラムから外し、中央ヘッダ内の折りたたみ詳細へ移して、AI 画面を常に **2 カラム（左タスク一覧 ＋ 最大幅の中央ワークベンチ）** とする。`CONTEXT_SCREENS` からも `ai` を外し、中央ワークベンチを最大限広く使う。
+
+**完了条件**
+- [x] `AiScreen` からキャラ深掘り（案出し・問い返し・試し掛け合い・見直し・影響確認）・プロット AI・本文 AI・企画 AI のすべてを対象選択→実行→比較→採用まで完結できる
+- [x] `AiScreen` と設定DB／プロット画面で結果・採用・未保存状態・設定再読込が矛盾なく同期する
+- [x] `app/test/workbench.test.ts` にワークベンチ対象解決・タスクルーティングのテストがある
+
+---
+
+## Wave 0 設計判断（2026-12-30 合意済み・D097）
+
+以下の 4 点はすべて推奨案で合意し、`docs/decisions.md`（D097）へ記録済み：
+
+1. **「AI フォーカス」モード**：ショートカットは `⌥⌘A`（`Alt-Mod-A`、右パネル開閉 `⌥⌘B` と対）。狭い窓（1280px 未満）でもドロワーにせず左一覧非表示の 2 ペイン（対象 40% ： AI パネル 60%）へ切り替え、`Esc`（IME 変換中・ダイアログ表示中を除く）／再クリック／画面遷移で復帰。
+2. **「AI」画面（`AiScreen`）の右カラム「実行の設定」**：ヘッダ内の折りたたみ詳細へ移し、AI 画面を常に **2 カラム（左タスク一覧 ＋ 最大幅の中央ワークベンチ）** にする。
+3. **補完の `scn-core` 一本化（T5-02 / X11）**：補完は現在行のカーソル前後文字列（`before` / `after`）のみを送る軽量 IPC（`editor_complete`）で 1〜2ms 応答と IME 安全性を両立。定義へ移動（`editor_definition`）のみ現在章の最新テキストと `PositionMap` 変換済み UTF-8 バイト位置を送る。
+4. **T5-01 巨大ファイル分割の対象範囲**：指定 4 ファイル（`App.tsx`・`lib.rs`・`connection.rs`・`PreferencesScreen.tsx`）に加え、1,385 行に肥大化している `app/src-tauri/src/ai.rs` も同時にモジュール分割する。
+
+---
+
+## Wave 1〜4 概要メモ（各 Wave 着手前に詳細化）
+
+### Wave 1（AI 共作の完成）
+- **T5-05 `[2]` 影響確認 → 修正案生成**：`ImpactFinding` カードに「修正案を作る」ボタンを追加。`scene` 指摘なら該当シーンと変更差分を渡して行差分（`diff`）、他エントリ（`character`/`relationship`/`foreshadow`/`entry`）なら対象エントリへの `field_candidates`、あらすじ（`synopsis`）なら `plot` 提案を生成し、既存の採用・Undo フローへ直接接続する。
+- **T5-06 `[1]` 設定DB他型への深掘り横展開**：`CharacterDevPanel` を型汎用 `EntryDevPanel` へ発展させ、`relationship`・`foreshadow`・`world_rule`・`organization`・`place`・`item`・`term` およびカスタム型でも観点プリセット自動適応・案出し・問い返し・見直し・影響確認が動くようにする（掛け合いはキャラクター型／関係性型［関係する2キャラ間］に対応）。
+- **T5-07 `[3]` 本文エディタ右パネルの 1 クリック AI 支援**：`ContextPanel` に「AI」タブ（または節）を追加し、今のシーンに対する口調チェック・設定矛盾チェック・スタブ下書き、選択範囲の言い換え（インライン差分採用）、カーソル位置の続き 3 方向数行提案（新規組み込みタスク）を 1 クリックで実行・採用できるようにする。
+
+### Wave 2（執筆体験・エディタ UX の磨き込み）
+- **T5-08 `[7]` テーマ切替**：`tokens.css` にライト（既定）／ダーク／セピア（紙色）等のテーマセット（`data-theme`）を定義し、`viewPrefs` と環境設定・コマンドパレットから切替可能にする（CodeMirror 構文ハイライト・プレビュー別窓とも同期、`styles.test.ts` 対応）。
+- **T5-09 `[8]` ホバー辞書 ＋ 企画書エンディング直接編集**：CodeMirror の `hoverTooltip` で `scn-core::navigate::hover`（キャラ・変数・用語・シーン要約）を表示（IME 変換中は非表示）。企画画面のエンディング一覧（`concept.md` の `endings`）をソース編集なしでフォーム追加・編集・並べ替え・削除できるようにする。
+- **T5-10 `[4]` エディタ連動ミニライブステージ**：エディタ右パネル上部に折りたたみ可能な小型プレビュー枠を置き、カーソル行時点の背景・立ち絵・メッセージ枠をコアの最短経路／状態評価からリアルタイム表示する（重い計算を避けデバウンス・現在シーン内追跡）。
+- **T5-11 `[9]` 執筆進捗バー ＋ Git／スナップショット差分比較＆部分復元**：企画書の想定文字数（`volume.chars`）に対する全体・ルート別・章別の進捗とスタブ残数を可視化。Git コミット履歴および `ideas/` 退避スナップショットと現在の設定・本文を左右差分比較し、項目／行単位で部分復元できる UI を追加する。
+- **T5-12 `[10]` 素材サムネイル一覧 ＋ D&D 割り当て**：素材画面で背景・立ち絵差分を縮小サムネイルグリッド表示し、ファイルまたはフォルダのドラッグ＆ドロップで `assets/` 配下への配置・`catalog.yaml` への安全な割り当て（パストラバーサル防止）を行えるようにする。
+
+### Wave 3（長編・分岐の可視化）
+- **T5-13 `[5]` 俯瞰ダッシュボード**：`scn-core` の索引・解析から、章×キャラの出番・台詞数マトリクス、伏線の仕込み→回収タイムライン、ルート別の好感度・主要変数推移を算出して一覧・グラフ表示し、セルから該当シーンへ直接ジャンプできるようにする。
+- **T5-14 `[6]` キャラクター相関図**：設定DBの `relationship` エントリとキャラ間の参照項目から `@xyflow/react` で相関図を自動描画し、ノード／エッジクリックで設定DBエントリを開いたり、新規関係エントリを作成したりできる双方向連携を実装する。
+
+### Wave 4（実制作・外部連携・別窓）
+- **T5-15 `[11]` 実制作機能（X9・N7）**：行IDをキーにした行コメント（演出・収録メモ）と多言語翻訳ファイル（`i18n/<lang>.yaml`）の仕様・コア・UI、収録済みボイス音声ファイルのプレビュー再生、台本書き出しのキャラ別・再収録候補のみ絞り込みを実装する。
+- **T5-16 `[12]` 作品専用 MCP サーバー ＋ 設定出自記録（X5・Y7）**：`scn mcp` サブコマンド（stdio MCP サーバー：逆引き・影響範囲スキャン・段階2検証・設定DB安全更新・行ID付与など `scn-core` 機能を外部 AI エージェントへ提供）と、`scn provenance --record <ファイル> <項目>`（外部エージェントによる設定項目の出自記録）を実装する。
+- **T5-17 `AI-4` AI パネルの別ウィンドウ切り出し**：プレビューの別ウィンドウ機構（`PREVIEW_WINDOW`・Tauri イベント同期・ウィンドウ終了時復帰）を応用し、AI ワークベンチ／パネルを独立ウィンドウで開いてマルチモニターで本文・設定DBと並べて作業できるようにする。

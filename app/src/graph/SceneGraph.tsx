@@ -124,6 +124,17 @@ interface Props {
   readonly onOpenConcept: () => void;
   /** アイデアメモを書いた（消したスタブを残した・取り消した。企画の画面が読み直す。T4-35）。 */
   readonly onIdeasWritten: () => void;
+  /** あらすじを書いた（AI実行ワークベンチ等が最新あらすじを読み直す。T5-04）。 */
+  readonly onPlotWritten: () => void;
+  /** 共有する骨格候補の採用済み状態（AI実行ワークベンチと二重追加を防ぐ。T5-04）。 */
+  readonly adoptedSkeleton: {
+    readonly run: number;
+    readonly ids: ReadonlySet<string>;
+  } | null;
+  readonly onMarkAdoptedSkeleton: (
+    run: number,
+    addedIds: readonly string[],
+  ) => ReadonlySet<string>;
   /** アイデアメモとあらすじが変わった回数、画面を見せた回数（読み直す。T4-36）。 */
   readonly ideasVersion: number;
   readonly plotVersion: number;
@@ -249,6 +260,9 @@ export function SceneGraph({
   onSelectScene,
   onOpenConcept,
   onIdeasWritten,
+  onPlotWritten,
+  adoptedSkeleton,
+  onMarkAdoptedSkeleton,
   ideasVersion,
   plotVersion,
   shown,
@@ -277,11 +291,6 @@ export function SceneGraph({
   const [withHold, setWithHold] = useState(false);
   /** 「＋ ルート」の欄（T4-36）。 */
   const [routeOpen, setRouteOpen] = useState(false);
-  /** 足した骨格の候補（回の番号と ID。残りを後で足せる。T4-37）。 */
-  const [adoptedCandidates, setAdoptedCandidates] = useState<{
-    readonly run: number;
-    readonly ids: ReadonlySet<string>;
-  } | null>(null);
   /** プロット表示の取り消し（そのセッションの中で複数段。T4-35、R229）。 */
   const [undo, setUndo] = useState<readonly UndoEntry[]>([]);
   /** 動かす・消す前の確かめの欄（T4-35）。 */
@@ -427,11 +436,14 @@ export function SceneGraph({
     setLayout((l) => ({ ...l, scene: apply(l.scene) }));
     setMoved((m) => ({ ...m, scene: apply(m.scene) }));
   };
-  /** 足した骨格の候補（その回の）。 */
-  const adoptedFor = (run: number | undefined): ReadonlySet<string> =>
-    adoptedCandidates !== null && adoptedCandidates.run === run
-      ? adoptedCandidates.ids
-      : new Set();
+  /** 足した骨格の候補（その回の共有採用済み ID と実在シーン ID の合算）。 */
+  const adoptedFor = (run: number | undefined): ReadonlySet<string> => {
+    const merged = new Set<string>(summary.scenes.map((s) => s.id));
+    if (adoptedSkeleton !== null && adoptedSkeleton.run === run) {
+      for (const id of adoptedSkeleton.ids) merged.add(id);
+    }
+    return merged;
+  };
   /** 列に重ねる骨格の候補（その列に頼んで書かずに持ったもの。足したものは除く。T4-37）。 */
   const candidatesOf = (
     columns: readonly { readonly key: string; readonly route: string | null }[],
@@ -944,6 +956,7 @@ export function SceneGraph({
                     body,
                   );
                   reloadSynopses();
+                  onPlotWritten();
                   if (result.kind === "saved") return { kind: "saved" };
                   return {
                     kind: "conflict",
@@ -1123,6 +1136,7 @@ export function SceneGraph({
               try {
                 const result = await writeSynopsis(null, name, null, body);
                 reloadSynopses();
+                onPlotWritten();
                 return result.kind === "saved"
                   ? null
                   : "外で変わっていたので、書きませんでした";
@@ -1247,9 +1261,11 @@ export function SceneGraph({
                       candidate,
                     });
                   }}
-                  onAdoptSummary={async (id, text, shown) => {
+                  onAdoptSummary={async (id, text, shown, expectedRoute) => {
                     const scene = scenesById.get(id);
                     if (scene === undefined) return `シーン ${id} がありません`;
+                    if ((scene.meta.route ?? null) !== expectedRoute)
+                      return `${id} は別のルートへ移動しました。もう一度案を出してください`;
                     // 見せた「今」から変わっていたら書かない（案を見直してもらう）。
                     if ((scene.meta.summary ?? null) !== shown)
                       return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
@@ -1293,6 +1309,7 @@ export function SceneGraph({
                         model,
                       );
                       reloadSynopses();
+                      onPlotWritten();
                       return written.kind === "saved"
                         ? null
                         : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
@@ -1331,17 +1348,20 @@ export function SceneGraph({
                         `AIの箱（${scenes.length}）を足す`,
                         result.changes,
                       );
-                      // 足した候補を覚え、全部を足したら結果を閉じる。
-                      const ids = new Set([
-                        ...adoptedFor(run),
-                        ...scenes.map((s) => s.id),
-                      ]);
-                      setAdoptedCandidates({ run, ids });
-                      const all =
-                        plotAi.skeleton.result?.kind === "ok"
-                          ? plotAi.skeleton.result.skeleton
-                          : [];
-                      if (all.every((s) => ids.has(s.id))) plotAi.onHide(run);
+                      // 足した候補を共有状態へ覚え、全部を足したら結果を閉じる。
+                      const ids = onMarkAdoptedSkeleton(
+                        run,
+                        scenes.map((s) => s.id),
+                      );
+                      const curResult = plotAi.skeleton.result;
+                      if (
+                        curResult?.kind === "ok" &&
+                        curResult.run === run &&
+                        curResult.skeleton.length > 0 &&
+                        curResult.skeleton.every((s) => ids.has(s.id))
+                      ) {
+                        plotAi.onHide(run);
+                      }
                       return null;
                     } catch (e) {
                       return String(e);

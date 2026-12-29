@@ -1074,3 +1074,20 @@
     - 「影響確認」タブでは、直近の一括採用／手編集差分・見直し案の採用前ドライラン差分・変更内容の手入力の3経路からスキャンでき、見直し採用直後にも 1 クリックで影響スキャンへつなげる。
 - 理由：人の頼み（2026-12-29、第2段・第3段の着手）。キャラクターの大幅な路線変更を「退避→一括採用→一括 Undo→作品全体の影響確認」まで 1 つの安全網として貫通させつつ、すべてのデータ型（`FileChange`・`FieldDiffItem`・`ImpactScope`・`ImpactFinding`）を他の設定DB型へもそのまま広げられる素直な形に保つため。
 - 影響：`docs/plan/phase4.md`（T4-40・T4-41）、`crates/scn-core/src/`（`ai/{develop,impact,task,context,run,mod}.rs`・`bible.rs`・`project.rs`・`provenance.rs`・`workspace.rs`・`scaffold.rs`）・`templates/ai/character_{overhaul,impact_scan}.yaml`、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/`（`ai.rs`・`settings.rs`・`story.rs`・`lib.rs`）、`app/src/`（`bible/{characterDev.ts,CharacterDevPanel.tsx,CharacterOverhaulTab.tsx,CharacterImpactTab.tsx,BibleScreen.tsx}`・`ai/`・`app/{useAiAdapters,useAiWorkflow}.ts`・`graph/{SceneGraph,PlotView}.tsx`・`core/`・`App.tsx`・`styles/app.css`）、仕様とガイド（`docs/spec/project-files.md`・`docs/guide/{app,scn}.md`・`docs/progress.md`）。
+
+## D097 フェーズ5 Wave 0（基盤ファイル分割・補完／定義解決のコア一本化・AI パネル広幅化＆ワークベンチ化）（2026-12-30）
+
+- 決定：
+  - **全体ロードマップ**：AI パネル広幅化・ワークベンチ化と機能追加・改善 1〜13 を Wave 0〜4（`docs/plan/phase5.md`、T5-01〜T5-17）に分けて段階的に進める。各 Wave 完了時に `/tri-review`・回帰テスト追加・最終 `./scripts/check-all` 1 回・10〜15 ファイル単位の論理コミットを行う。`samples/houkago/` と `samples/amayadori/` は一切変更しない。
+  - **T5-01（巨大ファイル分割の対象範囲）**：指定 4 ファイル（`app/src/App.tsx`・`app/src-tauri/src/lib.rs`・`crates/scn-core/src/ai/connection.rs`・`app/src/preferences/PreferencesScreen.tsx`）に加え、1,385 行に肥大化している `app/src-tauri/src/ai.rs` も同時に責務別モジュールへ分割する。
+  - **T5-02（補完・定義へ移動の `scn-core` 一本化・X11）**：
+    - 補完は `scn-core::complete::complete_line`（現在行のカーソル前後文字列 `before`/`after` のみを送る軽量 IPC `editor_complete`、スタブ作成候補はアプリのみ有効・LSP は無効）へ一本化し、1〜2ms 応答と IME 安全性を両立する。
+    - 定義へ移動は `scn-core::navigate::definition_target`（現在章の最新テキストと `PositionMap` 変換済み UTF-8 バイト位置を送る `editor_definition`）へ一本化し、シーン・キャラ（話者／`@立ち絵`／`@退場`）・他設定DBエントリ・変数宣言のすべてへ統一ジャンプできるようにする。
+  - **T5-03（右パネル広幅化 ＋ AI フォーカスモード）**：
+    - 全画面の `.ctx-column` 左端にドラッグ＆キーボード対応のリサイズハンドル（`300px` 〜 ウィンドウ幅 `65%`、中央最小幅保護）と画面別幅記憶、幅プリセット（標準／半々／ワイド）、CSS Container Queries（`520px` 以上で複数案 2 列・変更前後左右比較差分等）を導入する。
+    - 企画・プロット・設定DB・本文の 4 画面に「AI フォーカス」モード（ショートカット `⌥⌘A`）を追加する。狭い窓（1280px 未満）でもドロワーにせず左一覧を非表示にした 2 ペイン（対象 40% ： AI パネル 60%）へ切り替え、`Esc`（IME 変換中・ダイアログ表示中を除く）／再クリック／画面遷移で元のレイアウトへ復帰する。
+  - **T5-04（`AiScreen` のワークベンチ化）**：
+    - 「実行の設定」は常設の右 300px カラムから外して中央ヘッダ内の折りたたみ詳細へ移し、AI 画面を常に **2 カラム（左タスク一覧 ＋ 最大幅の中央ワークベンチ）** とする。
+    - 上部に対象セレクタバー（キャラ／エントリ・ルート／カード・シーン／章＋専用画面へのジャンプ）を置き、キャラ深掘り（案出し・問い返し・試し掛け合い・見直し・影響確認）・プロット AI・本文 AI・企画 AI・自律のすべてを広い中央領域でそのまま実行・比較・採用できるようにする（状態と採用・Undo は各画面と共有し二重実装しない）。
+- 理由：人の頼みと判断（2026-12-30。4 点の設計判断はすべて推奨案で合意）。Wave 1〜4 の実装速度・レビュー精度を高めるための構造整理と、AI 駆動作業を主役にした快適なレイアウト基盤を最初に整えるため。
+- 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`ai/connection/`・`complete.rs`・`navigate.rs`・`rename.rs`）、`app/src-tauri/src/`（`lib.rs`・`state.rs`・`analyze.rs`・`prefs.rs`・`ai/`・`story.rs`）、`app/src/`（`App.tsx`・`app/`・`preferences/`・`editor/{complete,navigate,Editor}.ts*`・`shell/{layout.ts,PanelLayoutContext.tsx}`・`ai/{AiScreen,CharacterWorkbench,PlotWorkbench,workbench}.ts*`・`styles/{tokens,app}.css`）。

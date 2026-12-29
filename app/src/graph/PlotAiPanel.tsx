@@ -121,14 +121,17 @@ interface Props {
     at: PlotAt,
     route: string | null,
   ) => void;
-  /** 差し替えの案の要約を採用する（見せた今の要約と違えば書かない）。できなければ誤りの文。 */
+  /** 差し替えの案の要約を採用する（見せた今の要約とルートが変わっていれば書かない）。できなければ誤りの文。 */
   readonly onAdoptSummary: (
     scene: string,
     summary: string,
     shown: string | null,
+    expectedRoute: string | null,
   ) => Promise<string | null>;
   /** 指摘のシーンを選ぶ（カードへ移る）。 */
   readonly onSelectScene: (id: string) => void;
+  /** ルート選択を外側の対象バーで制御する場合（AiScreen ワークベンチ用。T5-04）。 */
+  readonly controlledColumn?: boolean;
 }
 
 export function PlotAiPanel({
@@ -146,9 +149,12 @@ export function PlotAiPanel({
   onAddCandidate,
   onAdoptSummary,
   onSelectScene,
+  controlledColumn = false,
 }: Props) {
   const [picked, setPicked] = useState<string | null>(null);
-  const key = picked ?? initial ?? columns[0]?.key ?? "";
+  const key = controlledColumn
+    ? (initial ?? columns[0]?.key ?? "")
+    : (picked ?? initial ?? columns[0]?.key ?? "");
   const column = columns.find((c) => c.key === key) ?? columns[0];
   const [direction, setDirection] = useState("");
   const [mode, setMode] = useState<PlotAt["kind"]>("after");
@@ -183,20 +189,22 @@ export function PlotAiPanel({
         <AiMark />
         プロットのAI
       </h3>
-      <label className="field">
-        <span className="lbl">ルート（列）</span>
-        <select
-          className="select"
-          value={column.key}
-          onChange={(event) => setPicked(event.target.value)}
-        >
-          {columns.map((c) => (
-            <option key={c.key} value={c.key}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!controlledColumn && (
+        <label className="field">
+          <span className="lbl">ルート（列）</span>
+          <select
+            className="select"
+            value={column.key}
+            onChange={(event) => setPicked(event.target.value)}
+          >
+            {columns.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className="field">
         <span className="lbl">
           方向性
@@ -268,6 +276,7 @@ export function PlotAiPanel({
             defaultChapter={chapterFor(column.key)}
             chapters={chapters}
             dirtyChapters={dirtyChapters}
+            controlledColumn={controlledColumn}
             onHide={ai.onHide}
             onAdopt={onAdoptSkeleton}
           />
@@ -339,7 +348,7 @@ export function PlotAiPanel({
         />
       </div>
       <div className="plot-ai-group">
-        <IdeaBrainstorm ai={brainstorm} route={column.route} />
+        <IdeaBrainstorm key={column.key} ai={brainstorm} route={column.route} />
       </div>
     </section>
   );
@@ -450,6 +459,7 @@ function SkeletonResult({
   defaultChapter,
   chapters,
   dirtyChapters,
+  controlledColumn = false,
   onHide,
   onAdopt,
 }: {
@@ -460,6 +470,7 @@ function SkeletonResult({
   readonly defaultChapter: string | null;
   readonly chapters: readonly string[];
   readonly dirtyChapters: ReadonlySet<string>;
+  readonly controlledColumn?: boolean;
   readonly onHide: (run: number) => void;
   readonly onAdopt: Props["onAdoptSkeleton"];
 }) {
@@ -500,7 +511,9 @@ function SkeletonResult({
   return (
     <div className="plot-ai-result">
       <span className="hint">
-        候補は列に点線のカードで出ています。足すものを選びます。
+        {controlledColumn
+          ? "追加する候補と書き込む章を選びます。"
+          : "候補は列に点線のカードで出ています。足すものを選びます。"}
       </span>
       <ul className="plot-ai-candidates">
         {scenes.map((s) => (
@@ -623,6 +636,11 @@ function CandidatesResult({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const at = result.kind === "ok" ? plotRequestAt(result.request) : null;
+  const scene = at === null ? undefined : sceneOf(at.scene);
+  const current = scene?.meta.summary ?? null;
+  // 結果が初めて表示された時点の要約を固定し、生成後に本文が変わっていたら採用時に検知する。
+  const [shownSummary] = useState<string | null>(() => current);
   if (result.kind === "failed") {
     return (
       <p className="notice notice-danger" role="alert">
@@ -631,7 +649,6 @@ function CandidatesResult({
     );
   }
   if (result.kind !== "ok") return null;
-  const at = plotRequestAt(result.request);
   const candidates = result.plotCandidates ?? [];
   const close = (
     <button
@@ -655,11 +672,17 @@ function CandidatesResult({
       </div>
     );
   }
-  const scene = sceneOf(at.scene);
-  const current = scene?.meta.summary ?? null;
+  const routeChanged =
+    scene !== undefined && (scene.meta.route ?? null) !== route;
   return (
     <div className="plot-ai-result">
       <span className="lbl">{plotAtText(at)}の案</span>
+      {routeChanged && (
+        <p className="notice notice-warn">
+          {at.scene}{" "}
+          は別のルートへ移動したため、この案はそのまま採用できません。もう一度案を出してください。
+        </p>
+      )}
       {at.kind === "replace" && (
         <>
           <span className="lbl">今</span>
@@ -685,17 +708,22 @@ function CandidatesResult({
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={busy || scene === undefined || done.has(i)}
+                disabled={
+                  busy || scene === undefined || routeChanged || done.has(i)
+                }
                 onClick={() => {
                   setBusy(true);
                   setProblem(null);
-                  void onAdoptSummary(at.scene, c.summary, current).then(
-                    (e) => {
-                      setBusy(false);
-                      setProblem(e);
-                      if (e === null) setDone((d) => new Set(d).add(i));
-                    },
-                  );
+                  void onAdoptSummary(
+                    at.scene,
+                    c.summary,
+                    shownSummary,
+                    route,
+                  ).then((e) => {
+                    setBusy(false);
+                    setProblem(e);
+                    if (e === null) setDone((d) => new Set(d).add(i));
+                  });
                 }}
               >
                 {done.has(i) ? "採用しました" : "この要約にする"}
@@ -704,7 +732,7 @@ function CandidatesResult({
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={scene === undefined}
+                disabled={scene === undefined || routeChanged}
                 onClick={() => onAdd(c, at, route)}
               >
                 ここに足す…

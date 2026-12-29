@@ -19,17 +19,15 @@ import {
   useRef,
   useState,
 } from "react";
+import type { CharacterDevStore } from "../app/useCharacterDevStore.ts";
 import {
   addCatalogEntries,
-  adoptFieldProposals,
   createEntry,
   createType,
   entryUsage,
   readBible,
-  restoreBibleFiles,
   setEntryBody,
   setEntryField,
-  snapshotEntry,
   typeTemplates,
   writeEntrySource,
 } from "../core/api.ts";
@@ -42,7 +40,6 @@ import type {
   EntryRef,
   EntryUsage,
   FieldAdoptItem,
-  FieldAdoptMode,
   FieldDiffItem,
   IrDiagnostic,
   SceneSummary,
@@ -51,6 +48,10 @@ import type {
   TypeTemplate,
 } from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
+import {
+  PanelResizeHandle,
+  PanelWidthBar,
+} from "../shell/PanelLayoutContext.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { bibleStatus } from "../shell/status.ts";
 import { AiDraftResult, AiDraftRun, type BibleAi } from "./AiDraftPanel.tsx";
@@ -61,15 +62,7 @@ import {
   type CharacterDevTab,
   type PartnerCharacter,
 } from "./CharacterDevPanel.tsx";
-import {
-  buildDryRunDiffs,
-  EMPTY_DIFFS,
-  EMPTY_UNDO,
-  type EntryUndoRecord,
-  pruneEntryRecordMap,
-  pushEntryUndo,
-  removeEntryUndoById,
-} from "./characterDev.ts";
+import { EMPTY_DIFFS, EMPTY_UNDO } from "./characterDev.ts";
 import {
   FieldInput,
   fieldClass,
@@ -146,13 +139,13 @@ interface Props {
   readonly ai: BibleAi;
   /** キャラクター深掘りAI（T4-39〜T4-41、D095・D096）。 */
   readonly characterDev: CharacterDevAi;
+  /** 作品単位のキャラ深掘りAI共有ストア（AiScreen と Undo・下書き・基準・差分を共有。T5-04）。 */
+  readonly characterDevStore: CharacterDevStore;
   /** プロット表示（あらすじ）を開く（影響スキャンのあらすじ指摘から移動。T4-41）。 */
   readonly onOpenPlot?: (target?: {
     readonly file: string | null;
     readonly route: string | null;
   }) => void;
-  /** アイデアメモ（スナップショット等）を追加した後に他画面へ知らせる（T4-40）。 */
-  readonly onIdeasWritten?: () => void;
 }
 
 type Status =
@@ -180,8 +173,8 @@ export function BibleScreen({
   aiFields,
   ai,
   characterDev,
+  characterDevStore,
   onOpenPlot,
-  onIdeasWritten,
 }: Props) {
   const [data, setData] = useState<BibleData | null>(null);
   const [typeId, setTypeId] = useState<string | null>(null);
@@ -190,48 +183,10 @@ export function BibleScreen({
   const [view, setView] = useState<"form" | "source">("form");
   /** キャラクター表示時の右カラムのタブ（逆引き／キャラ深掘りAI。T4-39、D095）。 */
   const [rightTab, setRightTab] = useState<"usage" | "ai">("usage");
-  /** キャラ深掘りAIのサブタブとエントリ別下書き（タブや他型へ移っても失わない）。 */
+  /** キャラ深掘りAIのサブタブ。 */
   const [charDevTab, setCharDevTab] = useState<CharacterDevTab>("candidates");
   const [charDevFocusSeq, setCharDevFocusSeq] = useState(0);
-  const [charDevDrafts, setCharDevDrafts] = useState<
-    Readonly<Record<string, CharacterDevDraft>>
-  >({});
-  /** 第2段：見直しタブのチェック選択・採用モードを親で保持（影響確認タブとの往復で失わない）。 */
-  const [overhaulUnchecked, setOverhaulUnchecked] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const [overhaulModes, setOverhaulModes] = useState<
-    Readonly<Record<string, FieldAdoptMode>>
-  >({});
-  /** 第2段：退避・採用・Undo の実行中ロック（サブタブ切替をまたいで二重実行を防ぐ）。 */
-  const [charMutating, setCharMutating] = useState(false);
-  /** 第2段：エントリごとのセッション内一括 Undo スタック（T4-40、D096）。 */
-  const [undoByEntry, setUndoByEntry] = useState<
-    Readonly<Record<string, readonly EntryUndoRecord[]>>
-  >({});
-  const undoByEntryRef = useRef(undoByEntry);
-  undoByEntryRef.current = undoByEntry;
-  const undoSeq = useRef(0);
-  /** 第3段：セッションで最初に開いた時点の基準ファイル全文・直近採用差分・採用前ドライラン差分（T4-41）。 */
-  const [baselineByEntry, setBaselineByEntry] = useState<
-    Readonly<Record<string, string>>
-  >({});
-  const [lastDiffByEntry, setLastDiffByEntry] = useState<
-    Readonly<
-      Record<
-        string,
-        { readonly postText: string; readonly diffs: readonly FieldDiffItem[] }
-      >
-    >
-  >({});
-  const [dryRunByEntry, setDryRunByEntry] = useState<
-    Readonly<
-      Record<
-        string,
-        { readonly diffs: readonly FieldDiffItem[]; readonly label: string }
-      >
-    >
-  >({});
+  const readSeqRef = useRef(0);
   /** 作品切替によるアンマウント後にキュー済み書き込みが他作品へ漏れないよう監視する。 */
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -290,22 +245,6 @@ export function BibleScreen({
     },
     [onSourceUnsaved],
   );
-  const patchCharDevDraft = useCallback(
-    (
-      entryPath: string,
-      fallback: CharacterDevDraft,
-      patch: Partial<CharacterDevDraft>,
-    ) => {
-      setCharDevDrafts((prev) => ({
-        ...prev,
-        [entryPath]: {
-          ...(prev[entryPath] ?? fallback),
-          ...patch,
-        },
-      }));
-    },
-    [],
-  );
   const onRightTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
@@ -332,16 +271,23 @@ export function BibleScreen({
       .catch(() => setTemplates([]));
   }, []);
 
-  // 読む（開いたとき、設定が外で変わったとき）。
+  // 読む（開いたとき、設定が外や他画面で変わったとき）。世代番号で古い応答を捨てる。
+  const syncFromBible = characterDevStore.syncFromBible;
   useEffect(() => {
     void settingsVersion;
+    const seq = ++readSeqRef.current;
     readBible()
       .then((d) => {
+        if (seq !== readSeqRef.current) return;
+        latest.current = d;
         setData(d);
         setError(null);
+        syncFromBible(d);
       })
-      .catch((e: unknown) => setError(String(e)));
-  }, [settingsVersion]);
+      .catch((e: unknown) => {
+        if (seq === readSeqRef.current) setError(String(e));
+      });
+  }, [settingsVersion, syncFromBible]);
 
   // 型の一覧：型の定義と、型の定義の無いフォルダ（W804）。キャラクターの型は、定義もフォルダも無くても
   // 出す（未登録の話者を登録できるように）。
@@ -443,24 +389,6 @@ export function BibleScreen({
   // 逆引きを取り直す（エントリを選んだとき、設定や本文が変わったとき）。
   const entryPath = entry?.path ?? null;
   const entryText = file?.text ?? null;
-  // 削除・改名されたエントリのセッション状態（基準テキスト・Undo・差分・ドライラン・下書き）を取り除く。
-  useEffect(() => {
-    if (data === null) return;
-    const valid = new Set(data.files.map((f) => f.path));
-    setBaselineByEntry((prev) => pruneEntryRecordMap(prev, valid));
-    setUndoByEntry((prev) => pruneEntryRecordMap(prev, valid));
-    setLastDiffByEntry((prev) => pruneEntryRecordMap(prev, valid));
-    setDryRunByEntry((prev) => pruneEntryRecordMap(prev, valid));
-    setCharDevDrafts((prev) => pruneEntryRecordMap(prev, valid));
-  }, [data]);
-
-  // エントリを初めて開いた時点のテキストをセッション基準として記憶する（手編集の差分スキャン用。T4-41）。
-  useEffect(() => {
-    if (entryPath === null || entryText === null) return;
-    setBaselineByEntry((prev) =>
-      entryPath in prev ? prev : { ...prev, [entryPath]: entryText },
-    );
-  }, [entryPath, entryText]);
   useEffect(() => {
     void scenes;
     void data;
@@ -507,8 +435,10 @@ export function BibleScreen({
   /** 書いた結果を画面に入れる。 */
   const applied = useCallback(
     (result: BibleWritten): EntryEdit => {
+      readSeqRef.current += 1;
       latest.current = result.bible;
       setData(result.bible);
+      syncFromBible(result.bible);
       onWritten(result);
       const edit = result.edit;
       if (edit.kind === "conflict") {
@@ -524,24 +454,11 @@ export function BibleScreen({
       }
       return edit;
     },
-    [onWritten],
+    [onWritten, syncFromBible],
   );
 
   /** 手編集や外部保存の後に古い採用差分・ドライランを無効化する。 */
-  const clearTransientDiffs = useCallback((target: string) => {
-    setLastDiffByEntry((prev) => {
-      if (!(target in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[target];
-      return copy;
-    });
-    setDryRunByEntry((prev) => {
-      if (!(target in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[target];
-      return copy;
-    });
-  }, []);
+  const clearTransientDiffs = characterDevStore.clearTransientDiffs;
 
   /** 書き込みを順に行う。`write` は書く時点で呼ぶ（null を返せば書かない）。 */
   const enqueue = useCallback(
@@ -636,22 +553,6 @@ export function BibleScreen({
       ? "ソース表示に未保存の変更があります。保存するかフォーム表示へ戻してから採用します"
       : null;
 
-  const toggleOverhaulUnchecked = useCallback((slotKey: string) => {
-    setOverhaulUnchecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(slotKey)) next.delete(slotKey);
-      else next.add(slotKey);
-      return next;
-    });
-  }, []);
-
-  const setOverhaulMode = useCallback(
-    (slotKey: string, mode: FieldAdoptMode) => {
-      setOverhaulModes((prev) => ({ ...prev, [slotKey]: mode }));
-    },
-    [],
-  );
-
   const adoptCharacterBatch = (
     items: readonly FieldAdoptItem[],
     task: string,
@@ -662,12 +563,7 @@ export function BibleScreen({
       readonly overhaulSlotKeys?: readonly string[];
       readonly decisionKeys?: readonly string[];
     },
-  ): Promise<{
-    readonly error: string | null;
-    readonly changedCount: number;
-    readonly snapshotFile: string | null;
-    readonly snapshotProblem: string | null;
-  }> => {
+  ) => {
     if (entry === null || file === null) {
       return Promise.resolve({
         error: "エントリが選ばれていません",
@@ -684,7 +580,6 @@ export function BibleScreen({
         snapshotProblem: null,
       });
     }
-    // クリック時点で表示していたスナップショットを seen に固定する（直前の blur 保存を黙って上書きしない）。
     const seen = file.text;
     if (seen === null) {
       return Promise.resolve({
@@ -694,202 +589,24 @@ export function BibleScreen({
         snapshotProblem: null,
       });
     }
-    const target = entry.path;
-    const snapReason = options?.snapshotReason ?? null;
-    const overhaulSlotKeys = options?.overhaulSlotKeys;
-    const decisionKeys = options?.decisionKeys;
-
-    return new Promise((resolve) => {
-      queue.current = queue.current.then(async () => {
-        if (!mountedRef.current) {
-          resolve({
-            error: "作品が切り替わりました",
-            changedCount: 0,
-            snapshotFile: null,
-            snapshotProblem: null,
-          });
-          return;
-        }
-        setCharMutating(true);
-        let snapshotFile: string | null = null;
-        let snapshotProblem: string | null = null;
-        try {
-          // 1. 退避オプションが有効なら、先行するフォーム保存がすべて完了した直後に同一キュー内で退避する。
-          if (snapReason !== null) {
-            const cur = latestFile(target);
-            const curEntry = cur?.entry ?? null;
-            const willChange =
-              curEntry === null ||
-              buildDryRunDiffs(items, (k) =>
-                k === BODY_KEY ? curEntry.body : curEntry.fields[k],
-              ).length > 0;
-            if (willChange) {
-              try {
-                const snap = await snapshotEntry(target, snapReason);
-                if (!mountedRef.current) {
-                  resolve({
-                    error: "作品が切り替わりました",
-                    changedCount: 0,
-                    snapshotFile: null,
-                    snapshotProblem: null,
-                  });
-                  return;
-                }
-                snapshotFile = snap.file;
-                snapshotProblem = snap.provenance_problem;
-                onIdeasWritten?.();
-              } catch (e: unknown) {
-                resolve({
-                  error: `退避メモを作れなかったため一括採用を中止しました：${String(e)}`,
-                  changedCount: 0,
-                  snapshotFile: null,
-                  snapshotProblem: null,
-                });
-                return;
-              }
-            }
-          }
-
-          if (!mountedRef.current) {
-            resolve({
-              error: "作品が切り替わりました",
-              changedCount: 0,
-              snapshotFile,
-              snapshotProblem,
-            });
-            return;
-          }
-
-          // 2. 原子的な一括採用を実行する。
-          setStatus({ kind: "saving" });
-          const written = await adoptFieldProposals(
-            target,
-            items,
-            seen,
-            task,
-            model,
-          );
-          if (!mountedRef.current) {
-            resolve({
-              error: "作品が切り替わりました",
-              changedCount: 0,
-              snapshotFile,
-              snapshotProblem,
-            });
-            return;
-          }
-          const edit = applied(written);
-          if (edit.kind === "conflict") {
-            resolve({
-              error:
-                "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました",
-              changedCount: 0,
-              snapshotFile,
-              snapshotProblem,
-            });
-            return;
-          }
-          if (edit.kind === "unsupported") {
-            resolve({
-              error: edit.message,
-              changedCount: 0,
-              snapshotFile,
-              snapshotProblem,
-            });
-            return;
-          }
-          if (edit.kind === "saved") {
-            const changes = edit.changes ?? [];
-            const diffs = edit.diffs ?? [];
-            const priorProvenance = edit.prior_provenance ?? [];
-            if (changes.length > 0) {
-              undoSeq.current += 1;
-              const record: EntryUndoRecord = {
-                id: undoSeq.current,
-                entryPath: target,
-                label: undoLabel,
-                changes,
-                priorProvenance,
-                diffs,
-                snapshotFile,
-                postText: edit.text,
-                overhaulSlotKeys,
-                decisionKeys,
-              };
-              setUndoByEntry((prev) => pushEntryUndo(prev, record));
-              if (diffs.length > 0) {
-                setLastDiffByEntry((prev) => ({
-                  ...prev,
-                  [target]: { postText: edit.text, diffs },
-                }));
-              } else {
-                setLastDiffByEntry((prev) => {
-                  if (!(target in prev)) return prev;
-                  const copy = { ...prev };
-                  delete copy[target];
-                  return copy;
-                });
-              }
-              setDryRunByEntry((prev) => {
-                if (!(target in prev)) return prev;
-                const copy = { ...prev };
-                delete copy[target];
-                return copy;
-              });
-              setCharDevDrafts((prev) => {
-                const curDraft = prev[target];
-                if (
-                  curDraft === undefined ||
-                  curDraft.impactSource !== "dry_run"
-                )
-                  return prev;
-                return {
-                  ...prev,
-                  [target]: { ...curDraft, impactSource: "recent" },
-                };
-              });
-              if (
-                overhaulSlotKeys !== undefined &&
-                overhaulSlotKeys.length > 0
-              ) {
-                setOverhaulUnchecked((prev) => {
-                  const next = new Set(prev);
-                  for (const k of overhaulSlotKeys) next.add(k);
-                  return next;
-                });
-              }
-            }
-            resolve({
-              error: null,
-              changedCount: diffs.length > 0 ? diffs.length : changes.length,
-              snapshotFile,
-              snapshotProblem,
-            });
-            return;
-          }
-          resolve({
-            error: null,
-            changedCount: 0,
-            snapshotFile,
-            snapshotProblem,
-          });
-        } catch (e: unknown) {
-          const msg = String(e);
-          if (mountedRef.current) {
-            setStatus({ kind: "error", message: msg });
-          }
-          resolve({
-            error: msg,
-            changedCount: 0,
-            snapshotFile,
-            snapshotProblem,
-          });
-        } finally {
-          if (mountedRef.current) {
-            setCharMutating(false);
-          }
-        }
-      });
+    return characterDevStore.adoptBatch({
+      entryPath: entry.path,
+      seen,
+      items,
+      taskId: task,
+      model,
+      undoLabel,
+      snapshotReason: options?.snapshotReason,
+      overhaulSlotKeys: options?.overhaulSlotKeys,
+      decisionKeys: options?.decisionKeys,
+      beforeEnqueue: () => queue.current,
+      onApplied: (nextBible) => {
+        if (!mountedRef.current) return;
+        readSeqRef.current += 1;
+        latest.current = nextBible;
+        setData(nextBible);
+        setStatus({ kind: "saved" });
+      },
     });
   };
 
@@ -909,11 +626,7 @@ export function BibleScreen({
       },
     ).then((r) => r.error);
 
-  /** 直前の一括採用を FileChange ベースで原子的に取り消し、出自・チェック状態・採用済み印も復元する（T4-40、D096）。 */
-  const undoCharacterChanges = (): Promise<{
-    readonly error: string | null;
-    readonly provenanceProblem: string | null;
-  }> => {
+  const undoCharacterChanges = () => {
     if (entry === null) {
       return Promise.resolve({
         error: "エントリが選ばれていません",
@@ -926,127 +639,20 @@ export function BibleScreen({
         provenanceProblem: null,
       });
     }
-    const target = entry.path;
-    return new Promise((resolve) => {
-      queue.current = queue.current.then(async () => {
-        if (!mountedRef.current) {
-          resolve({ error: "作品が切り替わりました", provenanceProblem: null });
-          return;
-        }
-        const stack = undoByEntryRef.current[target] ?? EMPTY_UNDO;
-        const top = stack.at(-1);
-        if (top === undefined) {
-          resolve({
-            error: "取り消せる変更がありません",
-            provenanceProblem: null,
-          });
-          return;
-        }
-        setCharMutating(true);
-        try {
-          setStatus({ kind: "saving" });
-          const restored = await restoreBibleFiles(
-            top.changes,
-            top.priorProvenance,
-          );
-          if (!mountedRef.current) {
-            resolve({
-              error: "作品が切り替わりました",
-              provenanceProblem: null,
-            });
-            return;
-          }
-          latest.current = restored.bible;
-          setData(restored.bible);
-          onWritten(restored);
-          setStatus({ kind: "saved" });
-
-          const nextUndo = removeEntryUndoById(
-            undoByEntryRef.current,
-            target,
-            top.id,
-          );
-          undoByEntryRef.current = nextUndo;
-          setUndoByEntry(nextUndo);
-
-          const remaining = nextUndo[target]?.at(-1);
-          const restoredText =
-            restored.bible.files.find((f) => f.path === target)?.text ?? null;
-          setLastDiffByEntry((dPrev) => {
-            if (
-              remaining !== undefined &&
-              remaining.diffs.length > 0 &&
-              restoredText !== null &&
-              remaining.postText === restoredText
-            ) {
-              return {
-                ...dPrev,
-                [target]: { postText: restoredText, diffs: remaining.diffs },
-              };
-            }
-            if (!(target in dPrev)) return dPrev;
-            const copy = { ...dPrev };
-            delete copy[target];
-            return copy;
-          });
-          setDryRunByEntry((prev) => {
-            if (!(target in prev)) return prev;
-            const copy = { ...prev };
-            delete copy[target];
-            return copy;
-          });
-          setCharDevDrafts((prev) => {
-            const curDraft = prev[target];
-            if (curDraft === undefined || curDraft.impactSource !== "dry_run")
-              return prev;
-            return {
-              ...prev,
-              [target]: { ...curDraft, impactSource: "recent" },
-            };
-          });
-          if (
-            top.overhaulSlotKeys !== undefined &&
-            top.overhaulSlotKeys.length > 0
-          ) {
-            setOverhaulUnchecked((prev) => {
-              const next = new Set(prev);
-              for (const k of top.overhaulSlotKeys ?? []) next.delete(k);
-              return next;
-            });
-          }
-          if (top.decisionKeys !== undefined && top.decisionKeys.length > 0) {
-            characterDev.onResetDecisions(top.decisionKeys);
-          }
-          resolve({
-            error: null,
-            provenanceProblem: restored.provenance_problem ?? null,
-          });
-        } catch (e: unknown) {
-          const msg = String(e);
-          if (mountedRef.current) {
-            setStatus({ kind: "error", message: msg });
-          }
-          resolve({
-            error: `取り消せません（${top.label}）：${msg}`,
-            provenanceProblem: null,
-          });
-        } finally {
-          if (mountedRef.current) {
-            setCharMutating(false);
-          }
-        }
-      });
+    return characterDevStore.undoChanges({
+      entryPath: entry.path,
+      beforeEnqueue: () => queue.current,
+      onApplied: (nextBible) => {
+        if (!mountedRef.current) return;
+        readSeqRef.current += 1;
+        latest.current = nextBible;
+        setData(nextBible);
+        setStatus({ kind: "saved" });
+      },
     });
   };
 
-  /** 現在のキャラクター設定をアイデアメモ（状態：保留、人手出自）へ退避する（書き込みキューに直列化。T4-40、D096）。 */
-  const snapshotCharacter = (
-    reason: string | null,
-  ): Promise<{
-    readonly file: string | null;
-    readonly error: string | null;
-    readonly problem: string | null;
-  }> => {
+  const snapshotCharacter = (reason: string | null) => {
     if (entry === null) {
       return Promise.resolve({
         file: null,
@@ -1061,42 +667,10 @@ export function BibleScreen({
         problem: null,
       });
     }
-    const target = entry.path;
-    return new Promise((resolve) => {
-      queue.current = queue.current.then(async () => {
-        if (!mountedRef.current) {
-          resolve({
-            file: null,
-            error: "作品が切り替わりました",
-            problem: null,
-          });
-          return;
-        }
-        setCharMutating(true);
-        try {
-          const res = await snapshotEntry(target, reason);
-          if (!mountedRef.current) {
-            resolve({
-              file: null,
-              error: "作品が切り替わりました",
-              problem: null,
-            });
-            return;
-          }
-          onIdeasWritten?.();
-          resolve({
-            file: res.file,
-            error: null,
-            problem: res.provenance_problem,
-          });
-        } catch (e: unknown) {
-          resolve({ file: null, error: String(e), problem: null });
-        } finally {
-          if (mountedRef.current) {
-            setCharMutating(false);
-          }
-        }
-      });
+    return characterDevStore.snapshot({
+      entryPath: entry.path,
+      reason,
+      beforeEnqueue: () => queue.current,
     });
   };
 
@@ -1109,25 +683,7 @@ export function BibleScreen({
     },
   ) => {
     if (entry !== null) {
-      const target = entry.path;
-      if (dryRun !== undefined) {
-        setDryRunByEntry((prev) => ({ ...prev, [target]: dryRun }));
-        setCharDevDrafts((prev) => ({
-          ...prev,
-          [target]: {
-            ...(prev[target] ?? fallbackDraft),
-            impactSource: "dry_run",
-          },
-        }));
-      } else {
-        setCharDevDrafts((prev) => ({
-          ...prev,
-          [target]: {
-            ...(prev[target] ?? fallbackDraft),
-            impactSource: "recent",
-          },
-        }));
-      }
+      characterDevStore.setDryRun(entry.path, fallbackDraft, dryRun);
     }
     setCharDevTab("impact");
     setCharDevFocusSeq((n) => n + 1);
@@ -1862,109 +1418,121 @@ export function BibleScreen({
       </main>
 
       {isCharacter && entry !== null ? (
-        <aside
-          className="bible-usage ctx-column"
-          aria-label={rightTab === "ai" ? "キャラ深掘りAI" : "逆引き"}
-        >
-          <div
-            className="bible-right-tabs"
-            role="tablist"
-            aria-label="右パネルの表示切替"
+        <>
+          <PanelResizeHandle />
+          <aside
+            className="bible-usage ctx-column"
+            aria-label={rightTab === "ai" ? "キャラ深掘りAI" : "逆引き"}
           >
-            <button
-              ref={(el) => {
-                rightTabRefs.current[0] = el;
-              }}
-              id="bible-right-tab-usage"
-              type="button"
-              role="tab"
-              className="bible-right-tab"
-              aria-selected={rightTab === "usage"}
-              aria-controls="bible-right-panel-usage"
-              tabIndex={rightTab === "usage" ? 0 : -1}
-              onClick={() => setRightTab("usage")}
-              onKeyDown={(e) => onRightTabKeyDown(e, 0)}
-            >
-              逆引き
-            </button>
-            <button
-              ref={(el) => {
-                rightTabRefs.current[1] = el;
-              }}
-              id="bible-right-tab-ai"
-              type="button"
-              role="tab"
-              className="bible-right-tab"
-              aria-selected={rightTab === "ai"}
-              aria-controls="bible-right-panel-ai"
-              tabIndex={rightTab === "ai" ? 0 : -1}
-              onClick={() => setRightTab("ai")}
-              onKeyDown={(e) => onRightTabKeyDown(e, 1)}
-            >
-              キャラ深掘りAI
-            </button>
-          </div>
-          {rightTab === "usage" ? (
+            <PanelWidthBar />
             <div
-              id="bible-right-panel-usage"
-              role="tabpanel"
-              aria-labelledby="bible-right-tab-usage"
+              className="bible-right-tabs"
+              role="tablist"
+              aria-label="右パネルの表示切替"
             >
-              <UsagePanel
-                embedded
-                usage={usage}
-                typeNames={typeNames}
-                onOpenLocation={onOpenLocation}
-                onOpenRef={openUsageRef}
-              />
+              <button
+                ref={(el) => {
+                  rightTabRefs.current[0] = el;
+                }}
+                id="bible-right-tab-usage"
+                type="button"
+                role="tab"
+                className="bible-right-tab"
+                aria-selected={rightTab === "usage"}
+                aria-controls="bible-right-panel-usage"
+                tabIndex={rightTab === "usage" ? 0 : -1}
+                onClick={() => setRightTab("usage")}
+                onKeyDown={(e) => onRightTabKeyDown(e, 0)}
+              >
+                逆引き
+              </button>
+              <button
+                ref={(el) => {
+                  rightTabRefs.current[1] = el;
+                }}
+                id="bible-right-tab-ai"
+                type="button"
+                role="tab"
+                className="bible-right-tab"
+                aria-selected={rightTab === "ai"}
+                aria-controls="bible-right-panel-ai"
+                tabIndex={rightTab === "ai" ? 0 : -1}
+                onClick={() => setRightTab("ai")}
+                onKeyDown={(e) => onRightTabKeyDown(e, 1)}
+              >
+                キャラ深掘りAI
+              </button>
             </div>
-          ) : (
-            <div
-              id="bible-right-panel-ai"
-              role="tabpanel"
-              aria-labelledby="bible-right-tab-ai"
-            >
-              <CharacterDevPanel
-                entry={entry}
-                entryText={entryText}
-                characterName={entryName(entry)}
-                fields={entryType?.fields ?? []}
-                fieldLabels={fieldLabels}
-                otherCharacters={otherCharacters}
-                scenes={scenes}
-                settingsVersion={settingsVersion}
-                ai={characterDev}
-                tab={charDevTab}
-                focusTabSeq={charDevFocusSeq}
-                onTabChange={setCharDevTab}
-                draftsByEntry={charDevDrafts}
-                onPatchDraft={patchCharDevDraft}
-                adoptBlockedReason={adoptBlockedReason}
-                baselineText={baselineByEntry[entry.path] ?? null}
-                undoStack={undoByEntry[entry.path] ?? EMPTY_UNDO}
-                lastAdoptDiffs={
-                  lastDiffByEntry[entry.path]?.postText === entryText
-                    ? (lastDiffByEntry[entry.path]?.diffs ?? EMPTY_DIFFS)
-                    : EMPTY_DIFFS
-                }
-                dryRun={dryRunByEntry[entry.path] ?? null}
-                mutating={charMutating}
-                overhaulUnchecked={overhaulUnchecked}
-                onToggleOverhaulUnchecked={toggleOverhaulUnchecked}
-                overhaulModes={overhaulModes}
-                onSetOverhaulMode={setOverhaulMode}
-                onAdopt={adoptCharacterItems}
-                onAdoptBatch={adoptCharacterBatch}
-                onUndo={undoCharacterChanges}
-                onSnapshot={snapshotCharacter}
-                onOpenImpact={openImpactTab}
-                onOpenLocation={onOpenLocation}
-                onOpenEntryPath={openEntryByPath}
-                onOpenPlot={onOpenPlot}
-              />
-            </div>
-          )}
-        </aside>
+            {rightTab === "usage" ? (
+              <div
+                id="bible-right-panel-usage"
+                role="tabpanel"
+                aria-labelledby="bible-right-tab-usage"
+              >
+                <UsagePanel
+                  embedded
+                  usage={usage}
+                  typeNames={typeNames}
+                  onOpenLocation={onOpenLocation}
+                  onOpenRef={openUsageRef}
+                />
+              </div>
+            ) : (
+              <div
+                id="bible-right-panel-ai"
+                role="tabpanel"
+                aria-labelledby="bible-right-tab-ai"
+              >
+                <CharacterDevPanel
+                  entry={entry}
+                  entryText={entryText}
+                  characterName={entryName(entry)}
+                  fields={entryType?.fields ?? []}
+                  fieldLabels={fieldLabels}
+                  otherCharacters={otherCharacters}
+                  scenes={scenes}
+                  settingsVersion={settingsVersion}
+                  ai={characterDev}
+                  tab={charDevTab}
+                  focusTabSeq={charDevFocusSeq}
+                  onTabChange={setCharDevTab}
+                  draftsByEntry={characterDevStore.draftsByEntry}
+                  onPatchDraft={characterDevStore.patchDraft}
+                  adoptBlockedReason={adoptBlockedReason}
+                  baselineText={
+                    characterDevStore.baselineByEntry[entry.path] ?? null
+                  }
+                  undoStack={
+                    characterDevStore.undoByEntry[entry.path] ?? EMPTY_UNDO
+                  }
+                  lastAdoptDiffs={
+                    characterDevStore.lastDiffByEntry[entry.path]?.postText ===
+                    entryText
+                      ? (characterDevStore.lastDiffByEntry[entry.path]?.diffs ??
+                        EMPTY_DIFFS)
+                      : EMPTY_DIFFS
+                  }
+                  dryRun={characterDevStore.dryRunByEntry[entry.path] ?? null}
+                  mutating={characterDevStore.mutating}
+                  overhaulUnchecked={characterDevStore.overhaulUnchecked}
+                  onToggleOverhaulUnchecked={
+                    characterDevStore.toggleOverhaulUnchecked
+                  }
+                  overhaulModes={characterDevStore.overhaulModes}
+                  onSetOverhaulMode={characterDevStore.setOverhaulMode}
+                  onAdopt={adoptCharacterItems}
+                  onAdoptBatch={adoptCharacterBatch}
+                  onUndo={undoCharacterChanges}
+                  onSnapshot={snapshotCharacter}
+                  onOpenImpact={openImpactTab}
+                  onOpenLocation={onOpenLocation}
+                  onOpenEntryPath={openEntryByPath}
+                  onOpenPlot={onOpenPlot}
+                />
+              </div>
+            )}
+          </aside>
+        </>
       ) : (
         <UsagePanel
           usage={entry === null ? null : usage}

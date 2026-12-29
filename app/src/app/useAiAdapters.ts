@@ -19,6 +19,7 @@ import {
   type SummarizeRun,
   type TaskRunner,
 } from "../ai/model.ts";
+import type { BoundWorkbenchTasks } from "../ai/workbench.ts";
 import type {
   CharacterDevAi,
   CharacterDevTask,
@@ -674,6 +675,29 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
           aiState.task_override_count,
         );
 
+  const boundWorkbenchTasks: BoundWorkbenchTasks = {
+    character: new Set(
+      [
+        charCandidatesTask?.task.id,
+        charQuestionsTask?.task.id,
+        charFromAnswersTask?.task.id,
+        charDialogueTask?.task.id,
+        charDialogueReflectTask?.task.id,
+        charOverhaulTask?.task.id,
+        charImpactScanTask?.task.id,
+      ].filter((id): id is string => id !== undefined),
+    ),
+    plot: new Set(
+      [
+        plotDraftTask?.task.id,
+        plotSyncTask?.task.id,
+        plotAlternativesTask?.task.id,
+        plotReviewTask?.task.id,
+      ].filter((id): id is string => id !== undefined),
+    ),
+    brainstorm: brainstormTask?.task.id ?? null,
+  };
+
   return {
     branchTask,
     questionTask,
@@ -686,6 +710,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     brainstormAiFor,
     plotAi,
     characterDevAi,
+    boundWorkbenchTasks,
     entriesRunner,
     runnerOf,
     ideaSuggestions,

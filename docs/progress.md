@@ -44,6 +44,30 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ5 Wave 0：基盤ファイル分割・補完／定義解決のコア一本化・AI パネル広幅化＆ワークベンチ化（T5-01〜T5-04、D097、人の頼み）
+
+- フェーズ5（Wave 0〜4：`docs/plan/phase5.md`）の土台となる Wave 0（T5-01〜T5-04）を完了した
+- 主な変更：
+  - **T5-01（巨大ファイルの機能別分割）**：
+    - Rust コア：`crates/scn-core/src/ai/connection.rs`（1,579 行）を `connection/{mod,machine,resolve,routing,status}.rs` の 5 モジュールへ分割（公開シンボルと既存パスを 100% 維持）
+    - Tauri 層：`app/src-tauri/src/lib.rs`（786 行 → 290 行）から `state.rs`・`analyze.rs`・`prefs.rs` を切り出し、`app/src-tauri/src/ai.rs`（1,385 行）を `ai/{mod,connections,tasks,adopt}.rs` の 4 モジュールへ分割
+    - フロント：`app/src/App.tsx`（2,560 行 → 1,871 行）から `app/{useWorkspaceSession,usePanelLayout,useGlobalShortcuts,EditorWorkspace,useCharacterDevStore}.ts*` を、`app/src/preferences/PreferencesScreen.tsx`（1,237 行 → 353 行）から `ConnectionCard.tsx`・`ConnectionOverrideFields.tsx` を抽出
+  - **T5-02（補完・定義へ移動の `scn-core` 一本化・X11）**：
+    - `crates/scn-core/src/complete.rs` に `CompleteOptions { allow_create_stub }`・`CompletionAction`・行単位の軽量 `complete_line()` を追加、`navigate.rs` に `DefinitionTarget`（`Scene` / `Entry` / `Variable`）・`definition_target_in_buffer()` を追加し、単一パスの `rename::lookup_at_source()` で未登録キャラと曖昧別名を厳密に区別
+    - Tauri IPC に `editor_complete`（現在行 `before`/`after` とシーン一覧のみ転送）と `editor_definition`（現在章テキスト＋`PositionMap.utf16ToByte` 変換済み UTF-8 バイト位置）を追加
+    - フロント `app/src/editor/{complete,navigate,Editor}.ts*` から重複規則と Lezer 依存ロジックを削除して IPC へ統一し、F12 / ⌘-クリックでシーン・キャラ（話者・`@立ち絵`・`@退場`）・他設定DBエントリ・変数宣言（自動スクロール＆フォーカス）のすべてへジャンプ可能に
+  - **T5-03（右パネル広幅化・幅プリセット・Container Queries・AI フォーカスモード）**：
+    - `app/src/shell/{layout.ts,PanelLayoutContext.tsx}` と `usePanelLayout.ts` で、全 9 画面の `.ctx-column` 左端にドラッグ＆キーボード操作（左右矢印・`Home`/`End`）対応のリサイズハンドル（`300px` 〜 窓幅 65%、中央最小幅 340px 保護）、画面別幅の `localStorage` 記憶、幅プリセット（標準／半々／ワイド）を導入
+    - CSS Container Queries（`ctx-panel`：`520px` / `640px` / `720px`、`ai-card`：`420px`）により、広幅時に複数案カードの 2 列グリッドと変更前後の左右 2 カラム差分比較（`.ai-field-proposal`・`.char-dev-diff-item`・`.ai-proposal`）へ自動切替
+    - 企画・プロット・設定DB・本文の 4 画面に「AI フォーカス」モード（ショートカット `⌥⌘A`、環境設定キー一覧にも追加）を追加。狭い窓でも左一覧を自動折りたたみして対象 40%：AI パネル 60% の 2 ペインへ切り替え、`Esc`（IME 変換中やオーバーレイ表示中を除く）／再クリック／画面遷移で元のレイアウトへ復帰
+  - **T5-04（`AiScreen` の 2 カラム統合ワークベンチ化）**：
+    - `"ai"` を `CONTEXT_SCREENS` から外し、「実行の設定」を中央ヘッダ内の折りたたみ詳細へ移して常時 2 カラム化
+    - `app/src/ai/{AiScreen.tsx,workbench.ts,CharacterWorkbench.tsx,PlotWorkbench.tsx}` と共有ストア `useCharacterDevStore.ts` により、案内止まりを撤廃し、キャラ深掘り（案出し・問い返し・試し掛け合い・見直し・影響確認）・プロット AI・アイデアネタ出し・標準タスクのすべてを対象セレクタ付きで広い中央領域から直接実行・比較・採用・Undo できる統合ワークベンチへ刷新（設定DB・プロット画面と書き込み・Undo・再読込を同期）
+  - 品質レビュー（`/tri-review`：Rust/Tauri・フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri**：`editor_definition` の CRLF オフセットずれ解消（UTF-8 バイト位置統一）、`utf16_to_utf8` サロゲート中間切り下げ、`\r` と `\n` 間の補完ガード、`suggest_scene_ids` のゼロ埋め幅上限（20）と `checked_add` によるパニック・既存ID衝突防止、`complete_line` のコメント除外／全角空白／末尾トークン・`_anon_`・完全一致時の `CreateStub` 抑止と曖昧別名時の立ち絵候補抑止、`navigate.rs` の匿名シーン拒否＆非キャラエントリ解決、`story.rs` の不明ファイル時の安全な `null` 返却
+    - **フロント UI**：`Editor.tsx` / `navigate.ts` の `PositionMap` 統一・同ファイル `resolvedUtf16`（200ms デバウンスずれ解消）・`visible` 連動と `defSeq` 失効・`button === 0`＋プラットフォーム修飾キー判定・IME ガード、`complete.ts` の前後 `isComposing` ガード・章切替／ドキュメント変更競合破棄・重複 `#sceneId` ガード、`useCharacterDevStore.ts` と `App.tsx` の `settingsVersion` 同期・タスク切替時の Undo／ドラフト／進行中書込保持・単調増加 `undoSeq`、`PlotWorkbench.tsx` / `SceneGraph.tsx` / `PlotAiPanel.tsx` の `onPlotWritten` 同期・`adoptedSkeleton` 整合・`shownSummary`＋`expectedRoute` 検証・Undo 対応・`readSynopses` エラー表示、`workbench.ts` のバインド済みタスク厳密ルーティング（カスタムタスク保護）、`PanelLayoutContext.tsx` / `usePanelLayout.ts` / `useGlobalShortcuts.ts` のドラッグ終了完全クリーンアップ・共通 `hasVisibleOverlay`（`[hidden]` 除外・検索バー／補完ポップアップ考慮）・`FieldInput`/`SceneList` の `Esc` 伝播停止、`VariablesScreen.tsx` の対象行スクロール＆フォーカス、`.ai-proposal` 左右差分 Container Query 追加
+  - 確かめたこと：`scripts/check-all` 成功（48 秒、Rust 565 件・app 327 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-29 キャラクター深掘りAI（第2段・第3段：T4-40・T4-41、D096、人の頼み）
 
 - キャラクターの大幅見直しを安全に支える第2段（T4-40：方針転換の一括見直し提案・選択採用・スナップショット退避・`FileChange` ベースの原子的 Undo）と、作品全体との整合を確認する第3段（T4-41：設定差分＋コア逆引きによる影響範囲スキャン・該当箇所への直接移動・メモ化）を実装した
