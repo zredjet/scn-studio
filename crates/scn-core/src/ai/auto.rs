@@ -419,8 +419,9 @@ fn run_stage(
     let sources = meter.host.sources();
     let (ctx, model) = match meter.host.connection(task) {
         Ok((c, _)) => {
-            result.model = c.model.clone();
-            (c.budget(), c.model)
+            let label = c.model_label().to_owned();
+            result.model = label.clone();
+            (c.budget(), label)
         }
         Err(e) => {
             result.status = "failed";

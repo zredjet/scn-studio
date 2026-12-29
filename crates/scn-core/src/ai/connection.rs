@@ -10,10 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use super::cli_common::validate_cli_model;
 use super::client::{missing_path_hint, request_preview, test_request};
+use super::codex::strict_schema as codex_strict_schema;
 use super::context::TokenBudget;
 use super::keys::KeyStore;
-use super::task::AiTask;
+use super::run::output_schema;
+use super::task::{AiTask, TaskOutput};
 use crate::project::{AiConnectionDecl, Settings};
 
 /// OpenAI 互換の API（チャットの補完）。Ollama、LM Studio、llama.cpp のサーバー、互換のクラウドをまとめて扱う。
@@ -26,6 +29,8 @@ pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const DEFAULT_CONTEXT_TOKENS: u64 = 8192;
 /// 文脈の長さを書かないときの既定（Messages API）。
 pub const ANTHROPIC_CONTEXT_TOKENS: u64 = 200_000;
+/// 文脈の長さを書かないときの既定（外部 CLI：Claude Code・Codex・AGY。D094）。
+pub const CLI_CONTEXT_TOKENS: u64 = 200_000;
 /// 既定の接続先の名前（設計検討書「接続」：既定はローカル）。
 pub const DEFAULT_CONNECTION: &str = "local";
 /// 組み込みのクラウド接続先の名前（D093）。
@@ -80,8 +85,8 @@ impl Effort {
     }
 }
 
-/// この端末での呼び方（T4-26、N3）。Messages API の接続先だけが Claude Code を選べる。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// この端末での呼び方（T4-26、N3、D094）。接続先の種類によらず、API キーかログイン済みの CLI を選べる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Via {
     /// API（キーで呼ぶ）。
@@ -89,6 +94,56 @@ pub enum Via {
     Api,
     /// Claude Code の CLI（`claude -p`。CLI のログインを使い、キーをこのアプリに置かない）。
     ClaudeCode,
+    /// Codex の CLI（`codex exec`。CLI のログインを使い、キーをこのアプリに置かない）。
+    Codex,
+    /// Antigravity の CLI（`agy`。CLI のログインを使い、キーをこのアプリに置かない）。
+    Agy,
+}
+
+impl Via {
+    /// 外部 CLI で呼ぶか。
+    pub fn is_cli(self) -> bool {
+        !matches!(self, Self::Api)
+    }
+
+    /// 設定・送り先で使う識別子。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+        }
+    }
+
+    /// 対応する実行ファイル名（API では `None`）。
+    pub fn cli_name(self) -> Option<&'static str> {
+        match self {
+            Self::Api => None,
+            Self::ClaudeCode => Some("claude"),
+            Self::Codex => Some("codex"),
+            Self::Agy => Some("agy"),
+        }
+    }
+
+    /// CLI でモデル名を省略したときの表示・記録用の名前。
+    pub fn default_model_label(self) -> &'static str {
+        match self {
+            Self::Api => "",
+            Self::ClaudeCode => "claude-code（既定）",
+            Self::Codex => "codex（既定）",
+            Self::Agy => "agy（既定）",
+        }
+    }
+
+    /// 構造化出力（JSON Schema の強制）に対応しているか。
+    pub fn supports_structured_output(self, provider: Provider) -> bool {
+        match self {
+            Self::Api => provider == Provider::OpenaiCompatible,
+            Self::ClaudeCode => false,
+            Self::Codex | Self::Agy => true,
+        }
+    }
 }
 
 /// 端末の設定（アプリの設定のフォルダの `ai.toml`）。チームで共有しないものだけを持つ。キーは持たない。
@@ -105,6 +160,32 @@ pub struct MachineSettings {
     /// タスクの名前ごとの接続先の上書き（すべての作品フォルダに効く。T4-1）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tasks: BTreeMap<String, TaskOverride>,
+}
+
+/// 外部 CLI（呼び方ごと）の上書き（モデル・文脈の長さ・返す分の上限・構造化出力・考える量。D094）。
+/// API キー接続の上書きと混ざらず、呼び方を切り替えてもモデル名やトークン上限が別 CLI へ漏れ出さないようにする。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
+impl CliOverride {
+    fn is_empty(&self) -> bool {
+        self.model.is_none()
+            && self.context_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.structured_output.is_none()
+            && self.effort.is_none()
+    }
 }
 
 /// この端末での、接続先の種類・URL・モデル・文脈の長さ・返す分の上限の上書き。
@@ -129,12 +210,18 @@ pub struct Override {
     /// 考える量（無ければ送らない。T4-28）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
-    /// 呼び方（無ければ API。T4-26）。
+    /// 呼び方（無ければ API。T4-26、D094）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<Via>,
-    /// Claude Code の CLI の場所（無ければ探す。T4-26）。
+    /// 互換用：旧版の Claude Code の CLI の場所（新形式では `cli_paths` を使う。T4-26）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
+    /// 呼び方ごとの CLI の場所（`claude-code`・`codex`・`agy`。無ければ探す。D094）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cli_paths: BTreeMap<Via, String>,
+    /// 外部 CLI ごとの上書き（API の上書きと分離して保持する。D094）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub via_overrides: BTreeMap<Via, CliOverride>,
 }
 
 impl Override {
@@ -148,6 +235,43 @@ impl Override {
             && self.effort.is_none()
             && self.via.is_none()
             && self.cli.is_none()
+            && self.cli_paths.is_empty()
+            && self.via_overrides.is_empty()
+    }
+
+    /// 指定した呼び方で使う CLI の場所（旧版の `cli` は `ClaudeCode` に引き継ぐ）。
+    pub fn cli_for(&self, via: Via) -> Option<String> {
+        if !via.is_cli() {
+            return None;
+        }
+        non_empty(self.cli_paths.get(&via).map(String::as_str)).or_else(|| {
+            (via == Via::ClaudeCode)
+                .then(|| non_empty(self.cli.as_deref()))
+                .flatten()
+        })
+    }
+
+    /// 正規化した呼び方ごとの CLI の場所の一覧（旧版の `cli` も `ClaudeCode` に含める）。
+    pub fn normalized_cli_paths(&self) -> BTreeMap<Via, String> {
+        let mut out = BTreeMap::new();
+        for (&via, path) in &self.cli_paths {
+            if via.is_cli()
+                && let Some(trimmed) = non_empty(Some(path.as_str()))
+            {
+                out.insert(via, trimmed);
+            }
+        }
+        if !out.contains_key(&Via::ClaudeCode)
+            && let Some(trimmed) = non_empty(self.cli.as_deref())
+        {
+            out.insert(Via::ClaudeCode, trimmed);
+        }
+        out
+    }
+
+    /// 現在の `via` に対応する上書き（モデル・トークン上限・構造化出力・考える量）を返す。
+    fn effective_cli_override(&self, via: Via) -> Option<&CliOverride> {
+        via.is_cli().then(|| self.via_overrides.get(&via)).flatten()
     }
 }
 
@@ -184,6 +308,10 @@ pub struct CloudSettings {
     /// この端末から送らないクラウドの行き先（[`Connection::endpoint`]。空ならすべて許可）。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub blocked: BTreeSet<String>,
+    /// D094 以降の `cli <呼び方>` 行き先を明示的に許可した記録（旧版の `anthropic https://api.anthropic.com/v1` の
+    /// ブロックから昇格したとき、黙って許可に戻さないために使う）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cli_allowed: BTreeSet<String>,
     /// クラウドへ送る前に毎回送る中身を確認するか（既定は false：1クリックで即実行）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_before_send: bool,
@@ -191,21 +319,32 @@ pub struct CloudSettings {
 
 impl MachineSettings {
     /// 接続先の上書きを置き換える。空の値と0の文脈の長さ・返す分の上限は上書きしない（すべて無ければ上書きを
-    /// やめる）。
+    /// やめる）。外部 CLI が選ばれているときは、API の上書きを壊さずにその CLI 専用の上書き（`via_overrides`）を書く。
     pub fn set_override(&mut self, name: &str, value: Override) {
-        // 呼び方と CLI の場所は `set_via` で変える（ここでは今のまま残す）。
-        let kept = self.connections.get(name);
-        let item = Override {
-            provider: value.provider,
-            base_url: non_empty(value.base_url.as_deref()),
-            model: non_empty(value.model.as_deref()),
-            context_tokens: value.context_tokens.filter(|&n| n > 0),
-            output_tokens: value.output_tokens.filter(|&n| n > 0),
-            structured_output: value.structured_output,
-            effort: value.effort,
-            via: kept.and_then(|o| o.via),
-            cli: kept.and_then(|o| o.cli.clone()),
-        };
+        let mut item = self.connections.get(name).cloned().unwrap_or_default();
+        let active_via = item.via.unwrap_or_default();
+        if active_via.is_cli() {
+            let cli_over = CliOverride {
+                model: non_empty(value.model.as_deref()),
+                context_tokens: value.context_tokens.filter(|&n| n > 0),
+                output_tokens: value.output_tokens.filter(|&n| n > 0),
+                structured_output: value.structured_output,
+                effort: value.effort,
+            };
+            if cli_over.is_empty() {
+                item.via_overrides.remove(&active_via);
+            } else {
+                item.via_overrides.insert(active_via, cli_over);
+            }
+        } else {
+            item.provider = value.provider;
+            item.base_url = non_empty(value.base_url.as_deref());
+            item.model = non_empty(value.model.as_deref());
+            item.context_tokens = value.context_tokens.filter(|&n| n > 0);
+            item.output_tokens = value.output_tokens.filter(|&n| n > 0);
+            item.structured_output = value.structured_output;
+            item.effort = value.effort;
+        }
         if item.is_empty() {
             self.connections.remove(name);
         } else {
@@ -213,11 +352,25 @@ impl MachineSettings {
         }
     }
 
-    /// 呼び方と Claude Code の CLI の場所を変える（T4-26）。API で CLI の場所も無ければ書かない。ほかの上書きは残す。
+    /// 呼び方と CLI の場所を変える（T4-26、D094）。呼び方ごとに場所を保存し、別の CLI へ漏れ出さないようにする。
+    /// 旧版の `cli` フィールドは API へ戻すときも失わず `cli_paths[ClaudeCode]` へ移行する。ほかの上書きは残す。
     pub fn set_via(&mut self, name: &str, via: Via, cli: Option<&str>) {
         let mut item = self.connections.get(name).cloned().unwrap_or_default();
+        // 旧形式の `cli` が残っていれば、`cli_paths[ClaudeCode]` へ退避してから消す。
+        if let Some(legacy) = non_empty(item.cli.take().as_deref()) {
+            item.cli_paths.entry(Via::ClaudeCode).or_insert(legacy);
+        }
         item.via = (via != Via::Api).then_some(via);
-        item.cli = non_empty(cli);
+        if via.is_cli() {
+            match non_empty(cli) {
+                Some(path) => {
+                    item.cli_paths.insert(via, path);
+                }
+                None => {
+                    item.cli_paths.remove(&via);
+                }
+            }
+        }
         if item.is_empty() {
             self.connections.remove(name);
         } else {
@@ -269,13 +422,17 @@ impl MachineSettings {
         }
     }
 
-    /// クラウドへの送信を許可する・やめる（D093：既定は許可。`allowed = false` で `blocked` に入れる）。
+    /// クラウドへの送信を許可する・やめる（D093、D094：既定は許可。`allowed = false` で `blocked` に入れる）。
     pub fn set_cloud_allowed(&mut self, endpoint: &str, allowed: bool) {
         self.cloud.allowed.remove(endpoint);
         if allowed {
             self.cloud.blocked.remove(endpoint);
+            if endpoint.starts_with("cli ") {
+                self.cloud.cli_allowed.insert(endpoint.to_owned());
+            }
         } else {
             self.cloud.blocked.insert(endpoint.to_owned());
+            self.cloud.cli_allowed.remove(endpoint);
         }
     }
 
@@ -310,8 +467,28 @@ pub fn read_machine_settings(path: &Path) -> (MachineSettings, Option<String>) {
             );
         }
     };
-    match toml::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(settings) => (settings, None),
+    match toml::from_str::<MachineSettings>(text.trim_start_matches('\u{feff}')) {
+        Ok(mut settings) => {
+            // D094 以前の ai.toml 互換移行：Claude Code で使っていたトップレベルの上書き（model・トークン・effort）を
+            // `via_overrides[ClaudeCode]` へ引き継ぐ。
+            for item in settings.connections.values_mut() {
+                if item.via == Some(Via::ClaudeCode)
+                    && !item.via_overrides.contains_key(&Via::ClaudeCode)
+                {
+                    let migrated = CliOverride {
+                        model: non_empty(item.model.as_deref()),
+                        context_tokens: item.context_tokens.filter(|&n| n > 0),
+                        output_tokens: item.output_tokens.filter(|&n| n > 0),
+                        structured_output: None,
+                        effort: item.effort,
+                    };
+                    if !migrated.is_empty() {
+                        item.via_overrides.insert(Via::ClaudeCode, migrated);
+                    }
+                }
+            }
+            (settings, None)
+        }
         Err(e) => (
             MachineSettings::default(),
             Some(format!(
@@ -372,13 +549,13 @@ pub struct Connection {
     pub context_tokens: u64,
     /// 返す分の上限（端末の上書きか `project.toml` の値。無ければ文脈の長さから決める。T4-10）。
     pub output_tokens: Option<u64>,
-    /// 構造化出力（`response_format`）を使う（OpenAI 互換だけ。T4-2）。
+    /// 構造化出力（JSON Schema の強制）を使う（OpenAI 互換 API・Codex CLI・AGY CLI。T4-2、D094）。
     pub structured_output: bool,
     /// 考える量（この端末の上書き。無ければ送らない。T4-28）。
     pub effort: Option<Effort>,
-    /// この端末での呼び方（Messages API の接続先だけが Claude Code を選べる。T4-26）。
+    /// この端末での呼び方（API キーか外部 CLI。T4-26、D094）。
     pub via: Via,
-    /// Claude Code の CLI の場所（この端末で書いたもの。無ければ探す。T4-26）。
+    /// 外部 CLI の場所（この端末で書いたもの。無ければ探す。T4-26、D094）。
     pub cli: Option<String>,
 }
 
@@ -391,17 +568,53 @@ impl Connection {
         }
     }
 
-    /// キーが必須の接続先か（Messages API を API キーで呼ぶときだけ。Claude Code CLI はキーを使わない）。
+    /// キーが必須の接続先か（Messages API を API キーで呼ぶときだけ。CLI はキーを使わない）。
     pub fn needs_key(&self) -> bool {
         self.provider == Provider::Anthropic && self.via == Via::Api
     }
 
-    /// 送り先（行き先とモデル。Claude Code で呼ぶならそう添える）。人がクラウドへ送ることを確かめた単位（自律と
-    /// 同期。T4-1）。
+    /// 構造化出力に対応している接続先か。
+    pub fn supports_structured_output(&self) -> bool {
+        self.via.supports_structured_output(self.provider)
+    }
+
+    /// 指定タスクの出力形式に対して、実際に構造化出力（JSON Schema）を付けて送るか（D094）。
+    /// Codex の `entries` のように strict JSON Schema へ変換できないタスクは `false` になる。
+    pub fn sends_structured_output(&self, output: TaskOutput) -> bool {
+        if !self.structured_output || !self.supports_structured_output() {
+            return false;
+        }
+        let Some(schema) = output_schema(output) else {
+            return false;
+        };
+        match self.via {
+            Via::Api => self.provider == Provider::OpenaiCompatible,
+            Via::ClaudeCode => false,
+            Via::Codex => codex_strict_schema(&schema.schema).is_some(),
+            Via::Agy => true,
+        }
+    }
+
+    /// 表示・出自記録用のモデル名（CLI でモデル名を省略したときは `codex（既定）` などを返す）。
+    pub fn model_label(&self) -> &str {
+        if self.model.is_empty() && self.via.is_cli() {
+            self.via.default_model_label()
+        } else {
+            &self.model
+        }
+    }
+
+    /// 送り先（行き先・モデル・CLI の実行ファイル・呼び方）。人がクラウドへ送ることを確かめた単位（自律と同期。T4-1、D094）。
     pub fn destination(&self) -> String {
         match self.via {
             Via::Api => format!("{}\n{}", self.endpoint, self.model),
-            Via::ClaudeCode => format!("{}\n{}\nclaude-code", self.endpoint, self.model),
+            cli_via => format!(
+                "{}\n{}\n{}\n{}",
+                self.endpoint,
+                self.model_label(),
+                self.cli.as_deref().unwrap_or(""),
+                cli_via.name()
+            ),
         }
     }
 }
@@ -476,6 +689,7 @@ fn resolve_with(
 ) -> Result<Connection, String> {
     let name = &decl.name;
     let over = machine.connections.get(name);
+    let via = over.and_then(|o| o.via).unwrap_or_default();
     let decl_provider_name = decl.provider.as_deref().unwrap_or(OPENAI_COMPATIBLE);
     let decl_provider = Provider::parse(decl_provider_name);
     let provider = match over.and_then(|o| o.provider) {
@@ -489,7 +703,7 @@ fn resolve_with(
     let provider_changed = over
         .and_then(|o| o.provider)
         .is_some_and(|p| decl_provider != Some(p));
-    let base_url = over
+    let raw_base_url = over
         .and_then(|o| o.base_url.clone())
         .or_else(|| (!provider_changed).then(|| decl.base_url.clone()).flatten())
         .or_else(|| match provider {
@@ -498,63 +712,136 @@ fn resolve_with(
                 Some(DEFAULT_LOCAL_BASE_URL.to_owned())
             }
             Provider::OpenaiCompatible => None,
-        })
-        .ok_or_else(|| format!("[ai.{name}] に base_url がありません"))?;
-    let written = base_url.trim();
-    let url = Url::parse(written)
-        .map_err(|e| format!("[ai.{name}] の base_url「{written}」を URL として読めません：{e}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!(
-            "[ai.{name}] の base_url は http か https の URL で書きます"
-        ));
+        });
+    let (base_url, parsed_url) = if via.is_cli() {
+        // CLI は自身に設定された行き先へ送るため、`base_url` が未設定でも失敗させない（D094）。
+        let normalized = raw_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|written| {
+                Url::parse(written)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"))
+                    .map(|u| u.as_str().trim_end_matches('/').to_owned())
+            })
+            .unwrap_or_default();
+        (normalized, None)
+    } else {
+        let written =
+            raw_base_url.ok_or_else(|| format!("[ai.{name}] に base_url がありません"))?;
+        let written = written.trim();
+        let url = Url::parse(written).map_err(|e| {
+            format!("[ai.{name}] の base_url「{written}」を URL として読めません：{e}")
+        })?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!(
+                "[ai.{name}] の base_url は http か https の URL で書きます"
+            ));
+        }
+        // 読んだ URL の書き方にそろえる（`HTTP:/host` のような書き方でも、行き先と http の判断を誤らないため）。
+        let normalized = url.as_str().trim_end_matches('/').to_owned();
+        (normalized, Some(url))
+    };
+    let cli_over = over.and_then(|o| o.effective_cli_override(via));
+    // CLI（Codex・AGY、および Anthropic 以外からの Claude Code）では、project.toml の別プロバイダ向け
+    // モデル名を引き継いで誤送信しない（呼び方ごとの端末上書きがあればそれを使い、無ければ CLI の既定モデルを使う。D094）。
+    let inherit_decl_model = match via {
+        Via::Api => !provider_changed,
+        Via::ClaudeCode => {
+            !provider_changed
+                && decl_provider == Some(Provider::Anthropic)
+                && decl
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| !is_placeholder_model(m))
+        }
+        Via::Codex | Via::Agy => false,
+    };
+    let model = if via.is_cli() {
+        cli_over.and_then(|o| o.model.clone())
+    } else {
+        over.and_then(|o| o.model.clone())
     }
-    // 読んだ URL の書き方にそろえる（`HTTP:/host` のような書き方でも、行き先と http の判断を誤らないため）。
-    let base_url = url.as_str().trim_end_matches('/').to_owned();
-    let model = over
-        .and_then(|o| o.model.clone())
-        .or_else(|| (!provider_changed).then(|| decl.model.clone()).flatten())
-        .map(|m| m.trim().to_owned())
-        .filter(|m| !m.is_empty());
+    .or_else(|| inherit_decl_model.then(|| decl.model.clone()).flatten())
+    .map(|m| m.trim().to_owned())
+    .filter(|m| !m.is_empty());
     let model = match model {
         Some(model) => model,
-        None if needs_model => {
+        None if needs_model && !via.is_cli() => {
             return Err(format!(
                 "[ai.{name}] に model がありません（環境設定の「AIの接続」で設定します）"
             ));
         }
         None => String::new(),
     };
-    let cloud = provider == Provider::Anthropic || !url.host().is_some_and(|h| is_local_host(&h));
-    let endpoint = format!("{} {base_url}", provider.name());
-    let allowed = !cloud || !machine.cloud.blocked.contains(&endpoint);
+    if via.is_cli() {
+        validate_cli_model(&model).map_err(|e| format!("[ai.{name}] {e}"))?;
+    }
+    // CLI 経由は常に外部サービスへ送るためクラウド扱いとし、行き先も `cli <呼び方>` で分ける（D094）。
+    let cloud = via.is_cli()
+        || provider == Provider::Anthropic
+        || !parsed_url
+            .as_ref()
+            .is_some_and(|u| u.host().is_some_and(|h| is_local_host(&h)));
+    let endpoint = if via.is_cli() {
+        format!("cli {}", via.name())
+    } else {
+        format!("{} {base_url}", provider.name())
+    };
+    // D094 以前の Claude Code は `anthropic https://api.anthropic.com/v1` で送信ブロックしていたため、
+    // 明示的に `cli claude-code` を再許可するまではブロック状態を引き継ぐ（fail-closed）。
+    let legacy_claude_blocked = via == Via::ClaudeCode
+        && machine
+            .cloud
+            .blocked
+            .contains(&format!("{ANTHROPIC} {ANTHROPIC_BASE_URL}"))
+        && !machine.cloud.cli_allowed.contains(&endpoint);
+    let allowed = !cloud || (!machine.cloud.blocked.contains(&endpoint) && !legacy_claude_blocked);
     let confirm_before_send = cloud && machine.cloud.confirm_before_send;
-    let context_tokens = over
-        .and_then(|o| o.context_tokens)
-        .filter(|&n| n > 0)
-        .or_else(|| (!provider_changed).then_some(decl.context_tokens).flatten())
-        .unwrap_or(match provider {
+    let inherit_decl_budget = match via {
+        Via::Api => !provider_changed,
+        Via::ClaudeCode => !provider_changed && decl_provider == Some(Provider::Anthropic),
+        Via::Codex | Via::Agy => false,
+    };
+    let context_tokens = if via.is_cli() {
+        cli_over.and_then(|o| o.context_tokens)
+    } else {
+        over.and_then(|o| o.context_tokens)
+    }
+    .filter(|&n| n > 0)
+    .or_else(|| inherit_decl_budget.then_some(decl.context_tokens).flatten())
+    .unwrap_or(if via.is_cli() {
+        CLI_CONTEXT_TOKENS
+    } else {
+        match provider {
             Provider::OpenaiCompatible => DEFAULT_CONTEXT_TOKENS,
             Provider::Anthropic => ANTHROPIC_CONTEXT_TOKENS,
-        });
-    let output_tokens = over
-        .and_then(|o| o.output_tokens)
-        .filter(|&n| n > 0)
-        .or_else(|| (!provider_changed).then_some(decl.output_tokens).flatten());
-    let structured_output = provider == Provider::OpenaiCompatible
-        && over
-            .and_then(|o| o.structured_output)
-            .or_else(|| {
+        }
+    });
+    let output_tokens = if via.is_cli() {
+        cli_over.and_then(|o| o.output_tokens)
+    } else {
+        over.and_then(|o| o.output_tokens)
+    }
+    .filter(|&n| n > 0)
+    .or_else(|| inherit_decl_budget.then_some(decl.output_tokens).flatten());
+    let structured_output = via.supports_structured_output(provider)
+        && if via.is_cli() {
+            cli_over.and_then(|o| o.structured_output)
+        } else {
+            over.and_then(|o| o.structured_output).or_else(|| {
                 (!provider_changed)
                     .then_some(decl.structured_output)
                     .flatten()
             })
-            .unwrap_or(false);
-    // Claude Code は、既定の URL の Messages API の接続先だけ（CLI は自分に設定された行き先へ送るので、送ることの
-    // 許可の行き先と合わせるため。ほかでは書いてあっても API で呼ぶ）。
-    let via = over
-        .and_then(|o| o.via)
-        .filter(|_| claude_code_capable(provider, &base_url))
-        .unwrap_or_default();
+        }
+        .unwrap_or(false);
+    let effort = if via.is_cli() {
+        cli_over.and_then(|o| o.effort)
+    } else {
+        over.and_then(|o| o.effort)
+    };
     Ok(Connection {
         name: name.clone(),
         provider,
@@ -567,9 +854,9 @@ fn resolve_with(
         context_tokens,
         output_tokens,
         structured_output,
-        effort: over.and_then(|o| o.effort),
+        effort,
         via,
-        cli: over.and_then(|o| o.cli.clone()),
+        cli: over.and_then(|o| o.cli_for(via)),
     })
 }
 
@@ -640,7 +927,7 @@ fn connection_ready_state(conn: &Connection, keys: Option<&dyn KeyStore>) -> Res
     if !conn.allowed || is_placeholder_model(&conn.model) {
         return Ok(false);
     }
-    if conn.via == Via::ClaudeCode {
+    if conn.via.is_cli() {
         return Ok(true);
     }
     if conn.needs_key() {
@@ -1041,11 +1328,13 @@ pub struct ConnectionStatus {
     pub override_structured_output: Option<bool>,
     /// 考える量（この端末の上書き。T4-28）。
     pub effort: Option<Effort>,
-    /// この端末での呼び方と、書いた CLI の場所（T4-26）。
+    /// この端末での呼び方と、書いた CLI の場所（T4-26、D094）。
     pub via: Via,
     pub cli: Option<String>,
-    /// Claude Code で呼べる接続先か（既定の URL の Messages API。[`claude_code_capable`]）。
-    pub claude_code: bool,
+    /// 呼び方ごとに保存した CLI の場所（タブ切替時の復元用。D094）。
+    pub cli_paths: BTreeMap<Via, String>,
+    /// 外部 CLI（Claude Code・Codex・AGY）を選べる接続先か（破損宣言でなければ常に真。D094）。
+    pub cli_supported: bool,
     /// 解決できない理由。
     pub problem: Option<String>,
     /// URL の書き方の知らせ（パスが無い。[`missing_path_hint`]）。
@@ -1082,6 +1371,38 @@ pub fn connection_statuses_excluding(
                 .ok()
                 .cloned()
                 .or_else(|| resolve_for_models(decl, machine).ok());
+            // CLI 経由で呼ぶなら、キーは使わないのでキーチェーンへ問い合わせない（T4-26、D093、D094）。
+            let via = place
+                .as_ref()
+                .map(|c| c.via)
+                .or_else(|| over.and_then(|o| o.via))
+                .unwrap_or(Via::Api);
+            let cli_over = over.and_then(|o| o.effective_cli_override(via));
+            let active_over_model = if via.is_cli() {
+                cli_over.and_then(|o| o.model.clone())
+            } else {
+                over.and_then(|o| o.model.clone())
+            };
+            let active_over_context = if via.is_cli() {
+                cli_over.and_then(|o| o.context_tokens)
+            } else {
+                over.and_then(|o| o.context_tokens)
+            };
+            let active_over_output = if via.is_cli() {
+                cli_over.and_then(|o| o.output_tokens)
+            } else {
+                over.and_then(|o| o.output_tokens)
+            };
+            let active_over_structured = if via.is_cli() {
+                cli_over.and_then(|o| o.structured_output)
+            } else {
+                over.and_then(|o| o.structured_output)
+            };
+            let active_effort = if via.is_cli() {
+                cli_over.and_then(|o| o.effort)
+            } else {
+                over.and_then(|o| o.effort)
+            };
             let (
                 base_url,
                 model,
@@ -1093,8 +1414,8 @@ pub fn connection_statuses_excluding(
                 provider,
             ) = match &resolved {
                 Ok(c) => (
-                    Some(c.base_url.clone()),
-                    Some(c.model.clone()),
+                    (!c.base_url.is_empty()).then(|| c.base_url.clone()),
+                    (!c.model.is_empty()).then(|| c.model.clone()),
                     c.cloud,
                     Some(c.endpoint.clone()),
                     Some(c.destination()),
@@ -1103,15 +1424,25 @@ pub fn connection_statuses_excluding(
                     c.provider.name().to_owned(),
                 ),
                 Err(_) => (
-                    place.as_ref().map(|c| c.base_url.clone()).or_else(|| {
-                        over.and_then(|o| o.base_url.clone()).or_else(|| {
-                            (!provider_changed).then(|| decl.base_url.clone()).flatten()
-                        })
+                    place
+                        .as_ref()
+                        .filter(|c| !c.base_url.is_empty())
+                        .map(|c| c.base_url.clone())
+                        .or_else(|| {
+                            over.and_then(|o| o.base_url.clone()).or_else(|| {
+                                (!provider_changed).then(|| decl.base_url.clone()).flatten()
+                            })
+                        }),
+                    active_over_model.clone().or_else(|| {
+                        (!via.is_cli() && !provider_changed)
+                            .then(|| decl.model.clone())
+                            .flatten()
                     }),
-                    over.and_then(|o| o.model.clone())
-                        .or_else(|| (!provider_changed).then(|| decl.model.clone()).flatten()),
-                    place.as_ref().is_some_and(|c| c.cloud),
-                    place.as_ref().map(|c| c.endpoint.clone()),
+                    place.as_ref().map_or(via.is_cli(), |c| c.cloud),
+                    place
+                        .as_ref()
+                        .map(|c| c.endpoint.clone())
+                        .or_else(|| via.is_cli().then(|| format!("cli {}", via.name()))),
                     None,
                     place.as_ref().is_none_or(|c| c.allowed),
                     place.as_ref().is_some_and(|c| c.confirm_before_send),
@@ -1123,10 +1454,8 @@ pub fn connection_statuses_excluding(
                         .unwrap_or_else(|| OPENAI_COMPATIBLE.to_owned()),
                 ),
             };
-            // Claude Code で呼ぶなら、キーは使わないのでキーチェーンへ問い合わせない（T4-26、D093）。
-            let via = place.as_ref().map_or(Via::Api, |c| c.via);
             let has_key = match &endpoint {
-                Some(endpoint) if via != Via::ClaudeCode => match keys.get(endpoint) {
+                Some(endpoint) if !via.is_cli() => match keys.get(endpoint) {
                     Ok(key) => key.is_some(),
                     Err(e) => {
                         key_problem.get_or_insert_with(|| e.to_string());
@@ -1147,7 +1476,7 @@ pub fn connection_statuses_excluding(
                 project_base_url: in_project.then(|| decl.base_url.clone()).flatten(),
                 project_model: in_project.then(|| decl.model.clone()).flatten(),
                 override_base_url: over.and_then(|o| o.base_url.clone()),
-                override_model: over.and_then(|o| o.model.clone()),
+                override_model: active_over_model,
                 cloud,
                 endpoint,
                 destination,
@@ -1157,19 +1486,18 @@ pub fn connection_statuses_excluding(
                 needs_key,
                 context_tokens: place.as_ref().map(|c| c.context_tokens),
                 project_context_tokens: in_project.then_some(decl.context_tokens).flatten(),
-                override_context_tokens: over.and_then(|o| o.context_tokens),
+                override_context_tokens: active_over_context,
                 output_tokens: place.as_ref().map(|c| c.budget().output()),
                 project_output_tokens: in_project.then_some(decl.output_tokens).flatten(),
-                override_output_tokens: over.and_then(|o| o.output_tokens),
+                override_output_tokens: active_over_output,
                 structured_output: place.as_ref().map(|c| c.structured_output),
                 project_structured_output: in_project.then_some(decl.structured_output).flatten(),
-                override_structured_output: over.and_then(|o| o.structured_output),
-                effort: over.and_then(|o| o.effort),
+                override_structured_output: active_over_structured,
+                effort: active_effort,
                 via,
-                cli: over.and_then(|o| o.cli.clone()),
-                claude_code: place
-                    .as_ref()
-                    .is_some_and(|c| claude_code_capable(c.provider, &c.base_url)),
+                cli: over.and_then(|o| o.cli_for(via)),
+                cli_paths: over.map(Override::normalized_cli_paths).unwrap_or_default(),
+                cli_supported: true,
                 test_preview: resolved
                     .as_ref()
                     .ok()
@@ -1220,8 +1548,9 @@ pub fn connection_statuses_excluding(
             override_structured_output: over.and_then(|o| o.structured_output),
             effort: over.and_then(|o| o.effort),
             via: Via::Api,
-            cli: over.and_then(|o| o.cli.clone()),
-            claude_code: false,
+            cli: None,
+            cli_paths: over.map(Override::normalized_cli_paths).unwrap_or_default(),
+            cli_supported: false,
             problem: Some(broken_connection_error(name)),
             url_hint: None,
             is_default: false,

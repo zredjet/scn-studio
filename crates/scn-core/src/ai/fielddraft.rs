@@ -97,6 +97,10 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
     let mut draft = ConceptDraft::default();
     let mut notes = Vec::new();
     for (key, value) in &map {
+        // strict JSON Schema で任意項目が null で返ったときは未指定として黙って飛ばす（D094）。
+        if value.is_null() {
+            continue;
+        }
         let skip = |notes: &mut Vec<String>, why: &str| {
             notes.push(format!("{key} は{why}ので、読みませんでした"));
         };
@@ -123,7 +127,7 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
                 }
                 for sub in ["chars", "routes"] {
                     match obj.get(sub) {
-                        None => {}
+                        None | Some(Value::Null) => {}
                         Some(v) => match positive(v) {
                             Some(n) => {
                                 volume.insert(sub.to_owned(), json!(n));
@@ -187,7 +191,7 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
                     ending.insert("id".to_owned(), json!(id));
                     for sub in ["name", "intent"] {
                         match item.get(sub) {
-                            None => {}
+                            None | Some(Value::Null) => {}
                             Some(v) => match one_line(v) {
                                 Some(text) => {
                                     ending.insert(sub.to_owned(), Value::String(text));

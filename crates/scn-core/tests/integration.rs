@@ -97,7 +97,10 @@ fn every_test_file_is_registered() {
             continue;
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
-        if matches!(stem, "integration" | "claude_code") {
+        if matches!(
+            stem,
+            "integration" | "claude_code" | "codex_cli" | "agy_cli"
+        ) {
             continue;
         }
         if !registered.contains(stem) {

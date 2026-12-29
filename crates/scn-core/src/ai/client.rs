@@ -275,6 +275,9 @@ impl ThinkTracker {
 /// 頼む先が `/chat/completions` になり、「その場所は無い」と返される。環境設定の画面と、そう返されたときの誤りの
 /// 文に添える。
 pub fn missing_path_hint(conn: &Connection) -> Option<&'static str> {
+    if conn.via.is_cli() {
+        return None;
+    }
     let url = reqwest::Url::parse(&conn.base_url).ok()?;
     (url.path().is_empty() || url.path() == "/").then_some(
         "URL にパスがありません。多くの接続先は /v1 まで書きます（例：http://127.0.0.1:1234/v1）",
@@ -360,8 +363,11 @@ pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
 
 /// 送る中身を人が読める形で（URL、キー以外のヘッダー、本文）。
 pub fn request_preview(conn: &Connection, request: &ChatRequest) -> String {
-    if conn.via == Via::ClaudeCode {
-        return super::claude_code::preview(conn, request);
+    match conn.via {
+        Via::Api => {}
+        Via::ClaudeCode => return super::claude_code::preview(conn, request),
+        Via::Codex => return super::codex::preview(conn, request),
+        Via::Agy => return super::agy::preview(conn, request),
     }
     let body = serde_json::to_string_pretty(&request_body(conn, request)).unwrap_or_default();
     let auth = match conn.provider {
@@ -432,7 +438,8 @@ pub fn complete(
         None => text,
     };
     // 構造化出力を付けて送り、断られたとき（T4-2）。
-    let structured = conn.provider == Provider::OpenaiCompatible
+    let structured = conn.via == Via::Api
+        && conn.provider == Provider::OpenaiCompatible
         && conn.structured_output
         && request.schema.is_some();
     result.map_err(|e| match e {
@@ -481,11 +488,21 @@ pub fn list_models(
     if conn.cloud && !conn.allowed {
         return Err(AiError::CloudNotAllowed(conn.name.clone()));
     }
-    if conn.via == Via::ClaudeCode {
-        return Err(AiError::Protocol(
-            "Claude Code（CLI）ではモデルの一覧を読めません。モデル名を直接入れます（例：sonnet・opus）"
-                .to_owned(),
-        ));
+    match conn.via {
+        Via::Api => {}
+        Via::ClaudeCode => {
+            return Err(AiError::Protocol(
+                "Claude Code（CLI）ではモデルの一覧を読めません。モデル名を直接入れるか、空のまま CLI の既定モデルを使います（例：sonnet・opus）"
+                    .to_owned(),
+            ));
+        }
+        Via::Codex => {
+            return Err(AiError::Protocol(
+                "Codex（CLI）ではモデルの一覧を読めません。モデル名を直接入れるか、空のまま CLI の既定モデルを使います"
+                    .to_owned(),
+            ));
+        }
+        Via::Agy => return super::agy::list_models(conn, options),
     }
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     if conn.provider == Provider::Anthropic && key.is_none() {
@@ -662,9 +679,18 @@ fn call(
     if conn.cloud && !conn.allowed {
         return Err(AiError::CloudNotAllowed(conn.name.clone()));
     }
-    // この端末では Claude Code の CLI で呼ぶ（キーは使わない。T4-26）。
-    if conn.via == Via::ClaudeCode {
-        return super::claude_code::complete(conn, request, options, cancel, on_text);
+    // この端末では外部 CLI で呼ぶ（キーは使わない。T4-26、D094）。
+    match conn.via {
+        Via::Api => {}
+        Via::ClaudeCode => {
+            return super::claude_code::complete(conn, request, options, cancel, on_text);
+        }
+        Via::Codex => {
+            return super::codex::complete(conn, request, options, cancel, on_text);
+        }
+        Via::Agy => {
+            return super::agy::complete(conn, request, options, cancel, on_text);
+        }
     }
     if conn.provider == Provider::Anthropic && key.is_none() {
         return Err(AiError::NoKey(conn.name.clone()));

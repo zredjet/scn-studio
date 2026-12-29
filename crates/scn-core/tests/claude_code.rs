@@ -21,8 +21,12 @@ type Case = (&'static str, fn(&Path));
 
 /// 模擬 CLI として起動されたときのディレクトリを求める。
 /// Unix ではシンボリックリンク経由で起動するため `argv[0]` のディレクトリを使うが、
-/// 親パスが空（`PATH` 経由で `claude` だけ渡された）なら `PATH` からシンボリックリンクの場所を探す。
-fn fake_cli_dir(argv0: Option<&Path>, exe: &Path) -> Option<PathBuf> {
+/// 親パスが空（`PATH` 経由で `claude` だけ渡された）なら `path_var` からシンボリックリンクの場所を探す。
+fn fake_cli_dir_with_path(
+    argv0: Option<&Path>,
+    exe: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let is_claude = |p: &Path| p.file_stem().and_then(|s| s.to_str()) == Some("claude");
     let non_empty_parent = |p: &Path| {
         p.parent()
@@ -33,8 +37,8 @@ fn fake_cli_dir(argv0: Option<&Path>, exe: &Path) -> Option<PathBuf> {
         if let Some(dir) = non_empty_parent(p) {
             return Some(dir);
         }
-        if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
+        if let Some(path_var) = path_var {
+            for dir in std::env::split_paths(path_var) {
                 let candidate = dir.join(p);
                 if candidate.exists() {
                     return Some(dir);
@@ -43,6 +47,10 @@ fn fake_cli_dir(argv0: Option<&Path>, exe: &Path) -> Option<PathBuf> {
         }
     }
     is_claude(exe).then(|| non_empty_parent(exe)).flatten()
+}
+
+fn fake_cli_dir(argv0: Option<&Path>, exe: &Path) -> Option<PathBuf> {
+    fake_cli_dir_with_path(argv0, exe, std::env::var_os("PATH").as_deref())
 }
 
 fn main() {
@@ -195,7 +203,7 @@ fn connection(cli: &Path) -> Connection {
         base_url: "https://api.anthropic.com/v1".to_owned(),
         model: "claude-test".to_owned(),
         cloud: true,
-        endpoint: "anthropic https://api.anthropic.com/v1".to_owned(),
+        endpoint: "cli claude-code".to_owned(),
         allowed: true,
         confirm_before_send: false,
         context_tokens: 200_000,
@@ -296,9 +304,10 @@ fn streams_text_and_thinking(cli: &Path) {
         fs::read_to_string(dir.join("system.txt")).unwrap(),
         "指示の文。\n2行目"
     );
-    // 作品フォルダの外の、決まった作業用のフォルダで動かす。指示のファイルは終わったら消す。
+    // 作品フォルダの外の、呼び出しごとに新規作成する空の作業フォルダで動かし、終わったら消す。
     let cwd = PathBuf::from(fs::read_to_string(dir.join("cwd.txt")).unwrap());
     assert_eq!(cwd.file_name().unwrap(), "scn-studio-claude-work");
+    assert!(!cwd.exists());
     let system_file = PathBuf::from(args[at("--system-prompt-file") + 1]);
     assert!(!system_file.parent().unwrap().exists());
     // 子の PATH の先に CLI のフォルダを足す（npm で入れた CLI が隣の node を使えるように）。
@@ -431,7 +440,7 @@ fn preview_and_machine_settings(cli: &Path) {
     assert_eq!(ai::cli_prompt(&slash), "依頼：\n/login して");
     assert_eq!(ai::cli_prompt(&request()), "「はい」とだけ答えてください。");
 
-    // 端末の設定：呼び方と CLI の場所は Messages API の接続先だけに効き、ほかの上書きを変えても残る。
+    // 端末の設定：呼び方と CLI の場所はプロバイダや URL の制約なく効き（D094）、ほかの上書きを変えても残る。
     let decl = scn_core::project::AiConnectionDecl {
         name: "cloud".to_owned(),
         provider: Some("anthropic".to_owned()),
@@ -449,12 +458,16 @@ fn preview_and_machine_settings(cli: &Path) {
     );
     let conn = ai::resolve(&decl, &machine).unwrap();
     assert_eq!(conn.via, Via::ClaudeCode);
-    // URL を変えた Messages API の接続先では API で呼ぶ（CLI は自分に設定された行き先へ送るので）。
+    assert_eq!(conn.endpoint, "cli claude-code");
+    assert!(conn.cloud);
+    // URL を変えた Messages API や OpenAI 互換の接続先でも、CLI 指定が効き、常にクラウド（`cli claude-code`）扱いになる（D094）。
     let proxied = scn_core::project::AiConnectionDecl {
         base_url: Some("https://proxy.example.com/v1".to_owned()),
         ..decl.clone()
     };
-    assert_eq!(ai::resolve(&proxied, &machine).unwrap().via, Via::Api);
+    let proxied_conn = ai::resolve(&proxied, &machine).unwrap();
+    assert_eq!(proxied_conn.via, Via::ClaudeCode);
+    assert_eq!(proxied_conn.endpoint, "cli claude-code");
     assert_eq!(conn.cli.as_deref(), Some("/opt/claude"));
     assert_eq!(conn.model, "c2");
     assert!(conn.destination().ends_with("claude-code"));
@@ -465,19 +478,67 @@ fn preview_and_machine_settings(cli: &Path) {
         &ai::MemoryKeys::default(),
     );
     assert!(!statuses[0].needs_key && statuses[0].via == Via::ClaudeCode);
-    assert!(statuses[0].claude_code);
-    // OpenAI 互換の接続先では、書いてあっても API で呼ぶ。
+    assert!(statuses[0].cli_supported);
     let local = scn_core::project::AiConnectionDecl {
         name: "cloud".to_owned(),
         base_url: Some("http://localhost:1234/v1".to_owned()),
         model: Some("m".to_owned()),
         ..Default::default()
     };
-    assert_eq!(ai::resolve(&local, &machine).unwrap().via, Via::Api);
-    // API に戻すと、上書きのほかは残る。
+    let local_cli = ai::resolve(&local, &machine).unwrap();
+    assert_eq!(local_cli.via, Via::ClaudeCode);
+    assert!(local_cli.cloud);
+    assert_eq!(local_cli.endpoint, "cli claude-code");
+    // API に戻すと、CLI のモデル上書きは API へ漏れず、`cli_paths` に Claude Code のパスが保持される（D094）。
     machine.set_via("cloud", Via::Api, None);
     let kept = &machine.connections["cloud"];
-    assert!(kept.via.is_none() && kept.cli.is_none() && kept.model.as_deref() == Some("c2"));
+    assert!(kept.via.is_none() && kept.cli.is_none());
+    assert_eq!(
+        kept.cli_for(Via::ClaudeCode).as_deref(),
+        Some("/opt/claude")
+    );
+    assert_eq!(ai::resolve(&decl, &machine).unwrap().model, "c");
+
+    // 回帰：旧形式 ai.toml（`cli = "/legacy/claude"` と旧エンドポイントのクラウドブロック）からの移行。
+    let legacy_toml = r#"
+[connections.cloud]
+via = "claude-code"
+cli = "/legacy/claude"
+model = "sonnet"
+
+[cloud]
+blocked = ["anthropic https://api.anthropic.com/v1"]
+"#;
+    let legacy_file = cli.parent().unwrap().join("legacy-ai.toml");
+    fs::write(&legacy_file, legacy_toml).unwrap();
+    let (mut legacy, problem) = ai::read_machine_settings(&legacy_file);
+    assert_eq!(problem, None);
+    let legacy_conn = ai::resolve(&decl, &legacy).unwrap();
+    // 旧版のブロック設定が D094 へ昇格しても黙って解除されない（fail-closed）。
+    assert!(!legacy_conn.allowed);
+    assert_eq!(legacy_conn.model, "sonnet");
+    assert_eq!(legacy_conn.cli.as_deref(), Some("/legacy/claude"));
+    // 明示的に `cli claude-code` を再許可すれば許可になる。
+    legacy.set_cloud_allowed("cli claude-code", true);
+    assert!(ai::resolve(&decl, &legacy).unwrap().allowed);
+    // API へ切り替えても旧 `cli` パスが `cli_paths[ClaudeCode]` へ退避されて失われない。
+    legacy.set_via("cloud", Via::Api, None);
+    assert_eq!(
+        legacy.connections["cloud"]
+            .cli_for(Via::ClaudeCode)
+            .as_deref(),
+        Some("/legacy/claude")
+    );
+    // 信頼できない project.toml の `-` 始まりモデル名は CLI オプション注入として拒否する。
+    let evil = scn_core::project::AiConnectionDecl {
+        name: "cloud".to_owned(),
+        provider: Some("anthropic".to_owned()),
+        model: Some("--dangerously-skip-permissions".to_owned()),
+        ..Default::default()
+    };
+    let mut cli_only = ai::MachineSettings::default();
+    cli_only.set_via("cloud", Via::ClaudeCode, None);
+    assert!(ai::resolve(&evil, &cli_only).is_err());
 }
 
 fn effort_flag(cli: &Path) {
@@ -499,13 +560,21 @@ fn find_written_cli(cli: &Path) {
         Some(cli)
     );
     assert_eq!(ai::find_cli(Some("/no/such/claude")), None);
-    // argv[0] が親なし ("claude") のときは空パスを返さず、フルパスまたは exe にフォールバックする。
+    // argv[0] が親なし ("claude") のときは空パスを返さず、制御した PATH または exe にフォールバックする。
     assert_eq!(
-        fake_cli_dir(Some(cli), Path::new("/tmp/other/bin")),
+        fake_cli_dir_with_path(Some(cli), Path::new("/tmp/other/bin"), None),
         Some(cli.parent().unwrap().to_path_buf())
     );
     assert_eq!(
-        fake_cli_dir(Some(Path::new("claude")), cli),
+        fake_cli_dir_with_path(Some(Path::new("claude")), cli, None),
+        Some(cli.parent().unwrap().to_path_buf())
+    );
+    assert_eq!(
+        fake_cli_dir_with_path(
+            Some(Path::new("claude")),
+            Path::new("/tmp/other/bin"),
+            Some(cli.parent().unwrap().as_os_str()),
+        ),
         Some(cli.parent().unwrap().to_path_buf())
     );
     assert_ne!(

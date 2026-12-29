@@ -42,8 +42,18 @@ harness = false
 name = "integration"
 path = "tests/integration.rs"
 
-# Claude Code（CLI）で呼ぶ（T4-26）：このテストの実行ファイルを模擬の CLI として起動するので、テストの枠を自前にする
+# 外部 CLI（Claude Code・Codex・AGY）で呼ぶ（T4-26、D094）：このテストの実行ファイルを模擬の CLI として起動するので、テストの枠を自前にする
 [[test]]
 name = "claude_code"
 path = "tests/claude_code.rs"
+harness = false
+
+[[test]]
+name = "codex_cli"
+path = "tests/codex_cli.rs"
+harness = false
+
+[[test]]
+name = "agy_cli"
+path = "tests/agy_cli.rs"
 harness = false

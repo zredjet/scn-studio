@@ -582,6 +582,7 @@ fn over(base_url: Option<&str>, model: Option<&str>, context_tokens: Option<u64>
         effort: None,
         via: None,
         cli: None,
+        ..ai::Override::default()
     }
 }
 
@@ -1736,7 +1737,7 @@ fn builtin_connections_without_project_toml() {
     let cloud = statuses.iter().find(|s| s.name == "cloud").unwrap();
     assert!(!cloud.in_project && !cloud.is_default && cloud.cloud && cloud.allowed);
     assert!(!cloud.confirm_before_send);
-    assert!(cloud.needs_key && !cloud.has_key && cloud.claude_code);
+    assert!(cloud.needs_key && !cloud.has_key && cloud.cli_supported);
     assert_eq!(cloud.base_url.as_deref(), Some(ai::ANTHROPIC_BASE_URL));
     assert_eq!(
         cloud.endpoint.as_deref(),
