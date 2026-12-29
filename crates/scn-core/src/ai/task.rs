@@ -79,6 +79,9 @@ pub enum TaskOutput {
     /// 設定変更の影響範囲スキャン指摘（指摘の段階。T4-41、D096）。
     #[serde(rename = "impact_findings")]
     ImpactFindings,
+    /// カーソル位置の続き複数方向提案（提案の段階。T5-07、D098）。
+    #[serde(rename = "continuation_candidates")]
+    ContinuationCandidates,
 }
 
 impl TaskOutput {
@@ -99,6 +102,7 @@ impl TaskOutput {
             "entry_questions" => Some(Self::EntryQuestions),
             "dialogue" => Some(Self::Dialogue),
             "impact_findings" => Some(Self::ImpactFindings),
+            "continuation_candidates" => Some(Self::ContinuationCandidates),
             _ => None,
         }
     }
@@ -123,6 +127,7 @@ impl TaskOutput {
                         | Self::PlotCandidates
                         | Self::FieldCandidates
                         | Self::Dialogue
+                        | Self::ContinuationCandidates
                 )
             }
             TaskLevel::Generate => {
@@ -233,6 +238,15 @@ impl ContextItem {
 /// 書き込んでよい範囲（生成と自律）。
 pub const SCOPE_EMPTY_ONLY: &str = "empty_only";
 
+/// `output: diff` タスクで提案を受け入れる範囲の制約（定義のファイルには書かない。T5-05・T5-07）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffScope {
+    /// 指定した行ID（対象シーン内）だけを提案対象とする。
+    LineIds(Vec<String>),
+    /// 行IDのない選択範囲の言い換え（`line == "selection"` のみ、複数行 `after` 可）。
+    Selection,
+}
+
 /// AIタスクの定義。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AiTask {
@@ -278,6 +292,15 @@ pub struct AiTask {
     /// 影響範囲スキャンで渡す変更概要テキスト（定義のファイルには書かない。T4-41）。
     #[serde(skip)]
     pub change_summary: Option<String>,
+    /// `impact_fix_scene` 等で提案を限定する対象シーンID（定義のファイルには書かない。T5-05）。
+    #[serde(skip)]
+    pub target_scene: Option<String>,
+    /// `impact_fix_scene` 等で指摘された行ID（存在確認用。定義のファイルには書かない。T5-05）。
+    #[serde(skip)]
+    pub target_line: Option<String>,
+    /// `output: diff` で提案を受け入れる行範囲（定義のファイルには書かない。T5-07）。
+    #[serde(skip)]
+    pub diff_scope: Option<DiffScope>,
 }
 
 /// 組み込みの AI タスク定義（26種。ひな形から読む。D093・D095・D096）。
@@ -352,7 +375,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions・impact_findings、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
+                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions・impact_findings、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue・continuation_candidates、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -361,7 +384,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue・impact_findings）ではありません。既定の形にします"
+                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue・impact_findings・continuation_candidates）ではありません。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -489,6 +512,9 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             target_keys: None,
             target_diffs: None,
             change_summary: None,
+            target_scene: None,
+            target_line: None,
+            diff_scope: None,
         },
         problems,
     )

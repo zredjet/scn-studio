@@ -26,7 +26,7 @@ use super::plot::{
     parse_skeleton,
 };
 use super::proposal::{Proposal, proposal_of};
-use super::task::{AiTask, ContextItem, TaskLevel, TaskOutput};
+use super::task::{AiTask, ContextItem, DiffScope, TaskLevel, TaskOutput};
 use crate::Span;
 use crate::index::build_index;
 use crate::ir::Ir;
@@ -343,6 +343,8 @@ pub struct RunOutcome {
     pub dialogue: Option<String>,
     /// 影響範囲スキャンの指摘（`output: impact_findings`。T4-41、D096）。
     pub impact_findings: Vec<super::impact::ImpactFinding>,
+    /// カーソル位置の続き複数案（`output: continuation_candidates`。T5-07、D098）。
+    pub continuation_candidates: Vec<super::assist::ContinuationCandidate>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -379,7 +381,8 @@ pub fn runnable(task: &AiTask) -> Result<(), String> {
             | TaskOutput::Plot
             | TaskOutput::PlotCandidates
             | TaskOutput::FieldCandidates
-            | TaskOutput::Dialogue,
+            | TaskOutput::Dialogue
+            | TaskOutput::ContinuationCandidates,
         ) => Ok(()),
         // 提案ノードは、対象のシーンの後に足す選択肢の案（T3-10）。
         (TaskLevel::Propose, _) if task.context.contains(&ContextItem::Scene) => Ok(()),
@@ -476,6 +479,9 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
         TaskOutput::FieldCandidates => return Some(super::develop::field_candidates_schema()),
         TaskOutput::EntryQuestions => return Some(super::develop::entry_questions_schema()),
         TaskOutput::ImpactFindings => return Some(super::impact::impact_findings_schema()),
+        TaskOutput::ContinuationCandidates => {
+            return Some(super::assist::continuation_candidates_schema());
+        }
         TaskOutput::Summary
         | TaskOutput::Proposals
         | TaskOutput::Draft
@@ -583,6 +589,7 @@ pub fn run_task(
     let mut entry_questions = Vec::new();
     let mut dialogue = None;
     let mut impact_findings = Vec::new();
+    let mut continuation_candidates = Vec::new();
     let unread_if = |empty: bool| {
         if empty && !text.trim().is_empty() {
             vec![text.trim().to_owned()]
@@ -601,8 +608,81 @@ pub fn run_task(
             (Vec::new(), summary, unread)
         }
         TaskOutput::Diff => {
-            let (found, unread) = parse_diff(&text);
-            proposals = found;
+            let (found, mut unread) = parse_diff(&text);
+            match (&task.diff_scope, task.target_scene.as_deref()) {
+                (Some(DiffScope::Selection), _) => {
+                    for mut p in found {
+                        if p.line != "selection" {
+                            unread.push(format!(
+                                "選択範囲外の行 ^{} の案は対象外のため省きました",
+                                p.line
+                            ));
+                            continue;
+                        }
+                        if super::assist::has_structural_scn_line(&p.after) {
+                            unread.push(
+                                "言い換え案に見出しやメタ情報（## / ---）が含まれるため省きました"
+                                    .to_owned(),
+                            );
+                            continue;
+                        }
+                        p.after = p
+                            .after
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n")
+                            .lines()
+                            .map(super::assist::strip_trailing_line_id)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if p.after.trim().is_empty() {
+                            unread.push("言い換え案が空のため省きました".to_owned());
+                            continue;
+                        }
+                        proposals.push(p);
+                    }
+                }
+                (Some(DiffScope::LineIds(allowed)), _) => {
+                    let index = build_index(project, ir);
+                    let scoped_scene = task.target_scene.as_deref().or(scene);
+                    for p in found {
+                        let in_allowed = allowed.iter().any(|id| id == &p.line);
+                        let in_scene = scoped_scene.is_none_or(|sc| {
+                            index
+                                .line_ids
+                                .iter()
+                                .any(|l| l.id == p.line && l.location.scene == sc)
+                        });
+                        if in_allowed && in_scene {
+                            proposals.push(p);
+                        } else {
+                            unread.push(format!(
+                                "選択範囲外の行 ^{} の案は対象外のため省きました",
+                                p.line
+                            ));
+                        }
+                    }
+                }
+                (None, Some(target_scene)) => {
+                    let index = build_index(project, ir);
+                    for p in found {
+                        let in_scene = index
+                            .line_ids
+                            .iter()
+                            .any(|l| l.id == p.line && l.location.scene == target_scene);
+                        if in_scene {
+                            proposals.push(p);
+                        } else {
+                            unread.push(format!(
+                                "対象シーン {target_scene} 外の行 ^{} の案は対象外のため省きました",
+                                p.line
+                            ));
+                        }
+                    }
+                }
+                (None, None) => {
+                    proposals = found;
+                }
+            }
             (Vec::new(), None, unread)
         }
         TaskOutput::Draft if is_skeleton(task) => {
@@ -687,6 +767,14 @@ pub fn run_task(
             impact_findings = found;
             (Vec::new(), None, unread)
         }
+        TaskOutput::ContinuationCandidates => {
+            let (found, mut unread) = super::assist::parse_continuation_candidates(&text);
+            if found.is_empty() && unread.is_empty() {
+                unread.extend(unread_if(true));
+            }
+            continuation_candidates = found;
+            (Vec::new(), None, unread)
+        }
         _ => {
             let (raw, unread) = parse_findings(&text);
             (resolve_findings(project, ir, raw, scene), None, unread)
@@ -713,6 +801,7 @@ pub fn run_task(
         entry_questions,
         dialogue,
         impact_findings,
+        continuation_candidates,
         unread,
         text,
         completion,

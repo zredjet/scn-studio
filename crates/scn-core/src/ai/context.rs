@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::client::estimate_tokens;
-use super::task::{AiTask, ContextItem, TaskOutput};
+use super::task::{AiTask, ContextItem, DiffScope, TaskOutput};
 use crate::assist::scene_info;
 use crate::index::build_index;
 use crate::ir::Ir;
@@ -389,6 +389,10 @@ pub(crate) fn preamble() -> &'static str {
 const SKELETON_INSTRUCTION: &str = "足すスタブのシーンを .scn の形で返してください。シーンごとに `## 題名 #シーンID`（今あるシーンIDと重ならないID）と、メタ情報の summary と route、流れの行（`@選択`・選択肢・`@end`・`-> 行き先`・`@設定`・`@if`・`@エンディング`）だけを書き、本文（台詞・地の文）と演出は書かないでください。
 行き先は今あるシーンか、足すシーンにしてください。今あるシーンの行は書かないでください。";
 
+/// 行IDの無い選択範囲言い換え（`output: diff` + `DiffScope::Selection`）の専用出力指示（T5-07）。
+const SELECTION_DIFF_INSTRUCTION: &str = "案は1つの JSON で返してください：{\"line\": \"selection\", \"before\": \"元の選択範囲\", \"after\": \"言い換え案（改行を含めてよい）\", \"reason\": \"理由\"}。
+`line` は必ず \"selection\" にし、元の選択範囲をそのまま置き換えられる案だけを返してください（見出し `##`・メタ情報 `---`・行ID `^xxxx` は含めず、段落頭の全角空白や字下げは保ってください）。";
+
 fn output_instruction(output: TaskOutput) -> &'static str {
     match output {
         TaskOutput::Findings => {
@@ -448,6 +452,10 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         TaskOutput::ImpactFindings => {
             "影響範囲スキャンの指摘を、1つの JSON で返してください：{\"findings\": [{\"target_kind\": \"scene|synopsis|character|relationship|foreshadow|entry\", \"target\": \"シーンID・あらすじファイル／ルート名・エントリのパスまたはID\", \"line\": \"該当する行ID（^ を除く。シーン内の特定行があるときだけ）\", \"severity\": \"error|warning|info\", \"message\": \"どの変更とどこが矛盾・食い違っているか\", \"suggestion\": \"整合を取るための直し方のヒント\"}]}。
 文脈にある実在のシーン・行ID・あらすじ・エントリだけを対象にしてください。問題が無ければ {\"findings\": []} を返してください。"
+        }
+        TaskOutput::ContinuationCandidates => {
+            "カーソル位置の続きの案を、1つの JSON で返してください：{\"candidates\": [{\"label\": \"方向性の見出し（一言）\", \"reason\": \"この方向の狙い\", \"text\": \"そのまま挿入できる 3〜6 行の .scn 本文（行IDなし）\"}]}。
+見出し（##）やメタ情報（---）や行ID（^xxxx）は書かず、登場キャラの一人称・口調と作品文体を守ってください。"
         }
     }
 }
@@ -1189,6 +1197,50 @@ pub fn assemble(
         ));
         return out;
     }
+    if let Some(req_scene) = task.target_scene.as_deref() {
+        if !ir.scenes.iter().any(|s| s.id == req_scene) {
+            out.problem = Some(format!("対象のシーン {req_scene} がありません"));
+            return out;
+        }
+        if let Some(sc) = scene
+            && sc != req_scene
+        {
+            out.problem = Some(format!(
+                "実行対象のシーン（{sc}）と依頼のシーン（{req_scene}）が一致しません"
+            ));
+            return out;
+        }
+        if let Some(req_line) = task.target_line.as_deref() {
+            let index = build_index(project, ir);
+            let exists_in_scene = index
+                .line_ids
+                .iter()
+                .any(|l| l.id == req_line && l.location.scene == req_scene);
+            if !exists_in_scene {
+                out.problem = Some(format!(
+                    "指摘された行ID ^{req_line} がシーン {req_scene} に見つかりません"
+                ));
+                return out;
+            }
+        }
+    }
+    if let Some(DiffScope::LineIds(ref line_ids)) = task.diff_scope
+        && let Some(sc) = scene
+    {
+        let index = build_index(project, ir);
+        for lid in line_ids {
+            let belongs = index
+                .line_ids
+                .iter()
+                .any(|l| l.id == *lid && l.location.scene == sc);
+            if !belongs {
+                out.problem = Some(format!(
+                    "選択された行ID ^{lid} がシーン {sc} に見つかりません"
+                ));
+                return out;
+            }
+        }
+    }
     let needs_target = task.context.contains(&ContextItem::TargetEntry)
         || task.context.contains(&ContextItem::ImpactScope);
     if needs_target {
@@ -1210,6 +1262,12 @@ pub fn assemble(
                 {
                     out.problem = Some(format!("相手エントリ {partner} がありません"));
                     return out;
+                }
+                for (_, extra_path) in &target.extra {
+                    if !project.bible.entries.iter().any(|e| e.path == *extra_path) {
+                        out.problem = Some(format!("関連エントリ {extra_path} がありません"));
+                        return out;
+                    }
                 }
             }
         }
@@ -1285,6 +1343,10 @@ pub fn assemble(
     let target = this.map(|s| format!("シーン {}「{}」", s.id, s.title));
     let instruction = if super::run::is_skeleton(task) {
         SKELETON_INSTRUCTION
+    } else if task.output == TaskOutput::Diff
+        && matches!(task.diff_scope, Some(DiffScope::Selection))
+    {
+        SELECTION_DIFF_INSTRUCTION
     } else {
         output_instruction(task.output)
     };
@@ -1447,19 +1509,13 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
     let full = entry_parts(project, entry, &EntryShape::Full);
     let effective = super::task::effective_tasks_for(project);
     let related_to_char = !character && super::develop::is_related_to_any_character(project, entry);
-    let impact_scene_linked = !character
-        && matches!(
-            entry.type_id.as_str(),
-            "relationship" | crate::bible::FORESHADOW_TYPE
-        )
-        && !super::impact::entry_scene_refs(project, entry).is_empty();
-    let impact_parts = (!character && (related_to_char || impact_scene_linked))
-        .then(|| super::impact::impact_related_parts(project, entry));
     let tasks = effective
         .iter()
         .filter_map(|task| {
             let has_target = task.context.contains(&ContextItem::TargetEntry);
             let has_impact = task.context.contains(&ContextItem::ImpactScope);
+            let dialogue_only =
+                task.output == TaskOutput::Dialogue || task.id == "character_dialogue_reflect";
             let parts = if character {
                 if has_target || has_impact {
                     full.clone()
@@ -1473,12 +1529,12 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
                         Some(keys) => entry_parts(project, entry, &EntryShape::Fields(keys)),
                     }
                 }
-            } else if task.context.contains(&ContextItem::Terms)
+            } else if ((has_target || has_impact)
+                && (!dialogue_only || entry.type_id == "relationship"))
+                || task.context.contains(&ContextItem::Terms)
                 || (has_target && !has_impact && related_to_char)
             {
                 full.clone()
-            } else if has_impact && let Some(ref ip) = impact_parts {
-                ip.clone()
             } else {
                 return None;
             };

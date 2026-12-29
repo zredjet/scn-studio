@@ -700,8 +700,18 @@ impl Loader<'_> {
         });
     }
 
-    /// ファイルを読む。無ければ `None`。読めなければ（UTF-8でないなど）E801 を出して `None`。
+    /// ファイルを読む。無ければ `None`。作品フォルダ外を指すシンボリックリンクや読めないファイルは E801 を出して `None`。
     fn read(&mut self, path: &Path) -> Option<String> {
+        if !self.root.as_os_str().is_empty() && ensure_inside_root(self.root, path).is_err() {
+            let file = self.relative(path);
+            self.diag(
+                &file,
+                Code::E801,
+                Span::new(0, 0),
+                format!("{file} は作品フォルダの外を指しているため読み飛ばします"),
+            );
+            return None;
+        }
         match fs::read(path) {
             Ok(bytes) => self.decode(path, bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -1196,6 +1206,18 @@ impl Loader<'_> {
             }
         }
         for type_dir in read_dir_sorted(&dir.join("entries"))? {
+            if !self.root.as_os_str().is_empty()
+                && ensure_inside_root(self.root, &type_dir).is_err()
+            {
+                let folder = self.relative(&type_dir);
+                self.diag(
+                    &folder,
+                    Code::E801,
+                    Span::new(0, 0),
+                    format!("{folder} は作品フォルダの外を指しているため読み飛ばします"),
+                );
+                continue;
+            }
             if !type_dir.is_dir() {
                 continue;
             }

@@ -36,14 +36,29 @@ const MIN_DIALOGUE_LINES: usize = 4;
 const MAX_DIALOGUE_LINES: usize = 16;
 /// `target_related` の文脈に含める直接関連エントリの上限（巨大な作品での文脈膨張を防ぐ）。
 const MAX_RELATED_ENTRIES: usize = 12;
+/// 保護節 `target_entry` の補助エントリ（話者キャラ・影響修正の変更元）の項目・本文の文字数上限（8K 予算保護）。
+const MAX_EXTRA_FIELD_CHARS: usize = 200;
+const MAX_EXTRA_BODY_CHARS: usize = 280;
 
-/// 文脈の `target_entry` が指す設定DBエントリ（T4-39）。
+/// 文脈の `target_entry` が指す設定DBエントリ（T4-39・T5-06）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryTarget {
     /// 対象エントリのパス（例：`bible/entries/character/akari.md`）。
     pub path: String,
     /// 試し掛け合いなどの相手エントリのパス（あれば）。
     pub partner: Option<String>,
+    /// 対象エントリと一緒に保護節へ含める補助エントリ（関係エントリの話者キャラや、影響修正時の変更元エントリ等）。
+    pub extra: Vec<(String, String)>,
+}
+
+impl EntryTarget {
+    pub fn single(path: String) -> Self {
+        Self {
+            path,
+            partner: None,
+            extra: Vec::new(),
+        }
+    }
 }
 
 /// 1つの項目への更新案（キーと、型に合わせて検証・正規化した値）。本文は `key == BODY_KEY`（`"#body"`）。
@@ -144,7 +159,7 @@ pub struct DialogueReflectRequest {
     pub direction: Option<String>,
 }
 
-/// 方針転換・大幅見直しの一括提案リクエスト（T4-40、D096）。
+/// 方針転換・大幅見直しの一括提案リクエスト（T4-40・T5-05・T5-06、D096・D098）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryOverhaulRequest {
     pub entry: String,
@@ -159,6 +174,15 @@ pub struct EntryOverhaulRequest {
     /// 案数（既定 1、上限 3）。
     #[serde(default)]
     pub count: Option<usize>,
+    /// 影響確認の指摘から他エントリの修正案を作るとき、変更元エントリのパス（T5-05）。
+    #[serde(default)]
+    pub source_entry: Option<String>,
+    /// 変更元エントリの設定差分（T5-05）。
+    #[serde(default)]
+    pub source_diffs: Vec<super::impact::FieldDiffItem>,
+    /// 変更元エントリの変更概要（T5-05）。
+    #[serde(default)]
+    pub source_change_summary: Option<String>,
 }
 
 /// `output: field_candidates` タスクへ渡すリクエスト種別。
@@ -192,6 +216,50 @@ pub(super) fn entry_display_name(entry: &Entry) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| entry.id.clone(), str::to_owned)
+}
+
+pub(super) fn entry_type_name<'a>(project: &'a Project, entry: &'a Entry) -> &'a str {
+    project
+        .bible
+        .types
+        .iter()
+        .find(|t| t.id == entry.type_id)
+        .map_or(entry.type_id.as_str(), |t| t.name.as_str())
+}
+
+pub(super) fn type_context_note(project: &Project, entry: &Entry) -> Option<String> {
+    if entry.type_id == project.bible.character_type() {
+        return None;
+    }
+    Some(format!(
+        "対象はキャラクターではなく設定DBの「{}」（型ID：{}）エントリです。この型の項目定義に沿って提案・質問・分析してください。",
+        entry_type_name(project, entry),
+        entry.type_id
+    ))
+}
+
+/// 関係エントリ等から参照しているキャラクターエントリを項目定義の順で一意に抽出する（T5-06）。
+pub(super) fn relationship_characters<'a>(
+    project: &'a Project,
+    entry: &'a Entry,
+) -> Vec<&'a Entry> {
+    let char_type = project.bible.character_type();
+    let mut out: Vec<&'a Entry> = Vec::new();
+    for (target_type, id) in outgoing_refs(project, entry) {
+        if target_type != char_type {
+            continue;
+        }
+        if let Some(ch) = project
+            .bible
+            .entries
+            .iter()
+            .find(|e| e.type_id == char_type && e.id == id)
+            && !out.iter().any(|existing| existing.path == ch.path)
+        {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// 型の編集対象項目（`id`・`name`・`status` を除く）。
@@ -320,11 +388,15 @@ pub fn with_field_candidates_request(
                 .unwrap_or(DEFAULT_CANDIDATES)
                 .clamp(1, MAX_CANDIDATES);
             let mut extra = vec![format!(
-                "対象：{}（{}、{}）",
+                "対象（{}）：{}（{}、{}）",
+                entry_type_name(project, entry),
                 entry_display_name(entry),
                 entry.id,
                 entry.path
             )];
+            if let Some(note) = type_context_note(project, entry) {
+                extra.push(note);
+            }
             if let Some(aspect) = req
                 .aspect
                 .as_deref()
@@ -355,10 +427,7 @@ pub fn with_field_candidates_request(
                 "案の数：{count}案（互いに切り口の違う案にしてください）"
             ));
             let mut t = task.clone();
-            t.target_entry = Some(EntryTarget {
-                path: entry.path.clone(),
-                partner: None,
-            });
+            t.target_entry = Some(EntryTarget::single(entry.path.clone()));
             t.target_keys = (!keys.is_empty()).then_some(keys);
             t.prompt = append_prompt(t.prompt, &extra);
             Ok(t)
@@ -380,11 +449,15 @@ pub fn with_field_candidates_request(
                 .unwrap_or(DEFAULT_ANSWER_CANDIDATES)
                 .clamp(1, MAX_ANSWER_CANDIDATES);
             let mut extra = vec![format!(
-                "対象：{}（{}、{}）",
+                "対象（{}）：{}（{}、{}）",
+                entry_type_name(project, entry),
                 entry_display_name(entry),
                 entry.id,
                 entry.path
             )];
+            if let Some(note) = type_context_note(project, entry) {
+                extra.push(note);
+            }
             if !answered.is_empty() {
                 extra.push("【作者の回答】".to_owned());
                 for (i, item) in answered.iter().enumerate() {
@@ -409,16 +482,21 @@ pub fn with_field_candidates_request(
                 "案の数：{count}案（回答の内容を反映する項目だけを具体的に提案してください）"
             ));
             let mut t = task.clone();
-            t.target_entry = Some(EntryTarget {
-                path: entry.path.clone(),
-                partner: None,
-            });
+            t.target_entry = Some(EntryTarget::single(entry.path.clone()));
             t.target_keys = None;
             t.prompt = append_prompt(t.prompt, &extra);
             Ok(t)
         }
         FieldCandidatesRequest::DialogueReflect(req) => {
             let entry = find_entry(project, &req.entry)?;
+            let char_type = project.bible.character_type();
+            let is_relationship = entry.type_id == "relationship";
+            if entry.type_id != char_type && !is_relationship {
+                return Err(format!(
+                    "掛け合いからの反映はキャラクターまたは関係のエントリを選びます（{} は {}）",
+                    entry.path, entry.type_id
+                ));
+            }
             let dialogue = req.dialogue.trim();
             if dialogue.is_empty() {
                 return Err("反映元の掛け合いが空です".to_owned());
@@ -429,25 +507,42 @@ pub fn with_field_candidates_request(
                 return Err("指定された項目はこの型に存在しません".to_owned());
             }
             if keys.is_empty() {
-                // 既定は話し方関連＋性格＋本文（存在するキーのみ）。
-                keys = normalize_requested_keys(
-                    &defs,
+                let preset: &[&str] = if is_relationship {
+                    &["from_view", "to_view", "start", "change", "secret"]
+                } else {
+                    // 既定は話し方関連＋性格（存在するキーのみ）。
                     &[
-                        "first_person".to_owned(),
-                        "second_person".to_owned(),
-                        "speech".to_owned(),
-                        "catchphrase".to_owned(),
-                        "personality".to_owned(),
-                        BODY_KEY.to_owned(),
-                    ],
-                );
+                        "first_person",
+                        "second_person",
+                        "speech",
+                        "catchphrase",
+                        "personality",
+                    ]
+                };
+                let preset_owned: Vec<String> = preset.iter().map(|s| (*s).to_owned()).collect();
+                let matched = normalize_requested_keys(&defs, &preset_owned);
+                if matched.is_empty() {
+                    // 独自項目名の型では全編集可能項目＋本文を対象にする。
+                    keys = defs.iter().map(|d| d.key.clone()).collect();
+                    keys.push(BODY_KEY.to_owned());
+                } else {
+                    keys = matched;
+                    keys.push(BODY_KEY.to_owned());
+                }
             }
             let mut extra = vec![format!(
-                "対象：{}（{}、{}）",
+                "対象（{}）：{}（{}、{}）",
+                entry_type_name(project, entry),
                 entry_display_name(entry),
                 entry.id,
                 entry.path
             )];
+            if is_relationship {
+                extra.push(
+                    "対象は関係エントリです。掛け合いに表れた2人の距離感・互いの見方・変化・隠していること等を関係エントリの項目へ抽出してください。"
+                        .to_owned(),
+                );
+            }
             if !keys.is_empty() {
                 extra.push(format!("対象の項目：{}", describe_keys(&defs, &keys)));
             }
@@ -463,24 +558,26 @@ pub fn with_field_candidates_request(
             extra.push(
                 "案の数：1案（この掛け合いから抽出した更新案をまとめて返してください）".to_owned(),
             );
+            let mut target = EntryTarget::single(entry.path.clone());
+            if is_relationship {
+                for (i, ch) in relationship_characters(project, entry)
+                    .into_iter()
+                    .take(2)
+                    .enumerate()
+                {
+                    target
+                        .extra
+                        .push((format!("関係する話者{}", i + 1), ch.path.clone()));
+                }
+            }
             let mut t = task.clone();
-            t.target_entry = Some(EntryTarget {
-                path: entry.path.clone(),
-                partner: None,
-            });
+            t.target_entry = Some(target);
             t.target_keys = (!keys.is_empty()).then_some(keys);
             t.prompt = append_prompt(t.prompt, &extra);
             Ok(t)
         }
         FieldCandidatesRequest::Overhaul(req) => {
             let entry = find_entry(project, &req.entry)?;
-            if task.id.starts_with("character_") && entry.type_id != project.bible.character_type()
-            {
-                return Err(format!(
-                    "対象はキャラクターのエントリを選びます（{} は {}）",
-                    entry.path, entry.type_id
-                ));
-            }
             let direction = req.direction.trim();
             if direction.is_empty() {
                 return Err("方針転換の指示を入力してください".to_owned());
@@ -517,13 +614,45 @@ pub fn with_field_candidates_request(
                 .clamp(1, MAX_OVERHAUL_CANDIDATES);
             let mut extra = vec![
                 format!(
-                    "対象：{}（{}、{}）",
+                    "対象（{}）：{}（{}、{}）",
+                    entry_type_name(project, entry),
                     entry_display_name(entry),
                     entry.id,
                     entry.path
                 ),
                 format!("方針転換の指示：{direction}"),
             ];
+            if let Some(note) = type_context_note(project, entry) {
+                extra.push(note);
+            }
+            let mut target = EntryTarget::single(entry.path.clone());
+            if let Some(src_path) = req
+                .source_entry
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let src = find_entry(project, src_path)?;
+                if src.path != entry.path {
+                    target
+                        .extra
+                        .push(("変更元の設定エントリ".to_owned(), src.path.clone()));
+                }
+                let norm_diffs =
+                    super::impact::normalize_explicit_diffs(project, src, &req.source_diffs);
+                if let Some(diff_block) = super::impact::render_diff_block(
+                    project,
+                    src,
+                    (!norm_diffs.is_empty()).then_some(norm_diffs.as_slice()),
+                    req.source_change_summary.as_deref(),
+                ) {
+                    extra.push(format!(
+                        "【変更元エントリ：{}（{}）】\n{diff_block}",
+                        entry_display_name(src),
+                        src.id
+                    ));
+                }
+            }
             if !keep_keys.is_empty() {
                 extra.push(format!(
                     "守る項目（変えてはいけない制約）：{}",
@@ -544,10 +673,7 @@ pub fn with_field_candidates_request(
                 "案の数：{count}案（方針転換に伴って更新が必要な関連項目だけを整合させて提案してください）"
             ));
             let mut t = task.clone();
-            t.target_entry = Some(EntryTarget {
-                path: entry.path.clone(),
-                partner: None,
-            });
+            t.target_entry = Some(target);
             t.target_keys = Some(allowed_keys);
             t.prompt = append_prompt(t.prompt, &extra);
             Ok(t)
@@ -567,11 +693,15 @@ pub fn with_entry_questions_request(
         .unwrap_or(DEFAULT_QUESTIONS)
         .clamp(1, MAX_QUESTIONS);
     let mut extra = vec![format!(
-        "対象：{}（{}、{}）",
+        "対象（{}）：{}（{}、{}）",
+        entry_type_name(project, entry),
         entry_display_name(entry),
         entry.id,
         entry.path
     )];
+    if let Some(note) = type_context_note(project, entry) {
+        extra.push(note);
+    }
     if let Some(focus) = request
         .focus
         .as_deref()
@@ -582,15 +712,12 @@ pub fn with_entry_questions_request(
     }
     extra.push(format!("質問の数：{count}問前後"));
     let mut t = task.clone();
-    t.target_entry = Some(EntryTarget {
-        path: entry.path.clone(),
-        partner: None,
-    });
+    t.target_entry = Some(EntryTarget::single(entry.path.clone()));
     t.prompt = append_prompt(t.prompt, &extra);
     Ok(t)
 }
 
-/// `output: dialogue` タスクへ、対象キャラ・相手キャラ・お題・行数を差し込む。
+/// `output: dialogue` タスクへ、対象キャラ（または関係エントリの2キャラ）・相手キャラ・お題・行数を差し込む。
 pub fn with_dialogue_request(
     task: &AiTask,
     project: &Project,
@@ -598,57 +725,118 @@ pub fn with_dialogue_request(
 ) -> Result<AiTask, String> {
     let entry = find_entry(project, &request.entry)?;
     let char_type = project.bible.character_type();
-    if entry.type_id != char_type {
+    let is_relationship = entry.type_id == "relationship";
+    if entry.type_id != char_type && !is_relationship {
         return Err(format!(
-            "試し掛け合いの対象はキャラクターのエントリを選びます（{} は {}）",
+            "試し掛け合いの対象はキャラクターまたは関係のエントリを選びます（{} は {}）",
             entry.path, entry.type_id
         ));
     }
-    let partner = match request
-        .partner_entry
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(path) => {
-            let p = find_entry(project, path)?;
-            if p.path == entry.path {
-                return Err(
-                    "対象キャラクターと相手キャラクターに同じエントリは選べません".to_owned(),
-                );
-            }
-            if p.type_id != char_type {
-                return Err(format!(
-                    "掛け合い相手はキャラクターのエントリを選びます（{} は {}）",
-                    p.path, p.type_id
-                ));
-            }
-            Some(p)
-        }
-        None => None,
-    };
     let lines = request
         .lines
         .unwrap_or(DEFAULT_DIALOGUE_LINES)
         .clamp(MIN_DIALOGUE_LINES, MAX_DIALOGUE_LINES);
-    let target_name = entry_display_name(entry);
-    let mut extra = vec![format!("対象キャラクター：{target_name}（{}）", entry.id)];
-    if let Some(p) = partner {
-        extra.push(format!(
-            "相手キャラクター：{}（{}）",
-            entry_display_name(p),
-            p.id
-        ));
-    } else if let Some(name) = request
-        .partner_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        extra.push(format!("相手：{name}（仮の相手）"));
+
+    let (primary_char, partner, target_extra, mut extra) = if is_relationship {
+        let linked = relationship_characters(project, entry);
+        let Some(&first) = linked.first() else {
+            return Err(
+                "関係エントリにキャラクター参照（人物・相手）を設定してから試し掛け合いを実行してください"
+                    .to_owned(),
+            );
+        };
+        let explicit_partner = match request
+            .partner_entry
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => {
+                let p = find_entry(project, path)?;
+                if p.path == first.path {
+                    return Err("関係するキャラクター2人に同じエントリは選べません".to_owned());
+                }
+                if p.type_id != char_type {
+                    return Err(format!(
+                        "掛け合い相手はキャラクターのエントリを選びます（{} は {}）",
+                        p.path, p.type_id
+                    ));
+                }
+                Some(p)
+            }
+            None => linked.get(1).copied(),
+        };
+        let mut head = vec![
+            format!("対象の関係：{}（{}）", entry_display_name(entry), entry.id),
+            format!("話者1：{}（{}）", entry_display_name(first), first.id),
+        ];
+        if let Some(p) = explicit_partner {
+            head.push(format!("話者2：{}（{}）", entry_display_name(p), p.id));
+        } else if let Some(name) = request
+            .partner_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            head.push(format!("話者2：{name}（仮の相手）"));
+        } else {
+            head.push("話者2：なし（独白、または関係相手を思い浮かべた語りかけ）".to_owned());
+        }
+        head.push(
+            "この関係エントリの距離感・互いの見方・秘密や変化が伝わる掛け合いにしてください。"
+                .to_owned(),
+        );
+        (
+            Some(first),
+            explicit_partner,
+            vec![("関係の話者1".to_owned(), first.path.clone())],
+            head,
+        )
     } else {
-        extra.push("相手：なし（独白、または聞き手への語りかけ）".to_owned());
-    }
+        let partner = match request
+            .partner_entry
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => {
+                let p = find_entry(project, path)?;
+                if p.path == entry.path {
+                    return Err(
+                        "対象キャラクターと相手キャラクターに同じエントリは選べません".to_owned(),
+                    );
+                }
+                if p.type_id != char_type {
+                    return Err(format!(
+                        "掛け合い相手はキャラクターのエントリを選びます（{} は {}）",
+                        p.path, p.type_id
+                    ));
+                }
+                Some(p)
+            }
+            None => None,
+        };
+        let target_name = entry_display_name(entry);
+        let mut head = vec![format!("対象キャラクター：{target_name}（{}）", entry.id)];
+        if let Some(p) = partner {
+            head.push(format!(
+                "相手キャラクター：{}（{}）",
+                entry_display_name(p),
+                p.id
+            ));
+        } else if let Some(name) = request
+            .partner_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            head.push(format!("相手：{name}（仮の相手）"));
+        } else {
+            head.push("相手：なし（独白、または聞き手への語りかけ）".to_owned());
+        }
+        (None, partner, Vec::new(), head)
+    };
+    let _ = primary_char;
     if let Some(topic) = request
         .topic
         .as_deref()
@@ -666,6 +854,7 @@ pub fn with_dialogue_request(
     t.target_entry = Some(EntryTarget {
         path: entry.path.clone(),
         partner: partner.map(|p| p.path.clone()),
+        extra: target_extra,
     });
     t.prompt = append_prompt(t.prompt, &extra);
     Ok(t)
@@ -1355,8 +1544,15 @@ pub(crate) fn target_entry_parts(
         blocks.push(def_lines.join("\n"));
     }
 
-    // 3. 掛け合い相手エントリ（指定があれば保護節に含める）。
+    // 3. 補助エントリ（関係の話者・影響修正の変更元）と掛け合い相手エントリ（保護節に含める。8K 予算保護のため要約幅に収める）。
     let mut included_paths: BTreeSet<String> = BTreeSet::from([entry.path.clone()]);
+    for (role, extra_path) in &target.extra {
+        if let Some(other) = project.bible.entries.iter().find(|e| e.path == *extra_path)
+            && included_paths.insert(other.path.clone())
+        {
+            blocks.push(render_compact_related_entry(project, role, other));
+        }
+    }
     if let Some(partner_path) = target.partner.as_deref()
         && let Some(partner) = project
             .bible
@@ -1418,7 +1614,7 @@ pub(crate) fn target_entry_parts(
     Some((target_text, related_text, included_paths))
 }
 
-/// この非キャラクターエントリが、いずれかのキャラクターの `target_related` に含まれ得るか（「AIに渡す内容」表示用）。
+/// この非キャラクターエントリが、いずれかのキャラクターまたは関係エントリの `target_related` に含まれ得るか（「AIに渡す内容」表示用）。
 pub(crate) fn is_related_to_any_character(project: &Project, entry: &Entry) -> bool {
     let char_type = project.bible.character_type();
     if entry.type_id == char_type {
@@ -1428,10 +1624,11 @@ pub(crate) fn is_related_to_any_character(project: &Project, entry: &Entry) -> b
         .bible
         .entries
         .iter()
-        .filter(|e| e.type_id == char_type)
-        .any(|ch| {
-            entry_references(project, entry, char_type, &ch.id)
-                || entry_references(project, ch, &entry.type_id, &entry.id)
+        .filter(|e| e.type_id == char_type || e.type_id == "relationship")
+        .any(|other| {
+            other.path != entry.path
+                && (entry_references(project, entry, &other.type_id, &other.id)
+                    || entry_references(project, other, &entry.type_id, &entry.id))
         })
 }
 
@@ -1540,6 +1737,48 @@ pub(super) fn render_value(project: &Project, ty: &FieldType, value: &Value) -> 
         },
         _ => render_plain(value),
     }
+}
+
+fn truncate_chars_compact(text: &str, max: usize) -> String {
+    let mut iter = text.chars();
+    let head: String = iter.by_ref().take(max).collect();
+    if iter.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn render_compact_related_entry(project: &Project, role: &str, entry: &Entry) -> String {
+    let type_name = project
+        .bible
+        .types
+        .iter()
+        .find(|t| t.id == entry.type_id)
+        .map_or(entry.type_id.as_str(), |t| t.name.as_str());
+    let mut lines = vec![format!(
+        "### {role}：{}（{}、{type_name}）",
+        entry_display_name(entry),
+        entry.id
+    )];
+    for def in editable_fields(project, &entry.type_id) {
+        if let Some(v) = entry.fields.get(&def.key)
+            && let Some(rendered) = render_value(project, &def.kind, v)
+        {
+            lines.push(format!(
+                "- {}：{}",
+                def.label,
+                truncate_chars_compact(&rendered, MAX_EXTRA_FIELD_CHARS)
+            ));
+        }
+    }
+    if !entry.body.trim().is_empty() {
+        lines.push(truncate_chars_compact(
+            entry.body.trim(),
+            MAX_EXTRA_BODY_CHARS,
+        ));
+    }
+    lines.join("\n")
 }
 
 fn render_related_entry(project: &Project, role: &str, entry: &Entry) -> String {

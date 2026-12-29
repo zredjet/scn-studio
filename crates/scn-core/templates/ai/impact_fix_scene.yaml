@@ -1,0 +1,9 @@
+name: 影響指摘のシーン修正案
+level: propose
+model: cloud
+context: [scene, target_entry, style, characters, terms]
+output: diff
+prompt: |
+  設定DBの変更によって生じたシーン内の矛盾・食い違いの指摘に基づき、整合を取るための最小限の修正案を行IDつきで提案してください。
+  設定変更と指摘に関係する行だけを提案に含め、直す必要の無い行は変えないでください。
+  キャラクターの口調・一人称・作品文体を保った自然な本文にしてください。

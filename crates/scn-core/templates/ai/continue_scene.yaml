@@ -1,0 +1,9 @@
+name: カーソル位置の続き提案
+level: propose
+model: local
+context: [scene, style, characters, terms, variables, previous_summaries]
+output: continuation_candidates
+prompt: |
+  今のシーンのカーソル位置の直後に続ける短い本文（各案 3〜6 行の .scn 形式）を、切り口の異なる複数案（既定 3 方向）で提案してください。
+  見出し（##）やメタ情報（---）や行ID（^xxxx）は書かず、そのまま差し込める台詞・地の文・最小限の演出行だけを書きます。
+  登場キャラの一人称・口調・文体の方針を守り、互いに感情や展開の方向性が異なる案にしてください。

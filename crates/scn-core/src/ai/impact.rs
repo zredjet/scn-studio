@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use super::client::OutputSchema;
 use super::context::{ContextSources, NO_ROUTE_LABEL, scene_source, scene_summaries};
 use super::develop::{
-    EntryTarget, append_prompt, editable_fields, entry_display_name, extract_paren_id, find_entry,
-    outgoing_refs, render_plain, render_value,
+    EntryTarget, append_prompt, editable_fields, entry_display_name, entry_type_name,
+    extract_paren_id, find_entry, outgoing_refs, relationship_characters, render_plain,
+    render_value, type_context_note,
 };
 use super::fielddraft::is_empty_value;
 use super::run::{FindingSeverity, parse_json_items_strict};
@@ -73,6 +74,99 @@ pub struct ImpactScanRequest {
     /// 特に気をつけたい観点（任意）。
     #[serde(default)]
     pub focus: Option<String>,
+}
+
+/// 影響確認のシーン指摘から行差分修正案を作るリクエスト（`impact_fix_scene`、T5-05・D098）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactFixSceneRequest {
+    /// 変更元の設定DBエントリパス（`target_entry` として文脈に渡す）。
+    pub entry: String,
+    /// 変更差分。
+    #[serde(default)]
+    pub diffs: Vec<FieldDiffItem>,
+    /// 変更内容の補足。
+    #[serde(default)]
+    pub change_summary: Option<String>,
+    /// 修正対象のシーンID。
+    pub scene: String,
+    /// 指摘された行ID（任意、`^` なしでもありでも受け入れる）。
+    #[serde(default)]
+    pub line: Option<String>,
+    /// 指摘内容（必須）。
+    pub message: String,
+    /// 直し方のヒント（任意）。
+    #[serde(default)]
+    pub suggestion: Option<String>,
+}
+
+/// `impact_fix_scene`（`output: diff`）へ変更元エントリ・差分・指摘内容を差し込む（T5-05・D098）。
+pub fn with_impact_fix_scene_request(
+    task: &AiTask,
+    project: &Project,
+    request: &ImpactFixSceneRequest,
+) -> Result<AiTask, String> {
+    let entry = find_entry(project, &request.entry)?;
+    let scene = request.scene.trim();
+    if scene.is_empty() || scene.chars().any(char::is_control) {
+        return Err("修正対象のシーンIDが指定されていません".to_owned());
+    }
+    let clean_line = match request
+        .line
+        .as_deref()
+        .map(|s| s.trim().trim_start_matches('^').trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(lid) => {
+            if !super::assist::is_valid_line_id(lid) {
+                return Err(format!("指摘された行ID「{lid}」の形式が正しくありません"));
+            }
+            Some(lid.to_owned())
+        }
+        None => None,
+    };
+    let message = request.message.trim();
+    if message.is_empty() {
+        return Err("修正対象となる影響指摘の内容が空です".to_owned());
+    }
+    let diffs = normalize_explicit_diffs(project, entry, &request.diffs);
+    let change_summary = request
+        .change_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut extra = vec![
+        format!(
+            "変更元の設定（{}）：{}（{}、{}）",
+            entry_type_name(project, entry),
+            entry_display_name(entry),
+            entry.id,
+            entry.path
+        ),
+        format!("修正対象のシーン：{scene}"),
+    ];
+    if let Some(ref line) = clean_line {
+        extra.push(format!(
+            "指摘された行：^{line}（この行および前後で整合が必要な行を優先して修正してください）"
+        ));
+    }
+    extra.push(format!("指摘された矛盾・食い違い：{message}"));
+    if let Some(hint) = request
+        .suggestion
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        extra.push(format!("修正のヒント：{hint}"));
+    }
+    let mut t = task.clone();
+    t.target_entry = Some(EntryTarget::single(entry.path.clone()));
+    t.target_diffs = (!diffs.is_empty()).then_some(diffs);
+    t.change_summary = change_summary;
+    t.target_scene = Some(scene.to_owned());
+    t.target_line = clean_line;
+    t.prompt = append_prompt(t.prompt, &extra);
+    Ok(t)
 }
 
 /// 影響先の種別（既存シーン・あらすじ・他キャラ・関係・伏線・その他設定DBエントリ）。
@@ -366,14 +460,14 @@ fn push_needles_from_value(out: &mut Vec<String>, key: &str, value: &Value) {
                 push_unique(out, &s);
             }
         }
-        ("aliases", Value::Array(arr)) => {
+        ("aliases" | "variants", Value::Array(arr)) => {
             for v in arr {
                 if let Some(s) = scalar_text(v) {
                     push_unique(out, &s);
                 }
             }
         }
-        ("aliases", v) => {
+        ("aliases" | "variants", v) => {
             if let Some(s) = scalar_text(v) {
                 push_unique(out, &s);
             }
@@ -385,11 +479,13 @@ fn push_needles_from_value(out: &mut Vec<String>, key: &str, value: &Value) {
 fn entry_needles_with_diffs(entry: &Entry, diffs: &[FieldDiffItem]) -> Vec<String> {
     let mut out = Vec::new();
     push_unique(&mut out, &entry_display_name(entry));
-    if let Some(val) = entry.fields.get("aliases") {
-        push_needles_from_value(&mut out, "aliases", val);
+    for key in ["aliases", "variants"] {
+        if let Some(val) = entry.fields.get(key) {
+            push_needles_from_value(&mut out, key, val);
+        }
     }
     for d in diffs {
-        if matches!(d.key.as_str(), "name" | "aliases") {
+        if matches!(d.key.as_str(), "name" | "aliases" | "variants") {
             if let Some(ref v) = d.before {
                 push_needles_from_value(&mut out, &d.key, v);
             }
@@ -399,6 +495,87 @@ fn entry_needles_with_diffs(entry: &Entry, diffs: &[FieldDiffItem]) -> Vec<Strin
         }
     }
     out
+}
+
+/// 項目のキー名から期待される素材の種別を推定する（背景項目が立ち絵差分名などと誤爆しないようにする）。
+fn expected_asset_kind(field_key: &str) -> Option<&'static str> {
+    let lower = field_key.to_ascii_lowercase();
+    if lower.contains("background") || lower == "bg" || lower == "bgs" {
+        Some("background")
+    } else if lower.contains("bgm") {
+        Some("bgm")
+    } else if lower == "se" || lower.ends_with("_se") || lower.starts_with("se_") {
+        Some("se")
+    } else {
+        None
+    }
+}
+
+fn asset_matches(asset: &crate::index::IndexAsset, kind: Option<&str>, name: &str) -> bool {
+    if let Some(expected) = kind {
+        return asset.kind == expected && asset.name == name;
+    }
+    if asset.kind == "expression" {
+        return name.split_once('/').is_some_and(|(ch, expr)| {
+            asset.character.as_deref() == Some(ch) && asset.name == expr
+        });
+    }
+    asset.name == name
+}
+
+/// エントリおよび変更前後差分の `asset` / `list<asset>` 項目に含まれる `(期待種別, 素材名)` を集める（T5-06）。
+fn entry_asset_specs_with_diffs(
+    project: &Project,
+    entry: &Entry,
+    diffs: &[FieldDiffItem],
+) -> Vec<(Option<&'static str>, String)> {
+    let defs = editable_fields(project, &entry.type_id);
+    let mut specs: Vec<(Option<&'static str>, String)> = Vec::new();
+    let mut push_val = |field_key: &str, kind: &FieldType, value: &Value| {
+        let asset_kind = expected_asset_kind(field_key);
+        let mut add = |raw: &str| {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let item = (asset_kind, trimmed.to_owned());
+                if !specs.contains(&item) {
+                    specs.push(item);
+                }
+            }
+        };
+        match kind {
+            FieldType::Asset => {
+                if let Some(s) = value.as_str() {
+                    add(s);
+                }
+            }
+            FieldType::List { item } if matches!(item.as_ref(), FieldType::Asset) => {
+                if let Some(arr) = value.as_array() {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            add(s);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    for def in &defs {
+        if let Some(val) = entry.fields.get(&def.key) {
+            push_val(&def.key, &def.kind, val);
+        }
+    }
+    for d in diffs {
+        if let Some(def) = defs.iter().find(|f| f.key == d.key) {
+            if let Some(ref v) = d.before {
+                push_val(&def.key, &def.kind, v);
+            }
+            if let Some(ref v) = d.after {
+                push_val(&def.key, &def.kind, v);
+            }
+        }
+    }
+    specs
 }
 
 fn is_cjk_ideograph(c: char) -> bool {
@@ -633,42 +810,175 @@ fn searchable_scene_lines(src: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// `diffs` の変更前（`before`）に含まれていた参照先エントリを集める（変更で外れた参照も逆引きに残す）。
-fn removed_refs_from_diffs(
-    project: &Project,
-    entry: &Entry,
-    diffs: &[FieldDiffItem],
-) -> Vec<(String, String, String)> {
-    let defs = editable_fields(project, &entry.type_id);
-    let mut out = Vec::new();
-    for d in diffs {
-        let Some(ref before) = d.before else {
-            continue;
-        };
-        let Some(def) = defs.iter().find(|f| f.key == d.key) else {
-            continue;
-        };
-        match &def.kind {
-            FieldType::Ref { target } => {
-                if let Some(id) = before.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    out.push((target.clone(), id.to_owned(), def.label.clone()));
-                }
+fn extract_refs_from_value(
+    type_id: &str,
+    def: &crate::project::FieldDef,
+    value: &Value,
+    out: &mut Vec<(String, String, String)>,
+) {
+    let mut push = |target: &str, id: &str| {
+        let id = id.trim();
+        if !id.is_empty() {
+            let item = (target.to_owned(), id.to_owned(), def.label.clone());
+            if !out.contains(&item) {
+                out.push(item);
             }
-            FieldType::List { item } => {
-                if let FieldType::Ref { target } = item.as_ref()
-                    && let Some(arr) = before.as_array()
-                {
-                    for v in arr {
-                        if let Some(id) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            out.push((target.clone(), id.to_owned(), def.label.clone()));
-                        }
+        }
+    };
+    if type_id == FORESHADOW_TYPE && def.key == FORESHADOW_PAYOFF {
+        match value {
+            Value::String(s) => push("scene", s),
+            Value::Array(arr) => {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        push("scene", s);
                     }
                 }
             }
             _ => {}
         }
+        return;
     }
-    out
+    match &def.kind {
+        FieldType::Ref { target } => {
+            if let Some(s) = value.as_str() {
+                push(target, s);
+            }
+        }
+        FieldType::List { item } => {
+            if let FieldType::Ref { target } = item.as_ref()
+                && let Some(arr) = value.as_array()
+            {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        push(target, s);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+type DiffRef = (String, String, String);
+
+/// `diffs` の変更前（`before`）および変更後（`after`：採用前ドライラン含む）に含まれる参照先を集める。
+fn refs_from_diffs(
+    project: &Project,
+    entry: &Entry,
+    diffs: &[FieldDiffItem],
+) -> (Vec<DiffRef>, Vec<DiffRef>) {
+    let defs = editable_fields(project, &entry.type_id);
+    let mut before_refs = Vec::new();
+    let mut after_refs = Vec::new();
+    for d in diffs {
+        let Some(def) = defs.iter().find(|f| f.key == d.key) else {
+            continue;
+        };
+        if let Some(ref before) = d.before {
+            extract_refs_from_value(&entry.type_id, def, before, &mut before_refs);
+        }
+        if let Some(ref after) = d.after {
+            extract_refs_from_value(&entry.type_id, def, after, &mut after_refs);
+        }
+    }
+    (before_refs, after_refs)
+}
+
+fn char_pairs_from_ids(ids: &[String]) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for i in 0..ids.len() {
+        for j in (i + 1)..ids.len() {
+            let (Some(a), Some(b)) = (ids.get(i), ids.get(j)) else {
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            let pair = if a < b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            };
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs
+}
+
+/// 関係エントリの現在・変更前・変更後の各スナップショットから、実在する 2 キャラの組（ペア）を個別に求める。
+/// （変更前 `(A, B)` と変更後 `(A, C)` を混ぜて無関係な `(B, C)` を誤検知しないようにする。）
+fn relationship_char_pairs(
+    project: &Project,
+    entry: &Entry,
+    diffs: &[FieldDiffItem],
+) -> Vec<(String, String)> {
+    if entry.type_id != "relationship" {
+        return Vec::new();
+    }
+    let char_type = project.bible.character_type();
+    let mut pairs = Vec::new();
+    let mut add_from_entry = |snapshot: &Entry| {
+        let ids: Vec<String> = relationship_characters(project, snapshot)
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect();
+        for p in char_pairs_from_ids(&ids) {
+            if !pairs.contains(&p) {
+                pairs.push(p);
+            }
+        }
+    };
+    add_from_entry(entry);
+
+    let defs = editable_fields(project, &entry.type_id);
+    let touches_char_ref = diffs.iter().any(|d| {
+        defs.iter()
+            .find(|f| f.key == d.key)
+            .is_some_and(|def| match &def.kind {
+                FieldType::Ref { target } => target == char_type,
+                FieldType::List { item } => {
+                    matches!(item.as_ref(), FieldType::Ref { target } if target == char_type)
+                }
+                _ => false,
+            })
+    });
+    if touches_char_ref {
+        let mut before_entry = entry.clone();
+        let mut after_entry = entry.clone();
+        for d in diffs {
+            match &d.before {
+                Some(v) => {
+                    before_entry.fields.insert(d.key.clone(), v.clone());
+                }
+                None => {
+                    before_entry.fields.remove(&d.key);
+                }
+            }
+            match &d.after {
+                Some(v) => {
+                    after_entry.fields.insert(d.key.clone(), v.clone());
+                }
+                None => {
+                    after_entry.fields.remove(&d.key);
+                }
+            }
+        }
+        add_from_entry(&before_entry);
+        add_from_entry(&after_entry);
+    }
+    pairs
+}
+
+struct ImpactScopeDetailed {
+    scope: ImpactScope,
+    needles: Vec<String>,
+    synopsis_needles: Vec<String>,
+    rel_char_ids: BTreeSet<String>,
+    rel_needles: Vec<String>,
+    asset_specs: Vec<(Option<&'static str>, String)>,
 }
 
 /// エントリの影響範囲（登場・言及シーン・あらすじ・関連エントリ・伏線・変数）をコアの逆引きで求める。
@@ -681,17 +991,17 @@ pub fn compute_impact_scope(
 ) -> Result<ImpactScope, String> {
     let entry = find_entry(project, entry_path)?;
     let index = build_index(project, ir);
-    compute_impact_scope_with_index(project, ir, &index, sources, entry, diffs)
+    Ok(compute_impact_scope_detailed(project, ir, &index, sources, entry, diffs)?.scope)
 }
 
-fn compute_impact_scope_with_index(
+fn compute_impact_scope_detailed(
     project: &Project,
     ir: &Ir,
     index: &Index,
     sources: &ContextSources,
     entry: &Entry,
     diffs: Vec<FieldDiffItem>,
-) -> Result<ImpactScope, String> {
+) -> Result<ImpactScopeDetailed, String> {
     let usage = entry_usage(project, ir, index, &entry.path)
         .ok_or_else(|| format!("設定DBのエントリ {} の逆引きを作れません", entry.path))?;
 
@@ -701,15 +1011,83 @@ fn compute_impact_scope_with_index(
             .map(|s| (s.scene, (s.route, s.summary)))
             .collect();
 
-    let usage_scenes: BTreeMap<&str, _> = usage
-        .scenes
-        .iter()
-        .map(|sc| (sc.scene.as_str(), sc))
-        .collect();
+    // `usage.scenes` はキャラクター型のみ構文解析済みの正確な登場記録。
+    // 非キャラクター型の `usage.scenes` は素の部分文字列一致のため、下の単語境界付き本文検索へ委ねる。
+    let usage_scenes: BTreeMap<&str, _> = if usage.character {
+        usage
+            .scenes
+            .iter()
+            .map(|sc| (sc.scene.as_str(), sc))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
 
     let needles = entry_needles_with_diffs(entry, &diffs);
 
-    // 登場シーン（entry_usage）と言及のみのシーン（本文・summary・題名に名前／旧名／呼び名が出る）を IR 順で統合する。
+    // 1. 直接参照しているシーン（伏線の setup/payoff、場所・出来事・関係・世界観のシーン参照、変更前後差分も含む。T5-06）。
+    let mut linked_scene_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for sid in entry_scene_refs(project, entry) {
+        *linked_scene_counts.entry(sid).or_insert(0) += 1;
+    }
+    let (before_refs, after_refs) = refs_from_diffs(project, entry, &diffs);
+    for (target_type, ref_id, _) in before_refs.iter().chain(after_refs.iter()) {
+        if target_type == "scene" {
+            *linked_scene_counts.entry(ref_id.clone()).or_insert(0) += 1;
+        }
+    }
+    // 2. 素材項目（背景・演出素材など）に紐づくシーン（種別一致で誤爆を防ぎつつ使用シーンを拾う。T5-06）。
+    let asset_specs = entry_asset_specs_with_diffs(project, entry, &diffs);
+    if !asset_specs.is_empty() {
+        for asset in &index.assets {
+            if asset_specs
+                .iter()
+                .any(|(kind, name)| asset_matches(asset, *kind, name))
+            {
+                for u in &asset.uses {
+                    *linked_scene_counts.entry(u.scene.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    // 3. 関係エントリ（relationship）：各ペア `(A, B)` が共演または片方登場＋片方言及するシーンを拾う（T5-06）。
+    let rel_pairs = relationship_char_pairs(project, entry, &diffs);
+    let mut rel_char_ids: BTreeSet<String> = BTreeSet::new();
+    let mut rel_needles_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut rel_scenes_by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut rel_needles: Vec<String> = Vec::new();
+    if !rel_pairs.is_empty() {
+        for (a, b) in &rel_pairs {
+            rel_char_ids.insert(a.clone());
+            rel_char_ids.insert(b.clone());
+        }
+        for ch in &index.characters {
+            if rel_char_ids.contains(&ch.id) {
+                let mut sc_set = BTreeSet::new();
+                for u in &ch.uses {
+                    sc_set.insert(u.location.scene.clone());
+                }
+                let mut n = vec![ch.name.clone()];
+                for alias in &ch.aliases {
+                    push_unique(&mut n, alias);
+                }
+                for word in &n {
+                    push_unique(&mut rel_needles, word);
+                }
+                rel_needles_by_id.insert(ch.id.clone(), n);
+                rel_scenes_by_id.insert(ch.id.clone(), sc_set);
+            }
+        }
+        for (a, b) in &rel_pairs {
+            if let (Some(sa), Some(sb)) = (rel_scenes_by_id.get(a), rel_scenes_by_id.get(b)) {
+                for sid in sa.intersection(sb) {
+                    *linked_scene_counts.entry(sid.clone()).or_insert(0) += 2;
+                }
+            }
+        }
+    }
+
+    // 登場シーン（entry_usage・直接シーン参照・素材／関係共演）と言及のみのシーンを IR 順で統合する。
     let mut scenes: Vec<ImpactSceneRef> = Vec::new();
     for ir_sc in &ir.scenes {
         let (route, summary) = summary_map
@@ -717,32 +1095,77 @@ fn compute_impact_scope_with_index(
             .cloned()
             .unwrap_or_else(|| (ir_sc.meta.route.clone(), String::new()));
         if let Some(sc) = usage_scenes.get(ir_sc.id.as_str()) {
+            let extra_cnt = linked_scene_counts
+                .get(ir_sc.id.as_str())
+                .copied()
+                .unwrap_or(0);
             scenes.push(ImpactSceneRef {
                 scene: sc.scene.clone(),
                 title: sc.title.clone(),
                 file: sc.file.clone(),
                 route,
                 span: sc.span,
-                count: sc.count,
+                count: sc.count.max(extra_cnt),
                 summary,
                 mention_only: false,
             });
             continue;
         }
-        if needles.is_empty() {
+        if let Some(&linked_count) = linked_scene_counts.get(ir_sc.id.as_str()) {
+            scenes.push(ImpactSceneRef {
+                scene: ir_sc.id.clone(),
+                title: ir_sc.title.clone(),
+                file: ir_sc.file.clone(),
+                route,
+                span: ir_sc.span,
+                count: linked_count,
+                summary,
+                mention_only: false,
+            });
             continue;
         }
         let mut hit_count = 0usize;
+        let mut rel_mention_hit = false;
         if let Some(src) = scene_source(project, ir, &ir_sc.id) {
-            for (_, line) in searchable_scene_lines(src) {
-                if text_mentions_any(line, &needles) {
-                    hit_count += 1;
+            let searchable = searchable_scene_lines(src);
+            if !needles.is_empty() {
+                for (_, line) in &searchable {
+                    if text_mentions_any(line, &needles) {
+                        hit_count += 1;
+                    }
+                }
+            }
+            // 関係エントリで同じペアの片方が登場し、もう片方へ言及しているシーンも拾う。
+            if hit_count == 0 && !rel_pairs.is_empty() {
+                for (a, b) in &rel_pairs {
+                    let a_in = rel_scenes_by_id
+                        .get(a)
+                        .is_some_and(|s| s.contains(&ir_sc.id));
+                    let b_in = rel_scenes_by_id
+                        .get(b)
+                        .is_some_and(|s| s.contains(&ir_sc.id));
+                    if a_in && let Some(b_needles) = rel_needles_by_id.get(b) {
+                        for (_, line) in &searchable {
+                            if text_mentions_any(line, b_needles) {
+                                hit_count += 1;
+                                rel_mention_hit = true;
+                            }
+                        }
+                    }
+                    if b_in && let Some(a_needles) = rel_needles_by_id.get(a) {
+                        for (_, line) in &searchable {
+                            if text_mentions_any(line, a_needles) {
+                                hit_count += 1;
+                                rel_mention_hit = true;
+                            }
+                        }
+                    }
                 }
             }
         }
-        let title_or_summary =
-            text_mentions_any(&ir_sc.title, &needles) || text_mentions_any(&summary, &needles);
-        if hit_count > 0 || title_or_summary {
+        let title_or_summary = !needles.is_empty()
+            && (text_mentions_any(&ir_sc.title, &needles) || text_mentions_any(&summary, &needles));
+        if hit_count > 0 || title_or_summary || rel_mention_hit {
             scenes.push(ImpactSceneRef {
                 scene: ir_sc.id.clone(),
                 title: ir_sc.title.clone(),
@@ -756,17 +1179,35 @@ fn compute_impact_scope_with_index(
         }
     }
 
+    let mut synopsis_needles = needles.clone();
+    for word in &rel_needles {
+        push_unique(&mut synopsis_needles, word);
+    }
+
     let scene_routes: BTreeSet<Option<&str>> = scenes.iter().map(|s| s.route.as_deref()).collect();
     let mut synopses = Vec::new();
     for syn in &sources.synopses.synopses {
-        let direct_mention = text_mentions_any(&syn.body, &needles);
+        let pair_mention = rel_pairs.iter().any(|(a, b)| {
+            rel_needles_by_id
+                .get(a)
+                .is_some_and(|na| text_mentions_any(&syn.body, na))
+                && rel_needles_by_id
+                    .get(b)
+                    .is_some_and(|nb| text_mentions_any(&syn.body, nb))
+        });
+        let direct_mention = text_mentions_any(&syn.body, &needles) || pair_mention;
         let route_match = !scenes.is_empty() && scene_routes.contains(&syn.route.as_deref());
         if direct_mention || route_match {
+            let excerpt_needles = if pair_mention {
+                &synopsis_needles
+            } else {
+                &needles
+            };
             synopses.push(ImpactSynopsisRef {
                 file: syn.file.clone(),
                 route: syn.route.clone(),
                 direct_mention,
-                excerpt: synopsis_excerpt(&syn.body, &needles, MAX_SYNOPSIS_PREVIEW_CHARS),
+                excerpt: synopsis_excerpt(&syn.body, excerpt_needles, MAX_SYNOPSIS_PREVIEW_CHARS),
             });
         }
     }
@@ -820,7 +1261,7 @@ fn compute_impact_scope_with_index(
             add_related(other, format!("参照している（{}）", r.label));
         }
     }
-    for (target_type, ref_id, label) in removed_refs_from_diffs(project, entry, &diffs) {
+    for (target_type, ref_id, label) in before_refs {
         if let Some(other) = project
             .bible
             .entries
@@ -828,6 +1269,16 @@ fn compute_impact_scope_with_index(
             .find(|e| e.type_id == target_type && e.id == ref_id)
         {
             add_related(other, format!("変更前に参照（{label}）"));
+        }
+    }
+    for (target_type, ref_id, label) in after_refs {
+        if let Some(other) = project
+            .bible
+            .entries
+            .iter()
+            .find(|e| e.type_id == target_type && e.id == ref_id)
+        {
+            add_related(other, format!("変更後に参照（{label}）"));
         }
     }
 
@@ -869,16 +1320,23 @@ fn compute_impact_scope_with_index(
 
     let variables: Vec<String> = usage.variables.into_iter().map(|v| v.key).collect();
 
-    Ok(ImpactScope {
-        entry_path: entry.path.clone(),
-        entry_id: entry.id.clone(),
-        entry_name: entry_display_name(entry),
-        entry_type: entry.type_id.clone(),
-        scenes,
-        synopses,
-        related_entries,
-        variables,
-        diffs,
+    Ok(ImpactScopeDetailed {
+        scope: ImpactScope {
+            entry_path: entry.path.clone(),
+            entry_id: entry.id.clone(),
+            entry_name: entry_display_name(entry),
+            entry_type: entry.type_id.clone(),
+            scenes,
+            synopses,
+            related_entries,
+            variables,
+            diffs,
+        },
+        needles,
+        synopsis_needles,
+        rel_char_ids,
+        rel_needles,
+        asset_specs,
     })
 }
 
@@ -1007,12 +1465,6 @@ pub fn with_impact_scan_request(
     request: &ImpactScanRequest,
 ) -> Result<AiTask, String> {
     let entry = find_entry(project, &request.entry)?;
-    if task.id.starts_with("character_") && entry.type_id != project.bible.character_type() {
-        return Err(format!(
-            "対象はキャラクターのエントリを選びます（{} は {}）",
-            entry.path, entry.type_id
-        ));
-    }
 
     let diffs: Vec<FieldDiffItem> = if !request.diffs.is_empty() {
         normalize_explicit_diffs(project, entry, &request.diffs)
@@ -1037,11 +1489,15 @@ pub fn with_impact_scan_request(
     }
 
     let mut extra = vec![format!(
-        "対象：{}（{}、{}）",
+        "対象（{}）：{}（{}、{}）",
+        entry_type_name(project, entry),
         entry_display_name(entry),
         entry.id,
         entry.path
     )];
+    if let Some(note) = type_context_note(project, entry) {
+        extra.push(note);
+    }
     if !diffs.is_empty() {
         let keys: Vec<String> = diffs
             .iter()
@@ -1062,10 +1518,7 @@ pub fn with_impact_scan_request(
     }
 
     let mut t = task.clone();
-    t.target_entry = Some(EntryTarget {
-        path: entry.path.clone(),
-        partner: None,
-    });
+    t.target_entry = Some(EntryTarget::single(entry.path.clone()));
     t.target_diffs = (!diffs.is_empty()).then_some(diffs);
     t.change_summary = change_summary;
     t.prompt = append_prompt(t.prompt, &extra);
@@ -1090,7 +1543,8 @@ fn render_scope_section(
 ) -> String {
     let mut blocks = Vec::new();
     blocks.push(format!(
-        "対象 {}（{}）の逆引き影響範囲：関連シーン {}件・関連あらすじ {}件・関連設定 {}件・紐づく変数 {}件",
+        "対象（{}）{}（{}）の逆引き影響範囲：関連シーン {}件・関連あらすじ {}件・関連設定 {}件・紐づく変数 {}件",
+        entry_type_name(project, entry),
         scope.entry_name,
         scope.entry_id,
         scope.scenes.len(),
@@ -1265,9 +1719,9 @@ pub(crate) fn impact_scope_parts(
         .find(|e| e.path == target.path)?;
     let index = build_index(project, ir);
     let owned_diffs = diffs.map(<[FieldDiffItem]>::to_vec).unwrap_or_default();
-    let scope =
-        compute_impact_scope_with_index(project, ir, &index, sources, entry, owned_diffs).ok()?;
-    let needles = entry_needles_with_diffs(entry, &scope.diffs);
+    let detailed =
+        compute_impact_scope_detailed(project, ir, &index, sources, entry, owned_diffs).ok()?;
+    let scope = &detailed.scope;
     let diff_block = if include_diff_block {
         render_diff_block(project, entry, Some(&scope.diffs), change_summary)
     } else {
@@ -1278,8 +1732,8 @@ pub(crate) fn impact_scope_parts(
         project,
         sources,
         entry,
-        &scope,
-        &needles,
+        scope,
+        &detailed.synopsis_needles,
         diff_block.as_deref(),
         ScopeDetail::Full,
     );
@@ -1287,8 +1741,8 @@ pub(crate) fn impact_scope_parts(
         project,
         sources,
         entry,
-        &scope,
-        &needles,
+        scope,
+        &detailed.synopsis_needles,
         diff_block.as_deref(),
         ScopeDetail::Compact,
     );
@@ -1296,8 +1750,8 @@ pub(crate) fn impact_scope_parts(
         project,
         sources,
         entry,
-        &scope,
-        &needles,
+        scope,
+        &detailed.synopsis_needles,
         diff_block.as_deref(),
         ScopeDetail::Minimal,
     );
@@ -1309,7 +1763,7 @@ pub(crate) fn impact_scope_parts(
         .map(|r| r.path.clone())
         .collect();
 
-    let excerpts = build_scene_excerpts(project, ir, &index, entry, &needles, &scope.scenes);
+    let excerpts = build_scene_excerpts(project, ir, &index, entry, &detailed);
     Some(ImpactScopeParts {
         full,
         compact,
@@ -1385,18 +1839,23 @@ fn build_scene_excerpts(
     ir: &Ir,
     index: &Index,
     entry: &Entry,
-    needles: &[String],
-    scenes: &[ImpactSceneRef],
+    detailed: &ImpactScopeDetailed,
 ) -> Option<String> {
+    let scenes = &detailed.scope.scenes;
     if scenes.is_empty() {
         return None;
     }
-    let char_uses = index
-        .characters
-        .iter()
-        .find(|c| c.id == entry.id)
-        .map(|c| c.uses.as_slice())
-        .unwrap_or_default();
+    let is_character = entry.type_id == project.bible.character_type();
+    let char_uses = if is_character {
+        index
+            .characters
+            .iter()
+            .find(|c| c.id == entry.id)
+            .map(|c| c.uses.as_slice())
+            .unwrap_or_default()
+    } else {
+        &[]
+    };
 
     // 登場シーンを優先しつつ発言・言及回数が多い順、同数なら登場順。
     let mut ranked: Vec<(usize, &ImpactSceneRef)> = scenes.iter().enumerate().collect();
@@ -1418,7 +1877,7 @@ fn build_scene_excerpts(
         let all_lines: Vec<&str> = src.lines().collect();
         let mut hit_set: BTreeSet<usize> = BTreeSet::new();
 
-        // 1. 解析済みの話者・`@立ち絵`・`@退場` スパンから該当行を引く（ID 話者 `akari「…」` 等も確実に拾う）。
+        // 1. キャラクター型：解析済みの話者・`@立ち絵`・`@退場` スパンから該当行を引く。
         for u in char_uses {
             if u.location.scene == sc.scene
                 && u.location.span.start >= ir_scene.span.start
@@ -1430,10 +1889,66 @@ fn build_scene_excerpts(
                 hit_set.insert(line_idx);
             }
         }
-        // 2. 本文および `summary:` 行の名前・呼び名言及も拾う（メタ情報の `route:` 等は除外）。
-        for (i, line) in searchable_scene_lines(src) {
-            if text_mentions_any(line, needles) {
+        // 2. 関係エントリ：関わるキャラクターの登場行も引く。
+        if !detailed.rel_char_ids.is_empty() {
+            for ch in &index.characters {
+                if !detailed.rel_char_ids.contains(&ch.id) {
+                    continue;
+                }
+                for u in &ch.uses {
+                    if u.location.scene == sc.scene
+                        && u.location.span.start >= ir_scene.span.start
+                        && let Some(line_idx) = byte_offset_to_line_index(
+                            src,
+                            u.location.span.start - ir_scene.span.start,
+                        )
+                        && line_idx > 0
+                        && line_idx < all_lines.len()
+                    {
+                        hit_set.insert(line_idx);
+                    }
+                }
+            }
+        }
+        // 3. 素材紐づきエントリ（場所の背景など）：一致した素材の使用行を引く。
+        if !detailed.asset_specs.is_empty() {
+            for asset in &index.assets {
+                if !detailed
+                    .asset_specs
+                    .iter()
+                    .any(|(kind, name)| asset_matches(asset, *kind, name))
+                {
+                    continue;
+                }
+                for u in &asset.uses {
+                    if u.scene == sc.scene
+                        && u.span.start >= ir_scene.span.start
+                        && let Some(line_idx) =
+                            byte_offset_to_line_index(src, u.span.start - ir_scene.span.start)
+                        && line_idx > 0
+                        && line_idx < all_lines.len()
+                    {
+                        hit_set.insert(line_idx);
+                    }
+                }
+            }
+        }
+        // 4. 本文および `summary:` 行の名前・呼び名・関係キャラ言及を拾う（メタ情報の `route:` 等は除外）。
+        let searchable = searchable_scene_lines(src);
+        for &(i, line) in &searchable {
+            if text_mentions_any(line, &detailed.needles)
+                || (!detailed.rel_needles.is_empty()
+                    && text_mentions_any(line, &detailed.rel_needles))
+            {
                 hit_set.insert(i);
+            }
+        }
+        // 5. 直接シーン参照（伏線の仕込み／回収など）で本文一致が無い場合も、先頭から上限行数まで抜粋する。
+        if hit_set.is_empty() && !sc.mention_only {
+            for &(i, line) in searchable.iter().take(MAX_EXCERPT_LINES_PER_SCENE) {
+                if !line.trim().is_empty() {
+                    hit_set.insert(i);
+                }
             }
         }
         if hit_set.is_empty() {

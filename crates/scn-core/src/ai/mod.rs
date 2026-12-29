@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod agy;
+mod assist;
 mod auto;
 mod brainstorm;
 mod claude_code;
@@ -36,6 +37,7 @@ pub use agy::{
     cli_version as agy_cli_version, find_cli as find_agy_cli,
     parse_models_output as parse_agy_models, stdin_payload as agy_stdin_payload,
 };
+pub use assist::*;
 pub use auto::*;
 pub use brainstorm::*;
 pub use claude_code::{CLI_NAME, cli_args, cli_logged_in, cli_prompt, cli_version, find_cli};
