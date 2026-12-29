@@ -180,6 +180,7 @@ const LEVEL_LABEL = {
   chapter: "章表示",
   scene: "シーン表示",
   plot: "プロット表示",
+  overview: "俯瞰ダッシュボード",
 } as const;
 
 /** フロー：粒度・シーンの数（スタブ・AI下書き）・選んでいるもの。 */
@@ -200,16 +201,20 @@ export function flowStatus(input: {
   ];
 }
 
-/** 設定：今の型と数・型とエントリの数・参照切れ。 */
+/** 設定：今の型と数（または相関図）・型とエントリの数・参照切れ。 */
 export function bibleStatus(input: {
+  readonly mode?: "list" | "relations";
   readonly type: { readonly name: string; readonly entries: number } | null;
   readonly types: number;
   readonly entries: number;
   readonly broken: number;
 }): StatusItems {
   const items: StatusItem[] = [head("bible")];
-  if (input.type !== null)
+  if (input.mode === "relations") {
+    items.push({ text: "キャラクター相関図" });
+  } else if (input.type !== null) {
     items.push({ text: `${input.type.name} ${input.type.entries}` });
+  }
   items.push({ text: `${input.types}型・${input.entries}エントリ` });
   items.push({ text: `参照切れ ${input.broken}` });
   return items;

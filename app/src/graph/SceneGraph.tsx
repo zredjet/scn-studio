@@ -35,6 +35,7 @@ import {
   deleteStub,
   editSceneCard,
   moveScene,
+  projectOverview,
   promoteIdea,
   readIdeas,
   readLayout,
@@ -55,12 +56,15 @@ import type {
   LayoutPoint,
   PlotCandidate,
   PlotEditedResult,
+  ProjectOverview,
   SceneGraphData,
   SceneSummary,
+  Span,
   StoryWrittenResult,
   Summary,
   Synopses,
 } from "../core/types.ts";
+import { OverviewWorkspace } from "../overview/OverviewScreen.tsx";
 import { WritingProgressBar } from "../scenes/WritingProgressBar.tsx";
 import { useScreenStatus } from "../shell/StatusBar.tsx";
 import { flowStatus } from "../shell/status.ts";
@@ -92,13 +96,14 @@ import {
   unplacedIdeas,
 } from "./plot.ts";
 
-/** フローの画面の表示：構造グラフか、プロット表示（T4-34）。 */
-export type FlowView = "graph" | "plot";
+/** フローの画面の表示：構造グラフ、プロット表示（T4-34）、俯瞰ダッシュボード（T5-13、D100）。 */
+export type FlowView = "graph" | "plot" | "overview";
 
 /** 辺の種類（札を行き先の手前に置く辺。T3-1、H3）。 */
 const edgeTypes = { labeled: LabeledEdge };
 
 interface Props {
+  readonly projectRoot: string;
   readonly summary: Summary;
   readonly checks: readonly IrDiagnostic[];
   readonly level: GraphLevel;
@@ -112,6 +117,12 @@ interface Props {
   readonly layoutVersion: number;
   /** 本文を開く。 */
   readonly onOpen: (scene: SceneSummary) => void;
+  /** 指定ファイルの位置（`@設定` 等）を本文で開く（俯瞰ダッシュボード用。T5-13）。 */
+  readonly onOpenAt?: (file: string, span: Span) => void;
+  /** 設定DBのエントリを開く（俯瞰ダッシュボード用。T5-13）。 */
+  readonly onOpenEntry?: (path: string) => void;
+  /** 設定DB・変数が変わった回数（俯瞰データの再取得用。T5-13）。 */
+  readonly settingsVersion?: number;
   /** 本文の章（スタブを足す先）と、保存していない変更のある章（T2-9）。 */
   readonly chapters: readonly string[];
   readonly dirtyChapters: ReadonlySet<string>;
@@ -172,7 +183,12 @@ const SAVE_DELAY_MS = 400;
 
 const LEVELS: readonly GraphLevel[] = ["route", "chapter", "scene"];
 
-const EMPTY_LAYOUT: Layout = { scene: {}, chapter: {}, route: {} };
+const EMPTY_LAYOUT: Layout = {
+  scene: {},
+  chapter: {},
+  route: {},
+  relation: {},
+};
 
 /**
  * デザイントークンの色の値を読む。xyflow は矢印の色を SVG の id に入れるので、`var(--…)` のままでは渡さない。
@@ -245,6 +261,7 @@ function FitOnLoad({
 }
 
 export function SceneGraph({
+  projectRoot,
   summary,
   checks,
   level,
@@ -254,6 +271,9 @@ export function SceneGraph({
   selectedScene: outerScene,
   layoutVersion,
   onOpen,
+  onOpenAt,
+  onOpenEntry,
+  settingsVersion = 0,
   chapters,
   dirtyChapters,
   onStoryWritten,
@@ -305,6 +325,11 @@ export function SceneGraph({
     readonly to: string;
   } | null>(null);
   const [graph, setGraph] = useState<SceneGraphData | null>(null);
+  const [overview, setOverview] = useState<ProjectOverview | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewNonce, setOverviewNonce] = useState(0);
+  const overviewSeqRef = useRef(0);
   const [themeKey, setThemeKey] = useState<string>(() =>
     typeof document === "undefined"
       ? "light"
@@ -351,8 +376,9 @@ export function SceneGraph({
   /** 取る構造グラフの粒度（プロット表示はシーンの粒度）。 */
   const graphLevel: GraphLevel = view === "plot" ? "scene" : level;
 
-  // 構造グラフを取る（粒度が変わったとき、本文が変わったとき）。
+  // 構造グラフを取る（粒度が変わったとき、本文が変わったとき。俯瞰表示中はスキップ）。
   useEffect(() => {
+    if (view === "overview") return;
     // 本文が変わったら（summary が新しくなったら）取り直す。
     void summary;
     const timer = setTimeout(() => {
@@ -364,7 +390,38 @@ export function SceneGraph({
         .catch((e: unknown) => setError(String(e)));
     }, REFRESH_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [graphLevel, summary]);
+  }, [graphLevel, summary, view]);
+
+  // 俯瞰ダッシュボードを取る（俯瞰表示を開いているときだけ。画面往復だけの shown では再集計しない。T5-13、D100）。
+  useEffect(() => {
+    if (view !== "overview") return;
+    void summary;
+    void settingsVersion;
+    void overviewNonce;
+    const seq = ++overviewSeqRef.current;
+    const timer = setTimeout(() => {
+      setOverviewLoading(true);
+      projectOverview()
+        .then((data) => {
+          if (overviewSeqRef.current !== seq) return;
+          setOverview(data);
+          setOverviewError(null);
+        })
+        .catch((e: unknown) => {
+          if (overviewSeqRef.current !== seq) return;
+          setOverviewError(String(e));
+        })
+        .finally(() => {
+          if (overviewSeqRef.current === seq) {
+            setOverviewLoading(false);
+          }
+        });
+    }, REFRESH_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      overviewSeqRef.current += 1;
+    };
+  }, [view, summary, settingsVersion, overviewNonce]);
 
   // 配置を読む（開いたとき、外で変わったとき）。まだ書いていない位置は残す（読み直しで戻さない）。
   useEffect(() => {
@@ -541,7 +598,12 @@ export function SceneGraph({
         if (entry.layout !== null) {
           const { id, point } = entry.layout;
           setScenePosition(id, point);
-          return writeLayout("scene", { [id]: [point.x, point.y] }, false);
+          return writeLayout(
+            "scene",
+            { [id]: [point.x, point.y] },
+            false,
+            projectRoot,
+          );
         }
         return undefined;
       })
@@ -703,10 +765,10 @@ export function SceneGraph({
     const { level: target, positions } = pending.current;
     pending.current = { level: target, positions: {} };
     if (Object.keys(positions).length === 0) return;
-    writeLayout(target, positions, false)
+    writeLayout(target, positions, false, projectRoot)
       .then(() => setError(null))
       .catch((e: unknown) => setError(`配置を保存できません：${String(e)}`));
-  }, []);
+  }, [projectRoot]);
 
   /** 動かした位置を、少し待ってまとめて保存する。 */
   const save = useCallback(
@@ -737,13 +799,13 @@ export function SceneGraph({
     pending.current = { level, positions: {} };
     setMoved((m) => ({ ...m, [level]: {} }));
     setLayout((l) => ({ ...l, [level]: {} }));
-    writeLayout(level, {}, true)
+    writeLayout(level, {}, true, projectRoot)
       .then(() => {
         setError(null);
         setProblem(null);
       })
       .catch((e: unknown) => setError(`配置を保存できません：${String(e)}`));
-  }, [level, flush]);
+  }, [level, flush, projectRoot]);
 
   const counts = legendCounts(
     summary,
@@ -757,354 +819,399 @@ export function SceneGraph({
   useScreenStatus(
     "flow",
     flowStatus({
-      level: view === "plot" ? "plot" : level,
+      level:
+        view === "plot" ? "plot" : view === "overview" ? "overview" : level,
       scenes: summary.scenes.length,
       stubs: counts.stubs,
       aiDrafts: counts.aiDrafts,
       selected:
-        selectedScene !== null
-          ? `${selectedScene.id} ${selectedScene.title}`
-          : selected,
+        view === "overview"
+          ? null
+          : selectedScene !== null
+            ? `${selectedScene.id} ${selectedScene.title}`
+            : selected,
     }),
+  );
+
+  const toolbar = (
+    <div className="work-head flow-toolbar">
+      {/* グラフの粒度（ルート・章・シーン）と、プロット表示（T4-34）。道具の帯に収めるため1つに並べる。 */}
+      <fieldset className="mode-switch" aria-label="表示">
+        {LEVELS.map((l) => (
+          <button
+            key={l}
+            type="button"
+            aria-pressed={view === "graph" && level === l}
+            onClick={() => switchTo("graph", l)}
+          >
+            {LEVEL_LABELS[l]}
+          </button>
+        ))}
+        <span className="mode-sep" aria-hidden="true" />
+        <button
+          type="button"
+          aria-pressed={view === "plot"}
+          title="ルートごとの列に、シーンを時間の順に並べる"
+          onClick={() => switchTo("plot", level)}
+        >
+          プロット
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === "overview"}
+          title="章×キャラの出番マトリクス・伏線タイムライン・ルート別変数推移を俯瞰する"
+          onClick={() => switchTo("overview", level)}
+        >
+          俯瞰
+        </button>
+      </fieldset>
+      {view === "overview" && (
+        <WritingProgressBar
+          compact
+          scenes={summary.scenes}
+          chapters={summary.chapters}
+          targetChars={summary.target_chars ?? null}
+        />
+      )}
+      {view === "plot" && (
+        <>
+          <label className="flow-filter">
+            ルート
+            <select
+              value={plotRoute ?? "\u0000"}
+              onChange={(event) =>
+                setPlotRoute(
+                  event.target.value === "\u0000" ? null : event.target.value,
+                )
+              }
+            >
+              <option value={"\u0000"}>すべて</option>
+              {plotColumns.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <WritingProgressBar
+            compact
+            scenes={summary.scenes}
+            chapters={summary.chapters}
+            targetChars={summary.target_chars ?? null}
+          />
+        </>
+      )}
+      {view === "graph" && level === "scene" && (
+        <label className="flow-filter">
+          ルート
+          <select
+            value={route ?? ""}
+            onChange={(event) =>
+              setRoute(event.target.value === "" ? null : event.target.value)
+            }
+          >
+            <option value="">すべて</option>
+            {routes.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {view === "graph" && (
+        <label className="flow-filter">
+          <input
+            type="checkbox"
+            checked={showConditions}
+            onChange={(event) => setShowConditions(event.target.checked)}
+          />
+          条件を表示
+        </label>
+      )}
+      <span className="flow-spacer" />
+      {problem !== null && (
+        <span className="flow-problem" role="status">
+          {problem}
+        </span>
+      )}
+      {error !== null && (
+        <span className="flow-problem" role="alert">
+          {error}
+        </span>
+      )}
+      {view === "plot" && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          title="新しいルートの列を作り、あらすじから書き始める"
+          onClick={() => setRouteOpen(true)}
+        >
+          ＋ ルート
+        </button>
+      )}
+      {view === "plot" && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={undo.length === 0}
+          title={
+            undo.length === 0
+              ? "取り消す操作はありません"
+              : `取り消す：${undo.at(-1)?.label ?? ""}（⌘Z）`
+          }
+          onClick={undoLast}
+        >
+          取り消す
+        </button>
+      )}
+      {view !== "overview" && graphLevel === "scene" && (
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setStubOpen({ at: null })}
+        >
+          ＋ スタブを足す
+        </button>
+      )}
+      {view === "graph" && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => {
+            // 人が動かした位置があれば、捨ててよいかを聞く（T4-12、U4）。
+            const manual =
+              Object.keys(layout[level]).length > 0 ||
+              Object.keys(moved[level]).length > 0;
+            if (!manual) {
+              arrange();
+              return;
+            }
+            void confirm(
+              "この粒度で動かした位置を捨てて、自動で並べ直しますか？",
+              "自動整列",
+            ).then((ok) => {
+              if (ok) arrange();
+            });
+          }}
+        >
+          自動整列
+        </button>
+      )}
+      {view === "graph" && <ZoomControl />}
+    </div>
   );
 
   return (
     <ReactFlowProvider>
       <div className="flow-screen-body">
-        <div className="flow-main">
-          <div className="work-head flow-toolbar">
-            {/* グラフの粒度（ルート・章・シーン）と、プロット表示（T4-34）。道具の帯に収めるため1つに並べる。 */}
-            <fieldset className="mode-switch" aria-label="表示">
-              {LEVELS.map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  aria-pressed={view === "graph" && level === l}
-                  onClick={() => switchTo("graph", l)}
-                >
-                  {LEVEL_LABELS[l]}
-                </button>
-              ))}
-              <span className="mode-sep" aria-hidden="true" />
-              <button
-                type="button"
-                aria-pressed={view === "plot"}
-                title="ルートごとの列に、シーンを時間の順に並べる"
-                onClick={() => switchTo("plot", level)}
-              >
-                プロット
-              </button>
-            </fieldset>
-            {view === "plot" && (
-              <>
-                <label className="flow-filter">
-                  ルート
-                  <select
-                    value={plotRoute ?? "\u0000"}
-                    onChange={(event) =>
-                      setPlotRoute(
-                        event.target.value === "\u0000"
-                          ? null
-                          : event.target.value,
-                      )
-                    }
-                  >
-                    <option value={"\u0000"}>すべて</option>
-                    {plotColumns.map((c) => (
-                      <option key={c.key} value={c.key}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <WritingProgressBar
-                  compact
-                  scenes={summary.scenes}
-                  chapters={summary.chapters}
-                  targetChars={summary.target_chars ?? null}
-                />
-              </>
-            )}
-            {view === "graph" && level === "scene" && (
-              <label className="flow-filter">
-                ルート
-                <select
-                  value={route ?? ""}
-                  onChange={(event) =>
-                    setRoute(
-                      event.target.value === "" ? null : event.target.value,
-                    )
-                  }
-                >
-                  <option value="">すべて</option>
-                  {routes.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {view === "graph" && (
-              <label className="flow-filter">
-                <input
-                  type="checkbox"
-                  checked={showConditions}
-                  onChange={(event) => setShowConditions(event.target.checked)}
-                />
-                条件を表示
-              </label>
-            )}
-            <span className="flow-spacer" />
-            {problem !== null && (
-              <span className="flow-problem" role="status">
-                {problem}
-              </span>
-            )}
-            {error !== null && (
-              <span className="flow-problem" role="alert">
-                {error}
-              </span>
-            )}
-            {view === "plot" && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                title="新しいルートの列を作り、あらすじから書き始める"
-                onClick={() => setRouteOpen(true)}
-              >
-                ＋ ルート
-              </button>
-            )}
-            {view === "plot" && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={undo.length === 0}
-                title={
-                  undo.length === 0
-                    ? "取り消す操作はありません"
-                    : `取り消す：${undo.at(-1)?.label ?? ""}（⌘Z）`
-                }
-                onClick={undoLast}
-              >
-                取り消す
-              </button>
-            )}
-            {graphLevel === "scene" && (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setStubOpen({ at: null })}
-              >
-                ＋ スタブを足す
-              </button>
-            )}
-            {view === "graph" && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  // 人が動かした位置があれば、捨ててよいかを聞く（T4-12、U4）。
-                  const manual =
-                    Object.keys(layout[level]).length > 0 ||
-                    Object.keys(moved[level]).length > 0;
-                  if (!manual) {
-                    arrange();
-                    return;
-                  }
-                  void confirm(
-                    "この粒度で動かした位置を捨てて、自動で並べ直しますか？",
-                    "自動整列",
-                  ).then((ok) => {
-                    if (ok) arrange();
-                  });
-                }}
-              >
-                自動整列
-              </button>
-            )}
-            {view === "graph" && <ZoomControl />}
-          </div>
-          {view === "plot" && plot !== null && (
-            <PlotView
-              plot={plot}
-              selected={selected}
-              dirtyChapters={dirtyChapters}
-              onSelect={setSelected}
-              onOpen={(id) => {
-                const scene = scenesById.get(id);
-                if (scene !== undefined) onOpen(scene);
-              }}
-              onAddAt={(slot) =>
-                setStubOpen({
-                  at: {
-                    file: slot.file,
-                    place: slot.place,
-                    route: slot.route,
-                    label: slotText(slot),
-                  },
-                })
+        {view === "overview" ? (
+          <OverviewWorkspace
+            toolbar={toolbar}
+            overview={overview}
+            loading={overviewLoading}
+            error={overviewError}
+            onReload={() => setOverviewNonce((n) => n + 1)}
+            onOpenScene={(sceneId) => {
+              const sc = scenesById.get(sceneId);
+              if (sc !== undefined) onOpen(sc);
+            }}
+            onOpenAt={(file, span) => {
+              if (onOpenAt !== undefined) {
+                onOpenAt(file, span);
+              } else {
+                const sc = summary.scenes.find((s) => s.file === file);
+                if (sc !== undefined) onOpen(sc);
               }
-              onEdit={async (card, field, value) => {
-                try {
-                  const result = await editSceneCard(
-                    card.file,
-                    card.id,
-                    field === "title" ? value : null,
-                    field === "summary" ? value : null,
-                  );
-                  onStoryWritten(result);
-                  record(
-                    `${card.id} の${field === "title" ? "題名" : "要約"}を直す`,
-                    result.changes,
-                  );
-                  return null;
-                } catch (e) {
-                  return String(e);
-                }
-              }}
-              onMove={(card, slot) => setMoveTarget({ card, slot })}
-              onDelete={setDeleteTarget}
-              onGhost={(ghost) =>
-                setStubOpen({
-                  at: {
-                    file: ghost.slot.file,
-                    place: ghost.slot.place,
-                    route: ghost.slot.route,
-                    label: slotText(ghost.slot),
-                  },
-                  id: ghost.id,
-                })
-              }
-              onUndo={undo.length > 0 ? undoLast : null}
-              onSaveSynopsis={async (column, body, seen) => {
-                try {
-                  const result = await writeSynopsis(
-                    column.synopsis?.file ?? null,
-                    column.synopsis === null ? column.route : null,
-                    seen,
-                    body,
-                  );
-                  reloadSynopses();
-                  onPlotWritten();
-                  if (result.kind === "saved") return { kind: "saved" };
-                  return {
-                    kind: "conflict",
-                    current:
-                      result.text === null ? null : bodyOfText(result.text),
-                  };
-                } catch (e) {
-                  return { kind: "failed", message: String(e) };
-                }
-              }}
-              unplaced={unplacedIdeas(ideas, withHold)}
-              withHold={withHold}
-              onWithHold={setWithHold}
-              onPlaceMemo={(idea, slot) =>
-                setStubOpen({
-                  at: {
-                    file: slot.file,
-                    place: slot.place,
-                    route: slot.route,
-                    label: slotText(slot),
-                  },
-                  memo: idea,
-                })
-              }
-              notices={synopses?.problems ?? []}
-              candidates={candidatesOf(plot.columns)}
-              focusSynopsis={focusSynopsis}
-            />
-          )}
-          {view === "graph" && (
-            <div className="scene-graph">
-              <ReactFlow
-                nodes={nodes}
-                edges={edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                onNodesChange={onNodesChange}
-                // 初めの表示は FitOnLoad が決める（収めると読めないときは読める縮尺にするため。T4-13）。
-                minZoom={0.2}
-                // シーンの粒度では、ノードの右の点から別のノードへ引くと、辺を書き足す（T2-9）。
-                nodesConnectable={level === "scene"}
-                // 無いシーンの仮のノードと、IDの無いシーン（`_anon_…`）にはつながない（IDで書けないため）。
-                isValidConnection={(c) =>
-                  [c.source, c.target].every(
-                    (id) =>
-                      id !== null &&
-                      !id.startsWith("missing:") &&
-                      !id.startsWith("proposal:") &&
-                      !id.startsWith("_anon_"),
-                  )
-                }
-                onConnect={(c) => {
-                  if (c.source !== null && c.target !== null)
-                    setEdgeDraft({ from: c.source, to: c.target });
-                }}
-                // ノードを消すキー、範囲選択、複数選択は使わない（本文を消さないため）。
-                deleteKeyCode={null}
-                selectionKeyCode={null}
-                multiSelectionKeyCode={null}
-                onNodeClick={(_, node) => {
-                  // 帯（キーが無い）の中を押したら、何も選ばない。
-                  setSelected((node.data as { key: string | null }).key);
-                }}
-                onNodeDoubleClick={(_, node) => {
-                  if (level !== "scene") return;
-                  const scene = scenesById.get(node.id);
+            }}
+            onOpenEntry={(path) => {
+              onOpenEntry?.(path);
+            }}
+          />
+        ) : (
+          <div className="flow-main">
+            {toolbar}
+            {view === "plot" && plot !== null && (
+              <PlotView
+                plot={plot}
+                selected={selected}
+                dirtyChapters={dirtyChapters}
+                onSelect={setSelected}
+                onOpen={(id) => {
+                  const scene = scenesById.get(id);
                   if (scene !== undefined) onOpen(scene);
                 }}
-                onNodeDragStop={(_, _node, dragged) => {
-                  const moves: { key: string; x: number; y: number }[] = [];
-                  for (const n of dragged) {
-                    const key = (n.data as { key: string | null }).key;
-                    if (key !== null) {
-                      moves.push({ key, x: n.position.x, y: n.position.y });
-                    }
+                onAddAt={(slot) =>
+                  setStubOpen({
+                    at: {
+                      file: slot.file,
+                      place: slot.place,
+                      route: slot.route,
+                      label: slotText(slot),
+                    },
+                  })
+                }
+                onEdit={async (card, field, value) => {
+                  try {
+                    const result = await editSceneCard(
+                      card.file,
+                      card.id,
+                      field === "title" ? value : null,
+                      field === "summary" ? value : null,
+                    );
+                    onStoryWritten(result);
+                    record(
+                      `${card.id} の${field === "title" ? "題名" : "要約"}を直す`,
+                      result.changes,
+                    );
+                    return null;
+                  } catch (e) {
+                    return String(e);
                   }
-                  save(moves);
                 }}
-                onPaneClick={() => setSelected(null)}
-              >
-                <Background />
-                <FitOnLoad
-                  level={level}
-                  start={level === "scene" ? startSceneOf(summary) : null}
-                  ids={builtIds}
-                />
-              </ReactFlow>
-              <div className="flow-legend">
-                <span className="legend-item">
-                  <span className="legend-line" />辺
-                </span>
-                <span className="legend-item">
-                  <span className="legend-line out" />
-                  選択中の出口
-                </span>
-                <span className="legend-item">
-                  <span className="legend-line call" />
-                  呼び出し
-                </span>
-                <span className="legend-item">
-                  <span className="legend-box ai" />
-                  AI下書き
-                </span>
-                <span className="legend-item">
-                  <span className="legend-box stub" />
-                  スタブ（本文なし）
-                </span>
-                {overlay !== null && (
+                onMove={(card, slot) => setMoveTarget({ card, slot })}
+                onDelete={setDeleteTarget}
+                onGhost={(ghost) =>
+                  setStubOpen({
+                    at: {
+                      file: ghost.slot.file,
+                      place: ghost.slot.place,
+                      route: ghost.slot.route,
+                      label: slotText(ghost.slot),
+                    },
+                    id: ghost.id,
+                  })
+                }
+                onUndo={undo.length > 0 ? undoLast : null}
+                onSaveSynopsis={async (column, body, seen) => {
+                  try {
+                    const result = await writeSynopsis(
+                      column.synopsis?.file ?? null,
+                      column.synopsis === null ? column.route : null,
+                      seen,
+                      body,
+                    );
+                    reloadSynopses();
+                    onPlotWritten();
+                    if (result.kind === "saved") return { kind: "saved" };
+                    return {
+                      kind: "conflict",
+                      current:
+                        result.text === null ? null : bodyOfText(result.text),
+                    };
+                  } catch (e) {
+                    return { kind: "failed", message: String(e) };
+                  }
+                }}
+                unplaced={unplacedIdeas(ideas, withHold)}
+                withHold={withHold}
+                onWithHold={setWithHold}
+                onPlaceMemo={(idea, slot) =>
+                  setStubOpen({
+                    at: {
+                      file: slot.file,
+                      place: slot.place,
+                      route: slot.route,
+                      label: slotText(slot),
+                    },
+                    memo: idea,
+                  })
+                }
+                notices={synopses?.problems ?? []}
+                candidates={candidatesOf(plot.columns)}
+                focusSynopsis={focusSynopsis}
+              />
+            )}
+            {view === "graph" && (
+              <div className="scene-graph">
+                <ReactFlow
+                  id="scene-graph"
+                  nodes={nodes}
+                  edges={edges}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
+                  onNodesChange={onNodesChange}
+                  // 初めの表示は FitOnLoad が決める（収めると読めないときは読める縮尺にするため。T4-13）。
+                  minZoom={0.2}
+                  // シーンの粒度では、ノードの右の点から別のノードへ引くと、辺を書き足す（T2-9）。
+                  nodesConnectable={level === "scene"}
+                  // 無いシーンの仮のノードと、IDの無いシーン（`_anon_…`）にはつながない（IDで書けないため）。
+                  isValidConnection={(c) =>
+                    [c.source, c.target].every(
+                      (id) =>
+                        id !== null &&
+                        !id.startsWith("missing:") &&
+                        !id.startsWith("proposal:") &&
+                        !id.startsWith("_anon_"),
+                    )
+                  }
+                  onConnect={(c) => {
+                    if (c.source !== null && c.target !== null)
+                      setEdgeDraft({ from: c.source, to: c.target });
+                  }}
+                  // ノードを消すキー、範囲選択、複数選択は使わない（本文を消さないため）。
+                  deleteKeyCode={null}
+                  selectionKeyCode={null}
+                  multiSelectionKeyCode={null}
+                  onNodeClick={(_, node) => {
+                    // 帯（キーが無い）の中を押したら、何も選ばない。
+                    setSelected((node.data as { key: string | null }).key);
+                  }}
+                  onNodeDoubleClick={(_, node) => {
+                    if (level !== "scene") return;
+                    const scene = scenesById.get(node.id);
+                    if (scene !== undefined) onOpen(scene);
+                  }}
+                  onNodeDragStop={(_, _node, dragged) => {
+                    const moves: { key: string; x: number; y: number }[] = [];
+                    for (const n of dragged) {
+                      const key = (n.data as { key: string | null }).key;
+                      if (key !== null) {
+                        moves.push({ key, x: n.position.x, y: n.position.y });
+                      }
+                    }
+                    save(moves);
+                  }}
+                  onPaneClick={() => setSelected(null)}
+                >
+                  <Background />
+                  <FitOnLoad
+                    level={level}
+                    start={level === "scene" ? startSceneOf(summary) : null}
+                    ids={builtIds}
+                  />
+                </ReactFlow>
+                <div className="flow-legend">
                   <span className="legend-item">
-                    <span className="legend-box proposal" />
-                    AI提案（未採用）
+                    <span className="legend-line" />辺
                   </span>
-                )}
+                  <span className="legend-item">
+                    <span className="legend-line out" />
+                    選択中の出口
+                  </span>
+                  <span className="legend-item">
+                    <span className="legend-line call" />
+                    呼び出し
+                  </span>
+                  <span className="legend-item">
+                    <span className="legend-box ai" />
+                    AI下書き
+                  </span>
+                  <span className="legend-item">
+                    <span className="legend-box stub" />
+                    スタブ（本文なし）
+                  </span>
+                  {overlay !== null && (
+                    <span className="legend-item">
+                      <span className="legend-box proposal" />
+                      AI提案（未採用）
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
         {stubOpen !== false && (
           <StubDialog
             chapters={chapters}
@@ -1254,168 +1361,171 @@ export function SceneGraph({
             onClose={() => setEdgeDraft(null)}
           />
         )}
-        {graph !== null && graph.level === graphLevel && (
-          <FlowPanel
-            graph={graph}
-            scenes={summary.scenes}
-            selected={selected}
-            onOpen={onOpen}
-            ai={ai}
-            extra={
-              view === "plot" && plot !== null ? (
-                <PlotAiPanel
-                  ai={plotAi}
-                  columns={plotColumns}
-                  column={
-                    selectedScene === null
-                      ? null
-                      : (selectedScene.meta.route ?? "")
-                  }
-                  selected={selectedScene}
-                  sceneOf={(id) => scenesById.get(id)}
-                  onAddCandidate={(candidate, at, route) => {
-                    const scene = scenesById.get(at.scene);
-                    if (scene === undefined || at.kind === "replace") return;
-                    const slot = {
-                      key: "",
-                      file: scene.file,
-                      route,
-                      place: at,
-                    };
-                    setStubOpen({
-                      at: {
-                        file: scene.file,
-                        place: at,
-                        route,
-                        label: slotText(slot),
-                      },
-                      candidate,
-                    });
-                  }}
-                  onAdoptSummary={async (id, text, shown, expectedRoute) => {
-                    const scene = scenesById.get(id);
-                    if (scene === undefined) return `シーン ${id} がありません`;
-                    if ((scene.meta.route ?? null) !== expectedRoute)
-                      return `${id} は別のルートへ移動しました。もう一度案を出してください`;
-                    // 見せた「今」から変わっていたら書かない（案を見直してもらう）。
-                    if ((scene.meta.summary ?? null) !== shown)
-                      return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
-                    if (dirtyChapters.has(scene.file))
-                      return `${scene.file} に保存していない変更があります。保存してから採用します`;
-                    try {
-                      const result = await editSceneCard(
-                        scene.file,
-                        id,
-                        null,
-                        text,
-                      );
-                      onStoryWritten(result);
-                      record(`${id} の要約をAIの案にする`, result.changes);
-                      return null;
-                    } catch (e) {
-                      return String(e);
-                    }
-                  }}
-                  onSelectScene={(id) => setSelected(id)}
-                  adopted={adoptedFor(plotAi.skeleton.result?.run)}
-                  chapters={chapters}
-                  chapterFor={(column) =>
-                    [...plot.bands]
-                      .reverse()
-                      .find((b) =>
-                        b.cells.some(
-                          (c) => c.column === column && c.cards.length > 0,
-                        ),
-                      )?.file ?? null
-                  }
-                  dirtyChapters={dirtyChapters}
-                  onAdoptPlot={async (draft, task, model) => {
-                    try {
-                      const written = await adoptPlotDraft(
-                        draft.route,
-                        draft.file,
-                        draft.seen,
-                        draft.proposed,
-                        task,
-                        model,
-                      );
-                      reloadSynopses();
-                      onPlotWritten();
-                      return written.kind === "saved"
+        {view !== "overview" &&
+          graph !== null &&
+          graph.level === graphLevel && (
+            <FlowPanel
+              graph={graph}
+              scenes={summary.scenes}
+              selected={selected}
+              onOpen={onOpen}
+              ai={ai}
+              extra={
+                view === "plot" && plot !== null ? (
+                  <PlotAiPanel
+                    ai={plotAi}
+                    columns={plotColumns}
+                    column={
+                      selectedScene === null
                         ? null
-                        : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
-                    } catch (e) {
-                      return String(e);
+                        : (selectedScene.meta.route ?? "")
                     }
-                  }}
-                  onAdoptSkeleton={async (
-                    scenes,
-                    route,
-                    file,
-                    task,
-                    run,
-                    model,
-                  ) => {
-                    try {
-                      const result = await writeAiSkeleton(
-                        file,
-                        null,
-                        scenes,
+                    selected={selectedScene}
+                    sceneOf={(id) => scenesById.get(id)}
+                    onAddCandidate={(candidate, at, route) => {
+                      const scene = scenesById.get(at.scene);
+                      if (scene === undefined || at.kind === "replace") return;
+                      const slot = {
+                        key: "",
+                        file: scene.file,
                         route,
-                        task,
-                        model,
-                        true,
-                      );
-                      if (result.kind === "refused") return result.reason;
-                      if (result.kind === "conflict")
-                        return "章が外で変わっていたので、書きませんでした";
-                      onStoryWritten({
-                        file: result.file,
-                        text: result.text,
-                        summary: result.summary,
-                        checks: result.checks,
+                        place: at,
+                      };
+                      setStubOpen({
+                        at: {
+                          file: scene.file,
+                          place: at,
+                          route,
+                          label: slotText(slot),
+                        },
+                        candidate,
                       });
-                      record(
-                        `AIの箱（${scenes.length}）を足す`,
-                        result.changes,
-                      );
-                      // 足した候補を共有状態へ覚え、全部を足したら結果を閉じる。
-                      const ids = onMarkAdoptedSkeleton(
-                        run,
-                        scenes.map((s) => s.id),
-                      );
-                      const curResult = plotAi.skeleton.result;
-                      if (
-                        curResult?.kind === "ok" &&
-                        curResult.run === run &&
-                        curResult.skeleton.length > 0 &&
-                        curResult.skeleton.every((s) => ids.has(s.id))
-                      ) {
-                        plotAi.onHide(run);
+                    }}
+                    onAdoptSummary={async (id, text, shown, expectedRoute) => {
+                      const scene = scenesById.get(id);
+                      if (scene === undefined)
+                        return `シーン ${id} がありません`;
+                      if ((scene.meta.route ?? null) !== expectedRoute)
+                        return `${id} は別のルートへ移動しました。もう一度案を出してください`;
+                      // 見せた「今」から変わっていたら書かない（案を見直してもらう）。
+                      if ((scene.meta.summary ?? null) !== shown)
+                        return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
+                      if (dirtyChapters.has(scene.file))
+                        return `${scene.file} に保存していない変更があります。保存してから採用します`;
+                      try {
+                        const result = await editSceneCard(
+                          scene.file,
+                          id,
+                          null,
+                          text,
+                        );
+                        onStoryWritten(result);
+                        record(`${id} の要約をAIの案にする`, result.changes);
+                        return null;
+                      } catch (e) {
+                        return String(e);
                       }
-                      return null;
-                    } catch (e) {
-                      return String(e);
+                    }}
+                    onSelectScene={(id) => setSelected(id)}
+                    adopted={adoptedFor(plotAi.skeleton.result?.run)}
+                    chapters={chapters}
+                    chapterFor={(column) =>
+                      [...plot.bands]
+                        .reverse()
+                        .find((b) =>
+                          b.cells.some(
+                            (c) => c.column === column && c.cards.length > 0,
+                          ),
+                        )?.file ?? null
                     }
-                  }}
-                />
-              ) : null
-            }
-            overview={{
-              checks,
-              counts,
-              endingsKnown: graphLevel === "scene",
-              start: startSceneOf(summary),
-              onSelect: (id) => {
-                // 章・ルートの粒度からは、シーンの粒度へ移って選ぶ（T4-18）。
-                onSelectScene(id);
-                if (graphLevel !== "scene") switchTo("graph", "scene");
-              },
-              onOpenConcept,
-              plot: view === "plot",
-            }}
-          />
-        )}
+                    dirtyChapters={dirtyChapters}
+                    onAdoptPlot={async (draft, task, model) => {
+                      try {
+                        const written = await adoptPlotDraft(
+                          draft.route,
+                          draft.file,
+                          draft.seen,
+                          draft.proposed,
+                          task,
+                          model,
+                        );
+                        reloadSynopses();
+                        onPlotWritten();
+                        return written.kind === "saved"
+                          ? null
+                          : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+                      } catch (e) {
+                        return String(e);
+                      }
+                    }}
+                    onAdoptSkeleton={async (
+                      scenes,
+                      route,
+                      file,
+                      task,
+                      run,
+                      model,
+                    ) => {
+                      try {
+                        const result = await writeAiSkeleton(
+                          file,
+                          null,
+                          scenes,
+                          route,
+                          task,
+                          model,
+                          true,
+                        );
+                        if (result.kind === "refused") return result.reason;
+                        if (result.kind === "conflict")
+                          return "章が外で変わっていたので、書きませんでした";
+                        onStoryWritten({
+                          file: result.file,
+                          text: result.text,
+                          summary: result.summary,
+                          checks: result.checks,
+                        });
+                        record(
+                          `AIの箱（${scenes.length}）を足す`,
+                          result.changes,
+                        );
+                        // 足した候補を共有状態へ覚え、全部を足したら結果を閉じる。
+                        const ids = onMarkAdoptedSkeleton(
+                          run,
+                          scenes.map((s) => s.id),
+                        );
+                        const curResult = plotAi.skeleton.result;
+                        if (
+                          curResult?.kind === "ok" &&
+                          curResult.run === run &&
+                          curResult.skeleton.length > 0 &&
+                          curResult.skeleton.every((s) => ids.has(s.id))
+                        ) {
+                          plotAi.onHide(run);
+                        }
+                        return null;
+                      } catch (e) {
+                        return String(e);
+                      }
+                    }}
+                  />
+                ) : null
+              }
+              overview={{
+                checks,
+                counts,
+                endingsKnown: graphLevel === "scene",
+                start: startSceneOf(summary),
+                onSelect: (id) => {
+                  // 章・ルートの粒度からは、シーンの粒度へ移って選ぶ（T4-18）。
+                  onSelectScene(id);
+                  if (graphLevel !== "scene") switchTo("graph", "scene");
+                },
+                onOpenConcept,
+                plot: view === "plot",
+              }}
+            />
+          )}
       </div>
     </ReactFlowProvider>
   );
