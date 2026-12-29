@@ -1,0 +1,416 @@
+import { type Dispatch, type SetStateAction, useState } from "react";
+import { resultShown } from "../ai/fields.ts";
+import {
+  type AutoRun,
+  type FindingRecord,
+  findTask,
+  ideaRequestRoute,
+  isSkeleton,
+  type RunResult,
+  type RunState,
+  resultKey,
+  type SkeletonTarget,
+  type SummarizeRun,
+  type TaskRunner,
+} from "../ai/model.ts";
+import { type FieldOrigin, fieldOrigins } from "../bible/origin.ts";
+import {
+  brainstormKey,
+  type IdeaBrainstormAi,
+} from "../concept/IdeaBrainstorm.tsx";
+import { addAiIdeas, addTaskTemplate, prepareAiTask } from "../core/api.ts";
+import type {
+  AiConnectionChoice,
+  AiConnections,
+  AiTaskInfo,
+} from "../core/types.ts";
+import type { PlotAi } from "../graph/PlotAiPanel.tsx";
+import { aiStatus, type TestRecord } from "../preferences/connection.ts";
+
+export interface UseAiAdaptersOptions {
+  readonly hasProject: boolean;
+  readonly aiState: AiConnections | null;
+  readonly aiTests: ReadonlyMap<string, TestRecord>;
+  readonly aiTasks: readonly AiTaskInfo[] | null;
+  readonly aiTaskConnections: readonly AiConnectionChoice[];
+  readonly aiActiveConnection: string | null;
+  readonly aiRunState: RunState | null;
+  readonly aiAutoRun: AutoRun | null;
+  readonly summarizeRun: SummarizeRun | null;
+  readonly aiResults: ReadonlyMap<string, RunResult>;
+  readonly aiFindings: readonly FindingRecord[];
+  readonly hiddenResults: ReadonlySet<number>;
+  readonly ideaHidden: ReadonlySet<string>;
+  readonly chooseTaskConnection: (
+    task: string,
+    connection: string | null,
+  ) => Promise<void>;
+  readonly runTask: (
+    info: AiTaskInfo,
+    scene: string | null,
+    digest: string | null,
+    target?: SkeletonTarget,
+  ) => void;
+  readonly cancelTaskRun: () => void;
+  readonly hideResult: (run: number) => void;
+  readonly setIdeasVersion: Dispatch<SetStateAction<number>>;
+  readonly setSettingsVersion: Dispatch<SetStateAction<number>>;
+  readonly setAiFieldMap: Dispatch<
+    SetStateAction<ReadonlyMap<string, FieldOrigin>>
+  >;
+}
+
+/** 各画面（企画・設定DB・フロー・プロット表示・タイトルバー）へ渡す AI 操作の橋渡し（T3-10・T4-4・T4-5・T4-29・T4-37・T4-38）。 */
+export function useAiAdapters(opts: UseAiAdaptersOptions) {
+  const {
+    hasProject,
+    aiState,
+    aiTests,
+    aiTasks,
+    aiTaskConnections,
+    aiActiveConnection,
+    aiRunState,
+    aiAutoRun,
+    summarizeRun,
+    aiResults,
+    aiFindings,
+    hiddenResults,
+    ideaHidden,
+    chooseTaskConnection,
+    runTask,
+    cancelTaskRun,
+    hideResult,
+    setIdeasVersion,
+    setSettingsVersion,
+    setAiFieldMap,
+  } = opts;
+
+  /** ネタ出しでメモにした候補（回と順番。T4-29）。 */
+  const [brainstormAdded, setBrainstormAdded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  // プロットとフローへの支援（T3-10）に使うタスク。組み込みの名前のタスク、無ければ出力の形が合うもの。
+  const branchTask = findTask(
+    aiTasks,
+    "branch_ideas",
+    (t) => t.level === "propose" && t.output === "proposals",
+  );
+  const questionTask = findTask(aiTasks, "concept_questions", () => false);
+  const sortTask = findTask(aiTasks, "idea_sort", (t) => t.output === "ideas");
+  const skeletonTask = findTask(aiTasks, "route_skeleton", isSkeleton);
+  const conceptDraftTask = findTask(
+    aiTasks,
+    "draft_concept",
+    (t) => t.output === "concept",
+  );
+  const conceptDraftAll =
+    conceptDraftTask === null
+      ? undefined
+      : aiResults.get(conceptDraftTask.task.id);
+  const conceptDraftResult = resultShown(conceptDraftAll?.run, hiddenResults)
+    ? conceptDraftAll
+    : undefined;
+  const entriesTask = findTask(
+    aiTasks,
+    "draft_entries",
+    (t) => t.output === "entries",
+  );
+
+  /** ネタ出し（T4-29）：方向性と数（`route` の JSON）で実行し、選んだ候補をメモにする。 */
+  const brainstormTask = findTask(
+    aiTasks,
+    "idea_brainstorm",
+    (t) => t.output === "idea_candidates",
+  );
+  const brainstormAll =
+    brainstormTask === null ? undefined : aiResults.get(brainstormTask.task.id);
+  const brainstormResult = resultShown(brainstormAll?.run, hiddenResults)
+    ? brainstormAll
+    : undefined;
+
+  const brainstormRunner = (request: string): TaskRunner => ({
+    info: brainstormTask,
+    running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
+    onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+    onRun: (info, scene, digest) =>
+      runTask(info, scene, digest, {
+        route: request,
+        file: null,
+        newChapter: null,
+      }),
+    onCancel: cancelTaskRun,
+  });
+
+  /**
+   * ネタ出し（T4-29）の、画面ごとの持ち方：企画の画面はルートを添えずに頼んだ結果（足したメモは未整理）、
+   * プロット表示はルートを添えて頼んだ結果（列ごとに見分ける。足したメモは採用で、列のルートをタグに足す。T4-38）。
+   */
+  const brainstormAiFor = (plot: boolean): IdeaBrainstormAi => {
+    const request =
+      brainstormResult === undefined || brainstormResult.kind === "cancelled"
+        ? null
+        : (brainstormResult.request ?? null);
+    const mine =
+      brainstormResult !== undefined &&
+      (ideaRequestRoute(request) !== undefined) === plot;
+    return {
+      available: brainstormTask !== null,
+      runner: brainstormRunner,
+      result: !mine
+        ? null
+        : brainstormResult?.kind === "ok"
+          ? {
+              run: brainstormResult.run,
+              ok: true,
+              candidates: brainstormResult.ideaCandidates,
+              request,
+            }
+          : brainstormResult?.kind === "failed"
+            ? {
+                run: brainstormResult.run,
+                ok: false,
+                message: brainstormResult.message,
+                request,
+              }
+            : null,
+      added: brainstormAdded,
+      onAdd: async (run, indexes) => {
+        if (
+          brainstormTask === null ||
+          brainstormResult?.kind !== "ok" ||
+          brainstormResult.run !== run
+        )
+          return {
+            count: 0,
+            problem: "結果が古くなりました。もう一度頼みます",
+          };
+        const route = plot ? ideaRequestRoute(request) : undefined;
+        const candidates = indexes.flatMap((i) => {
+          const c = brainstormResult.ideaCandidates[i];
+          if (c === undefined) return [];
+          // 列のルートをタグに足す（もうあれば足さない）。
+          return [
+            typeof route === "string" && !c.tags.includes(route)
+              ? { ...c, tags: [...c.tags, route] }
+              : c,
+          ];
+        });
+        const r = await addAiIdeas(
+          candidates,
+          brainstormTask.task.id,
+          brainstormResult.model,
+          plot,
+        );
+        // 足した分（前から順）に印を付ける。途中で失敗しても、足した分は一覧に出す。
+        const done = indexes
+          .slice(0, r.added.length)
+          .map((i) => brainstormKey(run, i));
+        setBrainstormAdded((s) => new Set([...s, ...done]));
+        setIdeasVersion((n) => n + 1);
+        setAiFieldMap(fieldOrigins(r.ai_fields));
+        return {
+          count: r.added.length,
+          problem: r.provenance_problem,
+        };
+      },
+      onDismiss: hideResult,
+      onAddTask: async () => {
+        await addTaskTemplate("idea_brainstorm");
+        setSettingsVersion((n) => n + 1);
+        return null;
+      },
+      otherRunning:
+        aiRunState !== null && aiRunState.task !== brainstormTask?.task.id,
+    };
+  };
+
+  /**
+   * プロットへの AI 支援（T4-37）：あらすじの下書き、箱からあらすじへ（頼みは対象のルートと方向性の JSON）、
+   * あらすじから箱に割る（ルートの骨格。頼みはルートの名前。書かずに候補として見せる）。
+   */
+  const plotDraftTask = findTask(
+    aiTasks,
+    "draft_plot",
+    (t) => t.output === "plot" && t.level === "generate",
+  );
+  const plotSyncTask = findTask(
+    aiTasks,
+    "plot_sync",
+    (t) => t.output === "plot" && t.level === "propose",
+  );
+  const plotTaskOf = (
+    info: AiTaskInfo | null,
+    preview: boolean,
+  ): PlotAi["draft"] => {
+    const result = info === null ? undefined : aiResults.get(info.task.id);
+    return {
+      id: info?.task.id ?? null,
+      runner: (request) => ({
+        info,
+        running: aiRunState,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
+        onRun: (i, scene, digest) =>
+          runTask(i, scene, digest, {
+            route: request,
+            file: null,
+            newChapter: null,
+            preview,
+          }),
+        onCancel: cancelTaskRun,
+      }),
+      result: resultShown(result?.run, hiddenResults) ? result : undefined,
+      running: info !== null && aiRunState?.task === info.task.id,
+    };
+  };
+
+  /** 箱の案とプロットの点検（T4-38）。 */
+  const plotAlternativesTask = findTask(
+    aiTasks,
+    "plot_alternatives",
+    (t) => t.output === "plot_candidates",
+  );
+  const plotReviewTask = findTask(
+    aiTasks,
+    "plot_review",
+    (t) =>
+      t.output === "findings" && t.context.some((c) => c.kind === "plot_order"),
+  );
+  const plotReview = plotTaskOf(plotReviewTask, false);
+
+  /** 前に作った作品に無い、プロットのタスクの定義（ひな形から足せる。T4-37・T4-38）。 */
+  const missingPlotTasks = (
+    [
+      ["draft_plot", plotDraftTask],
+      ["plot_sync", plotSyncTask],
+      ["plot_alternatives", plotAlternativesTask],
+      ["plot_review", plotReviewTask],
+    ] as const
+  )
+    .filter(([, info]) => info === null)
+    .map(([id]) => id);
+
+  const plotAi: PlotAi = {
+    draft: plotTaskOf(plotDraftTask, false),
+    sync: plotTaskOf(plotSyncTask, false),
+    skeleton: plotTaskOf(skeletonTask, true),
+    alternatives: plotTaskOf(plotAlternativesTask, false),
+    review: {
+      ...plotReview,
+      findings:
+        plotReview.result?.kind === "ok" && plotReviewTask !== null
+          ? aiFindings
+              .filter(
+                (r) =>
+                  r.task === plotReviewTask.task.id &&
+                  r.run === plotReview.result?.run,
+              )
+              .map((r) => r.finding)
+          : [],
+    },
+    brainstorm: brainstormAiFor(true),
+    onHide: hideResult,
+    onAddTasks:
+      aiTasks !== null && missingPlotTasks.length > 0
+        ? async () => {
+            try {
+              for (const id of missingPlotTasks) await addTaskTemplate(id);
+              setSettingsVersion((n) => n + 1);
+              return null;
+            } catch (e) {
+              return String(e);
+            }
+          }
+        : null,
+  };
+
+  const entriesAll =
+    entriesTask === null ? undefined : aiResults.get(entriesTask.task.id);
+  const entriesResult = resultShown(entriesAll?.run, hiddenResults)
+    ? entriesAll
+    : undefined;
+
+  /** 設定の下書き（T4-5）：対象のエントリ（null ならまとめて）で実行する。 */
+  const entriesRunner = (target: string | null): TaskRunner => ({
+    info: entriesTask,
+    running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
+    onPrepare: (task, scene) => prepareAiTask(task, scene, target),
+    onRun: (info, scene, digest) =>
+      runTask(
+        info,
+        scene,
+        digest,
+        target === null
+          ? undefined
+          : { route: target, file: null, newChapter: null },
+      ),
+    onCancel: cancelTaskRun,
+  });
+
+  /** ほかの画面から1つのタスクを実行する（実行はAI実行の画面と同じ）。 */
+  const runnerOf = (info: AiTaskInfo | null): TaskRunner => ({
+    info,
+    running: aiRunState,
+    connections: aiTaskConnections,
+    activeConnection: aiActiveConnection,
+    onChooseConnection: chooseTaskConnection,
+    onPrepare: prepareAiTask,
+    onRun: runTask,
+    onCancel: cancelTaskRun,
+  });
+
+  const sortResult =
+    sortTask === null ? undefined : aiResults.get(sortTask.task.id);
+  const ideaSuggestions =
+    sortResult?.kind === "ok"
+      ? sortResult.ideas
+          .map((suggestion, i) => ({
+            key: resultKey(sortResult.run, i),
+            suggestion,
+          }))
+          .filter(({ key }) => !ideaHidden.has(key))
+      : [];
+
+  /** AI の実行中の数（AI実行・自律・要約の作り直し）。タイトルバーの AI の様子と、左端のバーの点。 */
+  const aiActive =
+    (aiRunState !== null ? 1 : 0) +
+    (aiAutoRun !== null ? 1 : 0) +
+    (summarizeRun !== null ? 1 : 0);
+  const ai =
+    !hasProject || aiState === null
+      ? null
+      : aiStatus(
+          aiState.connections,
+          aiTests,
+          aiActive,
+          aiState.active_connection,
+          aiState.task_override_count,
+        );
+
+  return {
+    branchTask,
+    questionTask,
+    sortTask,
+    skeletonTask,
+    conceptDraftTask,
+    conceptDraftResult,
+    entriesTask,
+    entriesResult,
+    brainstormAiFor,
+    plotAi,
+    entriesRunner,
+    runnerOf,
+    ideaSuggestions,
+    aiActive,
+    ai,
+  };
+}

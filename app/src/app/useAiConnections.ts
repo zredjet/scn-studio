@@ -1,0 +1,293 @@
+import {
+  type MutableRefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { type FieldOrigin, fieldOrigins } from "../bible/origin.ts";
+import {
+  aiConnections,
+  aiLines,
+  aiTaskList,
+  cancelAi,
+  clearAiTaskConnections,
+  setAiActiveConnection,
+  setAiCloudConfirm,
+  setAiTaskConnection,
+  testAiConnection,
+} from "../core/api.ts";
+import type {
+  AiConnectionChoice,
+  AiConnections,
+  AiTaskInfo,
+} from "../core/types.ts";
+import {
+  type TestRecord,
+  type TestState,
+  testTarget,
+} from "../preferences/connection.ts";
+import type { LatestRef } from "./helpers.ts";
+
+export interface UseAiConnectionsOptions {
+  readonly projectRoot: string | null;
+  readonly savedVersion: number;
+  readonly settingsVersion: number;
+  readonly latest: LatestRef;
+  readonly aiRun: MutableRefObject<number>;
+}
+
+/** AI の接続先・タスク一覧・出自マップ・接続テスト（T3-4・T3-5・T3-7・D093）。 */
+export function useAiConnections(opts: UseAiConnectionsOptions) {
+  const { projectRoot, savedVersion, settingsVersion, latest, aiRun } = opts;
+
+  /** AIが書いた行（行IDから、今の出自。T3-4）。作品を開いたとき、保存・読み込み直しのたびに取り直す。 */
+  const [aiLineMap, setAiLineMap] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  /** 企画書と設定DBの AI の項目（ファイルとキーから、今の出自。T4-3）。 */
+  const [aiFieldMap, setAiFieldMap] = useState<
+    ReadonlyMap<string, FieldOrigin>
+  >(() => new Map());
+  /** AIの接続先（環境設定とタイトルバー。T3-5）。 */
+  const [aiState, setAiState] = useState<AiConnections | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  /** AIの接続先・タスク一覧の最新取得を識別する連番（古い応答を捨てる。D093）。 */
+  const aiRefreshSeq = useRef(0);
+  /** 接続先ごとの「接続を試す」の様子と、試したときの接続先（設定が変わったら前の結果は見せない）。 */
+  const [aiTests, setAiTests] = useState<ReadonlyMap<string, TestRecord>>(
+    () => new Map(),
+  );
+  /** 走っている回の番号（取り消しに使う）。 */
+  const aiRunning = useRef<number | null>(null);
+  /** AI実行の画面のタスク（T3-7）。 */
+  const [aiTasks, setAiTasks] = useState<readonly AiTaskInfo[] | null>(null);
+  /** タスクに選べる接続先（T4-1）。 */
+  const [aiTaskConnections, setAiTaskConnections] = useState<
+    readonly AiConnectionChoice[]
+  >([]);
+  /** この端末で全タスク一括に選んでいる接続先（null ならタスク定義どおり。D093）。 */
+  const [aiActiveConnection, setAiActiveConnectionState] = useState<
+    string | null
+  >(null);
+  /** タスク個別の接続先上書き件数（`ai_tasks` と同じスナップショットから取得。D093）。 */
+  const [aiTaskOverrideCount, setAiTaskOverrideCount] = useState(0);
+  /** 端末の AI 設定（`ai.toml`）を読めなかったときの知らせ（D093）。 */
+  const [aiTasksSettingsProblem, setAiTasksSettingsProblem] = useState<
+    string | null
+  >(null);
+  const [aiTasksError, setAiTasksError] = useState<string | null>(null);
+
+  // AIが書いた行と項目を取り直す（作品を開いたとき、保存・読み込み直し・設定ファイルが変わったたびに）。
+  useEffect(() => {
+    void savedVersion;
+    void settingsVersion;
+    if (projectRoot === null) return;
+    let live = true;
+    aiLines()
+      .then((result) => {
+        if (!live) return;
+        setAiLineMap(new Map(Object.entries(result.lines)));
+        setAiFieldMap(fieldOrigins(result.fields));
+      })
+      .catch(() => {
+        // 読めなければ印を消す（前の作品の印を残さない）。
+        if (!live) return;
+        setAiLineMap(new Map());
+        setAiFieldMap(new Map());
+      });
+    return () => {
+      live = false;
+    };
+  }, [projectRoot, savedVersion, settingsVersion]);
+
+  /** AI の接続先とタスク一覧をまとめて取り直す（古い応答は連番で捨て、設定変更の完了と同期する。D093）。 */
+  const refreshAi = useCallback(async () => {
+    const seq = ++aiRefreshSeq.current;
+    const rootAtStart = latest.current.project?.root ?? null;
+    if (rootAtStart === null) {
+      setAiState(null);
+      setAiError(null);
+      setAiTasks(null);
+      setAiTaskConnections([]);
+      setAiActiveConnectionState(null);
+      setAiTaskOverrideCount(0);
+      setAiTasksSettingsProblem(null);
+      setAiTasksError(null);
+      return;
+    }
+    const [connsResult, tasksResult] = await Promise.allSettled([
+      aiConnections(),
+      aiTaskList(),
+    ]);
+    if (
+      seq !== aiRefreshSeq.current ||
+      latest.current.project?.root !== rootAtStart
+    ) {
+      return;
+    }
+    if (connsResult.status === "fulfilled") {
+      setAiState(connsResult.value);
+      setAiError(null);
+    } else {
+      setAiState(null);
+      setAiError(String(connsResult.reason));
+    }
+    if (tasksResult.status === "fulfilled") {
+      setAiTasks(tasksResult.value.tasks);
+      setAiTaskConnections(tasksResult.value.connections);
+      setAiActiveConnectionState(tasksResult.value.active_connection);
+      setAiTaskOverrideCount(tasksResult.value.task_override_count);
+      setAiTasksSettingsProblem(tasksResult.value.settings_problem);
+      setAiTasksError(null);
+    } else {
+      setAiTasks(null);
+      setAiTaskConnections([]);
+      setAiActiveConnectionState(null);
+      setAiTaskOverrideCount(0);
+      setAiTasksSettingsProblem(null);
+      setAiTasksError(String(tasksResult.reason));
+    }
+  }, [latest]);
+
+  // AIの接続先とタスクを取り直す（作品を開いたとき、設定ファイルが変わったとき。T3-5・T3-7・D093）。
+  useEffect(() => {
+    void projectRoot;
+    void settingsVersion;
+    void refreshAi();
+  }, [projectRoot, settingsVersion, refreshAi]);
+
+  /**
+   * 走っている回を取り消し、後で届く結果を捨てる（走っていた接続先は「取り消した」にする）。
+   * `forget` は結果を忘れる接続先。`all` なら全部を忘れる。
+   */
+  const dropAiTests = useCallback(
+    (forget: readonly string[], all = false) => {
+      const running = aiRunning.current;
+      aiRunning.current = null;
+      aiRun.current += 1;
+      if (running !== null) void cancelAi(running);
+      setAiTests((m) => {
+        if (all) return new Map();
+        const next = new Map<string, TestRecord>();
+        for (const [name, record] of m) {
+          if (forget.includes(name)) continue;
+          next.set(
+            name,
+            record.state.kind === "running"
+              ? { ...record, state: { kind: "cancelled" } }
+              : record,
+          );
+        }
+        return next;
+      });
+    },
+    [aiRun],
+  );
+
+  // 作品を開き直したら、試した結果を忘れる（走っている回も取り消す）。
+  useEffect(() => {
+    void projectRoot;
+    dropAiTests([], true);
+  }, [projectRoot, dropAiTests]);
+
+  const runAiTest = useCallback(
+    (name: string, confirmedDestination: string | null) => {
+      const connection = aiState?.connections.find((c) => c.name === name);
+      if (connection === undefined) return;
+      const target = testTarget(connection);
+      // 前の設定で走っている回が残っていれば（project.toml が途中で変わったなど）、取り消す。
+      if (aiRunning.current !== null) void cancelAi(aiRunning.current);
+      aiRun.current += 1;
+      const run = aiRun.current;
+      aiRunning.current = run;
+      const settle = (state: TestState) => {
+        if (aiRun.current !== run) return;
+        aiRunning.current = null;
+        setAiTests((m) => new Map(m).set(name, { target, state }));
+      };
+      setAiTests((m) =>
+        new Map(m).set(name, { target, state: { kind: "running" } }),
+      );
+      testAiConnection(name, run, confirmedDestination)
+        .then((result) => settle({ kind: "ok", result }))
+        .catch((e: unknown) => settle({ kind: "failed", message: String(e) }));
+    },
+    [aiRun, aiState],
+  );
+
+  // 取り消し：画面ではすぐに取り消したことにし、後で届く結果は捨てる。
+  const cancelTest = useCallback(() => dropAiTests([]), [dropAiTests]);
+
+  /** 接続先の設定を変えた：その接続先の試した結果を忘れ（走っている回も取り消し）、最新一覧の取得完了まで待つ。 */
+  const aiChanged = useCallback(
+    async (names: readonly string[]) => {
+      dropAiTests(names);
+      await refreshAi();
+    },
+    [dropAiTests, refreshAi],
+  );
+
+  /** 同じ行き先の接続先すべて（キーと許可は行き先ごとなので、どれの結果も古くなる）。 */
+  const namesOfEndpoint = (endpoint: string): string[] =>
+    (aiState?.connections ?? [])
+      .filter((c) => c.endpoint === endpoint)
+      .map((c) => c.name);
+
+  /** タスク個別の接続先を変える（D093：最新状態の反映まで待ってから戻る）。 */
+  const chooseTaskConnection = useCallback(
+    async (task: string, connection: string | null) => {
+      await setAiTaskConnection(task, connection);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+
+  /** すべてのタスクで一括に使う接続先を変える（D093：最新状態の反映まで待ってから戻る）。 */
+  const chooseActiveConnection = useCallback(
+    async (connection: string | null) => {
+      await setAiActiveConnection(connection);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+
+  /** タスク個別の接続先上書きをすべて解除する（D093）。 */
+  const clearTaskConnections = useCallback(async () => {
+    await clearAiTaskConnections();
+    await refreshAi();
+  }, [refreshAi]);
+
+  /** クラウドへ送る前の確認を変える（D093）。 */
+  const changeCloudConfirm = useCallback(
+    async (confirmBeforeSend: boolean) => {
+      await setAiCloudConfirm(confirmBeforeSend);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+
+  return {
+    aiLineMap,
+    aiFieldMap,
+    setAiFieldMap,
+    aiState,
+    aiError,
+    aiTests,
+    aiTasks,
+    aiTaskConnections,
+    aiActiveConnection,
+    aiTaskOverrideCount,
+    aiTasksSettingsProblem,
+    aiTasksError,
+    refreshAi,
+    runAiTest,
+    cancelTest,
+    aiChanged,
+    namesOfEndpoint,
+    chooseTaskConnection,
+    chooseActiveConnection,
+    clearTaskConnections,
+    changeCloudConfirm,
+  };
+}

@@ -1,0 +1,156 @@
+import type { MutableRefObject } from "react";
+import type { PreviewRequest } from "../core/types.ts";
+import type { Screen } from "../shell/LeftBar.tsx";
+import { type Command, keyForScreen } from "../shell/palette.ts";
+import type { ViewPrefs } from "../shell/viewPrefs.ts";
+
+export interface BuildCommandsOptions {
+  readonly viewPrefs: ViewPrefs;
+  readonly currentFile: string | null;
+  readonly buffers: MutableRefObject<Map<string, string>>;
+  readonly lastCursor: MutableRefObject<{
+    file: string;
+    offset: number;
+  } | null>;
+  readonly selectScreen: (screen: Screen) => void;
+  readonly updateViewPrefs: (update: (prev: ViewPrefs) => ViewPrefs) => void;
+  readonly setQuickOpen: (open: boolean) => void;
+  readonly sendPreview: (make: (seq: number) => PreviewRequest) => void;
+  readonly playAtCursor: () => void;
+  readonly onRename: (
+    file: string,
+    offset: number,
+    text: string,
+  ) => Promise<void>;
+  readonly toggleMode: (file: string) => void;
+  readonly onDeleteChapter: (file: string) => Promise<void>;
+}
+
+/** コマンドパレット（Mod-K / Mod-Shift-P）に並べる操作一覧を組み立てる。 */
+export function buildCommands(opts: BuildCommandsOptions): Command[] {
+  const {
+    viewPrefs,
+    currentFile,
+    buffers,
+    lastCursor,
+    selectScreen,
+    updateViewPrefs,
+    setQuickOpen,
+    sendPreview,
+    playAtCursor,
+    onRename,
+    toggleMode,
+    onDeleteChapter,
+  } = opts;
+  const go = (target: Screen, label: string, keywords: string): Command => ({
+    id: `screen-${target}`,
+    label: `画面：${label}`,
+    keywords,
+    keys: keyForScreen(target) ?? undefined,
+    target,
+    run: () => selectScreen(target),
+  });
+  const toggle = (
+    id: string,
+    label: string,
+    key: keyof ViewPrefs,
+    keywords: string,
+    keys?: string,
+  ): Command => ({
+    id,
+    label: `${label}（${viewPrefs[key] ? "やめる" : "始める"}）`,
+    keywords,
+    keys,
+    screens: ["text"],
+    run: () => updateViewPrefs((p) => ({ ...p, [key]: !p[key] })),
+  });
+  const list: Command[] = [
+    go("concept", "企画", "concept ideas"),
+    go("text", "本文", "text editor"),
+    go("flow", "フロー", "flow graph"),
+    go("bible", "設定", "bible"),
+    go("assets", "素材", "assets"),
+    go("variables", "変数", "variables"),
+    go("check", "検証", "check problems"),
+    go("ai", "AI実行", "ai run tasks"),
+    go("export", "出力", "export"),
+    go("preferences", "環境設定", "preferences settings connection"),
+    {
+      id: "quick-open",
+      label: "シーンを開く",
+      keywords: "quick open scene",
+      keys: "Mod-P",
+      run: () => setQuickOpen(true),
+    },
+    {
+      id: "play",
+      label: "再生",
+      keywords: "play preview",
+      run: () => sendPreview((seq) => ({ seq, kind: "start" })),
+    },
+  ];
+  // 表示の切り替え（本文の画面で、書く操作の後に並べる）。
+  const view: Command[] = [
+    toggle("focus", "集中モード", "focus", "focus zen", "Mod-Shift-F"),
+    toggle(
+      "typewriter",
+      "タイプライタースクロール",
+      "typewriter",
+      "typewriter scroll",
+    ),
+    {
+      id: "font",
+      label: viewPrefs.gothic
+        ? "本文の書体：明朝にする"
+        : "本文の書体：ゴシックにする",
+      keywords: "font mincho gothic 明朝 ゴシック",
+      screens: ["text"],
+      run: () => updateViewPrefs((p) => ({ ...p, gothic: !p.gothic })),
+    },
+  ];
+  const file = currentFile;
+  if (file === null) return [...list, ...view];
+  return [
+    ...list,
+    {
+      id: "play-here",
+      label: "ここから再生",
+      keywords: "play here",
+      keys: "F5",
+      screens: ["text"],
+      run: () => playAtCursor(),
+    },
+    {
+      id: "rename",
+      label: "名前を変える（カーソルのところ）",
+      keywords: "rename F2",
+      keys: "F2",
+      screens: ["text"],
+      run: () => {
+        const cursor = lastCursor.current;
+        const text = buffers.current.get(file);
+        if (text === undefined) return;
+        void onRename(
+          file,
+          cursor !== null && cursor.file === file ? cursor.offset : 0,
+          text,
+        );
+      },
+    },
+    {
+      id: "toggle-view",
+      label: "執筆表示とソース表示を切り替える",
+      keywords: "view writing source",
+      screens: ["text"],
+      run: () => toggleMode(file),
+    },
+    ...view,
+    {
+      id: "delete-chapter",
+      label: `章を削除（${file}）`,
+      keywords: "delete chapter",
+      screens: ["text"],
+      run: () => void onDeleteChapter(file),
+    },
+  ];
+}
