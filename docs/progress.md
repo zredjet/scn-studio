@@ -44,6 +44,29 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-29 開発ビルド・テストの高速化と巨大ファイルの分割（人の頼み）
+
+- 背景：`target/debug/deps/` に約 84.5 万個の `.rcgu.o`（リンク数上限 65,535・ディレクトリ 27 MB）が蓄積し、44 本の結合テストバイナリ・AI テストの macOS `SCDynamicStore` / XProtect 遅延・巨大ファイル（`lib.rs` 4,760 行、`App.tsx` 4,813 行）が開発ループのボトルネックになっていた
+- 実施した対策（小刻みな 4 コミットで段階的に反映）：
+  1. **開発プロファイル最適化＋`target/` クリーン＋AI/CLI テスト遅延解消**（`aaf8ff3`）
+     - `target/` を削除し `target/.metadata_never_index` を配置して Spotlight 対象から除外
+     - `Cargo.toml` に `[profile.dev] debug = false`・`[profile.dev.package."*"] debug = false` を設定（macOS / Windows 両対応で `.rcgu.o` 蓄積を抑止。必要時は `CARGO_PROFILE_DEV_DEBUG=line-tables-only` で一時有効化）
+     - `scripts/check-all`・`scripts/check-all.ps1` の `cargo test --workspace` に `--lib --bins --tests` を追加（空の doctest 3 件を省略）
+     - `crates/scn-core/src/ai/client.rs` で `conn.cloud == true` でもループバック／LAN（`is_local_host`）宛ては `.no_proxy()` を指定し、macOS の OS プロキシ解決による約 17 秒待ちを解消（`tests/ai.rs` 16.85s → 0.82s、`tests/ai_run.rs` 17.09s → 0.02s）
+     - `crates/scn-core/tests/claude_code.rs`（Unix）で模擬 CLI をハードリンクからシンボリックリンク＋`argv[0]` 判定へ変更し、macOS の初回バイナリ走査による約 9.3 秒待ちを解消
+  2. **`scn-core` 結合テスト 43 本を単一バイナリ `integration` に統合**（`94db458`）
+     - `crates/scn-core/Cargo.toml` に `autotests = false` と `[[test]] name = "integration"` を設定（自前ハーネスの `claude_code` のみ独立維持。44 本 → 2 本）
+     - `crates/scn-core/tests/integration.rs` にスナップショット名を `<mod>__<name>.snap` に保つマクロを用意し、既存スナップショット 210 件を無変更のまま維持。`tests/plugin.rs` の自己呼び出し名を `plugin::child_command` に更新し、Unix ではシンボリックリンクを使用
+     - `CLAUDE.md` に開発中の個別確認（変更対象のみ実行し `scripts/check-all` はコミット前 1 回に限定）、`[profile.dev]`、Spotlight 除外、`caffeinate -i`、10〜15 ファイル単位の分割コミット方針を追記
+  3. **Tauri バックエンド `app/src-tauri/src/lib.rs` の 6 モジュール分割**（`5f3511e`）
+     - 4,760 行 → `lib.rs`（782 行）・`story.rs`（785 行）・`settings.rs`（770 行）・`export.rs`（716 行）・`ai.rs`（1,313 行）・`ai_auto.rs`（540 行）に機能別分割。全 123 個の Tauri IPC コマンド名は完全一致を検証済み
+  4. **フロントエンド `app/src/App.tsx` の機能別フック分割**（`a6067a6`）
+     - 4,813 行 → `App.tsx`（2,557 行）＋ `app/src/app/` 配下 9 モジュール（`helpers.ts`・`commands.ts`・`useStage2.ts`・`useProjectSearch.ts`・`usePreviewController.ts`・`useRenameAndChapters.ts`・`useAiConnections.ts`・`useAiWorkflow.ts`・`useAiAdapters.ts`）に抽出。`pnpm -C app build`（Vite 179ms）も通過
+- 確かめたこと（改善前 → 改善後）：
+  - `target/debug/deps`：約 84.5 万ファイル（27 MB）→ 2,312 ファイル（74 KB、`*.rcgu.o` = 0 件）
+  - `scn-core` 結合テスト 402 件：6.35 秒（`cargo clippy -p scn-core` 2.81 秒、`cargo clippy -p scn-app` 1.04 秒）
+  - `scripts/check-all`（初回 `scn-cli`/`scn-lsp` ビルド込み）：4 分 22 秒〜35 分 19 秒 → **43.75 秒**（Rust 525 件、app 310 件、lezer-scn 43 件、vscode-scn 26 件、警告 0）。`samples/` は無変更
+
 ### 2026-12-29 D093 AI接続・タスクの定義ファイル不要化とデフォルト有効化（人の頼み）
 
 - 決定：`docs/decisions.md` の D093。`project.toml`・`ai/*.yaml` を一切書き換えずに全AI機能をローカル／クラウド両対応で即使えるようにし、クラウド送信・送信前確認も既定で有効（使う側の責任、環境設定から任意で無効化・毎回確認をオン可）にした。仕様 `docs/spec/project-files.md`、ガイド `docs/guide/app.md`・`docs/guide/scn.md`、`README.md`、`CLAUDE.md`、`.claude/rules/` を更新
