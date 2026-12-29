@@ -21,7 +21,7 @@ use crate::ParseOptions;
 use crate::ast::{LineIdSlot, Stmt};
 use crate::bible::{body_of, front_fields};
 use crate::diag::Span;
-use crate::ir::Ir;
+use crate::ir::{Ir, Op};
 use crate::project::{Project, ProjectError, write_source};
 use crate::script::csv_table;
 use crate::syntax::parse;
@@ -103,9 +103,10 @@ impl Provenance {
     }
 }
 
-/// 記録を読む（無ければ空）。
+/// 記録を読む（無ければ空）。作品フォルダ外へのリンクは拒否する。
 pub fn read_provenance(root: &Path) -> Result<Provenance, ProjectError> {
     let path = root.join(PROVENANCE_FILE);
+    crate::project::ensure_inside_root(root, &path)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Provenance::default()),
@@ -143,13 +144,74 @@ fn readable(record: &Record) -> bool {
     !record.origin.is_empty() && (line != field) && (field || !partial)
 }
 
+const PROVENANCE_LOCK_FILE: &str = "ai/.provenance.lock";
+
+/// 複数プロセス（`scn provenance` / `scn mcp` / Tauri アプリ）からの同時追記で記録を失わないための
+/// アドバイザリロックファイルガード。
+struct ProvenanceLock {
+    path: PathBuf,
+}
+
+impl Drop for ProvenanceLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> {
+    let lock_path = root.join(PROVENANCE_LOCK_FILE);
+    if let Some(dir) = lock_path.parent() {
+        crate::project::ensure_inside_root(root, dir)?;
+        fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
+            path: dir.to_owned(),
+            source,
+        })?;
+    }
+    crate::project::ensure_inside_root(root, &lock_path)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => return Ok(ProvenanceLock { path: lock_path }),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // 異常終了等で 30 秒以上残留したロックを安全に掃除する。
+                if let Ok(meta) = fs::metadata(&lock_path)
+                    && let Ok(modified) = meta.modified()
+                    && modified.elapsed().unwrap_or_default() > std::time::Duration::from_secs(30)
+                {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(ProjectError::Refused(
+                        "出自の記録（ai/provenance.jsonl）への同時書き込みロック待ちがタイムアウトしました"
+                            .to_owned(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(source) => {
+                return Err(ProjectError::Write {
+                    path: lock_path,
+                    source,
+                });
+            }
+        }
+    }
+}
+
 /// 記録を書き足す（今の中身の後ろに足すだけ）。`ai/` が無ければ作る。
+/// 複数プロセスからの同時追記でも取りこぼしが起きないようロックで直列化する。
 pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectError> {
     if records.is_empty() {
         return Ok(());
     }
     let path = root.join(PROVENANCE_FILE);
     crate::project::ensure_inside_root(root, &path)?;
+    let _lock = acquire_provenance_lock(root)?;
     let current = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -179,6 +241,205 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
     }
     crate::project::ensure_inside_root(root, &path)?;
     write_source(root, PROVENANCE_FILE, &text)
+}
+
+/// `.scn` の正規の行ID形式（`[0-9a-z]{4,12}`）か検証して `^` なしの文字列を返す。
+fn normalize_scn_line_id(raw: &str) -> Result<String, ProjectError> {
+    let trimmed = raw.trim();
+    let bare = trimmed.strip_prefix('^').unwrap_or(trimmed);
+    if !(4..=12).contains(&bare.len())
+        || !bare
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return Err(ProjectError::Refused(format!(
+            "行IDの形が正しくありません（半角英小文字と数字 4〜12 文字）：{raw}"
+        )));
+    }
+    Ok(bare.to_owned())
+}
+
+fn collect_ir_line_ids(ops: &[Op], out: &mut std::collections::BTreeSet<String>) {
+    for op in ops {
+        match op {
+            Op::Say {
+                line_id: Some(id), ..
+            }
+            | Op::Narrate {
+                line_id: Some(id), ..
+            } => {
+                out.insert(id.clone());
+            }
+            Op::Choice {
+                line_id, options, ..
+            } => {
+                if let Some(id) = line_id {
+                    out.insert(id.clone());
+                }
+                for opt in options {
+                    if let Some(id) = &opt.line_id {
+                        out.insert(id.clone());
+                    }
+                    collect_ir_line_ids(&opt.body, out);
+                }
+            }
+            Op::If {
+                branches,
+                else_body,
+                ..
+            } => {
+                for branch in branches {
+                    collect_ir_line_ids(&branch.body, out);
+                }
+                if let Some(body) = else_body {
+                    collect_ir_line_ids(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 項目キーの形式を検証する（空白や制御文字を拒否）。
+pub(crate) fn validate_field_key(raw_key: &str) -> Result<&str, ProjectError> {
+    let key = raw_key.trim();
+    if key.is_empty() || key.chars().any(char::is_control) || key.contains([' ', '\t', '\n', '\r'])
+    {
+        return Err(ProjectError::Refused(format!(
+            "項目キーの形が正しくありません：{raw_key}"
+        )));
+    }
+    Ok(key)
+}
+
+/// 外部エージェント等が書いた設定DB・企画書・メモ・あらすじ項目の出自を検証のうえ追記する（T5-16、D101、Y7）。
+pub fn record_field_provenance(
+    root: &Path,
+    file: &str,
+    keys: &[String],
+    origin: &str,
+    task: &str,
+    model: &str,
+) -> Result<Vec<Record>, ProjectError> {
+    let norm_origin = origin.trim();
+    if !matches!(norm_origin, AI | AI_EDITED | HUMAN) {
+        return Err(ProjectError::Refused(format!(
+            "origin は {AI}・{AI_EDITED}・{HUMAN} のいずれかを指定してください：{origin}"
+        )));
+    }
+    let norm_task = task.trim();
+    let norm_model = model.trim();
+    if norm_origin != HUMAN && (norm_task.is_empty() || norm_model.is_empty()) {
+        return Err(ProjectError::Refused(
+            "ai / ai-edited の記録には task と model の両方が要ります".to_owned(),
+        ));
+    }
+    let norm_file = file
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_owned();
+    if !is_field_file(&norm_file) {
+        return Err(ProjectError::Refused(format!(
+            "項目の出自を記録できるファイルは concept.md・bible/entries/<型>/<ID>.md・ideas/*.md・plot/*.md です：{file}"
+        )));
+    }
+    let full = root.join(&norm_file);
+    crate::project::ensure_inside_root(root, &full)?;
+    if !full.is_file() {
+        return Err(ProjectError::Refused(format!(
+            "対象のファイルが見つかりません：{norm_file}"
+        )));
+    }
+    let file_text = fs::read_to_string(&full).map_err(|source| ProjectError::Io {
+        path: full.clone(),
+        source,
+    })?;
+    let fields = front_fields(&file_text).ok();
+    if keys.is_empty() {
+        return Err(ProjectError::Refused(
+            "記録する項目キー（例：want、#body）を1つ以上指定してください".to_owned(),
+        ));
+    }
+    let at = now();
+    let mut records = Vec::with_capacity(keys.len());
+    for raw_key in keys {
+        let key = validate_field_key(raw_key)?;
+        if key != BODY_KEY {
+            let exists = fields.as_ref().is_some_and(|map| map.contains_key(key));
+            if !exists {
+                return Err(ProjectError::Refused(format!(
+                    "{norm_file} に項目キー「{key}」が見つかりません"
+                )));
+            }
+        }
+        records.push(Record {
+            line: String::new(),
+            file: Some(norm_file.clone()),
+            key: Some(key.to_owned()),
+            origin: norm_origin.to_owned(),
+            task: norm_task.to_owned(),
+            model: norm_model.to_owned(),
+            at: at.clone(),
+        });
+    }
+    append_provenance(root, &records)?;
+    Ok(records)
+}
+
+/// 行ID群の出自を実在検証のうえ `ai/provenance.jsonl` へ追記する（MCP ツール向け。T5-16）。
+pub fn record_line_provenance(
+    root: &Path,
+    lines: &[String],
+    origin: &str,
+    task: &str,
+    model: &str,
+) -> Result<Vec<Record>, ProjectError> {
+    let norm_origin = origin.trim();
+    if !matches!(norm_origin, AI | AI_EDITED | HUMAN) {
+        return Err(ProjectError::Refused(format!(
+            "origin は {AI}・{AI_EDITED}・{HUMAN} のいずれかを指定してください：{origin}"
+        )));
+    }
+    let norm_task = task.trim();
+    let norm_model = model.trim();
+    if norm_origin != HUMAN && (norm_task.is_empty() || norm_model.is_empty()) {
+        return Err(ProjectError::Refused(
+            "ai / ai-edited の記録には task と model の両方が要ります".to_owned(),
+        ));
+    }
+    if lines.is_empty() {
+        return Err(ProjectError::Refused(
+            "記録する行IDを1つ以上指定してください".to_owned(),
+        ));
+    }
+    let project = crate::load_project(root)?;
+    let ir = crate::analyze(&project);
+    let mut existing_ids = std::collections::BTreeSet::new();
+    for scene in &ir.scenes {
+        collect_ir_line_ids(&scene.ops, &mut existing_ids);
+    }
+    let at = now();
+    let mut records = Vec::with_capacity(lines.len());
+    for raw in lines {
+        let id = normalize_scn_line_id(raw)?;
+        if !existing_ids.contains(&id) {
+            return Err(ProjectError::Refused(format!(
+                "作品本文に行ID ^{id} が見つかりません"
+            )));
+        }
+        records.push(Record {
+            line: id,
+            file: None,
+            key: None,
+            origin: norm_origin.to_owned(),
+            task: norm_task.to_owned(),
+            model: norm_model.to_owned(),
+            at: at.clone(),
+        });
+    }
+    append_provenance(root, &records)?;
+    Ok(records)
 }
 
 /// 1970-01-01T00:00:00Z からの秒を、ISO 8601 の日時（協定世界時、`Z`）にする。
@@ -451,9 +712,13 @@ pub fn provenance_field_rows(
         if !is_field_file(file) {
             continue;
         }
-        let text = texts
-            .entry(file)
-            .or_insert_with(|| fs::read_to_string(root.join(file)).ok());
+        let text = texts.entry(file).or_insert_with(|| {
+            let full = root.join(file);
+            if crate::project::ensure_inside_root(root, &full).is_err() {
+                return None;
+            }
+            fs::read_to_string(&full).ok()
+        });
         let Some(value) = text.as_deref().and_then(|t| field_value(t, key)) else {
             continue;
         };
@@ -546,15 +811,17 @@ pub fn moved_field_records(provenance: &Provenance, from: &str, to: &str) -> Vec
 /// 一覧の既定の置き場所。
 pub const PROVENANCE_EXPORT_FILE: &str = "export/provenance.csv";
 
-/// 一覧を作品フォルダの `export/provenance.csv` に書く。
+/// 一覧を作品フォルダの `export/provenance.csv` に書く。作品フォルダ外へのリンクは拒否する。
 pub fn write_provenance_csv(root: &Path, rows: &[ProvenanceRow]) -> Result<PathBuf, ProjectError> {
     let path = root.join(PROVENANCE_EXPORT_FILE);
     if let Some(dir) = path.parent() {
+        crate::project::ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
             path: dir.to_owned(),
             source,
         })?;
     }
+    crate::project::ensure_inside_root(root, &path)?;
     write_source(root, PROVENANCE_EXPORT_FILE, &provenance_csv(rows))?;
     Ok(path)
 }

@@ -1081,6 +1081,9 @@ pub struct ReadingChoice {
 pub struct ReadingOption {
     pub text: Vec<IrInline>,
     pub enabled: bool,
+    /// 選択肢の行ID（翻訳書き出し用。未設定時は省略し既存スナップショット互換を保つ。T5-15）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_id: Option<String>,
 }
 
 /// 通読の本文の並び。文中の記法は IR のまま（変数の埋め込みは、値が決まればその値の文字にする）。
@@ -1597,6 +1600,7 @@ impl<'a> Reader<'_, 'a> {
                             .map(|(o, e)| ReadingOption {
                                 text: resolved(&o.text, &m.vars),
                                 enabled: *e,
+                                line_id: o.line_id.clone(),
                             })
                             .collect(),
                         chosen,

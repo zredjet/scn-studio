@@ -134,6 +134,8 @@ pub enum Change {
     Provenance,
     /// 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった。アプリは提案の一覧を読み直す（T3-8）。
     Proposals,
+    /// 行コメント（`notes/comments.yaml`）や多言語翻訳（`i18n/*.yaml`）が変わった（T5-15）。
+    Notes,
 }
 
 /// 書いた本文。
@@ -1478,6 +1480,17 @@ impl Workspace {
             }
             _ if rel == PROVENANCE_FILE => Change::Provenance,
             ["ai", "proposals", name] if name.ends_with(".md") => Change::Proposals,
+            _ if rel == crate::comments::COMMENTS_FILE
+                || matches!(parts.as_slice(), [dir, name] if *dir == crate::i18n::I18N_DIR && name.ends_with(".yaml")) =>
+            {
+                let on_disk = fs::read(self.root.join(&rel)).ok();
+                let mine = self.settings_written.get(&rel).map(String::as_bytes);
+                if on_disk.is_some() && on_disk.as_deref() == mine {
+                    return Change::None;
+                }
+                self.settings_written.remove(&rel);
+                Change::Notes
+            }
             _ if is_idea_path(&rel) || is_plot_path(&rel) => {
                 let on_disk = fs::read(self.root.join(&rel)).ok();
                 let mine = self.settings_written.get(&rel).map(String::as_bytes);
@@ -3089,12 +3102,80 @@ impl Workspace {
     /// エントリの1つの項目の値を書き換える（[`set_field`]）。`seen` は、フロントが知っているディスクの中身。
     /// 外で変わっていても、その項目が外で変わっていなければ、今の中身に重ねて書く。その項目も外で
     /// 変わっていれば書かずに [`EntryEdit::Conflict`] を返す。
+    /// 行コメント（`notes/comments.yaml`）を保存し、ファイル監視の自己変更通知を抑止する（T5-15）。
+    pub fn set_comment(
+        &mut self,
+        line_id: &str,
+        text: &str,
+        kind: Option<&str>,
+    ) -> Result<crate::comments::CommentsData, ProjectError> {
+        let (data, written) =
+            crate::comments::set_comment_with_text(&self.root, line_id, text, kind)?;
+        if let Some(content) = written {
+            self.settings_written
+                .insert(crate::comments::COMMENTS_FILE.to_owned(), content);
+        }
+        Ok(data)
+    }
+
+    /// 新しい翻訳言語ファイル（`i18n/<lang>.yaml`）を作成し、自己変更通知を抑止する（T5-15）。
+    pub fn create_language(
+        &mut self,
+        lang: &str,
+    ) -> Result<crate::i18n::TranslationFile, ProjectError> {
+        let rel = crate::i18n::lang_rel_path(lang)?;
+        let (data, written) = crate::i18n::create_language_with_text(&self.root, lang)?;
+        if let Some(content) = written {
+            self.settings_written.insert(rel, content);
+        }
+        Ok(data)
+    }
+
+    /// 行訳（`i18n/<lang>.yaml`）を保存し、自己変更通知を抑止する（T5-15）。
+    pub fn set_translation(
+        &mut self,
+        lang: &str,
+        line_id: &str,
+        text: &str,
+    ) -> Result<crate::i18n::TranslationFile, ProjectError> {
+        let rel = crate::i18n::lang_rel_path(lang)?;
+        let (data, written) =
+            crate::i18n::set_translation_with_text(&self.root, lang, line_id, text)?;
+        if let Some(content) = written {
+            self.settings_written.insert(rel, content);
+        }
+        Ok(data)
+    }
+
+    /// エントリの1つの項目を書き換える（人の編集として `ai-edited` を記録する）。
     pub fn set_entry_field(
         &mut self,
         file: &str,
         key: &str,
         value: &serde_json::Value,
         seen: &str,
+    ) -> Result<EntryEdit, ProjectError> {
+        self.set_entry_field_inner(file, key, value, seen, true)
+    }
+
+    /// 外部エージェント（MCP 等）による項目更新。人の編集（`ai-edited`）は記録しない。
+    pub(crate) fn set_entry_field_as_agent(
+        &mut self,
+        file: &str,
+        key: &str,
+        value: &serde_json::Value,
+        seen: &str,
+    ) -> Result<EntryEdit, ProjectError> {
+        self.set_entry_field_inner(file, key, value, seen, false)
+    }
+
+    fn set_entry_field_inner(
+        &mut self,
+        file: &str,
+        key: &str,
+        value: &serde_json::Value,
+        seen: &str,
+        record_human_edit: bool,
     ) -> Result<EntryEdit, ProjectError> {
         let path = self.entry_path(file)?;
         let current = self.read_settings_file(&path)?;
@@ -3110,7 +3191,9 @@ impl Workspace {
         match set_field(&current, key, value) {
             Ok(text) => {
                 self.write_settings_file(file, &text)?;
-                self.record_edited_ai_fields(file, &current, &text);
+                if record_human_edit {
+                    self.record_edited_ai_fields(file, &current, &text);
+                }
                 Ok(EntryEdit::Saved { text })
             }
             Err(e) => Ok(EntryEdit::Unsupported {
@@ -3127,8 +3210,33 @@ impl Workspace {
         body: &str,
         seen: &str,
     ) -> Result<EntryEdit, ProjectError> {
+        self.set_entry_body_inner(file, body, seen, true)
+    }
+
+    /// 外部エージェント（MCP 等）による本文更新。人の編集（`ai-edited`）は記録しない。
+    pub(crate) fn set_entry_body_as_agent(
+        &mut self,
+        file: &str,
+        body: &str,
+        seen: &str,
+    ) -> Result<EntryEdit, ProjectError> {
+        self.set_entry_body_inner(file, body, seen, false)
+    }
+
+    fn set_entry_body_inner(
+        &mut self,
+        file: &str,
+        body: &str,
+        seen: &str,
+        record_human_edit: bool,
+    ) -> Result<EntryEdit, ProjectError> {
         let path = self.entry_path(file)?;
         let current = self.read_settings_file(&path)?;
+        if has_unterminated_front(&current) {
+            return Ok(EntryEdit::Unsupported {
+                message: "フロントマターが閉じられていないため本文を更新できません".to_owned(),
+            });
+        }
         let mut body = body.to_owned();
         if current != seen && body_of(&current) != body_of(seen) {
             // 外でも本文が変わった：3方向でマージし（T2-7、D058）、ぶつからなければ書く。
@@ -3139,9 +3247,26 @@ impl Workspace {
                 None => return Ok(EntryEdit::Conflict { text: current }),
             }
         }
+        let orig_has_front = has_front(&current);
+        let orig_fields = if orig_has_front {
+            front_fields(&current).ok()
+        } else {
+            None
+        };
         let text = set_body(&current, &body);
+        if has_unterminated_front(&text)
+            || has_front(&text) != orig_has_front
+            || (orig_has_front && orig_fields.is_some() && front_fields(&text).ok() != orig_fields)
+        {
+            return Ok(EntryEdit::Unsupported {
+                message: "本文の書き換えでフロントマター構造が変わるため保存を中止しました"
+                    .to_owned(),
+            });
+        }
         self.write_settings_file(file, &text)?;
-        self.record_edited_ai_fields(file, &current, &text);
+        if record_human_edit {
+            self.record_edited_ai_fields(file, &current, &text);
+        }
         Ok(EntryEdit::Saved { text })
     }
 
@@ -3203,6 +3328,7 @@ impl Workspace {
             set_body(&text, body)
         };
         let folder = self.root.join(&dir);
+        crate::project::ensure_inside_root(&self.root, &folder)?;
         fs::create_dir_all(&folder).map_err(|source| ProjectError::Write {
             path: folder,
             source,
@@ -3232,8 +3358,13 @@ impl Workspace {
         {
             return Err(invalid("型の定義（bible/types/<型>.yaml）の無い型です"));
         }
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(invalid("IDは英数字と _ で書きます"));
+        if id.is_empty()
+            || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || crate::i18n::is_windows_reserved_name(id)
+        {
+            return Err(invalid(
+                "IDは英数字と _ で書きます（Windows 予約名は使えません）",
+            ));
         }
         let name = name.trim();
         if name.is_empty() || name.contains(['\n', '\r']) {

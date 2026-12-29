@@ -70,6 +70,9 @@ pub struct PreviewAssets {
     pub expressions: BTreeMap<String, BTreeMap<String, Option<String>>>,
     pub bgm: BTreeMap<String, PreviewSound>,
     pub se: BTreeMap<String, PreviewSound>,
+    /// 収録済みボイス（`"<キャラID>_<行ID>" -> 実ファイル絶対パス`。無ければ省略して既存スナップショット互換を維持。T5-15）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voices: BTreeMap<String, String>,
 }
 
 /// 音の素材。
@@ -207,6 +210,7 @@ fn assets(project: &Project, root: &Path) -> PreviewAssets {
                 )
             })
             .collect(),
+        voices: BTreeMap::new(),
     };
     let files = catalog_files(root);
     for (name, file) in &files.backgrounds {
@@ -291,7 +295,11 @@ pub fn preview_data<'a>(project: &Project, root: &Path, ir: &'a Ir) -> PreviewDa
                 }
             })
             .collect(),
-        assets: assets(project, root),
+        assets: {
+            let mut a = assets(project, root);
+            a.voices = crate::voice::collect_voices_for_ir(root, ir);
+            a
+        },
     }
 }
 

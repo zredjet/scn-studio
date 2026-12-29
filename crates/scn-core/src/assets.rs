@@ -33,6 +33,8 @@ pub(crate) struct CatalogFiles {
     pub expressions: BTreeMap<String, BTreeMap<String, String>>,
     pub bgm: BTreeMap<String, (Option<String>, Option<bool>)>,
     pub se: BTreeMap<String, (Option<String>, Option<bool>)>,
+    /// 収録済みボイスの明示登録（`voices` / `voice` 節。キーは `<キャラID>_<行ID>` または `<行ID>`。T5-15）。
+    pub voices: BTreeMap<String, String>,
 }
 
 fn yaml_str<'v>(value: &'v Yaml, key: &str) -> Option<&'v str> {
@@ -56,13 +58,27 @@ pub(crate) fn with_slash(dir: &str) -> String {
     }
 }
 
+/// カタログの `voices`/`voice` 節だけを生文字列キーで読む補助（`0x10`・`0012`・`null` 等の数値化を防ぐ）。
+#[derive(Default, serde::Deserialize)]
+struct RawVoiceCatalog {
+    #[serde(default)]
+    voices: Option<crate::comments::RawStringMap>,
+    #[serde(default)]
+    voice: Option<crate::comments::RawStringMap>,
+}
+
 /// カタログに書かれたファイルを読む。読めなければ空。
 pub(crate) fn catalog_files(root: &Path) -> CatalogFiles {
     let mut out = CatalogFiles::default();
-    let Ok(text) = fs::read_to_string(root.join(CATALOG_FILE)) else {
+    let catalog_path = root.join(CATALOG_FILE);
+    if crate::project::ensure_inside_root(root, &catalog_path).is_err() {
+        return out;
+    }
+    let Ok(text) = fs::read_to_string(&catalog_path) else {
         return out;
     };
-    let Ok(yaml) = yaml_serde::from_str::<Yaml>(without_bom(&text)) else {
+    let clean = without_bom(&text);
+    let Ok(yaml) = yaml_serde::from_str::<Yaml>(clean) else {
         return out;
     };
     let section = |name: &str| match yaml.get(name) {
@@ -98,6 +114,23 @@ pub(crate) fn catalog_files(root: &Path) -> CatalogFiles {
                 .map(|f| format!("{}{f}", with_slash(folder)));
             if let Some(file) = file {
                 slots.insert(name, file);
+            }
+        }
+    }
+    if let Ok(raw_voices) = yaml_serde::from_str::<RawVoiceCatalog>(clean) {
+        for map in [raw_voices.voices, raw_voices.voice].into_iter().flatten() {
+            for (name, val) in map.0 {
+                let file = match val {
+                    crate::comments::RawEntryValue::Scalar(s) => Some(s),
+                    crate::comments::RawEntryValue::Map(pairs) => pairs
+                        .into_iter()
+                        .find(|(k, _)| k == "file")
+                        .and_then(|(_, v)| crate::comments::yaml_scalar_text(&v)),
+                    crate::comments::RawEntryValue::Null => None,
+                };
+                if let Some(file) = file {
+                    out.voices.entry(name).or_insert(file);
+                }
             }
         }
     }

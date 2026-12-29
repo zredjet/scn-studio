@@ -8,6 +8,7 @@
 //! - 注記（`notes`）：選んだ選択肢を `〔選択：表示文〕`、エンディングを `〔エンディング：ID〕` と書く。
 //! - 文字コードは UTF-8（BOM なし）、改行は LF。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,17 @@ fn inline_text(text: &[IrInline]) -> String {
 
 /// 通読の本文を、プレーンテキストにする。`label` は道の名前（見出しに書く）。
 pub fn plain_text(project: &Project, reading: &Reading, label: &str, notes: bool) -> String {
+    plain_text_with_translations(project, reading, label, notes, None)
+}
+
+/// 通読の本文を、任意の行ID翻訳マップ（`i18n/<lang>.yaml`）を適用したプレーンテキストにする（T5-15、D101）。
+pub fn plain_text_with_translations(
+    project: &Project,
+    reading: &Reading,
+    label: &str,
+    notes: bool,
+    translations: Option<&BTreeMap<String, String>>,
+) -> String {
     let brackets = |style: &str| {
         project
             .settings
@@ -78,6 +90,11 @@ pub fn plain_text(project: &Project, reading: &Reading, label: &str, notes: bool
             lines.push(String::new());
         }
     };
+    let translated = |line_id: Option<&str>| -> Option<&str> {
+        let map = translations?;
+        let id = line_id?;
+        map.get(id).map(String::as_str).filter(|s| !s.is_empty())
+    };
     for item in &reading.items {
         match item {
             ReadingItem::Scene { id, title, .. } => {
@@ -85,17 +102,36 @@ pub fn plain_text(project: &Project, reading: &Reading, label: &str, notes: bool
                 lines.push(format!("◆ {}", if title.is_empty() { id } else { title }));
                 lines.push(String::new());
             }
-            ReadingItem::Say { style, text, .. } => {
+            ReadingItem::Say {
+                line_id,
+                style,
+                text,
+                ..
+            } => {
                 let (open, close) = brackets(style);
-                lines.push(format!("{open}{}{close}", inline_text(text)));
+                let body = match translated(line_id.as_deref()) {
+                    Some(tr) => escape(tr),
+                    None => inline_text(text),
+                };
+                lines.push(format!("{open}{body}{close}"));
             }
-            ReadingItem::Narrate { text, .. } => lines.push(inline_text(text)),
+            ReadingItem::Narrate { line_id, text, .. } => {
+                let body = match translated(line_id.as_deref()) {
+                    Some(tr) => escape(tr),
+                    None => inline_text(text),
+                };
+                lines.push(body);
+            }
             ReadingItem::Break => blank(&mut lines),
             ReadingItem::Choice {
                 options, chosen, ..
             } => {
                 if notes && let Some(option) = options.get(*chosen) {
-                    lines.push(format!("〔選択：{}〕", inline_text(&option.text)));
+                    let text = match translated(option.line_id.as_deref()) {
+                        Some(tr) => escape(tr),
+                        None => inline_text(&option.text),
+                    };
+                    lines.push(format!("〔選択：{text}〕"));
                 }
             }
             ReadingItem::Ending { id } => {
@@ -114,8 +150,8 @@ pub fn plain_text(project: &Project, reading: &Reading, label: &str, notes: bool
     out
 }
 
-/// ファイル名に使えない文字を `_` にする。
-fn file_name(label: &str) -> String {
+/// ファイル名に使えない文字を `_` にし、Windows 予約名や末尾ドットも避ける。
+pub fn safe_text_stem(label: &str) -> String {
     let name: String = label
         .chars()
         .map(|c| {
@@ -126,9 +162,15 @@ fn file_name(label: &str) -> String {
             }
         })
         .collect();
-    let name = name.trim().trim_start_matches('.').to_owned();
+    let name = name
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_owned();
     if name.is_empty() {
         "text".to_owned()
+    } else if crate::i18n::is_windows_reserved_name(&name) {
+        format!("{name}_text")
     } else {
         name
     }
@@ -136,14 +178,16 @@ fn file_name(label: &str) -> String {
 
 /// プレーンテキストを作品フォルダの `export/text/<道の名前>.txt` に書く。書いたパスを返す。
 pub fn write_plain_text(root: &Path, label: &str, text: &str) -> Result<PathBuf, ProjectError> {
-    let relative = format!("{TEXT_DIR}/{}.txt", file_name(label));
+    let relative = format!("{TEXT_DIR}/{}.txt", safe_text_stem(label));
     let path = root.join(&relative);
     if let Some(dir) = path.parent() {
+        crate::project::ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
             path: dir.to_owned(),
             source,
         })?;
     }
+    crate::project::ensure_inside_root(root, &path)?;
     write_source(root, &relative, text)?;
     Ok(path)
 }

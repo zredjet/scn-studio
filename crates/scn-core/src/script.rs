@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::comments::LineComment;
 use crate::ir::{Ir, IrInline, IrScene, Op};
-use crate::project::{Project, ProjectError, write_bytes};
+use crate::project::{Project, ProjectError, ensure_inside_root, write_bytes};
+use crate::voice::VoiceIndex;
 use crate::xlsx::xlsx_table;
 
 /// 台本の列の見出し。
@@ -30,6 +32,16 @@ pub const SCRIPT_COLUMNS: [&str; 7] = [
     "備考",
 ];
 
+/// 再収録候補の種類（T5-15、N7）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetakeKind {
+    /// 基準の後に話者か台詞が変わった。
+    Changed,
+    /// 基準の後に新しく追加された。
+    Added,
+}
+
 /// 台本の1行（1つの台詞）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScriptRow {
@@ -39,14 +51,23 @@ pub struct ScriptRow {
     pub scene: String,
     /// キャラクターの名前（表示名があれば表示名）。
     pub character: String,
+    /// 話者の正規ID（未登録話者は本文上の話者名。絞り込み・分割出力用。T5-15）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub speaker_id: String,
     /// 台詞（括弧は付けない。ルビは `親文字（読み）`）。
     pub text: String,
     /// 同じシーンで、この台詞より前にある、いちばん近い地の文。
     pub narration: String,
     /// ボイスファイル名（`キャラID_行ID`。行IDが無ければ空）。
     pub voice: String,
-    /// 備考（AI下書き、心の声、表示名、文中の効果音、行IDなし、行IDの重なり）。
+    /// 実在する収録済みボイスの絶対パス（UI 試聴用。T5-15）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_file: Option<String>,
+    /// 備考（AI下書き、心の声、表示名、文中の効果音、行IDなし、行IDの重なり、行コメント）。
     pub note: String,
+    /// 収録基準との差分種別（基準比較後に設定。T5-15）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retake: Option<RetakeKind>,
 }
 
 /// 台本。
@@ -179,10 +200,13 @@ impl Builder<'_> {
                         line_id: id,
                         scene: scene.to_owned(),
                         character,
+                        speaker_id: speaker.clone(),
                         text: line,
                         narration: narration.clone(),
                         voice,
+                        voice_file: None,
                         note: notes.join("、"),
+                        retake: None,
                     });
                 }
                 Op::Choice { options, .. } => {
@@ -374,15 +398,17 @@ pub const SCRIPT_FILE: &str = "export/script.csv";
 pub const SCRIPT_XLSX_FILE: &str = "export/script.xlsx";
 
 /// 作品フォルダの中のファイルを書く（フォルダが無ければ作る）。書き込みは `write_bytes` を通す（一時ファイルに
-/// 書いてから置き換えるので、途中で止まっても壊れたファイルを残さない）。
+/// 書いてから置き換えるので、途中で止まっても壊れたファイルを残さない）。作品フォルダ外への脱出を拒否する。
 fn write_export(root: &Path, file: &str, bytes: &[u8]) -> Result<PathBuf, ProjectError> {
     let path = root.join(file);
     if let Some(dir) = path.parent() {
+        ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
             path: dir.to_owned(),
             source,
         })?;
     }
+    ensure_inside_root(root, &path)?;
     write_bytes(root, file, bytes)?;
     Ok(path)
 }
@@ -450,6 +476,7 @@ pub fn baseline_of(sheet: &ScriptSheet) -> Baseline {
 /// 収録の基準を読む。無ければ `None`。読めなければ、そのわけ。
 pub fn read_baseline(root: &Path) -> Result<Option<Baseline>, String> {
     let path = root.join(BASELINE_FILE);
+    ensure_inside_root(root, &path).map_err(|e| e.to_string())?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -482,17 +509,21 @@ pub fn mark_retakes(sheet: &mut ScriptSheet, baseline: &Baseline) {
         if repeated.contains(&row.line_id) {
             continue;
         }
-        let note = match baseline.lines.get(&row.line_id) {
+        let (kind, note) = match baseline.lines.get(&row.line_id) {
             Some(hash) if *hash == line_hash(row) => continue,
             Some(_) => {
                 retakes.changed += 1;
-                "再収録候補（収録の基準の後に変わった）"
+                (
+                    RetakeKind::Changed,
+                    "再収録候補（収録の基準の後に変わった）",
+                )
             }
             None => {
                 retakes.added += 1;
-                "収録の基準の後に足した"
+                (RetakeKind::Added, "収録の基準の後に足した")
             }
         };
+        row.retake = Some(kind);
         if !row.note.is_empty() {
             row.note.push('、');
         }
@@ -506,4 +537,244 @@ pub fn mark_retakes(sheet: &mut ScriptSheet, baseline: &Baseline) {
         .collect();
     retakes.removed = retakes.removed_ids.len();
     sheet.retakes = Some(retakes);
+}
+
+// ---- 台本の絞り込み・行コメント反映・ボイス解決・キャラ別分割出力（T5-15、D101、N7） ----
+
+/// 台本絞り込み条件。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ScriptFilter {
+    /// 抽出するキャラクターの ID または名前（空なら全キャラ）。
+    #[serde(default)]
+    pub characters: Vec<String>,
+    /// 再収録候補（基準の後に変わった行＋基準の後に足した行）のみを残す。
+    #[serde(default)]
+    pub retakes_only: bool,
+    /// 行コメント（`notes/comments.yaml`）を備考列へ転記する。
+    #[serde(default)]
+    pub with_comments: bool,
+}
+
+/// キャラ別分割書き出しの 1 ファイル結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptExportFile {
+    pub path: String,
+    pub speaker_id: String,
+    pub character: String,
+    pub rows: usize,
+}
+
+/// 各行の収録済みボイスファイル（実在するもののみ）を解決して `voice_file` に詰める。
+pub fn attach_voices(root: &Path, sheet: &mut ScriptSheet) {
+    let index = VoiceIndex::build(root);
+    for row in &mut sheet.rows {
+        if row.line_id.is_empty() || row.speaker_id.is_empty() {
+            row.voice_file = None;
+            continue;
+        }
+        row.voice_file = index.resolve(&row.speaker_id, &row.line_id);
+    }
+}
+
+/// 行コメント（`notes/comments.yaml`）を備考列へ転記する。
+pub fn apply_comments(sheet: &mut ScriptSheet, comments: &BTreeMap<String, LineComment>) {
+    if comments.is_empty() {
+        return;
+    }
+    for row in &mut sheet.rows {
+        if row.line_id.is_empty() {
+            continue;
+        }
+        let Some(comment) = comments.get(&row.line_id) else {
+            continue;
+        };
+        let text = comment.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let label = match comment
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(kind) => format!("[{kind}] {text}"),
+            None => format!("メモ：{text}"),
+        };
+        if !row.note.is_empty() {
+            row.note.push('、');
+        }
+        row.note.push_str(&label);
+    }
+}
+
+fn row_matches_character(row: &ScriptRow, target: &str) -> bool {
+    let t = target.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if row.speaker_id == t || row.character == t {
+        return true;
+    }
+    let base = row
+        .character
+        .split_once('（')
+        .map_or(row.character.as_str(), |(head, _)| head);
+    base == t
+}
+
+/// キャラ・再収録候補の条件で台本を絞り込む。
+pub fn filter_script(
+    sheet: &ScriptSheet,
+    filter: &ScriptFilter,
+) -> Result<ScriptSheet, ProjectError> {
+    if filter.retakes_only && sheet.retakes.is_none() {
+        return Err(ProjectError::Refused(
+            "再収録候補で絞り込むには、先に「収録の基準として記録する」で基準（export/script-baseline.json）を作ってください"
+                .to_owned(),
+        ));
+    }
+    let targets: Vec<&str> = filter
+        .characters
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for target in &targets {
+        if !sheet
+            .rows
+            .iter()
+            .any(|row| row_matches_character(row, target))
+        {
+            return Err(ProjectError::Refused(format!(
+                "指定したキャラクター「{target}」の台詞が見つかりません"
+            )));
+        }
+    }
+    // 再収録候補のみ絞り込む場合も、行ID未付与の台詞（retake 判定から漏れる行）の警告件数を落とさない。
+    let char_matched: Vec<&ScriptRow> = sheet
+        .rows
+        .iter()
+        .filter(|row| targets.is_empty() || targets.iter().any(|t| row_matches_character(row, t)))
+        .collect();
+    let missing_line_ids = char_matched.iter().filter(|r| r.line_id.is_empty()).count();
+    let rows: Vec<ScriptRow> = char_matched
+        .into_iter()
+        .filter(|row| !filter.retakes_only || row.retake.is_some())
+        .cloned()
+        .collect();
+    Ok(ScriptSheet {
+        rows,
+        missing_line_ids,
+        retakes: sheet.retakes.clone(),
+    })
+}
+
+fn sanitize_script_stem(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches(['_', '.']);
+    if trimmed.is_empty() {
+        "speaker".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// 元の話者 ID から決定的・順序非依存・大文字小文字衝突しないファイル名ステムを生成する。
+/// 純粋な小文字 ASCII 識別子（予約名除く）はそのまま使い、それ以外は短い FNV-1a ハッシュを添える。
+fn stable_script_stem(raw: &str) -> String {
+    let clean = sanitize_script_stem(raw);
+    let plain_safe = clean == raw
+        && !raw.is_empty()
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && !crate::i18n::is_windows_reserved_name(raw);
+    if plain_safe {
+        return clean;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in raw.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{clean}_{:06x}", hash & 0x00ff_ffff)
+}
+
+/// 台本をキャラクターごとの別ファイル（`export/script_<キャラID>.csv` または `.xlsx`）へ分割書き出しする。
+pub fn write_script_split_by_character(
+    root: &Path,
+    sheet: &ScriptSheet,
+    format: ScriptFormat,
+) -> Result<Vec<ScriptExportFile>, ProjectError> {
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: BTreeMap<String, (String, Vec<ScriptRow>)> = BTreeMap::new();
+    for row in &sheet.rows {
+        let key = if row.speaker_id.is_empty() {
+            row.character
+                .split_once('（')
+                .map_or(row.character.as_str(), |(h, _)| h)
+                .to_owned()
+        } else {
+            row.speaker_id.clone()
+        };
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+            let display = row
+                .character
+                .split_once('（')
+                .map_or(row.character.as_str(), |(h, _)| h)
+                .to_owned();
+            groups.insert(key.clone(), (display, Vec::new()));
+        }
+        if let Some((_, list)) = groups.get_mut(&key) {
+            list.push(row.clone());
+        }
+    }
+
+    let ext = match format {
+        ScriptFormat::Csv => "csv",
+        ScriptFormat::Xlsx => "xlsx",
+    };
+    let mut used_stems = BTreeSet::new();
+    let mut plan: Vec<(String, String, String, ScriptSheet)> = Vec::with_capacity(order.len());
+    for speaker_id in order {
+        let Some((character, rows)) = groups.remove(&speaker_id) else {
+            continue;
+        };
+        let base_stem = stable_script_stem(&speaker_id);
+        let mut stem = base_stem.clone();
+        let mut suffix = 2usize;
+        while !used_stems.insert(stem.to_lowercase()) {
+            stem = format!("{base_stem}_{suffix}");
+            suffix += 1;
+        }
+        let rel = format!("export/script_{stem}.{ext}");
+        ensure_inside_root(root, &root.join(&rel))?;
+        let sub = ScriptSheet {
+            missing_line_ids: rows.iter().filter(|r| r.line_id.is_empty()).count(),
+            rows,
+            retakes: sheet.retakes.clone(),
+        };
+        plan.push((rel, speaker_id, character, sub));
+    }
+
+    let mut written = Vec::with_capacity(plan.len());
+    for (rel, speaker_id, character, sub) in plan {
+        write_export(root, &rel, &format.bytes(&sub)?)?;
+        written.push(ScriptExportFile {
+            path: rel,
+            speaker_id,
+            character,
+            rows: sub.rows.len(),
+        });
+    }
+    Ok(written)
 }

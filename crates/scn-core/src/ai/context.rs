@@ -56,7 +56,14 @@ pub struct ContextSources {
 }
 
 fn read_optional(root: &Path, file: &str, problems: &mut Vec<String>) -> Option<String> {
-    match std::fs::read(root.join(file)) {
+    let path = root.join(file);
+    if crate::project::ensure_inside_root(root, &path).is_err() {
+        problems.push(format!(
+            "{file} が作品フォルダの外を指しているため読みません"
+        ));
+        return None;
+    }
+    match std::fs::read(&path) {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => Some(text.trim_start_matches('\u{feff}').to_owned()),
             Err(_) => {

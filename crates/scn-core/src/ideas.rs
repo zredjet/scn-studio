@@ -105,12 +105,19 @@ impl Promotion {
 
 /// `ideas/` の直下の `.md`（ファイル名の順）と、その中身（UTF-8で読めなければ `None`）。
 pub fn idea_files(root: &Path) -> Vec<(String, Option<String>)> {
-    let Ok(entries) = fs::read_dir(root.join(IDEAS_DIR)) else {
+    let dir = root.join(IDEAS_DIR);
+    if crate::project::ensure_inside_root(root, &dir).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut files: Vec<(String, Option<String>)> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && crate::project::ensure_inside_root(root, &e.path()).is_ok()
+        })
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             (name.ends_with(".md") && !name.starts_with('.')).then(|| {

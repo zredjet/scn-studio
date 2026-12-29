@@ -70,12 +70,19 @@ fn read_synopsis(file: &str, text: &str) -> Result<Synopsis, String> {
 /// 作品のあらすじ（`plot/` の直下の `*.md` をファイル名の順に）。同じ `route` が2つ以上あれば先のものを使う。
 pub fn read_synopses(root: &Path) -> Synopses {
     let mut out = Synopses::default();
-    let Ok(entries) = fs::read_dir(root.join(PLOT_DIR)) else {
+    let dir = root.join(PLOT_DIR);
+    if crate::project::ensure_inside_root(root, &dir).is_err() {
+        return out;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
         return out;
     };
     let mut files: Vec<(String, Option<String>)> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && crate::project::ensure_inside_root(root, &e.path()).is_ok()
+        })
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             (name.ends_with(".md") && !name.starts_with('.')).then(|| {
