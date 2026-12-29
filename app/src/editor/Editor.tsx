@@ -43,8 +43,10 @@ import type {
   Bracket,
   EditorSettings,
   IrDiagnostic,
+  LineComment,
 } from "../core/types.ts";
 import { IS_MAC } from "../shell/palette.ts";
+import { lineCommentMarks, lineComments } from "./comments.ts";
 import { type AssistEnv, assistEnv, completion } from "./complete.ts";
 import {
   applyLineIdInlinePatch,
@@ -245,6 +247,8 @@ interface Props {
   readonly aiLines?: ReadonlyMap<string, string>;
   /** AIの指摘のある行（行IDから、指摘の文。T3-7）。印を付ける。 */
   readonly aiFindings?: ReadonlyMap<string, string>;
+  /** 行コメントのある行（行IDからコメント。T5-15）。印を付ける。 */
+  readonly commentLines?: ReadonlyMap<string, LineComment>;
   /** プレビュー中の行（「エディタと同期」。T1-11）。ほかのファイルなら印を付けない。 */
   readonly previewLine?: {
     readonly file: string;
@@ -280,6 +284,8 @@ interface Props {
 
 /** AIが書いた行が無いとき（毎回新しい Map を作らないため）。 */
 const NO_AI_LINES: ReadonlyMap<string, string> = new Map();
+/** 行コメントが無いとき。 */
+const NO_COMMENT_LINES: ReadonlyMap<string, LineComment> = new Map();
 
 export function Editor({
   file,
@@ -314,6 +320,7 @@ export function Editor({
   typewriter = false,
   aiLines: aiLineMap = NO_AI_LINES,
   aiFindings: aiFindingMap = NO_AI_LINES,
+  commentLines: commentLineMap = NO_COMMENT_LINES,
   previewLine: preview = null,
   openSearch = 0,
   saveRequest = 0,
@@ -395,6 +402,7 @@ export function Editor({
   const typewriterSet = useRef(new Compartment());
   const aiLineSet = useRef(new Compartment());
   const aiFindingSet = useRef(new Compartment());
+  const commentLineSet = useRef(new Compartment());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 変換で入った範囲（変換中の編集に合わせてずらす。始まりは前へ、終わりは後ろへ広げる）。 */
@@ -441,6 +449,7 @@ export function Editor({
     typewriter,
     aiLineMap,
     aiFindingMap,
+    commentLineMap,
     visible,
     find,
   });
@@ -470,6 +479,7 @@ export function Editor({
     typewriter,
     aiLineMap,
     aiFindingMap,
+    commentLineMap,
     visible,
     find,
   };
@@ -631,6 +641,8 @@ export function Editor({
     aiLineMarks(),
     aiFindingSet.current.of(aiFindingLines.of(props.current.aiFindingMap)),
     aiFindingMarks(),
+    commentLineSet.current.of(lineComments.of(props.current.commentLineMap)),
+    lineCommentMarks(),
     typewriterSet.current.of(
       props.current.typewriter === true ? typewriterScroll() : [],
     ),
@@ -1100,6 +1112,15 @@ export function Editor({
       ),
     });
   }, [aiFindingMap]);
+
+  // 行コメントの行の印を入れ替える（T5-15）。
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: commentLineSet.current.reconfigure(
+        lineComments.of(commentLineMap),
+      ),
+    });
+  }, [commentLineMap]);
 
   // タイプライタースクロールの切り替え。
   useEffect(() => {

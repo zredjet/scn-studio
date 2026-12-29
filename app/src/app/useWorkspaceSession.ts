@@ -131,6 +131,7 @@ export interface UseWorkspaceSessionOptions {
   readonly setIdeasVersion: Dispatch<SetStateAction<number>>;
   readonly setPlotVersion: Dispatch<SetStateAction<number>>;
   readonly setLayoutVersion: Dispatch<SetStateAction<number>>;
+  readonly setNotesVersion: Dispatch<SetStateAction<number>>;
   readonly setSettingsDrafts: Dispatch<SetStateAction<ReadonlySet<string>>>;
   readonly setModes: Dispatch<SetStateAction<ReadonlyMap<string, ViewMode>>>;
   readonly setSavedVersion: Dispatch<SetStateAction<number>>;
@@ -174,6 +175,7 @@ export function useWorkspaceSession({
   setIdeasVersion,
   setPlotVersion,
   setLayoutVersion,
+  setNotesVersion,
   setSettingsDrafts,
   setModes,
   setSavedVersion,
@@ -267,6 +269,7 @@ export function useWorkspaceSession({
       skipBases.current.clear();
       onResetProjectViewsRef.current();
       setProject({
+        sessionId: opened.session_id,
         root: opened.root,
         title: opened.title,
         brackets: opened.brackets,
@@ -415,6 +418,7 @@ export function useWorkspaceSession({
       if (next.plotChanged) setPlotVersion((n) => n + 1);
       if (next.proposalsChanged) onProposalsChangedRef.current();
       if (next.layoutChanged) setLayoutVersion((n) => n + 1);
+      if (next.notesChanged) setNotesVersion((n) => n + 1);
       latest.current.conflicts = next.conflicts;
       latest.current.dirty = next.dirty;
       latest.current.currentFile = next.currentFile;
@@ -481,6 +485,7 @@ export function useWorkspaceSession({
     setError,
     setIdeasVersion,
     setLayoutVersion,
+    setNotesVersion,
     setNotice,
     setPlotVersion,
     setProject,

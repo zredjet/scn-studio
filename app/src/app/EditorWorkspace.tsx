@@ -1,11 +1,20 @@
 // 本文画面（左：シーン一覧・中央：モード帯／競合帯／エディタ・右：文脈パネル）。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { FindingRecord } from "../ai/model.ts";
 import type {
   AssistData,
+  CommentsData,
   EditorSettings,
   IrDiagnostic,
+  LineComment,
   MergeChoice,
   SceneInfo,
   SceneSummary,
@@ -22,6 +31,7 @@ import {
 } from "../editor/Editor.tsx";
 import type { EditorAiAdapter } from "../editor/EditorAiPanel.tsx";
 import { LineBreakBar } from "../editor/LineBreakBar.tsx";
+import type { CommentDraftEntry } from "../editor/LineNotesPanel.tsx";
 import { MergePanel } from "../editor/MergePanel.tsx";
 import { ModeBar } from "../editor/ModeBar.tsx";
 import type { Definition } from "../editor/navigate.ts";
@@ -40,6 +50,11 @@ export interface EditorWorkspaceProps {
   readonly openSeq: number;
   readonly settingsVersion: number;
   readonly savedVersion?: number;
+  readonly notesVersion?: number;
+  readonly commentsData?: CommentsData;
+  readonly onCommentsUpdated?: (next: CommentsData) => void;
+  readonly onNotesMutated?: () => void;
+  readonly stopVoiceRef?: RefObject<(() => void) | null>;
   readonly currentFile: string | null;
   readonly currentText: string;
   readonly savedText: string;
@@ -129,6 +144,11 @@ export function EditorWorkspace({
   openSeq,
   settingsVersion,
   savedVersion = 0,
+  notesVersion = 0,
+  commentsData,
+  onCommentsUpdated,
+  onNotesMutated,
+  stopVoiceRef,
   currentFile,
   currentText,
   savedText,
@@ -217,6 +237,20 @@ export function EditorWorkspace({
   const selectionByReqRef = useRef<Map<string, EditorSelectionSnapshot>>(
     new Map(),
   );
+  // IME 変換中に selection が一時的に null になってもカーソル位置を維持する。
+  const lastCursorByFileRef = useRef<Map<string, number>>(new Map());
+  if (selection !== null) {
+    lastCursorByFileRef.current.set(selection.file, selection.head);
+  }
+  const effectiveCursorUtf16 =
+    selection !== null && selection.file === currentFile
+      ? selection.head
+      : currentFile !== null
+        ? (lastCursorByFileRef.current.get(currentFile) ?? 0)
+        : 0;
+  // 行メモ・多言語翻訳の未保存下書き（タブ切替・カーソル移動でも失わない）。
+  const commentDraftsRef = useRef<Map<string, CommentDraftEntry>>(new Map());
+  const translationDraftsRef = useRef<Map<string, string>>(new Map());
   const [appliedInlineKeys, setAppliedInlineKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -224,6 +258,11 @@ export function EditorWorkspace({
     readonly ok: boolean;
     readonly message: string;
   } | null>(null);
+
+  const commentLineMap = useMemo<ReadonlyMap<string, LineComment>>(
+    () => new Map(Object.entries(commentsData?.comments ?? {})),
+    [commentsData],
+  );
 
   useEffect(() => {
     void openSeq;
@@ -233,6 +272,9 @@ export function EditorWorkspace({
     setHistoryModal(null);
     setInlineEdit(null);
     selectionByReqRef.current = new Map();
+    lastCursorByFileRef.current = new Map();
+    commentDraftsRef.current = new Map();
+    translationDraftsRef.current = new Map();
     setAppliedInlineKeys(new Set());
     setInlineFeedback(null);
   }, [openSeq]);
@@ -412,6 +454,7 @@ export function EditorWorkspace({
             typewriter={viewPrefs.typewriter}
             aiLines={aiLineMap}
             aiFindings={findingMap}
+            commentLines={commentLineMap}
             previewLine={previewMarker}
             openSearch={openSearch}
             find={editorFind}
@@ -470,10 +513,7 @@ export function EditorWorkspace({
                     liveDoc !== null && liveDoc.file === currentFile
                       ? liveDoc.text
                       : currentText,
-                  cursorUtf16:
-                    selection !== null && selection.file === currentFile
-                      ? selection.head
-                      : 0,
+                  cursorUtf16: effectiveCursorUtf16,
                   composing,
                   brackets: project.brackets,
                   characters: assist?.characters ?? [],
@@ -492,6 +532,29 @@ export function EditorWorkspace({
                     }
                   },
                 }
+          }
+          lineNotes={
+            commentsData !== undefined && onCommentsUpdated !== undefined
+              ? {
+                  openSeq,
+                  notesVersion,
+                  savedVersion,
+                  text:
+                    liveDoc !== null && liveDoc.file === currentFile
+                      ? liveDoc.text
+                      : currentText,
+                  cursorUtf16: effectiveCursorUtf16,
+                  brackets: project.brackets,
+                  characters: assist?.characters ?? [],
+                  commentsData,
+                  onCommentsUpdated,
+                  onNotesMutated,
+                  commentDraftsRef,
+                  translationDraftsRef,
+                  stopVoiceRef,
+                  onGoTo: (file, byteOffset) => onGoTo(file, byteOffset),
+                }
+              : undefined
           }
         />
       )}

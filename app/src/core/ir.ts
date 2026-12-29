@@ -197,5 +197,7 @@ export interface PreviewData {
     readonly se: Readonly<
       Record<string, { readonly file: string | null; readonly loop: boolean }>
     >;
+    /** 収録済みボイス（`<話者ID>_<行ID>` -> 実在音声ファイルの絶対パス。T5-15）。 */
+    readonly voices?: Readonly<Record<string, string>>;
   };
 }

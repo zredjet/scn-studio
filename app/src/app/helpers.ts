@@ -15,6 +15,7 @@ import { rememberBase } from "../editor/merge.ts";
 import type { Screen } from "../shell/LeftBar.tsx";
 
 export interface ProjectView {
+  readonly sessionId?: number;
   readonly root: string;
   readonly title: string;
   readonly brackets: readonly Bracket[];
@@ -130,6 +131,7 @@ export interface WorkspaceChangeResult {
   readonly provenanceChanged: boolean;
   readonly proposalsChanged: boolean;
   readonly layoutChanged: boolean;
+  readonly notesChanged: boolean;
 }
 
 /**
@@ -160,6 +162,7 @@ export function applyWorkspaceChanges(
   let provenanceChanged = false;
   let proposalsChanged = false;
   let layoutChanged = false;
+  let notesChanged = false;
 
   for (const change of event.changes) {
     switch (change.kind) {
@@ -232,6 +235,10 @@ export function applyWorkspaceChanges(
       case "layout":
         layoutChanged = true;
         break;
+      case "notes":
+        changed.push("メモ・翻訳");
+        notesChanged = true;
+        break;
     }
   }
 
@@ -255,6 +262,7 @@ export function applyWorkspaceChanges(
     provenanceChanged,
     proposalsChanged,
     layoutChanged,
+    notesChanged,
   };
 }
 

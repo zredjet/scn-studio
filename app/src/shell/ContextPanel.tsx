@@ -4,8 +4,10 @@
 
 import {
   type KeyboardEvent,
+  type RefObject,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -14,6 +16,7 @@ import { CheckList } from "../check/CheckList.tsx";
 import type {
   AssistData,
   Bracket,
+  CommentsData,
   IrDiagnostic,
   SceneInfo,
   SceneSummary,
@@ -26,7 +29,12 @@ import {
   type EditorAiAdapter,
   EditorAiPanel,
 } from "../editor/EditorAiPanel.tsx";
+import {
+  type CommentDraftEntry,
+  LineNotesPanel,
+} from "../editor/LineNotesPanel.tsx";
 import { MiniStage } from "../editor/MiniStage.tsx";
+import { collectSceneComments } from "../editor/production.ts";
 import {
   type FoundAll,
   type FoundMatch,
@@ -99,6 +107,23 @@ interface Props {
     readonly characters: AssistData["characters"];
     readonly onPlayHere: () => void;
   };
+  /** T5-15：行メモ・多言語翻訳・収録ボイス再生タブ用。 */
+  readonly lineNotes?: {
+    readonly openSeq: number;
+    readonly notesVersion: number;
+    readonly savedVersion: number;
+    readonly text: string;
+    readonly cursorUtf16: number;
+    readonly brackets: readonly Bracket[];
+    readonly characters: AssistData["characters"];
+    readonly commentsData: CommentsData;
+    readonly onCommentsUpdated: (next: CommentsData) => void;
+    readonly onNotesMutated?: () => void;
+    readonly commentDraftsRef?: RefObject<Map<string, CommentDraftEntry>>;
+    readonly translationDraftsRef?: RefObject<Map<string, string>>;
+    readonly stopVoiceRef?: RefObject<(() => void) | null>;
+    readonly onGoTo: (file: string, byteOffset: number) => void;
+  };
 }
 
 const ASSET_KIND = {
@@ -143,8 +168,9 @@ export function ContextPanel({
   inlineFeedback = null,
   onSetInlineFeedback,
   miniStage,
+  lineNotes,
 }: Props) {
-  const [tab, setTab] = useState<"scene" | "ai">("scene");
+  const [tab, setTab] = useState<"scene" | "notes" | "ai">("scene");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const layout = useContext(PanelLayoutContext);
   const prevAiFocusRef = useRef((layout?.aiFocus ?? false) && visible);
@@ -160,22 +186,32 @@ export function ContextPanel({
     prevAiFocusRef.current = now;
   }, [layout?.aiFocus, visible, editorAi, found, onCloseFound]);
 
+  const tabOrder: readonly ("scene" | "notes" | "ai")[] = [
+    "scene",
+    ...(lineNotes !== undefined ? (["notes"] as const) : []),
+    ...(editorAi !== undefined ? (["ai"] as const) : []),
+  ];
+  tabRefs.current.length = tabOrder.length;
+
   const onTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) => {
     let next = index;
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      next = index === 0 ? 1 : 0;
+    if (event.key === "ArrowRight") {
+      next = (index + 1) % tabOrder.length;
+    } else if (event.key === "ArrowLeft") {
+      next = (index - 1 + tabOrder.length) % tabOrder.length;
     } else if (event.key === "Home") {
       next = 0;
     } else if (event.key === "End") {
-      next = 1;
+      next = tabOrder.length - 1;
     } else {
       return;
     }
     event.preventDefault();
-    setTab(next === 0 ? "scene" : "ai");
+    const target = tabOrder[next];
+    if (target !== undefined) setTab(target);
     tabRefs.current[next]?.focus();
   };
 
@@ -190,6 +226,18 @@ export function ContextPanel({
     ]);
   }
 
+  const sceneCommentCount = useMemo(
+    () =>
+      lineNotes === undefined
+        ? 0
+        : collectSceneComments(
+            lineNotes.text,
+            currentSceneSummary,
+            lineNotes.commentsData.comments,
+          ).length,
+    [lineNotes, currentSceneSummary],
+  );
+
   if (found !== null) {
     return (
       <FoundList
@@ -201,7 +249,12 @@ export function ContextPanel({
     );
   }
 
-  const activeTab = editorAi === undefined ? "scene" : tab;
+  const activeTab: "scene" | "notes" | "ai" =
+    tab === "ai" && editorAi !== undefined
+      ? "ai"
+      : tab === "notes" && lineNotes !== undefined
+        ? "notes"
+        : "scene";
   const sceneBody = (
     <>
       {miniStage !== undefined && currentFile !== null && (
@@ -376,48 +429,46 @@ export function ContextPanel({
       <PanelResizeHandle />
       <aside
         className="context-panel ctx-column"
-        aria-label={activeTab === "ai" ? "本文AI支援" : "このシーン"}
+        aria-label={
+          activeTab === "ai"
+            ? "本文AI支援"
+            : activeTab === "notes"
+              ? "行メモと多言語翻訳"
+              : "このシーン"
+        }
       >
         <PanelWidthBar />
-        {editorAi !== undefined ? (
+        {tabOrder.length > 1 ? (
           <div
             className="bible-right-tabs"
             role="tablist"
             aria-label="右パネルの表示切替"
           >
-            <button
-              ref={(el) => {
-                tabRefs.current[0] = el;
-              }}
-              id="editor-right-tab-scene"
-              type="button"
-              role="tab"
-              className="bible-right-tab"
-              aria-selected={activeTab === "scene"}
-              aria-controls="editor-right-panel-scene"
-              tabIndex={activeTab === "scene" ? 0 : -1}
-              onClick={() => setTab("scene")}
-              onKeyDown={(e) => onTabKeyDown(e, 0)}
-            >
-              {scene === null ? "このファイル" : "このシーン"}
-            </button>
-            <button
-              ref={(el) => {
-                tabRefs.current[1] = el;
-              }}
-              id="editor-right-tab-ai"
-              type="button"
-              role="tab"
-              className="bible-right-tab"
-              aria-selected={activeTab === "ai"}
-              aria-controls="editor-right-panel-ai"
-              tabIndex={activeTab === "ai" ? 0 : -1}
-              onClick={() => setTab("ai")}
-              onKeyDown={(e) => onTabKeyDown(e, 1)}
-            >
-              AI 支援
-              {findings.length > 0 ? `（${findings.length}）` : ""}
-            </button>
+            {tabOrder.map((id, idx) => (
+              <button
+                key={id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`editor-right-tab-${id}`}
+                type="button"
+                role="tab"
+                className="bible-right-tab"
+                aria-selected={activeTab === id}
+                aria-controls={`editor-right-panel-${id}`}
+                tabIndex={activeTab === id ? 0 : -1}
+                onClick={() => setTab(id)}
+                onKeyDown={(e) => onTabKeyDown(e, idx)}
+              >
+                {id === "scene"
+                  ? scene === null
+                    ? "このファイル"
+                    : "このシーン"
+                  : id === "notes"
+                    ? `メモ・翻訳${sceneCommentCount > 0 ? `（${sceneCommentCount}）` : ""}`
+                    : `AI 支援${findings.length > 0 ? `（${findings.length}）` : ""}`}
+              </button>
+            ))}
           </div>
         ) : (
           <div className="panel-head">
@@ -426,38 +477,73 @@ export function ContextPanel({
             </h2>
           </div>
         )}
-        {activeTab === "ai" &&
-        editorAi !== undefined &&
-        onApplyInlineEdit !== undefined ? (
-          <div
-            id="editor-right-panel-ai"
-            role="tabpanel"
-            aria-labelledby="editor-right-tab-ai"
-          >
-            <EditorAiPanel
-              currentFile={currentFile}
-              currentScene={currentSceneSummary}
-              selection={selection}
-              findings={findings}
-              onGoToFinding={onGoToFinding}
-              onDismissFinding={onDismissFinding}
-              ai={editorAi}
-              onApplyInlineEdit={onApplyInlineEdit}
-              onRememberSelection={onRememberSelection}
-              getSelectionSnapshot={getSelectionSnapshot}
-              appliedKeys={appliedInlineKeys}
-              editFeedback={inlineFeedback}
-              onSetEditFeedback={onSetInlineFeedback}
-            />
-          </div>
-        ) : editorAi !== undefined ? (
-          <div
-            id="editor-right-panel-scene"
-            role="tabpanel"
-            aria-labelledby="editor-right-tab-scene"
-          >
-            {sceneBody}
-          </div>
+        {tabOrder.length > 1 ? (
+          <>
+            <div
+              id="editor-right-panel-scene"
+              role="tabpanel"
+              aria-labelledby="editor-right-tab-scene"
+              hidden={activeTab !== "scene"}
+            >
+              {activeTab === "scene" && sceneBody}
+            </div>
+            {lineNotes !== undefined && (
+              <div
+                id="editor-right-panel-notes"
+                role="tabpanel"
+                aria-labelledby="editor-right-tab-notes"
+                hidden={activeTab !== "notes"}
+              >
+                {activeTab === "notes" && (
+                  <LineNotesPanel
+                    visible={visible && activeTab === "notes"}
+                    openSeq={lineNotes.openSeq}
+                    notesVersion={lineNotes.notesVersion}
+                    savedVersion={lineNotes.savedVersion}
+                    currentFile={currentFile}
+                    currentSceneSummary={currentSceneSummary}
+                    text={lineNotes.text}
+                    cursorUtf16={lineNotes.cursorUtf16}
+                    brackets={lineNotes.brackets}
+                    characters={lineNotes.characters}
+                    commentsData={lineNotes.commentsData}
+                    onCommentsUpdated={lineNotes.onCommentsUpdated}
+                    onNotesMutated={lineNotes.onNotesMutated}
+                    commentDraftsRef={lineNotes.commentDraftsRef}
+                    translationDraftsRef={lineNotes.translationDraftsRef}
+                    stopVoiceRef={lineNotes.stopVoiceRef}
+                    onGoTo={lineNotes.onGoTo}
+                  />
+                )}
+              </div>
+            )}
+            {editorAi !== undefined && onApplyInlineEdit !== undefined && (
+              <div
+                id="editor-right-panel-ai"
+                role="tabpanel"
+                aria-labelledby="editor-right-tab-ai"
+                hidden={activeTab !== "ai"}
+              >
+                {activeTab === "ai" && (
+                  <EditorAiPanel
+                    currentFile={currentFile}
+                    currentScene={currentSceneSummary}
+                    selection={selection}
+                    findings={findings}
+                    onGoToFinding={onGoToFinding}
+                    onDismissFinding={onDismissFinding}
+                    ai={editorAi}
+                    onApplyInlineEdit={onApplyInlineEdit}
+                    onRememberSelection={onRememberSelection}
+                    getSelectionSnapshot={getSelectionSnapshot}
+                    appliedKeys={appliedInlineKeys}
+                    editFeedback={inlineFeedback}
+                    onSetEditFeedback={onSetInlineFeedback}
+                  />
+                )}
+              </div>
+            )}
+          </>
         ) : (
           sceneBody
         )}

@@ -11,7 +11,14 @@
 // 変わったときに確かめる。プレーンテキスト（T2-5、D056）は、道（共通、ルート、エンディング）を選んで export/text/
 // に書く（CLI の `scn export text` と同じ）。
 
-import { useEffect, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { keyed } from "../bible/fields.ts";
 import type { BookSettings, RenpyResult } from "../core/api.ts";
 import type {
@@ -20,10 +27,17 @@ import type {
   PluginRun,
   ReadingChoice,
   ReadingTarget,
+  ScriptExportResult,
+  ScriptFilter,
   ScriptFormat,
   ScriptSheet,
   Summary,
 } from "../core/types.ts";
+import {
+  filterScriptPreviewRows,
+  isBaselineBlockedByFilter,
+  uniqueScriptCharacters,
+} from "../editor/production.ts";
 import {
   PanelResizeHandle,
   PanelWidthBar,
@@ -47,19 +61,29 @@ import {
 interface Props {
   /** 本文が変わったら、台本を取り直す。 */
   readonly summary: Summary;
+  /** 行メモ・多言語翻訳の変更回数（T5-15）。 */
+  readonly notesVersion?: number;
   /** 保存していないファイルの数（台本は、保存していない本文も含めて作る）。 */
   readonly unsaved: number;
-  /** 台本を作る。`aiDrafts` が偽なら AI下書きのシーンの台詞を省く（T3-9）。 */
-  readonly load: (aiDrafts: boolean) => Promise<ScriptSheet>;
-  /** 書き出す。書いたファイルのパスを返す。 */
+  /** 台本を作る。`aiDrafts` が偽なら AI下書きのシーンの台詞を省く（T3-9）。`withComments` で行コメントを含める（T5-15）。 */
+  readonly load: (
+    aiDrafts: boolean,
+    withComments?: boolean,
+  ) => Promise<ScriptSheet>;
+  /** 書き出す。書いたファイルのパスを返す（キャラ絞り込み・再収録候補・キャラ別分割に対応。T5-15）。 */
   readonly write: (
     format: ScriptFormat,
     baseline: boolean,
     aiDrafts: boolean,
-  ) => Promise<{
-    readonly path: string;
-    readonly rows: number;
-  }>;
+    filter?: ScriptFilter | null,
+    splitByCharacter?: boolean,
+  ) => Promise<ScriptExportResult>;
+  /** 収録済みボイスのプレビュー再生用 URL 変換（T5-15）。 */
+  readonly assetUrl?: (path: string) => string;
+  /** 出力画面から離脱したときにメインから再生中ボイスを止めるための ref（KeepAlive 配下対策）。 */
+  readonly stopVoiceRef?: RefObject<(() => void) | null>;
+  /** 多言語翻訳ファイルの一覧を読む（通読テキスト出力の言語選択用。T5-15）。 */
+  readonly loadLanguages?: () => Promise<string[]>;
   /** Ren'Py へ書き出す。 */
   readonly writeRenpy: (aiDrafts: boolean) => Promise<RenpyResult>;
   /** ティラノスクリプトへ書き出す（T3-11）。 */
@@ -90,11 +114,12 @@ interface Props {
   readonly loadBookSettings: () => Promise<BookSettings>;
   /** 通読の道の候補。 */
   readonly loadChoices: () => Promise<ReadingChoice[]>;
-  /** プレーンテキストを書き出す。 */
+  /** プレーンテキストを書き出す（`lang` 指定時は `i18n/<lang>.yaml` の訳文を適用。T5-15）。 */
   readonly writeText: (
     target: ReadingTarget,
     notes: boolean,
     aiDrafts: boolean,
+    lang?: string | null,
   ) => Promise<{ readonly path: string }>;
   /** AIが書いた行の数（出自の記録。T3-4）。 */
   readonly loadProvenance: () => Promise<AiLines>;
@@ -203,20 +228,27 @@ function ProvenanceCard({
   );
 }
 
-/** プレーンテキストの書き出し（ルート単位の通読用。ルビはなろう・カクヨム記法）。 */
+/** プレーンテキストの書き出し（ルート単位の通読用。ルビはなろう・カクヨム記法。多言語翻訳対応。T5-15）。 */
 function TextCard({
   summary,
+  notesVersion,
   loadChoices,
+  loadLanguages,
   writeText,
 }: {
   readonly summary: Summary;
+  readonly notesVersion: number;
   readonly loadChoices: () => Promise<ReadingChoice[]>;
+  readonly loadLanguages?: () => Promise<string[]>;
   readonly writeText: (
     target: ReadingTarget,
     notes: boolean,
+    lang: string | null,
   ) => Promise<{ readonly path: string }>;
 }) {
   const [choices, setChoices] = useState<readonly ReadingChoice[]>([]);
+  const [languages, setLanguages] = useState<readonly string[]>([]);
+  const [selectedLang, setSelectedLang] = useState<string>("");
   const [selected, setSelected] = useState(0);
   const [notes, setNotes] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
@@ -236,6 +268,22 @@ function TextCard({
       live = false;
     };
   }, [summary, loadChoices]);
+  useEffect(() => {
+    void summary;
+    void notesVersion;
+    if (loadLanguages === undefined) return;
+    let live = true;
+    loadLanguages()
+      .then((list) => {
+        if (!live) return;
+        setLanguages(list);
+        setSelectedLang((cur) => (cur !== "" && list.includes(cur) ? cur : ""));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [summary, notesVersion, loadLanguages]);
   const index = Math.max(0, Math.min(selected, choices.length - 1));
   const choice = choices[index];
   return (
@@ -264,6 +312,22 @@ function TextCard({
             ))}
           </select>
         </label>
+        {languages.length > 0 && (
+          <label>
+            言語（i18n/）
+            <select
+              value={selectedLang}
+              onChange={(event) => setSelectedLang(event.target.value)}
+            >
+              <option value="">原文（日本語）</option>
+              {languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}（i18n/{lang}.yaml）
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
           <input
             type="checkbox"
@@ -280,7 +344,11 @@ function TextCard({
         onClick={() => {
           if (choice === undefined) return;
           setBusy(true);
-          writeText(choice.target, notes)
+          writeText(
+            choice.target,
+            notes,
+            selectedLang === "" ? null : selectedLang,
+          )
             .then((r) => {
               setNotice(`${r.path} に書き出しました`);
               setError(null);
@@ -841,9 +909,13 @@ function EngineCard({
 
 export function ExportScreen({
   summary,
+  notesVersion = 0,
   unsaved,
   load,
   write,
+  assetUrl,
+  stopVoiceRef,
+  loadLanguages,
   writeRenpy,
   writeTyrano,
   writeUtage,
@@ -860,11 +932,20 @@ export function ExportScreen({
   onShowPanel,
 }: Props) {
   const [sheet, setSheet] = useState<ScriptSheet | null>(null);
+  const [sheetLoading, setSheetLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [format, setFormat] = useState<ScriptFormat>("csv");
   const [baseline, setBaseline] = useState(false);
+  const [selectedChars, setSelectedChars] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [retakesOnly, setRetakesOnly] = useState(false);
+  const [withComments, setWithComments] = useState(false);
+  const [splitByCharacter, setSplitByCharacter] = useState(false);
+  const [playingVoiceKey, setPlayingVoiceKey] = useState<string | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   /** 書き出した回数（基準を記録したら、台本を取り直す）。 */
   const [written, setWritten] = useState(0);
   /** AI下書き（status: ai-draft）のシーンを含めるか（T3-9）。 */
@@ -877,6 +958,54 @@ export function ExportScreen({
   useScreenStatus("export", exportStatus(last));
   /** 選んだカード（設定を右の欄に出す。T4-19、U18）。 */
   const [kind, setKind] = useState<ExportKind>("script");
+
+  const stopVoice = useCallback(() => {
+    if (voiceAudioRef.current !== null) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current = null;
+    }
+    setPlayingVoiceKey(null);
+  }, []);
+
+  useEffect(() => {
+    if (stopVoiceRef === undefined) return;
+    stopVoiceRef.current = stopVoice;
+    return () => {
+      if (stopVoiceRef.current === stopVoice) stopVoiceRef.current = null;
+    };
+  }, [stopVoice, stopVoiceRef]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceAudioRef.current !== null) {
+        voiceAudioRef.current.pause();
+        voiceAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (kind !== "script") stopVoice();
+  }, [kind, stopVoice]);
+
+  const toggleVoiceRow = (key: string, voiceFile: string) => {
+    if (assetUrl === undefined) return;
+    if (playingVoiceKey === key) {
+      stopVoice();
+      return;
+    }
+    stopVoice();
+    const audio = new Audio(assetUrl(voiceFile));
+    voiceAudioRef.current = audio;
+    const done = () => {
+      if (voiceAudioRef.current === audio) voiceAudioRef.current = null;
+      setPlayingVoiceKey((cur) => (cur === key ? null : cur));
+    };
+    audio.addEventListener("ended", done);
+    audio.addEventListener("error", done);
+    setPlayingVoiceKey(key);
+    void audio.play().catch(done);
+  };
   /** 書き出しを覚える。何も書かなかった回（外部コマンドの確かめ待ちなど）は覚えない。 */
   const track = <R,>(
     tile: ExportKind,
@@ -898,21 +1027,75 @@ export function ExportScreen({
   useEffect(() => {
     void summary;
     void written;
+    void notesVersion;
     let live = true;
-    load(aiDrafts)
+    setSheetLoading(true);
+    load(aiDrafts, withComments)
       .then((s) => {
         if (live) {
           setSheet(s);
           setError(null);
+          if (s.retakes === null) setRetakesOnly(false);
         }
       })
       .catch((e: unknown) => {
         if (live) setError(String(e));
+      })
+      .finally(() => {
+        if (live) setSheetLoading(false);
       });
     return () => {
       live = false;
     };
-  }, [summary, load, written, aiDrafts]);
+  }, [summary, load, written, aiDrafts, withComments, notesVersion]);
+
+  const charOptions = useMemo(
+    () => (sheet === null ? [] : uniqueScriptCharacters(sheet.rows)),
+    [sheet],
+  );
+  const activeSelectedChars = useMemo(() => {
+    if (selectedChars.size === 0) return selectedChars;
+    const valid = new Set(charOptions.map((c) => c.id));
+    return new Set([...selectedChars].filter((id) => valid.has(id)));
+  }, [selectedChars, charOptions]);
+  // 選択中のキャラが aiDrafts 切替等で 0 人になった場合も、勝手に全員へ広げず 0 件として扱う。
+  const emptyCharSelection =
+    selectedChars.size > 0 && activeSelectedChars.size === 0;
+  const previewRows = useMemo(
+    () =>
+      sheet === null
+        ? []
+        : filterScriptPreviewRows(sheet.rows, selectedChars, retakesOnly),
+    [sheet, selectedChars, retakesOnly],
+  );
+  const previewRowKeys = useMemo(
+    () => keyed(previewRows, (r) => `${r.line_id}:${r.scene}:${r.text}`),
+    [previewRows],
+  );
+
+  // 絞り込み・再読み込みで再生中の行が表から消えたら音声を止める。
+  useEffect(() => {
+    if (playingVoiceKey === null) return;
+    if (!previewRowKeys.some(([k]) => k === playingVoiceKey)) {
+      stopVoice();
+    }
+  }, [playingVoiceKey, previewRowKeys, stopVoice]);
+
+  const baselineBlocked = isBaselineBlockedByFilter(
+    selectedChars,
+    retakesOnly,
+    aiDrafts,
+  );
+  const effectiveBaseline = baseline && !baselineBlocked;
+
+  const toggleCharacter = (id: string) => {
+    setSelectedChars((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   // カードごとの設定と結果（右の欄）。選んでいないカードも隠して残す（書き出しの途中の結果と状態を、カードを
   // 切り替えても失わないため。KeepAlive と同じ考え方）。
@@ -948,25 +1131,135 @@ export function ExportScreen({
               <label>
                 <input
                   type="checkbox"
-                  checked={baseline}
+                  checked={withComments}
+                  onChange={(event) => setWithComments(event.target.checked)}
+                />
+                行メモ（notes/comments.yaml）を備考列へ含める
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={retakesOnly}
+                  disabled={sheet?.retakes === null}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setRetakesOnly(checked);
+                    if (checked) setBaseline(false);
+                  }}
+                />
+                再収録候補のみ出力（基準から変更・追加された台詞）
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={splitByCharacter}
+                  onChange={(event) =>
+                    setSplitByCharacter(event.target.checked)
+                  }
+                />
+                キャラクターごとに別ファイルへ分割出力（export/script_キャラID）
+              </label>
+              {charOptions.length > 0 && (
+                <fieldset className="export-char-filter">
+                  <legend className="t-caption t-2">
+                    キャラクター絞り込み
+                    {activeSelectedChars.size > 0
+                      ? `（${activeSelectedChars.size}人選択）`
+                      : "（全員）"}
+                  </legend>
+                  <div className="export-char-chips">
+                    {charOptions.map((c) => (
+                      <label key={c.id} className="export-char-chip">
+                        <input
+                          type="checkbox"
+                          checked={activeSelectedChars.has(c.id)}
+                          onChange={() => {
+                            toggleCharacter(c.id);
+                            setBaseline(false);
+                          }}
+                        />
+                        <span>
+                          {c.label}（{c.count}）
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  {selectedChars.size > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSelectedChars(new Set())}
+                    >
+                      全員に戻す
+                    </button>
+                  )}
+                  {emptyCharSelection && (
+                    <p className="t-caption t-3">
+                      選択中のキャラクターは現在の条件に一致しません（「全員に戻す」で解除できます）。
+                    </p>
+                  )}
+                </fieldset>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={effectiveBaseline}
+                  disabled={baselineBlocked}
                   onChange={(event) => setBaseline(event.target.checked)}
                 />
                 収録の基準として記録する（次から、変わった台詞を再収録候補にする）
               </label>
+              {baselineBlocked && (
+                <p className="t-caption t-3">
+                  ※
+                  キャラクター絞り込み・再収録候補のみ・AI下書き除外の出力中は収録基準を更新できません。
+                </p>
+              )}
             </div>
             <button
               type="button"
               className="btn btn-primary export-go"
-              disabled={busy || sheet === null}
+              disabled={
+                busy || sheet === null || sheetLoading || emptyCharSelection
+              }
               onClick={() => {
                 setBusy(true);
-                track("script", "収録の台本", write(format, baseline, aiDrafts))
+                const filter: ScriptFilter = {
+                  characters: [...activeSelectedChars],
+                  retakes_only: retakesOnly,
+                  with_comments: withComments,
+                };
+                track(
+                  "script",
+                  "収録の台本",
+                  write(
+                    format,
+                    effectiveBaseline,
+                    aiDrafts,
+                    filter,
+                    splitByCharacter,
+                  ),
+                  (r) => r.path !== "",
+                )
                   .then((r) => {
+                    if (r.path === "") {
+                      setNotice(
+                        "条件に一致する台詞が無いため書き出しませんでした",
+                      );
+                      setError(null);
+                      return;
+                    }
+                    const splitNote =
+                      r.files !== undefined && r.files.length > 0
+                        ? `（${r.files.length}ファイル / 合計${r.rows}行：${r.files
+                            .map((f) => `${f.character}:${f.rows}行`)
+                            .join("・")}）`
+                        : `（${r.rows}行）`;
                     setNotice(
-                      `${r.path} に書き出しました（${r.rows}行）${baseline ? "。収録の基準として記録しました" : ""}`,
+                      `${r.path} に書き出しました${splitNote}${effectiveBaseline ? "。収録の基準として記録しました" : ""}`,
                     );
                     setError(null);
-                    if (baseline) {
+                    if (effectiveBaseline) {
                       setBaseline(false);
                       setWritten((n) => n + 1);
                     }
@@ -975,7 +1268,9 @@ export function ExportScreen({
                   .finally(() => setBusy(false));
               }}
             >
-              書き出す
+              {sheetLoading
+                ? "読み込み中…"
+                : `書き出す（${previewRows.length}行）`}
             </button>
             {notice !== null && (
               <p className="notice" role="status">
@@ -1002,6 +1297,13 @@ export function ExportScreen({
                 {sheet.baseline_problem}（再収録候補を付けずに作りました）
               </p>
             )}
+            {sheet !== null &&
+              sheet.comments_problem !== undefined &&
+              sheet.comments_problem !== null && (
+                <p className="notice notice-warn">
+                  {sheet.comments_problem}（行メモを含めずに作りました）
+                </p>
+              )}
             {unsaved > 0 && (
               <p className="notice notice-warn">
                 保存していないファイルが {unsaved}{" "}
@@ -1057,12 +1359,14 @@ export function ExportScreen({
         return (
           <TextCard
             summary={summary}
+            notesVersion={notesVersion}
             loadChoices={loadChoices}
-            writeText={(target, notes) =>
+            loadLanguages={loadLanguages}
+            writeText={(target, notes, lang) =>
               track(
                 "text",
-                "通読用テキスト",
-                writeText(target, notes, aiDrafts),
+                lang === null ? "通読用テキスト" : `通読用テキスト(${lang})`,
+                writeText(target, notes, aiDrafts, lang),
               )
             }
           />
@@ -1133,7 +1437,11 @@ export function ExportScreen({
             <input
               type="checkbox"
               checked={aiDrafts}
-              onChange={(e) => setAiDrafts(e.target.checked)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setAiDrafts(checked);
+                if (!checked) setBaseline(false);
+              }}
             />
             AI下書き（status: ai-draft）のシーンを含める
           </label>
@@ -1185,11 +1493,24 @@ export function ExportScreen({
           ))}
           {kind === "script" && (
             <section className="export-preview" aria-label="台本の中身">
-              <h2 className="h2">収録の台本の中身</h2>
+              <div className="export-preview-head">
+                <h2 className="h2">収録の台本の中身</h2>
+                {sheet !== null && (
+                  <span className="t-caption t-3">
+                    {previewRows.length === sheet.rows.length
+                      ? `全 ${sheet.rows.length}行`
+                      : `絞り込み後 ${previewRows.length} / 全 ${sheet.rows.length}行`}
+                  </span>
+                )}
+              </div>
               {sheet === null ? (
                 <p className="placeholder">台本を作っています…</p>
-              ) : sheet.rows.length === 0 ? (
-                <p className="placeholder">台詞がありません。</p>
+              ) : previewRows.length === 0 ? (
+                <p className="placeholder">
+                  {sheet.rows.length === 0
+                    ? "台詞がありません。"
+                    : "絞り込み条件に一致する台詞がありません。"}
+                </p>
               ) : (
                 <div className="bible-table-wrap export-table-wrap">
                   <table className="bible-table export-table">
@@ -1201,17 +1522,37 @@ export function ExportScreen({
                       </tr>
                     </thead>
                     <tbody>
-                      {keyed(
-                        sheet.rows,
-                        (r) => `${r.line_id}:${r.scene}:${r.text}`,
-                      ).map(([key, r]) => (
+                      {previewRowKeys.map(([key, r]) => (
                         <tr key={key}>
                           <td className="mono">{r.line_id}</td>
                           <td>{r.scene}</td>
                           <td>{r.character}</td>
                           <td className="export-text">{r.text}</td>
                           <td className="export-text">{r.narration}</td>
-                          <td className="mono">{r.voice}</td>
+                          <td className="mono">
+                            <span className="export-voice-cell">
+                              {r.voice_file != null &&
+                                r.voice_file !== "" &&
+                                assetUrl !== undefined && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm export-voice-btn"
+                                    aria-label={
+                                      playingVoiceKey === key
+                                        ? `${r.voice} を停止`
+                                        : `${r.voice} を再生`
+                                    }
+                                    aria-pressed={playingVoiceKey === key}
+                                    onClick={() =>
+                                      toggleVoiceRow(key, r.voice_file ?? "")
+                                    }
+                                  >
+                                    {playingVoiceKey === key ? "■" : "▶"}
+                                  </button>
+                                )}
+                              <span>{r.voice}</span>
+                            </span>
+                          </td>
                           <td>{r.note}</td>
                         </tr>
                       ))}

@@ -19,6 +19,7 @@ import {
 import { routeAt, routeToScene } from "../core/api.ts";
 import type { IrInline, IrSpan, PreviewData } from "../core/ir.ts";
 import type { PreviewRequest, Route } from "../core/types.ts";
+import { previewVoiceKey } from "../editor/production.ts";
 import { Icon } from "../shell/icons.tsx";
 import {
   PanelResizeHandle,
@@ -182,6 +183,8 @@ export function PreviewScreen({
   /** 再生の頼みの最短経路を待っている。 */
   const waiting = useRef(false);
   const bgm = useRef<HTMLAudioElement | null>(null);
+  /** 鳴っている収録済みボイス（T5-15）。次の台詞やミュートで即座に止める。 */
+  const voice = useRef<HTMLAudioElement | null>(null);
   // 音量とミュート（BGM と効果音に共通。T3-1、H5）。鳴らしている BGM には、変えたときに当てる（鳴らし直さない）。
   const [sound, setSound] = useState<SoundPrefs>(loadSoundPrefs);
   const soundRef = useRef(sound);
@@ -420,10 +423,55 @@ export function PreviewScreen({
     return () => audio.pause();
   }, [bgmName, running, assetUrl, view]);
 
-  // 音量とミュートを変えたら、鳴らしている BGM と効果音に当てる（鳴らし直さない）。別ウィンドウのプレビューとは
+  // 収録済みボイス（T5-15）：台詞行に `assets.voices["<speaker>_<lineId>"]` があれば再生する。
+  // スキップ中・縦書き表示中・ミュート時は鳴らさない。オート切替では再生し直さない。次の行・戻る・画面離脱で前の音声を止める。
+  const voiceKey =
+    state?.stop.kind === "line" && state.stop.op.kind === "say"
+      ? previewVoiceKey(state.stop.op.speaker, state.stop.op.line_id)
+      : null;
+  const skipping = mode === "skip";
+  useEffect(() => {
+    void stopSeq;
+    voice.current?.pause();
+    voice.current = null;
+    if (
+      voiceKey === null ||
+      running === null ||
+      view === "vertical" ||
+      skipping ||
+      soundRef.current.muted
+    ) {
+      return;
+    }
+    const file = running.data.assets.voices?.[voiceKey];
+    if (file === undefined || file === "") return;
+    const audio = new Audio(assetUrl(file));
+    applySound(audio, soundRef.current);
+    const done = () => {
+      if (voice.current === audio) voice.current = null;
+    };
+    audio.addEventListener("ended", done);
+    audio.addEventListener("error", done);
+    voice.current = audio;
+    void audio.play().catch(done);
+    return () => {
+      audio.pause();
+      if (voice.current === audio) voice.current = null;
+    };
+  }, [voiceKey, stopSeq, running, assetUrl, view, skipping]);
+
+  // 音量とミュートを変えたら、鳴らしている BGM・効果音・ボイスに当てる（鳴らし直さない）。別ウィンドウのプレビューとは
   // 合わせない（ウィンドウどうしは Tauri のイベントでだけつなぐ。D055）。開いたときに、覚えた値を読む。
   useEffect(() => {
     if (bgm.current !== null) applySound(bgm.current, sound);
+    if (voice.current !== null) {
+      if (sound.muted) {
+        voice.current.pause();
+        voice.current = null;
+      } else {
+        applySound(voice.current, sound);
+      }
+    }
     for (const audio of effects.current) {
       if (sound.muted) {
         audio.pause();
@@ -434,10 +482,12 @@ export function PreviewScreen({
     }
   }, [sound]);
 
-  // 閉じたら、鳴っている効果音を止める。
+  // 閉じたら、鳴っている効果音・ボイスを止める。
   useEffect(() => {
     const playing = effects.current;
     return () => {
+      voice.current?.pause();
+      voice.current = null;
       for (const audio of playing) audio.pause();
       playing.clear();
     };

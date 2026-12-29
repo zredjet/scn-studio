@@ -216,10 +216,16 @@ export interface Bracket {
 export interface SourceText {
   readonly path: string;
   readonly text: string;
+  /** ディスク上の基準本文（スナップショット復元時に未保存バッファと区別する。T5-17）。 */
+  readonly disk?: string | null;
+  /** ワークスペース上で未保存の変更があるか（T5-17）。 */
+  readonly dirty?: boolean;
 }
 
 /** `open_project`・`create_project` の結果。 */
 export interface OpenedProject {
+  /** 作品を開くたびに単調増加するセッション ID（マルチウィンドウ間の古い操作を拒否する。T5-17）。 */
+  readonly session_id?: number;
   readonly root: string;
   readonly title: string;
   readonly files: readonly SourceText[];
@@ -289,7 +295,9 @@ export type Change =
   | { readonly kind: "plot" }
   | { readonly kind: "provenance" }
   /** 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった（T3-8）。 */
-  | { readonly kind: "proposals" };
+  | { readonly kind: "proposals" }
+  /** 行コメント（`notes/comments.yaml`）または多言語翻訳（`i18n/*.yaml`）が外で変わった（T5-15）。 */
+  | { readonly kind: "notes" };
 
 /** `workspace-changed` の知らせ。 */
 export interface WorkspaceChanged {
@@ -1515,6 +1523,9 @@ export interface Playthrough {
   readonly diagnostics: readonly IrDiagnostic[];
 }
 
+/** 再収録候補の種類（コアの `script::RetakeKind`、T5-15）。 */
+export type RetakeKind = "changed" | "added";
+
 /** 台本の1行（コアの `script::ScriptRow`）。 */
 export interface ScriptRow {
   readonly line_id: string;
@@ -1524,6 +1535,34 @@ export interface ScriptRow {
   readonly narration: string;
   readonly voice: string;
   readonly note: string;
+  /** 話者ID（キャラ別絞り込み・分割出力用。T5-15）。 */
+  readonly speaker_id?: string;
+  /** 解決できた収録済みボイス音声ファイルの絶対パス（T5-15）。 */
+  readonly voice_file?: string | null;
+  /** 収録基準からの変更種別（T5-15）。 */
+  readonly retake?: RetakeKind | null;
+}
+
+/** 台本の絞り込み条件（コアの `script::ScriptFilter`、T5-15）。 */
+export interface ScriptFilter {
+  readonly characters: readonly string[];
+  readonly retakes_only: boolean;
+  readonly with_comments: boolean;
+}
+
+/** キャラ別分割出力の1ファイル情報（コアの `script::ScriptExportFile`、T5-15）。 */
+export interface ScriptExportFile {
+  readonly path: string;
+  readonly speaker_id: string;
+  readonly character: string;
+  readonly rows: number;
+}
+
+/** `export_script` の結果（T5-15）。 */
+export interface ScriptExportResult {
+  readonly path: string;
+  readonly files?: readonly ScriptExportFile[];
+  readonly rows: number;
 }
 
 /** 台本（コアの `script::ScriptSheet`）。 */
@@ -1541,6 +1580,8 @@ export interface ScriptSheet {
   } | null;
   /** 収録の基準を読めなかったわけ。 */
   readonly baseline_problem: string | null;
+  /** 行コメントを読めなかったわけ（T5-15）。 */
+  readonly comments_problem?: string | null;
 }
 
 /** 台本の形式（コアの `script::ScriptFormat`）。 */
@@ -2412,3 +2453,89 @@ export interface RelationGraph {
   readonly co_appearance_truncated: boolean;
   readonly warnings: readonly RelationWarning[];
 }
+
+// ---- 実制作支援（行コメント・多言語翻訳・AI 別ウィンドウ。T5-15・T5-17、D101） ----
+
+/** 行コメント 1 件（コアの `comments::LineComment`）。 */
+export interface LineComment {
+  readonly text: string;
+  readonly kind?: string | null;
+  readonly updated_at?: string | null;
+}
+
+/** `notes/comments.yaml` の読み込み結果（コアの `comments::CommentsData`）。 */
+export interface CommentsData {
+  readonly comments: Readonly<Record<string, LineComment>>;
+  readonly problem: string | null;
+}
+
+/** `i18n/<lang>.yaml` の読み込み結果（コアの `i18n::TranslationFile`）。 */
+export interface TranslationFile {
+  readonly lang: string;
+  readonly entries: Readonly<Record<string, string>>;
+  readonly problem: string | null;
+}
+
+/** シーンごとの翻訳進捗（コアの `i18n::SceneTranslationProgress`）。 */
+export interface SceneTranslationProgress {
+  readonly scene_id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly total: number;
+  readonly translated: number;
+}
+
+/** 言語ごとの翻訳状況サマリ（コアの `i18n::TranslationStatus`）。 */
+export interface TranslationStatus {
+  readonly lang: string;
+  readonly total_lines: number;
+  readonly translated_lines: number;
+  readonly untranslated_lines: number;
+  readonly orphan_ids: readonly string[];
+  readonly scenes: readonly SceneTranslationProgress[];
+  readonly problem: string | null;
+}
+
+/** メインウィンドウから AI 別ウィンドウへ同期する現在地コンテキスト（T5-17）。 */
+export interface AiWindowContext {
+  readonly projectRoot: string | null;
+  readonly screen: string;
+  readonly currentScene: string | null;
+  readonly dirtyChapters: readonly string[];
+  readonly openSeq: number;
+  readonly savedVersion: number;
+  readonly settingsVersion: number;
+  readonly ideasVersion: number;
+  readonly plotVersion: number;
+}
+
+/** AI 別ウィンドウでの書き込みをメインウィンドウへ知らせる通知（T5-17）。 */
+export type AiWindowMutation =
+  | { readonly kind: "settings" }
+  | { readonly kind: "ideas" }
+  | { readonly kind: "plot" }
+  | { readonly kind: "branches" }
+  | {
+      readonly kind: "story";
+      readonly file?: string;
+      readonly text?: string;
+    };
+
+/** AI 別ウィンドウからメインウィンドウの指定先へ移動する要求（T5-17）。 */
+export type AiWindowNavigate =
+  | { readonly kind: "scene"; readonly sceneId: string }
+  | {
+      readonly kind: "location";
+      readonly file: string;
+      readonly offset: number;
+      /** 行ID（編集でバイト位置がずれても現在本文から再解決する）。 */
+      readonly lineId?: string | null;
+    }
+  | { readonly kind: "entry"; readonly path: string }
+  | {
+      readonly kind: "plot";
+      readonly file: string | null;
+      readonly route: string | null;
+    }
+  | { readonly kind: "concept" }
+  | { readonly kind: "flow" };

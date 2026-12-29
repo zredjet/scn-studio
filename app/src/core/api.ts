@@ -27,6 +27,9 @@ import type {
   AiTaskInfo,
   AiTestResult,
   AiVia,
+  AiWindowContext,
+  AiWindowMutation,
+  AiWindowNavigate,
   AssetKey,
   AssetKind,
   AssetList,
@@ -38,6 +41,7 @@ import type {
   BibleWritten,
   BranchProposal,
   CatalogWritten,
+  CommentsData,
   ConceptData,
   ConceptDraft,
   DefinitionTarget,
@@ -105,6 +109,8 @@ import type {
   SavedFile,
   SceneGraphData,
   SceneInfo,
+  ScriptExportResult,
+  ScriptFilter,
   ScriptFormat,
   ScriptSheet,
   SearchRanges,
@@ -119,6 +125,8 @@ import type {
   SummaryWriteResult,
   Synopses,
   SynopsisWritten,
+  TranslationFile,
+  TranslationStatus,
   TypeEdit,
   TypeSource,
   TypeTemplate,
@@ -1255,6 +1263,7 @@ export function onAiAutoProgress(
 /** 自律で章に書き込んだ（エディタの本文を置き換える）。 */
 export function onAiDraftWritten(
   handler: (written: {
+    readonly run?: number;
     readonly file: string;
     /** 書く前のコアの本文（エディタがこれと同じなら置き換える）。 */
     readonly before: string | null;
@@ -1265,6 +1274,7 @@ export function onAiDraftWritten(
   }) => void,
 ): Promise<UnlistenFn> {
   return listen<{
+    run?: number;
     file: string;
     before: string | null;
     text: string;
@@ -1290,13 +1300,25 @@ export function aiBranchDiff(
 }
 
 /** AI のブランチを今のブランチに取り込む。 */
-export function aiBranchMerge(name: string): Promise<void> {
-  return invoke<void>("ai_branch_merge", { name });
+export function aiBranchMerge(
+  name: string,
+  expectedSession?: number | null,
+): Promise<void> {
+  return invoke<void>("ai_branch_merge", {
+    name,
+    expectedSession: expectedSession ?? null,
+  });
 }
 
 /** AI のブランチを捨てる。 */
-export function aiBranchDelete(name: string): Promise<void> {
-  return invoke<void>("ai_branch_delete", { name });
+export function aiBranchDelete(
+  name: string,
+  expectedSession?: number | null,
+): Promise<void> {
+  return invoke<void>("ai_branch_delete", {
+    name,
+    expectedSession: expectedSession ?? null,
+  });
 }
 
 /** AIタスクの実行の進み具合（届いた文字の数）。 */
@@ -1319,22 +1341,29 @@ export function runPlaythrough(): Promise<Playthrough> {
   return invoke<Playthrough>("playthrough");
 }
 
-/** 台本（書き出す前に中身を見る）。 */
-export function scriptSheet(aiDrafts = true): Promise<ScriptSheet> {
-  return invoke<ScriptSheet>("script_sheet", { aiDrafts });
+/** 台本（書き出す前に中身を見る）。`withComments` が true なら `notes/comments.yaml` を備考へ含める（T5-15）。 */
+export function scriptSheet(
+  aiDrafts = true,
+  withComments = false,
+): Promise<ScriptSheet> {
+  return invoke<ScriptSheet>("script_sheet", { aiDrafts, withComments });
 }
 
 /** 台本を作品フォルダの `export/script.csv`（Excel 形式は `export/script.xlsx`）に書き出す。`baseline` なら、
- * 書き出した台本を収録の基準として記録する（T2-10）。 */
+ * 書き出した台本を収録の基準として記録する（T2-10）。キャラ絞り込み・再収録候補・キャラ別分割出力に対応（T5-15）。 */
 export function exportScript(
   format: ScriptFormat,
   baseline: boolean,
   aiDrafts = true,
-): Promise<{ path: string; rows: number }> {
-  return invoke<{ path: string; rows: number }>("export_script", {
+  filter: ScriptFilter | null = null,
+  splitByCharacter = false,
+): Promise<ScriptExportResult> {
+  return invoke<ScriptExportResult>("export_script", {
     format,
     baseline,
     aiDrafts,
+    filter,
+    splitByCharacter,
   });
 }
 
@@ -1734,13 +1763,19 @@ export function exportPlugin(
   return invoke<PluginRun>("export_plugin", { name, aiDrafts, approved });
 }
 
-/** 通読の道を `export/text/<道の名前>.txt` に書き出す。 */
+/** 通読の道を `export/text/<道の名前>.txt` に書き出す（`lang` 指定時は `i18n/<lang>.yaml` を適用。T5-15）。 */
 export function exportText(
   target: ReadingTarget,
   notes: boolean,
   aiDrafts = true,
+  lang: string | null = null,
 ): Promise<{ path: string }> {
-  return invoke<{ path: string }>("export_text", { target, notes, aiDrafts });
+  return invoke<{ path: string }>("export_text", {
+    target,
+    notes,
+    aiDrafts,
+    lang,
+  });
 }
 
 /** エディタの現在行に対する補完候補をコア（`scn-core::complete`）から取得する（T5-02、X11）。 */
@@ -1829,4 +1864,154 @@ export function restoreEntryFieldsFromHistory(
     items,
     seen,
   });
+}
+
+// ---- 実制作支援（行コメント・多言語翻訳・収録ボイス。T5-15、D101） ----
+
+/** 行コメント（`notes/comments.yaml`）を読む。 */
+export function readComments(): Promise<CommentsData> {
+  return invoke<CommentsData>("read_comments");
+}
+
+/** 行コメントを保存・削除する（`text` が空白のみなら削除）。 */
+export function setComment(
+  lineId: string,
+  text: string,
+  kind: string | null = null,
+): Promise<CommentsData> {
+  return invoke<CommentsData>("set_comment", { lineId, text, kind });
+}
+
+/** 作品フォルダの `i18n/*.yaml` の言語コード一覧を返す。 */
+export function listI18nLanguages(): Promise<string[]> {
+  return invoke<string[]>("list_i18n_languages");
+}
+
+/** 指定言語の翻訳ファイルを読む。 */
+export function readTranslations(lang: string): Promise<TranslationFile> {
+  return invoke<TranslationFile>("read_translations", { lang });
+}
+
+/** 新しい言語ファイル（`i18n/<lang>.yaml`）を作成する。 */
+export function createLanguage(lang: string): Promise<TranslationFile> {
+  return invoke<TranslationFile>("create_language", { lang });
+}
+
+/** 指定言語の行訳を保存・削除する（`text` が空白のみなら削除）。 */
+export function setTranslation(
+  lang: string,
+  lineId: string,
+  text: string,
+): Promise<TranslationFile> {
+  return invoke<TranslationFile>("set_translation", { lang, lineId, text });
+}
+
+/** 指定言語の翻訳進捗サマリを返す。 */
+export function translationStatus(lang: string): Promise<TranslationStatus> {
+  return invoke<TranslationStatus>("translation_status", { lang });
+}
+
+/** 話者IDと行IDから収録済みボイスの実在絶対パスを解決する（無ければ null）。 */
+export function resolveVoice(
+  speakerId: string,
+  lineId: string,
+): Promise<string | null> {
+  return invoke<string | null>("resolve_voice", { speakerId, lineId });
+}
+
+// ---- AI ワークスペース別ウィンドウ（T5-17、D101） ----
+
+const AI_WINDOW = "ai";
+
+/** このウィンドウが AI ワークスペース別ウィンドウか。 */
+export function isAiWindow(): boolean {
+  try {
+    return getCurrentWindow().label === AI_WINDOW;
+  } catch {
+    return false;
+  }
+}
+
+/** 現在開いている作品のスナップショット（ファイル監視・履歴を触らずに復元。無ければ null）。 */
+export function currentProjectSnapshot(): Promise<OpenedProject | null> {
+  return invoke<OpenedProject | null>("current_project_snapshot");
+}
+
+/** AI ワークスペースを別ウィンドウで開く（開いていればコンテキストを同期して前面に出す）。 */
+export function openAiWindow(context: AiWindowContext | null): Promise<void> {
+  return invoke<void>("open_ai_window", { context });
+}
+
+/** 最後に同期された AI ウィンドウのコンテキストを読む。 */
+export function readAiContext(): Promise<AiWindowContext | null> {
+  return invoke<AiWindowContext | null>("read_ai_context");
+}
+
+/** メインウィンドウの現在地を AI ウィンドウへ同期する。 */
+export function syncAiContext(context: AiWindowContext): Promise<void> {
+  return invoke<void>("sync_ai_context", { context });
+}
+
+/** AI ウィンドウ側の書き込みをメインウィンドウへ通知する。 */
+export function notifyAiWindowMutation(event: AiWindowMutation): Promise<void> {
+  return invoke<void>("notify_ai_window_mutation", { event });
+}
+
+/** AI ウィンドウ側からメインウィンドウの指定先へ移動し前面へ出す。 */
+export function notifyAiWindowNavigate(
+  target: AiWindowNavigate,
+): Promise<void> {
+  return invoke<void>("notify_ai_window_navigate", { target });
+}
+
+/** AI ウィンドウ側：メインからのコンテキスト同期を受け取る。 */
+export function onAiContextSync(
+  handler: (context: AiWindowContext) => void,
+): Promise<UnlistenFn> {
+  return listen<AiWindowContext>("ai-context-sync", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** メインウィンドウ側：AI 別ウィンドウが閉じた通知を受け取る。 */
+export function onAiWindowClosed(handler: () => void): Promise<UnlistenFn> {
+  return listen<null>("ai-window-closed", () => handler());
+}
+
+/** メインウィンドウ側：AI 別ウィンドウからの書き込み通知を受け取る。 */
+export function onAiWindowMutated(
+  handler: (event: AiWindowMutation) => void,
+): Promise<UnlistenFn> {
+  return listen<AiWindowMutation>("ai-window-mutated", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** メインウィンドウ側：AI 別ウィンドウからの移動要求を受け取る。 */
+export function onAiWindowNavigate(
+  handler: (target: AiWindowNavigate) => void,
+): Promise<UnlistenFn> {
+  return listen<AiWindowNavigate>("ai-window-navigate", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** 全ウィンドウ共通：端末 AI 接続設定・API キー変更通知を受け取る（T5-17）。 */
+export function onAiConnectionsChanged(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return listen<null>("ai-connections-changed", () => handler());
+}
+
+/** AI ウィンドウ側：メインウィンドウで別の作品（または同作品の再オープン）が開かれた通知を受け取る（T5-17）。 */
+export function onAiProjectChanged(
+  handler: (payload: {
+    readonly session_id: number;
+    readonly root: string;
+  }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ session_id: number; root: string }>(
+    "ai-project-changed",
+    (event) => handler(event.payload),
+  );
 }
