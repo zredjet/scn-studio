@@ -44,6 +44,24 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ5 Wave 3：俯瞰ダッシュボード・キャラクター相関図（T5-13〜T5-14、D100、人の頼み）
+
+- フェーズ5の Wave 3（T5-13〜T5-14、長編・分岐の可視化）を完了した
+- 主な変更：
+  - **T5-13（俯瞰ダッシュボード `[5]`）**：
+    - `crates/scn-core/src/overview.rs`（および `route.rs` の `Observer::assigned_at`・`Observer::returned`・`Searcher::set -> bool`）を新設し、章×キャラの出番・台詞数マトリクス（登録キャラ＋未登録話者の初出順集計・重複シーンID保護）、伏線タイムライン（`setup`/`payoff` 厳密照合・状態判定・抜け道検知・`complete`/`limit` 明示）、ルート／エンディング別の最短到達経路における変数推移（状態・イベント・バイト上限つき、周回リセット `replay_resets`、インシーン選択肢・`@呼出`/`@戻る` 境界の厳密追跡）を純粋導出
+    - `app/src-tauri/src/story.rs` に `async fn project_overview`（`spawn_blocking` + 64 MiB スタック）を追加
+    - `app/src/overview/{model.ts,OverviewScreen.tsx}`・`SceneGraph.tsx`・`shell/status.ts`・`app/commands.ts` でフロー画面の 3 択切替（`グラフ｜プロット｜俯瞰`）と ⌘K 直接起動を実装。出番ヒートマップ・伏線タイムライン（同シーン仕込み／回収ピン上下ずらし）・インライン SVG ステップ折れ線グラフ（未宣言初期値ギャップ・同シーン複数代入サブステップ・周回リセット反映・7 変数目以降破線）・右パネル連動詳細と本文／設定DBジャンプを提供
+  - **T5-14（キャラクター相関図 `[6]`）**：
+    - `crates/scn-core/src/relations.rs`・`layout.rs`・`rename.rs`・`workspace.rs` を拡張し、`relationship` エントリ（実線）・キャラ間参照（点線）・同一シーン共演（点線・既定オフ・件数上限つき）のグラフ導出、`layout.json` の後方互換 `relation` キー保存（キャラ ID リネーム連動）、立ち絵ラスター画像マジックバイト検証、カスタム `builtin: character` 型対応の原子的 `Workspace::create_relationship`（型＋エントリ同時作成・失敗時ロールバック）を実装
+    - `app/src-tauri/src/{story,settings}.rs` に `async fn relation_graph`、`create_relationship`、`write_layout` の `expected_root` 作品境界ガードを追加
+    - `app/src/relations/{model.ts,RelationNodesEdges.tsx,RelationGraphView.tsx}`・`BibleScreen.tsx`・`App.tsx`・`shell/layout.ts`・`usePanelLayout.ts` で設定DB画面の 2 択切替（`一覧・フォーム｜相関図`）を実装。`@xyflow/react` による自動配置・平行／双方向／複数自己ループ曲率分離・ボタン化ラベル札・ドラッグ＆キーボード移動保存・自動整列・登場シーン／関連シーン一覧からの双方向ジャンプ・ノード間ドラッグ接続による新規関係作成ダイアログ（IME 確定保護・多重送信防止）を提供
+    - `app/src/styles/{tokens,app}.css` にヒートマップ／チャートトークンを追加し、ライト／セピア／ダーク全テーマで WCAG コントラスト基準（テキスト 4.5:1・非テキスト線色 3:1）を満たす回帰テストを `app/test/styles.test.ts` へ追加
+  - 品質レビュー（`/tri-review`：Rust/Tauri・フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri**：`route.rs`/`overview.rs` のルート境界カットオフ（インシーン選択・`@呼出`/`@戻る`・周回リセット・最短エンディング比較・イベント総量上限・重複正規化変数統合）、`relations.rs` の `FieldType::Ref` 直接判定・ラスターヘッダ検証・シーン出現ベース共演・壊れた `ref<character>` 警告・不完全関係 ID 衝突回避・登場シーン一覧、`workspace.rs` の原子的 `create_relationship` とカスタムキャラ型置換、`rename.rs` の `relation` 配置追従、`story.rs`/`settings.rs` の真の `async` 化・`expected_root` 境界保護・自動実行中排他
+    - **フロント UI**：`OverviewScreen.tsx`/`RelationGraphView.tsx` の `<PanelResizeHandle />`/`<PanelWidthBar />` 兄弟構造とスクロール・背景修正、`SceneGraph.tsx`/`RelationGraphView.tsx` の `<ReactFlow id>` 分離（`<KeepAlive>` 間 SVG パターン衝突解消）、`RelationNodesEdges.tsx` の `<button>` ラベル札と複数自己ループ・一致端点フォールバック、`RelationGraphView.tsx` の `Map` 座標（`constructor`/`__proto__` 耐性）・ドラッグ中位置保護・複数ノード＆キーボード移動保存・直列書き込みキュー・`layoutLoaded` ガード・`savedVersion` 再取得・原子的関係作成ダイアログ、`App.tsx`/`usePanelLayout.ts` の俯瞰／相関図での AI フォーカス自動解除と左一覧なし幅計算・二重未保存確認解消、`styles.test.ts` の全テーマ WCAG コントラスト検証
+  - 確かめたこと：`scripts/check-all` 成功（47 秒、Rust 585 件・app 364 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ5 Wave 2：テーマ切替・ホバー辞書＆エンディング直編集・ミニライブステージ・進捗バー＆履歴比較部分復元・素材サムネイル＆D&D（T5-08〜T5-12、D099、人の頼み）
 
 - フェーズ5の Wave 2（T5-08〜T5-12、執筆体験・エディタ UX の磨き込み）を完了した

@@ -1118,3 +1118,18 @@
   - **T5-12（素材サムネイル一覧 ＋ D&D ファイル割り当て、`[10]`）**：素材画面に「一覧」／「サムネイル」表示切替と立ち絵キャラ×差分マトリクスのサムネイル表示を追加する。Tauri ネイティブ D&D で `assets/` 内ファイルはそのまま割り当て、`assets/` 外からのファイルは種別フォルダ（`assets/bg/`・`assets/chara/<キャラID>/`・`assets/bgm/`・`assets/se/`）へ安全に非破壊コピー（許可拡張子検証・衝突時連番リネーム・パストラバーサル／シンボリックリンク脱出拒否）してから `catalog.yaml` へ割り当てる。
 - 理由：人の承認（2026-12-30、Wave 2 の 4 点すべて推奨案で合意）。テキスト正本・IME 安全・トークン一貫性・安全境界を守りながら、長編執筆時の視認性・演出確認・巻き戻し・素材管理の摩擦をまとめて解消するため。
 - 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`navigate.rs`・`gitops.rs`・`history.rs`・`assets.rs`・`workspace.rs`・`route.rs`）、`app/src-tauri/src/`（`story.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`styles/{tokens,app}.css`・`shell/{viewPrefs,ContextPanel}.ts*`・`preferences/SettingsPages.tsx`・`app/commands.ts`・`preview/PreviewWindow.tsx`・`editor/{hover,miniStage,MiniStage,Editor}.ts*`・`concept/{ConceptScreen,endings}.ts*`・`scenes/{SceneList,progress}.ts*`・`history/HistoryModal.tsx`・`assets/`）。
+
+## D100 フェーズ5 Wave 3（俯瞰ダッシュボード・キャラクター相関図）（2026-12-30）
+
+- 決定：
+  - **画面配置**：左ナビバー（9 画面・`⌘1〜⌘9`）は増やさず、フロー画面の表示切替を **`グラフ｜プロット｜俯瞰`**（`FlowView = "graph" | "plot" | "overview"`）に拡張し、設定DB画面のヘッダに **`一覧・フォーム｜相関図`** 切替を置く（コマンドパレット `⌘K` からも直接開ける）。
+  - **T5-13（俯瞰ダッシュボード、`[5]`）**：
+    - `scn-core::overview` でテキスト・IR・索引・設定DBおよび `route`/`playthrough` 実行器から都度導出する（独自 DB は持たない）。
+    - 章×キャラ出番マトリクス（台詞数・立ち絵数・登場シーン一覧・ルート絞込）、伏線の仕込み→回収タイムライン（`foreshadow` 型の `setup`/`payoff` 順序と未仕込み回収検証）、ルート／エンディング別の最短到達経路における `@設定` 変数推移を返す。
+    - 変数推移グラフは外部チャートライブラリを増やさず、`tokens.css` 準拠の軽量インライン SVG 折れ線／ステップグラフ＋変化一覧表で描画し、ライト／セピア／ダーク全テーマに自動追従させる。
+  - **T5-14（キャラクター相関図、`[6]`）**：
+    - `scn-core::relations` でキャラクターノード（代表立ち絵サムネイル・登場シーン数付き）、`relationship` エントリ由来の実線エッジ、キャラ間 `ref<character>` 参照の点線エッジ（既定オン）、同一シーン共演数の点線エッジ（既定オフの任意トグル）を導出し、`@xyflow/react` で描画する。
+    - ノード／エッジ選択で右パネルに詳細と設定DB・本文シーンへの双方向ジャンプを出し、ノード間ドラッグ接続またはボタンから `relationship` エントリを新規作成できる（型が無い場合は標準テンプレートから追加確認）。
+    - 相関図の手動ノード位置は既存 `layout.json` に後方互換の任意キー **`relation`** を追加して保存する（空のときは既存形式と差分を出さず、壊れたファイルの上書き防止や整数座標・ソート済みキーを共有する）。
+- 理由：人の承認（2026-12-30、Wave 3 の 4 点すべて推奨案で合意）。画面構成・ショートカットの一貫性とテキスト正本・依存最小化を守りつつ、長編作品の構造バランスと人物相関を編集と直結した形で俯瞰できるようにするため。
+- 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`overview.rs`・`relations.rs`・`layout.rs`・`route.rs`・`lib.rs`）、`app/src-tauri/src/`（`story.rs`・`settings.rs`・`lib.rs`）、`app/src/`（`overview/`・`relations/`・`graph/SceneGraph.tsx`・`bible/BibleScreen.tsx`・`core/{api,types}.ts`・`app/commands.ts`・`App.tsx`・`styles/{tokens,app}.css`）。
