@@ -12,6 +12,9 @@ import type {
 import { IS_MAC, keyLabel } from "../shell/palette.ts";
 import {
   DEFAULT_ZOOM,
+  THEME_CHOICES,
+  THEME_LABEL,
+  themeOf,
   type ViewPrefs,
   ZOOM_CHOICES,
   zoomOf,
@@ -108,6 +111,24 @@ export function DisplayPage({
   return (
     <div className="prefs-form">
       <p className="hint">この端末に覚えます（作品ごとではありません）。</p>
+      <Row label="テーマ">
+        <select
+          className="select"
+          style={{ width: 200 }}
+          aria-label="テーマ"
+          value={view.theme}
+          onChange={(e) => onView({ theme: themeOf(e.target.value) })}
+        >
+          {THEME_CHOICES.map((t) => (
+            <option key={t} value={t}>
+              {THEME_LABEL[t]}
+            </option>
+          ))}
+        </select>
+        <span className="hint">
+          画面全体とエディタ・プレビュー別ウィンドウに反映されます
+        </span>
+      </Row>
       <Row label="画面の倍率">
         <select
           className="select"

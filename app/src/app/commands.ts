@@ -2,7 +2,11 @@ import type { RefObject } from "react";
 import type { PreviewRequest } from "../core/types.ts";
 import type { Screen } from "../shell/LeftBar.tsx";
 import { type Command, keyForScreen } from "../shell/palette.ts";
-import type { ViewPrefs } from "../shell/viewPrefs.ts";
+import {
+  THEME_CHOICES,
+  THEME_LABEL,
+  type ViewPrefs,
+} from "../shell/viewPrefs.ts";
 
 export interface BuildCommandsOptions {
   readonly viewPrefs: ViewPrefs;
@@ -59,7 +63,7 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
   const toggle = (
     id: string,
     label: string,
-    key: keyof ViewPrefs,
+    key: "focus" | "typewriter" | "gothic",
     keywords: string,
     keys?: string,
   ): Command => ({
@@ -127,6 +131,14 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
       screens: ["text"],
       run: () => updateViewPrefs((p) => ({ ...p, gothic: !p.gothic })),
     },
+    ...THEME_CHOICES.map(
+      (choice): Command => ({
+        id: `theme-${choice}`,
+        label: `テーマ：${THEME_LABEL[choice]}${viewPrefs.theme === choice ? "（現在）" : ""}`,
+        keywords: `theme color ${choice} テーマ 色 ライト セピア ダーク 紙色`,
+        run: () => updateViewPrefs((p) => ({ ...p, theme: choice })),
+      }),
+    ),
   ];
   const file = currentFile;
   if (file === null) return [...list, ...view];

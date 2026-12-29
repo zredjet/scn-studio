@@ -1,5 +1,5 @@
 /* デザイントークン（見本 v1。値の正は docs/ui/mockups/scn-ui.css の :root、説明は docs/ui/tokens.md）。
-   値を変えるときは見本と一緒に変える。明るい外観だけ（D085、Z3）。 */
+   T5-08（D099）でライト（既定）に加えてセピア（紙色）・ダークを追加。 */
 :root {
   color-scheme: light;
   /* 面 */
@@ -11,6 +11,7 @@
   --chrome-text-2: #aeb6c1;
   --accent-on-chrome: #8c97f2;
   --ai-on-chrome: #43b5a7;
+  --warn-on-chrome: var(--warn-border);
   --danger-on-chrome: #d93036;
   --warn-ink: #2b1700;
   --app-bg: #eef0f3;
@@ -35,10 +36,14 @@
   /* 意味の色 */
   --accent: #3343b8;
   --accent-strong: #1f2a8a;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-strong);
   --accent-tint: #e3e6fa;
+  --selection-bg: var(--accent-tint);
   --accent-weak: #f3f4fd;
   --accent-border: #c3c9f0;
   --ai: #0b5d57;
+  --ai-fill: var(--ai);
   --ai-line: #2e9c90;
   --ai-tint: #e6f5f2;
   --ai-border: #a9dcd4;
@@ -108,4 +113,114 @@
   --preview-provisional-line: #f2b04b; /* 仮素材の札の点線 */
   --preview-provisional-text: #f7cb7e; /* 仮素材の札の文字 */
   --preview-sync-check: #7f8cf0; /* 舞台の上の選択肢に重ねたときの枠 */
+}
+
+/* セピア（紙色・長文執筆向けの暖色低グレア。T5-08、D099） */
+:root[data-theme="sepia"] {
+  color-scheme: light;
+  --chrome-bg: #26211c;
+  --chrome-bg-2: #342d26;
+  --chrome-active: #423930;
+  --chrome-line: #3c342c;
+  --chrome-text: #f0e8dc;
+  --chrome-text-2: #bfb4a4;
+  --accent-on-chrome: #9ea8f5;
+  --ai-on-chrome: #57c2b4;
+  --warn-on-chrome: var(--warn-border);
+  --danger-on-chrome: #c4362f;
+  --warn-ink: #2b1700;
+  --app-bg: #ebe3d3;
+  --panel-bg: #f3ece0;
+  --panel-bg-2: #f8f3e9;
+  --paper: #fcf8ef;
+  --sunken: #e5dcc9;
+  --hover: #e9e0ce;
+  --statusbar-bg: #e1d7c4;
+
+  --border: #d7ccb7;
+  --border-soft: #e6ddcb;
+  --border-control: #c6b9a2;
+  --border-strong: #b0a188;
+
+  --ink: #2a231c;
+  --text-2: #54493d;
+  --text-3: #786a5a;
+
+  --accent: #2e3fa6;
+  --accent-strong: #1e2b7d;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-strong);
+  --accent-tint: #e3e4f4;
+  --selection-bg: var(--accent-tint);
+  --accent-weak: #f1f0f6;
+  --accent-border: #bcc1e6;
+  --ai: #0e5f58;
+  --ai-fill: var(--ai);
+  --ai-line: #2f968b;
+  --ai-tint: #e2f0eb;
+  --ai-border: #a5d2c9;
+  --warn: #945600;
+  --warn-strong: #663a00;
+  --warn-tint: #faecd1;
+  --warn-border: #cca04b;
+  --danger: #ad261c;
+  --danger-tint: #f9e4df;
+  --danger-border: #e5aba3;
+  --stub-line: #8e806e;
+  --scrim: rgba(34, 27, 20, 0.44);
+}
+
+/* ダーク（夜間作業向けの暗色テーマ。T5-08、D099） */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --chrome-bg: #11141a;
+  --chrome-bg-2: #1a1f28;
+  --chrome-active: #262d3b;
+  --chrome-line: #252b37;
+  --chrome-text: #e6ebf2;
+  --chrome-text-2: #9ca6b6;
+  --accent-on-chrome: #96a4ff;
+  --ai-on-chrome: #4bc9ba;
+  --warn-on-chrome: #e6a83a;
+  --danger-on-chrome: #c93530;
+  --warn-ink: #1f1400;
+  --app-bg: #151921;
+  --panel-bg: #1b2029;
+  --panel-bg-2: #202631;
+  --paper: #171b23;
+  --sunken: #12161d;
+  --hover: #272e3b;
+  --statusbar-bg: #13171e;
+
+  --border: #2c3342;
+  --border-soft: #232936;
+  --border-control: #3a4356;
+  --border-strong: #4e5970;
+
+  --ink: #e8ecf3;
+  --text-2: #b5bfce;
+  --text-3: #8793a6;
+
+  --accent: #8b9bff;
+  --accent-strong: #b0bcff;
+  --accent-fill: #4756cc;
+  --accent-fill-hover: #5666dc;
+  --accent-tint: #232b4d;
+  --selection-bg: #32417a;
+  --accent-weak: #1c2238;
+  --accent-border: #3c4882;
+  --ai: #58d1c2;
+  --ai-fill: #127067;
+  --ai-line: #34a89b;
+  --ai-tint: #163331;
+  --ai-border: #265c56;
+  --warn: #f0b34f;
+  --warn-strong: #ffd07a;
+  --warn-tint: #352710;
+  --warn-border: #78551b;
+  --danger: #f57c73;
+  --danger-tint: #3c1c1c;
+  --danger-border: #7c3532;
+  --stub-line: #6d788b;
+  --scrim: rgba(0, 0, 0, 0.62);
 }

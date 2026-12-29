@@ -19,6 +19,13 @@ import {
 } from "../core/api.ts";
 import type { PreviewData } from "../core/ir.ts";
 import type { PreviewRequest } from "../core/types.ts";
+import {
+  loadViewPrefs,
+  observeTheme,
+  parseViewPrefs,
+  type ThemeChoice,
+  VIEW_PREFS_KEY,
+} from "../shell/viewPrefs.ts";
 import { type PreviewLine, PreviewScreen } from "./PreviewScreen.tsx";
 
 /** 本文が変わってから、データを取り直すまでの間。 */
@@ -29,6 +36,21 @@ export function PreviewWindow() {
   const [error, setError] = useState<string | null>(null);
   const [request, setRequest] = useState<PreviewRequest | null>(null);
   const [version, setVersion] = useState(0);
+  const [theme, setTheme] = useState<ThemeChoice>(() => loadViewPrefs().theme);
+
+  // メインウィンドウでのテーマ切替（T5-08）を即座にプレビュー別窓へ同期する。
+  useEffect(() => observeTheme(theme), [theme]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null) {
+        setTheme(loadViewPrefs().theme);
+      } else if (event.key === VIEW_PREFS_KEY) {
+        setTheme(parseViewPrefs(event.newValue).theme);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   /** 頼みを受けたら、データを取り直してから一緒に渡す（本文を直した直後の頼みが、古いデータで動かないように）。 */
   const accept = useCallback((r: PreviewRequest) => {

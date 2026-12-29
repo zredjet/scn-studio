@@ -208,7 +208,7 @@
   left: 22px;
   padding: 3px 16px;
   border-radius: var(--r-sm);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #ffffff;
   font-family: var(--font-ui);
   font-size: var(--fs-h2);

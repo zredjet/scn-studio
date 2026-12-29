@@ -134,7 +134,8 @@ export const editorThemeSpec = {
     fontSize: "var(--fs-base)",
     lineHeight: "1.9",
   },
-  ".cm-content": { padding: "16px 0" },
+  ".cm-content": { padding: "16px 0", caretColor: "var(--ink)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--ink)" },
   ".cm-gutters": {
     backgroundColor: "var(--panel-bg-2)",
     color: "var(--text-3)",
@@ -146,6 +147,16 @@ export const editorThemeSpec = {
     backgroundColor: "color-mix(in srgb, var(--accent-weak) 60%, transparent)",
   },
   ".cm-activeLineGutter": { backgroundColor: "var(--accent-weak)" },
+  // ツールチップ（ホバー辞書・診断・補完の共通面。adoptedStyleSheets の基本テーマより詳細度を上げてダーク／セピア対応）。
+  "&.cm-editor .cm-tooltip": {
+    border: "1px solid var(--border-strong)",
+    borderRadius: "var(--r-lg)",
+    backgroundColor: "var(--panel-bg-2)",
+    color: "var(--ink)",
+  },
+  "&.cm-editor .cm-tooltip-section:not(:first-child)": {
+    borderTop: "1px solid var(--border)",
+  },
   // 補完の窓（T1-8）。選ばれている行は、一覧の選択と同じ色（docs/ui/README.md）。基本テーマより詳細度を上げる。
   "&.cm-editor .cm-tooltip.cm-tooltip-autocomplete": {
     border: "1px solid var(--border)",
@@ -186,7 +197,7 @@ export const editorThemeSpec = {
   },
   // フォーカス中の選択は、CodeMirror の基本テーマ（クラス5つ）より詳細度を上げないと、基本テーマの色になる。
   ".cm-selectionBackground, &.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-    { backgroundColor: "var(--accent-tint)" },
+    { backgroundColor: "var(--selection-bg)" },
 };
 
 const theme = EditorView.theme(editorThemeSpec);

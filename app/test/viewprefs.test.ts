@@ -1,10 +1,14 @@
-// 表示の好みのテスト（T4-30）：覚えた文字の読み方と、画面の倍率の選び方。
+// 表示の好みのテスト（T4-30・T5-08）：覚えた文字の読み方、画面の倍率、テーマの解決。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  DEFAULT_THEME,
   DEFAULT_ZOOM,
   parseViewPrefs,
+  resolveTheme,
+  THEME_CHOICES,
+  themeOf,
   ZOOM_CHOICES,
   zoomOf,
 } from "../src/shell/viewPrefs.ts";
@@ -25,18 +29,57 @@ test("倍率：選択肢はそのまま、間はいちばん近いもの、外�
   assert.equal(zoomOf(undefined), DEFAULT_ZOOM);
 });
 
-test("覚えた文字：前の版（倍率が無い）は 100%、壊れていれば既定", () => {
+test("テーマ：4 択と system の OS 追従解決、不正値はライトへ", () => {
+  assert.deepEqual(THEME_CHOICES, ["light", "sepia", "dark", "system"]);
+  assert.equal(DEFAULT_THEME, "light");
+  for (const t of THEME_CHOICES) assert.equal(themeOf(t), t);
+  assert.equal(themeOf("midnight"), "light");
+  assert.equal(themeOf(123), "light");
+  assert.equal(themeOf(null), "light");
+  assert.equal(resolveTheme("light", true), "light");
+  assert.equal(resolveTheme("sepia", true), "sepia");
+  assert.equal(resolveTheme("dark", false), "dark");
+  assert.equal(resolveTheme("system", false), "light");
+  assert.equal(resolveTheme("system", true), "dark");
+});
+
+test("覚えた文字：前の版（倍率やテーマが無い）は既定、壊れていれば既定", () => {
   assert.deepEqual(
     parseViewPrefs('{"focus":true,"typewriter":false,"gothic":true}'),
-    { focus: true, typewriter: false, gothic: true, zoom: 100 },
+    {
+      focus: true,
+      typewriter: false,
+      gothic: true,
+      zoom: 100,
+      theme: "light",
+    },
   );
   assert.deepEqual(
     parseViewPrefs(
-      '{"focus":false,"typewriter":true,"gothic":false,"zoom":120}',
+      '{"focus":false,"typewriter":true,"gothic":false,"zoom":120,"theme":"sepia"}',
     ),
-    { focus: false, typewriter: true, gothic: false, zoom: 120 },
+    {
+      focus: false,
+      typewriter: true,
+      gothic: false,
+      zoom: 120,
+      theme: "sepia",
+    },
   );
-  const none = { focus: false, typewriter: false, gothic: false, zoom: 100 };
+  assert.deepEqual(parseViewPrefs('{"theme":"unknown","zoom":90}'), {
+    focus: false,
+    typewriter: false,
+    gothic: false,
+    zoom: 90,
+    theme: "light",
+  });
+  const none = {
+    focus: false,
+    typewriter: false,
+    gothic: false,
+    zoom: 100,
+    theme: "light" as const,
+  };
   assert.deepEqual(parseViewPrefs(null), none);
   assert.deepEqual(parseViewPrefs("{"), none);
   assert.deepEqual(parseViewPrefs("null"), none);

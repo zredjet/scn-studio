@@ -141,6 +141,17 @@ test("CodeMirror のテーマと構文の色は、トークンから取る", () 
     ),
   ];
   assert.deepEqual(problems(decls), []);
+  // ダーク／セピアモードでキャレットやホバーツールチップが白地・黒字のまま潰れないことを保証する（T5-08）。
+  assert.equal(
+    editorThemeSpec[".cm-cursor, .cm-dropCursor"].borderLeftColor,
+    "var(--ink)",
+  );
+  assert.equal(editorThemeSpec[".cm-content"].caretColor, "var(--ink)");
+  assert.equal(
+    editorThemeSpec["&.cm-editor .cm-tooltip"].backgroundColor,
+    "var(--panel-bg-2)",
+  );
+  assert.equal(editorThemeSpec["&.cm-editor .cm-tooltip"].color, "var(--ink)");
 });
 
 test("使っているトークンは、すべて tokens.css に定義がある", () => {
