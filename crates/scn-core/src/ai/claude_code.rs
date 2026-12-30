@@ -22,7 +22,8 @@ use super::cli_common::{
     run_version, stream_lines, validate_cli_model,
 };
 use super::client::{
-    AiError, CallOptions, ChatRequest, Completion, Received, Usage, estimate_tokens, strip_thinking,
+    AiError, CallOptions, ChatRequest, Completion, Received, ThinkTracker, Usage, estimate_tokens,
+    strip_thinking,
 };
 use super::connection::{Connection, Effort, Via};
 
@@ -144,7 +145,10 @@ pub fn complete(
         args.push("--system-prompt-file".to_owned());
         args.push(file.display().to_string());
     }
-    let mut stream = Stream::default();
+    let mut stream = Stream {
+        tracker: ThinkTracker::new(request.schema.is_some()),
+        ..Stream::default()
+    };
     let done = stream_lines(
         &cli,
         Via::ClaudeCode,
@@ -156,6 +160,7 @@ pub fn complete(
         cancel,
         &mut |line| stream.line(line, on_text),
     )?;
+    stream.tracker.flush(on_text);
     stream.finish(
         request,
         done.success,
@@ -173,6 +178,7 @@ struct Stream {
     deltas: bool,
     /// 終わりの行（`type: result`）。
     result: Option<Value>,
+    tracker: ThinkTracker,
 }
 
 impl Stream {
@@ -206,7 +212,7 @@ impl Stream {
                             && let Some(text) = block.get("text").and_then(Value::as_str)
                         {
                             self.out.text.push_str(text);
-                            on_text(Received::Text(text));
+                            self.tracker.push(text, on_text);
                         }
                     }
                 }
@@ -238,7 +244,7 @@ impl Stream {
                         {
                             self.deltas = true;
                             self.out.text.push_str(text);
-                            on_text(Received::Text(text));
+                            self.tracker.push(text, on_text);
                         }
                     }
                     Some("thinking_delta") => {

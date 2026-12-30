@@ -1,0 +1,9 @@
+name: 指摘・診断のシーン修正案
+level: propose
+model: cloud
+context: [scene, characters, terms, style, variables]
+output: diff
+prompt: |
+  指摘または検証診断の内容に基づき、対象シーン内の該当箇所を直す最小限の修正案を行IDつきで提案してください。
+  指摘・診断に関係する行だけを提案に含め、直す必要の無い行は変えないでください。
+  提案の `after` に改行を含めず、キャラクターの口調・一人称・作品文体を保った自然な本文にしてください。

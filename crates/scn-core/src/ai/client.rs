@@ -67,22 +67,28 @@ pub struct OutputSchema {
     pub schema: Value,
 }
 
-/// 届いた文字（進み具合に使う）。考えた中身（`<think>` の中、`reasoning_content`）は本文に入れない（T4-2）。
+/// 届いた文字（進み具合・ストリーミング途中表示に使う）。考えた中身（`<think>` の中、`reasoning_content`）は
+/// 本文に入れない（T4-2・T6-05）。`Replace` は Codex の途中書き直しや単独 `</think>` 検出時の全文置換。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Received<'a> {
     Text(&'a str),
     Thinking(&'a str),
+    Replace(&'a str),
 }
 
 impl<'a> Received<'a> {
     pub fn text(&self) -> &'a str {
         match self {
-            Self::Text(t) | Self::Thinking(t) => t,
+            Self::Text(t) | Self::Thinking(t) | Self::Replace(t) => t,
         }
     }
 
     pub fn thinking(&self) -> bool {
         matches!(self, Self::Thinking(_))
+    }
+
+    pub fn is_replace(&self) -> bool {
+        matches!(self, Self::Replace(_))
     }
 }
 
@@ -260,77 +266,211 @@ pub fn ensure_answer(completion: &Completion, max_tokens: Option<u32>) -> Result
     Ok(())
 }
 
-/// ストリームの途中で、考えている間かを見分ける（進み具合の見せ方だけ。本文は終わってから [`strip_thinking`]）。
-#[derive(Debug, Default)]
-struct ThinkTracker {
+/// ストリームの途中で思考タグ（`<think>` / `<thinking>`）と本文を境界単位で分割する共有サニタイザ（T6-05、D103）。
+///
+/// - 1 チャンク内に `</think>答え…` が混在しても答えの冒頭を落とさない。
+/// - `<` で始まる通常の本文（`<br>` 等）を思考扱いして欠落させない。
+/// - 開きタグ無しの単独 `</think>` を後から検出したときは `Received::Replace` で直前の思考プレビューを消去する。
+/// - 構造化出力（JSON）内のリテラル `</think>` は誤って思考閉じタグ扱いしない。
+#[derive(Debug)]
+pub(super) struct ThinkTracker {
+    structured: bool,
     state: ThinkState,
-    /// 見分けるまでの文字（初めの空白とタグ）か、考えている間の後ろの数文字（閉じのタグが分かれても見つける）。
     buffer: String,
+    answer_buf: String,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkState {
-    #[default]
     Undecided,
-    Thinking,
-    Answer,
+    Thinking { close: &'static str },
+    Answer { allow_orphan_close: bool },
+}
+
+impl Default for ThinkTracker {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl ThinkTracker {
-    /// この差分は考えている間のものか。
-    fn thinking(&mut self, delta: &str) -> bool {
+    const MAX_ORPHAN_SCAN_BYTES: usize = 64 * 1024;
+
+    pub(super) fn new(structured: bool) -> Self {
+        Self {
+            structured,
+            state: ThinkState::Undecided,
+            buffer: String::new(),
+            answer_buf: String::new(),
+        }
+    }
+
+    /// 受信したテキスト差分を思考部と本文部に分割して `on_text` へ通知する。
+    pub(super) fn push(&mut self, delta: &str, on_text: &mut dyn FnMut(Received<'_>)) {
+        if delta.is_empty() {
+            return;
+        }
         match self.state {
-            ThinkState::Answer => false,
             ThinkState::Undecided => {
                 self.buffer.push_str(delta);
                 let lead = self.buffer.trim_start();
                 if lead.is_empty() {
-                    return false;
+                    return;
                 }
-                if let Some(rest) = THINK_TAGS
-                    .iter()
-                    .find_map(|(open, _)| lead.strip_prefix(open))
+                if self.structured && (lead.starts_with('{') || lead.starts_with('[')) {
+                    let buf = std::mem::take(&mut self.buffer);
+                    self.state = ThinkState::Answer {
+                        allow_orphan_close: false,
+                    };
+                    on_text(Received::Text(&buf));
+                    return;
+                }
+                if let Some((open, close, rest_len)) =
+                    THINK_TAGS.iter().find_map(|&(open, close)| {
+                        lead.strip_prefix(open)
+                            .map(|rest| (open, close, rest.len()))
+                    })
                 {
-                    let rest = rest.to_owned();
-                    self.state = ThinkState::Thinking;
+                    let total = self.buffer.len();
+                    let head_len = total.saturating_sub(rest_len);
+                    let open_part = self.buffer.get(..head_len).unwrap_or(open).to_owned();
+                    let rest = self.buffer.get(head_len..).unwrap_or_default().to_owned();
                     self.buffer.clear();
-                    self.after_thought(&rest);
-                    return true;
+                    self.state = ThinkState::Thinking { close };
+                    if !open_part.is_empty() {
+                        on_text(Received::Thinking(&open_part));
+                    }
+                    if !rest.is_empty() {
+                        self.push_thinking(&rest, close, on_text);
+                    }
+                    return;
                 }
                 if THINK_TAGS.iter().any(|(open, _)| open.starts_with(lead)) {
-                    return true;
+                    return;
                 }
-                self.state = ThinkState::Answer;
-                self.buffer.clear();
-                false
+                let buf = std::mem::take(&mut self.buffer);
+                self.state = ThinkState::Answer {
+                    allow_orphan_close: true,
+                };
+                self.push_answer(&buf, on_text);
             }
-            ThinkState::Thinking => {
-                self.after_thought(delta);
-                true
+            ThinkState::Thinking { close } => {
+                self.push_thinking(delta, close, on_text);
+            }
+            ThinkState::Answer { .. } => {
+                self.push_answer(delta, on_text);
             }
         }
     }
 
-    /// 考えている間の文字を足し、閉じのタグがあれば答えへ移る。
-    fn after_thought(&mut self, delta: &str) {
-        self.buffer.push_str(delta);
-        if THINK_TAGS
-            .iter()
-            .any(|(_, close)| self.buffer.contains(close))
-        {
-            self.state = ThinkState::Answer;
-            self.buffer.clear();
+    /// ストリーム終端で保留中の文字を漏れなく吐き出す（短い `<` 単独応答などの欠落防止）。
+    pub(super) fn flush(&mut self, on_text: &mut dyn FnMut(Received<'_>)) {
+        let buf = std::mem::take(&mut self.buffer);
+        if buf.is_empty() {
             return;
         }
-        // 閉じのタグ（12バイトまで）が分かれて届いても見つけられるだけ、後ろを残す。
-        let keep = self
+        match self.state {
+            ThinkState::Undecided => {
+                self.state = ThinkState::Answer {
+                    allow_orphan_close: false,
+                };
+                on_text(Received::Text(&buf));
+            }
+            ThinkState::Thinking { .. } => {
+                on_text(Received::Thinking(&buf));
+            }
+            ThinkState::Answer { .. } => {
+                on_text(Received::Text(&buf));
+            }
+        }
+    }
+
+    fn push_thinking(
+        &mut self,
+        delta: &str,
+        close: &'static str,
+        on_text: &mut dyn FnMut(Received<'_>),
+    ) {
+        self.buffer.push_str(delta);
+        if let Some(pos) = self.buffer.find(close) {
+            let end = pos + close.len();
+            let thought = self.buffer.get(..end).unwrap_or_default().to_owned();
+            let after = self
+                .buffer
+                .get(end..)
+                .unwrap_or_default()
+                .trim_start()
+                .to_owned();
+            self.buffer.clear();
+            self.state = ThinkState::Answer {
+                allow_orphan_close: false,
+            };
+            if !thought.is_empty() {
+                on_text(Received::Thinking(&thought));
+            }
+            if !after.is_empty() {
+                on_text(Received::Text(&after));
+            }
+            return;
+        }
+        // 閉じタグ（最大 `close.len() - 1` バイト）がチャンク境界を跨いでも検出できる末尾だけを残して出力する。
+        let keep = close.len().saturating_sub(1);
+        let target = self.buffer.len().saturating_sub(keep);
+        let split = self
             .buffer
             .char_indices()
-            .rev()
             .map(|(i, _)| i)
-            .find(|&i| self.buffer.len() - i >= 12)
+            .take_while(|&i| i <= target)
+            .last()
             .unwrap_or(0);
-        self.buffer.drain(..keep);
+        if split > 0 {
+            let emit: String = self.buffer.drain(..split).collect();
+            on_text(Received::Thinking(&emit));
+        }
+    }
+
+    fn push_answer(&mut self, delta: &str, on_text: &mut dyn FnMut(Received<'_>)) {
+        let ThinkState::Answer { allow_orphan_close } = self.state else {
+            on_text(Received::Text(delta));
+            return;
+        };
+        if !allow_orphan_close {
+            on_text(Received::Text(delta));
+            return;
+        }
+        if self.answer_buf.len().saturating_add(delta.len()) > Self::MAX_ORPHAN_SCAN_BYTES {
+            self.state = ThinkState::Answer {
+                allow_orphan_close: false,
+            };
+            self.answer_buf.clear();
+            on_text(Received::Text(delta));
+            return;
+        }
+        self.answer_buf.push_str(delta);
+        let trimmed = self.answer_buf.trim_start();
+        let looks_like_json = (self.structured
+            && (trimmed.starts_with('{')
+                || trimmed.starts_with('[')
+                || trimmed.starts_with("```")))
+            || trimmed.starts_with('{')
+            || trimmed.starts_with('[')
+            || trimmed.starts_with("```json");
+        if !looks_like_json && !is_valid_json_or_fenced_json(&self.answer_buf) {
+            for (open, close) in THINK_TAGS {
+                if let Some((thought, after)) = self.answer_buf.split_once(close)
+                    && !thought.contains(open)
+                {
+                    let clean = after.trim_start().to_owned();
+                    self.state = ThinkState::Answer {
+                        allow_orphan_close: false,
+                    };
+                    self.answer_buf.clear();
+                    on_text(Received::Replace(&clean));
+                    return;
+                }
+            }
+        }
+        on_text(Received::Text(delta));
     }
 }
 
@@ -1300,9 +1440,11 @@ fn call(
         let mut reader = SseReader::new(BufReader::new(response));
         match conn.provider {
             Provider::OpenaiCompatible => {
-                openai_stream(&mut reader, cancel, on_text, observed_usage)
+                openai_stream(&mut reader, sent.schema, cancel, on_text, observed_usage)
             }
-            Provider::Anthropic => anthropic_stream(&mut reader, cancel, on_text, observed_usage),
+            Provider::Anthropic => {
+                anthropic_stream(&mut reader, sent.schema, cancel, on_text, observed_usage)
+            }
         }
     } else {
         let mut text = String::new();
@@ -1587,6 +1729,7 @@ fn openai_error(value: &Value) -> Option<String> {
 
 fn openai_stream<R: BufRead>(
     reader: &mut SseReader<R>,
+    structured: bool,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
     observed_usage: &mut Option<Usage>,
@@ -1594,7 +1737,7 @@ fn openai_stream<R: BufRead>(
     let mut out = Completion::default();
     let mut usage_acc = OpenaiUsageAcc::default();
     let mut done = false;
-    let mut tracker = ThinkTracker::default();
+    let mut tracker = ThinkTracker::new(structured);
     while let Some(event) = reader.next(cancel)? {
         let data = event.data.trim();
         if data == "[DONE]" {
@@ -1629,11 +1772,7 @@ fn openai_stream<R: BufRead>(
                 && !text.is_empty()
             {
                 out.text.push_str(text);
-                on_text(if tracker.thinking(text) {
-                    Received::Thinking(text)
-                } else {
-                    Received::Text(text)
-                });
+                tracker.push(text, on_text);
             }
             if let Some(refusal) = delta.and_then(|d| d.get("refusal")).and_then(Value::as_str)
                 && !refusal.is_empty()
@@ -1650,6 +1789,7 @@ fn openai_stream<R: BufRead>(
     if !done && out.stop_reason.is_none() {
         return Err(AiError::Protocol("応答が途中で切れました".to_owned()));
     }
+    tracker.flush(on_text);
     let has_usage = usage_acc.has_any();
     out.usage = usage_acc.finish();
     Ok((out, has_usage))
@@ -1761,12 +1901,14 @@ impl AnthropicUsageAcc {
 
 fn anthropic_stream<R: BufRead>(
     reader: &mut SseReader<R>,
+    structured: bool,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
     observed_usage: &mut Option<Usage>,
 ) -> Result<(Completion, bool), AiError> {
     let mut out = Completion::default();
     let mut usage_acc = AnthropicUsageAcc::default();
+    let mut tracker = ThinkTracker::new(structured);
     let mut done = false;
     while let Some(event) = reader.next(cancel)? {
         let data = event.data.trim();
@@ -1795,7 +1937,7 @@ fn anthropic_stream<R: BufRead>(
                             && !text.is_empty()
                         {
                             out.text.push_str(text);
-                            on_text(Received::Text(text));
+                            tracker.push(text, on_text);
                         }
                     }
                     // 考えた中身は本文に入れない（T4-2）。
@@ -1838,6 +1980,7 @@ fn anthropic_stream<R: BufRead>(
     if !done && out.stop_reason.is_none() {
         return Err(AiError::Protocol("応答が途中で切れました".to_owned()));
     }
+    tracker.flush(on_text);
     let has_usage = usage_acc.has_any();
     out.usage = usage_acc.finish();
     Ok((out, has_usage))
@@ -2097,5 +2240,115 @@ mod tests {
                 "must not downgrade anthropic for {detail:?}"
             );
         }
+    }
+
+    #[test]
+    fn think_tracker_splits_chunks_handles_fake_tags_orphan_close_and_structured_json() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Ev {
+            Think(String),
+            Text(String),
+            Replace(String),
+        }
+        let feed_chunks = |structured: bool, chunks: &[&str]| -> Vec<Ev> {
+            let mut tracker = ThinkTracker::new(structured);
+            let mut out = Vec::new();
+            let mut cb = |r: Received<'_>| match r {
+                Received::Thinking(s) => out.push(Ev::Think(s.to_owned())),
+                Received::Text(s) => out.push(Ev::Text(s.to_owned())),
+                Received::Replace(s) => out.push(Ev::Replace(s.to_owned())),
+            };
+            for chunk in chunks {
+                tracker.push(chunk, &mut cb);
+            }
+            tracker.flush(&mut cb);
+            out
+        };
+
+        // 1. 分割チャンク `</think>answer` で冒頭が欠落せず、思考と本文が正確に分離される。
+        let evs = feed_chunks(false, &["<thi", "nk>思考", "中</thi", "nk>本文です"]);
+        let think_text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Think(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let body_text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(think_text.contains("思考中"), "{think_text}");
+        assert_eq!(body_text, "本文です");
+        assert!(!evs.iter().any(|e| matches!(e, Ev::Replace(_))));
+
+        // 2. 偽タグ（`<tag>` や `<thinkfoo>`）は思考に誤認せず本文としてそのまま流れる。
+        let fake = feed_chunks(false, &["前<tag>中</tag><th", "inkfoo>後"]);
+        let fake_body: String = fake
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fake_body, "前<tag>中</tag><thinkfoo>後");
+        assert!(!fake.iter().any(|e| matches!(e, Ev::Think(_))));
+
+        // 3. 開きタグ無しの単独 `</think>` は直前の出力を Replace で清浄化する。
+        let orphan = feed_chunks(false, &["先に漏れた思考", "</think>本物の回答"]);
+        assert!(
+            orphan
+                .iter()
+                .any(|e| matches!(e, Ev::Replace(s) if s == "本物の回答")),
+            "{orphan:?}"
+        );
+
+        // 4. 構造化 JSON 出力中のリテラル `</think>` はそのまま本文として保持する。
+        let json_evs = feed_chunks(true, &[r#"{"text":"説明</think>続き"}"#]);
+        let json_body: String = json_evs
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(json_body, r#"{"text":"説明</think>続き"}"#);
+        assert!(
+            !json_evs
+                .iter()
+                .any(|e| matches!(e, Ev::Replace(_) | Ev::Think(_)))
+        );
+
+        // 5. 非構造化モードでも JSON 本体（`{` や ```` ```json ```` で開始）中のリテラル `</think>` で出力を消さない。
+        let unstructured_json =
+            feed_chunks(false, &[r#"{"proposals":[{"after":"記号</think>あり"}]}"#]);
+        let uj_body: String = unstructured_json
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(uj_body, r#"{"proposals":[{"after":"記号</think>あり"}]}"#);
+        assert!(
+            !unstructured_json
+                .iter()
+                .any(|e| matches!(e, Ev::Replace(_) | Ev::Think(_))),
+            "{unstructured_json:?}"
+        );
+
+        // 6. ストリーム末尾に部分タグ `<thi` が残っても `flush()` で取りこぼさない。
+        let tail = feed_chunks(false, &["末尾<thi"]);
+        let tail_body: String = tail
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tail_body, "末尾<thi");
     }
 }

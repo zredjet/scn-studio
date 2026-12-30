@@ -905,8 +905,27 @@ fn parse_task_output(
             None
         }
         TaskOutput::Proposals => {
-            out.branches = parse_branch_proposals(text, ir, scene.unwrap_or_default());
-            out.unread = unread_if(out.branches.is_empty());
+            let parsed = parse_branch_proposals(text, ir, scene.unwrap_or_default());
+            if let Some(expected_target) = task.target_branch_scene.as_deref() {
+                let mut unread = Vec::new();
+                for p in parsed {
+                    if p.target == expected_target && p.stubs.is_empty() {
+                        out.branches.push(p);
+                    } else {
+                        unread.push(format!(
+                            "接続先が {expected_target} ではない（または新規スタブを含む）分岐案「{}」は対象外のため省きました",
+                            p.label
+                        ));
+                    }
+                }
+                if out.branches.is_empty() && unread.is_empty() {
+                    unread.extend(unread_if(true));
+                }
+                out.unread = unread;
+            } else {
+                out.branches = parsed;
+                out.unread = unread_if(out.branches.is_empty());
+            }
             None
         }
         TaskOutput::Ideas => {
@@ -929,7 +948,20 @@ fn parse_task_output(
             Some(kind)
         }
         TaskOutput::Entries => {
-            let (draft, unread, kind) = parse_entries_draft_report(text, project);
+            let (mut draft, mut unread, kind) = parse_entries_draft_report(text, project);
+            // 診断修正（W202 / W806 等）で特定の `(type_id, id)` に絞る指示がある場合は無関係なエントリを除外する（T6-06、D103）。
+            if let Some((expected_type, expected_id)) = task.filter_entry_target.as_ref()
+                && let Some(ref mut d) = draft
+            {
+                let before_len = d.entries.len();
+                d.entries
+                    .retain(|e| &e.type_id == expected_type && &e.id == expected_id);
+                if d.entries.len() < before_len {
+                    unread.push(format!(
+                        "対象外のエントリ案（{expected_type}/{expected_id} 以外）を省きました"
+                    ));
+                }
+            }
             out.entries = draft;
             out.unread = unread;
             Some(kind)
@@ -1036,6 +1068,27 @@ pub fn run_task(
     )
 }
 
+/// ストリーミング途中表示のフェーズ（T6-05、D103）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamPhase {
+    Thinking,
+    Text,
+    Repairing,
+}
+
+/// ストリーミング進捗通知（T6-05、D103）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunProgress<'a> {
+    /// 試行番号（1 = 初回実行、2 = JSON 自動修復リトライ）。
+    pub attempt: u32,
+    pub phase: StreamPhase,
+    /// `reset == false` のときは増分、`reset == true` のときは置換全文（修復開始時は空文字）。
+    pub text: &'a str,
+    /// true のとき表示バッファをリセットして `text` で置き換える。
+    pub reset: bool,
+}
+
 /// オプション（プレフィックス方針・JSON 自動修復方針）を指定してタスクを実行する（T6-01・T6-04、D102）。
 /// クラウドの接続先では、組み立てた中身の要約値（[`content_digest`]）が `confirmed` と同じでなければ送らない。
 #[allow(clippy::too_many_arguments)]
@@ -1052,6 +1105,49 @@ pub fn run_task_with_options(
     run_options: RunOptions,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
+) -> Result<RunOutcome, RunError> {
+    run_task_with_progress(
+        project,
+        ir,
+        sources,
+        task,
+        scene,
+        conn,
+        key,
+        confirmed,
+        options,
+        run_options,
+        cancel,
+        &mut |p| {
+            // 既存コールバック互換：試行 1（初回応答）の進捗のみ通知し、修復試行のテキストを連結させない。
+            if p.attempt != 1 {
+                return;
+            }
+            match (p.phase, p.reset) {
+                (StreamPhase::Thinking, _) => on_text(Received::Thinking(p.text)),
+                (StreamPhase::Text, true) => on_text(Received::Replace(p.text)),
+                (StreamPhase::Text, false) => on_text(Received::Text(p.text)),
+                (StreamPhase::Repairing, _) => {}
+            }
+        },
+    )
+}
+
+/// 試行番号・フェーズ・増分／全文置換つき進捗コールバックでタスクを実行する（T6-05、D103）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_task_with_progress(
+    project: &Project,
+    ir: &Ir,
+    sources: &ContextSources,
+    task: &AiTask,
+    scene: Option<&str>,
+    conn: &Connection,
+    key: Option<&str>,
+    confirmed: Option<&str>,
+    options: &CallOptions,
+    run_options: RunOptions,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(RunProgress<'_>),
 ) -> Result<RunOutcome, RunError> {
     runnable(task).map_err(RunError::Unsupported)?;
     let assemble_opts = AssembleOptions::for_connection(conn, task, run_options.prefix_mode);
@@ -1081,7 +1177,26 @@ pub fn run_task_with_options(
         &request,
         options,
         cancel,
-        on_text,
+        &mut |r| match r {
+            Received::Thinking(t) => on_progress(RunProgress {
+                attempt: 1,
+                phase: StreamPhase::Thinking,
+                text: t,
+                reset: false,
+            }),
+            Received::Text(t) => on_progress(RunProgress {
+                attempt: 1,
+                phase: StreamPhase::Text,
+                text: t,
+                reset: false,
+            }),
+            Received::Replace(t) => on_progress(RunProgress {
+                attempt: 1,
+                phase: StreamPhase::Text,
+                text: t,
+                reset: true,
+            }),
+        },
         &mut _initial_observed,
     )?;
     ensure_answer(&completion, request.max_tokens)?;
@@ -1119,6 +1234,13 @@ pub fn run_task_with_options(
             return Err(RunError::Ai(AiError::Cancelled));
         }
         repair_attempted = true;
+        // 試行 2（自動修復）の開始を明示通知し、初回テキストと修復出力が混線しないようにする（T6-05、D103）。
+        on_progress(RunProgress {
+            attempt: 2,
+            phase: StreamPhase::Repairing,
+            text: "",
+            reset: true,
+        });
         let mut observed_repair_usage = None;
         match complete_observing_usage(
             conn,
@@ -1126,7 +1248,14 @@ pub fn run_task_with_options(
             &repair_req,
             options,
             cancel,
-            &mut |_| {},
+            &mut |r| {
+                on_progress(RunProgress {
+                    attempt: 2,
+                    phase: StreamPhase::Repairing,
+                    text: r.text(),
+                    reset: r.is_replace(),
+                });
+            },
             &mut observed_repair_usage,
         ) {
             Ok(rep_comp) => {

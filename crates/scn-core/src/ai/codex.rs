@@ -25,7 +25,8 @@ use super::cli_common::{
     run_output, run_version, stream_lines, validate_cli_model,
 };
 use super::client::{
-    AiError, CallOptions, ChatRequest, Completion, Received, Usage, estimate_tokens, strip_thinking,
+    AiError, CallOptions, ChatRequest, Completion, Received, ThinkTracker, Usage, estimate_tokens,
+    strip_thinking,
 };
 use super::connection::{Connection, Effort, Via};
 pub use super::schema::strict_schema;
@@ -216,7 +217,12 @@ pub fn complete(
         schema_file.as_deref(),
     );
     let prompt = combined_prompt(request);
-    let mut stream = Stream::default();
+    let schema_sent = schema_file.is_some();
+    let mut stream = Stream {
+        schema_sent,
+        tracker: ThinkTracker::new(schema_sent),
+        ..Stream::default()
+    };
     let done = stream_lines(
         &cli,
         Via::Codex,
@@ -228,10 +234,11 @@ pub fn complete(
         cancel,
         &mut |line| stream.line(line, on_text),
     )?;
+    stream.tracker.flush(on_text);
     stream.finish(
         conn,
         &prompt,
-        schema_file.is_some(),
+        schema_sent,
         done.success,
         &done.status,
         &done.stderr,
@@ -244,6 +251,8 @@ struct Stream {
     out: Completion,
     /// 各 item ID について直前に見たスナップショット文字列（prefix 判定で重複・破壊を防ぐ）。
     prev_text: BTreeMap<String, String>,
+    /// 非 commentary の `agent_message` 項目を出現順に保持（途中書き直し時の全文再構築用。T6-05）。
+    answer_items: Vec<(String, String)>,
     /// `id` を持たない匿名項目の種別ごとの現在 ID（`item.completed` で切り替える）。
     anon_active: BTreeMap<String, String>,
     anon_seq: u64,
@@ -251,6 +260,8 @@ struct Stream {
     final_answers: Vec<(String, String)>,
     /// ストリーム中に送った本文の直前項目 ID。
     last_stream_answer_id: Option<String>,
+    schema_sent: bool,
+    tracker: ThinkTracker,
     has_usage: bool,
     completed: bool,
     failed: Option<String>,
@@ -355,8 +366,8 @@ impl Stream {
                     return;
                 };
                 let is_commentary = item.get("phase").and_then(Value::as_str) == Some("commentary");
-                let delta = self.next_delta(&id, text);
                 if is_commentary {
+                    let (delta, _) = self.next_delta(&id, text);
                     if !delta.is_empty() {
                         self.out.thinking_chars = self
                             .out
@@ -365,19 +376,34 @@ impl Stream {
                         on_text(Received::Thinking(&delta));
                     }
                 } else {
-                    if !delta.is_empty() {
+                    let (delta, revised) = self.next_delta(&id, text);
+                    self.record_stream_answer(&id, text);
+                    let is_tail_item = self
+                        .answer_items
+                        .last()
+                        .is_some_and(|(last_id, _)| last_id == &id);
+                    if revised || (!delta.is_empty() && !is_tail_item) {
+                        // prefix 連続性が切れた書き直し・短縮時、または末尾以外の項目への追記時は、
+                        // 全項目の正本を再構成して ThinkTracker 状態ごと再構築し置換通知する（T6-05、D103）。
+                        let combined = join_answer_items(&self.answer_items);
+                        self.out.text = combined.clone();
+                        self.last_stream_answer_id =
+                            self.answer_items.last().map(|(item_id, _)| item_id.clone());
+                        let preview = self.replay_preview(&combined);
+                        on_text(Received::Replace(&preview));
+                    } else if !delta.is_empty() {
                         if self.last_stream_answer_id.as_deref() != Some(id.as_str()) {
                             if !self.out.text.is_empty()
                                 && !self.out.text.ends_with('\n')
                                 && !delta.starts_with('\n')
                             {
                                 self.out.text.push('\n');
-                                on_text(Received::Text("\n"));
+                                self.tracker.push("\n", on_text);
                             }
                             self.last_stream_answer_id = Some(id.clone());
                         }
                         self.out.text.push_str(&delta);
-                        on_text(Received::Text(&delta));
+                        self.tracker.push(&delta, on_text);
                     }
                     if is_completed {
                         self.record_final_answer(id, text);
@@ -389,7 +415,7 @@ impl Stream {
                 if text.is_empty() {
                     return;
                 }
-                let delta = self.next_delta(&id, &text);
+                let (delta, _) = self.next_delta(&id, &text);
                 if !delta.is_empty() {
                     self.out.thinking_chars = self
                         .out
@@ -409,6 +435,29 @@ impl Stream {
         }
     }
 
+    fn replay_preview(&mut self, combined: &str) -> String {
+        let mut tracker = ThinkTracker::new(self.schema_sent);
+        let mut preview = String::new();
+        tracker.push(combined, &mut |r| match r {
+            Received::Thinking(_) => {}
+            Received::Text(t) => preview.push_str(t),
+            Received::Replace(t) => {
+                preview.clear();
+                preview.push_str(t);
+            }
+        });
+        self.tracker = tracker;
+        preview
+    }
+
+    fn record_stream_answer(&mut self, id: &str, text: &str) {
+        if let Some((_, existing)) = self.answer_items.iter_mut().find(|(k, _)| k == id) {
+            *existing = text.to_owned();
+        } else {
+            self.answer_items.push((id.to_owned(), text.to_owned()));
+        }
+    }
+
     fn record_final_answer(&mut self, id: String, text: &str) {
         if let Some((_, existing)) = self.final_answers.iter_mut().find(|(k, _)| *k == id) {
             *existing = text.to_owned();
@@ -417,18 +466,18 @@ impl Stream {
         }
     }
 
-    /// 前回スナップショットとの prefix 連続性を確かめたうえで増分だけを返す。
-    /// 途中書き換え・短縮時は重複出力せず、確定時の `item.completed` スナップショットで正本を再構成する。
-    fn next_delta(&mut self, id: &str, full: &str) -> String {
-        let delta = match self.prev_text.get(id) {
-            None => full.to_owned(),
-            Some(prev) => full
-                .strip_prefix(prev.as_str())
-                .map(str::to_owned)
-                .unwrap_or_default(),
+    /// 前回スナップショットとの prefix 連続性を確かめたうえで `(増分, 書き直し有無)` を返す。
+    /// 途中書き換え・短縮時は `revised == true` とし、呼び出し側で正本全文の `Received::Replace` を通知する。
+    fn next_delta(&mut self, id: &str, full: &str) -> (String, bool) {
+        let (delta, revised) = match self.prev_text.get(id) {
+            None => (full.to_owned(), false),
+            Some(prev) => match full.strip_prefix(prev.as_str()) {
+                Some(suffix) => (suffix.to_owned(), false),
+                None => (String::new(), true),
+            },
         };
         self.prev_text.insert(id.to_owned(), full.to_owned());
-        delta
+        (delta, revised)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -507,6 +556,20 @@ impl Stream {
     }
 }
 
+fn join_answer_items(items: &[(String, String)]) -> String {
+    let mut joined = String::new();
+    for (_, text) in items {
+        if text.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() && !joined.ends_with('\n') && !text.starts_with('\n') {
+            joined.push('\n');
+        }
+        joined.push_str(text);
+    }
+    joined
+}
+
 fn reasoning_text(item: &Value) -> String {
     if let Some(text) = item.get("text").and_then(Value::as_str)
         && !text.is_empty()
@@ -578,5 +641,118 @@ fn login_or_server(message: String) -> AiError {
         }
     } else {
         AiError::Server(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_stream_emits_replace_on_revision_or_shortening() {
+        let mut state = Stream {
+            tracker: ThinkTracker::new(false),
+            ..Stream::default()
+        };
+        let feed = |state: &mut Stream, line: &str| -> Vec<(u8, String)> {
+            let mut out = Vec::new();
+            state.line(line, &mut |r| match r {
+                Received::Thinking(s) => out.push((0, s.to_owned())),
+                Received::Text(s) => out.push((1, s.to_owned())),
+                Received::Replace(s) => out.push((2, s.to_owned())),
+            });
+            out
+        };
+
+        // 1. 通常の前方一致追記は増分 Text。
+        assert_eq!(
+            feed(
+                &mut state,
+                r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"灯「おはよ"}}"#
+            ),
+            vec![(1, "灯「おはよ".to_owned())]
+        );
+        assert_eq!(
+            feed(
+                &mut state,
+                r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"灯「おはよ、湊」"}}"#
+            ),
+            vec![(1, "、湊」".to_owned())]
+        );
+
+        // 2. 途中書き換え・短縮（prefix 不一致）は正本全文で Replace を通知する。
+        assert_eq!(
+            feed(
+                &mut state,
+                r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"灯「遅いよ」"}}"#
+            ),
+            vec![(2, "灯「遅いよ」".to_owned())]
+        );
+
+        // 3. item.completed で確定した別文面も Replace として整合する。
+        assert_eq!(
+            feed(
+                &mut state,
+                r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"灯「やっと来た」"}}"#
+            ),
+            vec![(2, "灯「やっと来た」".to_owned())]
+        );
+    }
+
+    #[test]
+    fn codex_stream_preserves_unclosed_think_on_revision_and_replaces_on_non_tail_update() {
+        let mut state = Stream {
+            tracker: ThinkTracker::new(false),
+            ..Stream::default()
+        };
+        let feed = |state: &mut Stream, line: &str| -> Vec<(u8, String)> {
+            let mut out = Vec::new();
+            state.line(line, &mut |r| match r {
+                Received::Thinking(s) => out.push((0, s.to_owned())),
+                Received::Text(s) => out.push((1, s.to_owned())),
+                Received::Replace(s) => out.push((2, s.to_owned())),
+            });
+            out
+        };
+
+        // 1. 途中修正で未閉鎖の `<think>` を含む文面に書き換わっても思考本文を回答へ漏らさない。
+        let _ = feed(
+            &mut state,
+            r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"下書き"}}"#,
+        );
+        let rev = feed(
+            &mut state,
+            r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"<think>内心の推論"}}"#,
+        );
+        assert!(
+            !rev.iter()
+                .any(|(kind, s)| *kind != 0 && s.contains("内心の推論")),
+            "unclosed think must not leak into answer preview: {rev:?}"
+        );
+        let done = feed(
+            &mut state,
+            r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"<think>内心の推論</think>最終回答"}}"#,
+        );
+        assert!(
+            done.iter()
+                .any(|(kind, s)| (*kind == 1 || *kind == 2) && s == "最終回答"),
+            "expected final answer after </think>: {done:?}"
+        );
+
+        // 2. 複数 agent_message のうち末尾以外（m1）が後から更新された場合も Replace で整合する。
+        let _ = feed(
+            &mut state,
+            r#"{"type":"item.updated","item":{"id":"m2","type":"agent_message","text":"二段落目"}}"#,
+        );
+        let non_tail = feed(
+            &mut state,
+            r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"一段落目（追記）"}}"#,
+        );
+        assert!(
+            non_tail.iter().any(|(kind, s)| *kind == 2
+                && s.contains("一段落目（追記）")
+                && s.contains("二段落目")),
+            "expected Replace with combined items on non-tail update: {non_tail:?}"
+        );
     }
 }

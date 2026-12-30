@@ -301,6 +301,18 @@ pub struct AiTask {
     /// `output: diff` で提案を受け入れる行範囲（定義のファイルには書かない。T5-07）。
     #[serde(skip)]
     pub diff_scope: Option<DiffScope>,
+    /// スタブ下書きリファイン時に元の未書込スタブ本文を `# 今のシーン` 文脈へ差し替えるためのテキスト（T6-05、D103）。
+    #[serde(skip)]
+    pub stub_base_scene_text: Option<String>,
+    /// 1 往復リファインが適用された実行か（文脈トリミング時の開示に使う。T6-05、D103）。
+    #[serde(skip)]
+    pub is_refined: bool,
+    /// `draft_entries` を診断修正から呼ぶ際に返却候補を特定の `(type_id, id)` に絞る（T6-06、D103）。
+    #[serde(skip)]
+    pub filter_entry_target: Option<(String, String)>,
+    /// `branch_ideas` を W504（到達不能シーン接続）から呼ぶ際に接続先シーンを固定し新規スタブ追加を抑止する（T6-06、D103）。
+    #[serde(skip)]
+    pub target_branch_scene: Option<String>,
 }
 
 /// 組み込みの AI タスク定義（26種。ひな形から読む。D093・D095・D096）。
@@ -515,6 +527,10 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             target_scene: None,
             target_line: None,
             diff_scope: None,
+            stub_base_scene_text: None,
+            is_refined: false,
+            filter_entry_target: None,
+            target_branch_scene: None,
         },
         problems,
     )

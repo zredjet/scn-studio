@@ -1309,22 +1309,67 @@ impl Builder<'_> {
             "scene" => {
                 let scene = self.scene?;
                 let this = self.ir.scenes.iter().find(|s| s.id == scene)?;
-                let text = scene_source(self.project, self.ir, scene)?;
+                let text = match self.task.stub_base_scene_text.as_deref() {
+                    Some(raw) => {
+                        extract_single_scene_slice(raw, scene, &self.project.parse_options())
+                            .or_else(|| scene_source(self.project, self.ir, scene))?
+                    }
+                    None => scene_source(self.project, self.ir, scene)?,
+                };
+                let trimmed = text.trim_end();
+                let fence = backtick_fence(trimmed);
                 Some(section(
                     "scene",
                     "今のシーン",
                     format!(
-                        "## シーン {}「{}」（{}）\n\n```scn\n{}\n```",
-                        this.id,
-                        this.title,
-                        this.file,
-                        text.trim_end()
+                        "## シーン {}「{}」（{}）\n\n{fence}scn\n{trimmed}\n{fence}",
+                        this.id, this.title, this.file,
                     ),
                 ))
             }
             _ => None,
         }
     }
+}
+
+/// 複数シーンを含む章テキストが渡された場合でも対象シーン単体だけを切り出す（T6-05、D103）。
+/// 見出しが無い断片ならそのまま返し、見出しがあるのに対象シーンが見つからない場合は `None` を返す。
+fn extract_single_scene_slice<'a>(
+    raw: &'a str,
+    scene: &str,
+    options: &crate::syntax::ParseOptions,
+) -> Option<&'a str> {
+    let parsed = crate::syntax::parse(raw, options);
+    if parsed.chapter.scenes.is_empty() {
+        return Some(raw);
+    }
+    let idx = parsed
+        .chapter
+        .scenes
+        .iter()
+        .position(|s| s.id.as_ref().is_some_and(|id| id.value == scene))?;
+    let start = parsed.chapter.scenes.get(idx)?.span.start;
+    let end = parsed
+        .chapter
+        .scenes
+        .get(idx + 1)
+        .map_or(raw.len(), |next| next.span.start);
+    raw.get(start..end)
+}
+
+/// 本文内に連続バッククォートがあっても閉じない Markdown コードフェンスを返す。
+fn backtick_fence(text: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run.max(2) + 1)
 }
 
 fn section(item: &'static str, title: &str, text: String) -> Section {
@@ -1818,6 +1863,11 @@ fn assemble_inner(
                 out.tokens
             )
         });
+    }
+    if task.is_refined && !out.trimmed.is_empty() {
+        out.notes.push(
+            "作り直しの前回案・追加指示を含めたため、一部の文脈を短縮・省略しました".to_owned(),
+        );
     }
     let static_count = sections
         .iter()

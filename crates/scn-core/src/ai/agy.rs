@@ -26,7 +26,8 @@ use super::cli_common::{
     run_output, run_version, stream_lines, validate_cli_model,
 };
 use super::client::{
-    AiError, CallOptions, ChatRequest, Completion, Received, Usage, estimate_tokens, strip_thinking,
+    AiError, CallOptions, ChatRequest, Completion, Received, ThinkTracker, Usage, estimate_tokens,
+    strip_thinking,
 };
 use super::connection::{Connection, Effort, Via};
 
@@ -265,7 +266,11 @@ pub fn complete(
     let args = cli_args(&conn.model, conn.effort, schema_file.as_deref());
     let prompt = combined_prompt(request);
     let payload = stdin_payload(request);
-    let mut stream = Stream::default();
+    let schema_sent = schema_file.is_some();
+    let mut stream = Stream {
+        tracker: ThinkTracker::new(schema_sent),
+        ..Stream::default()
+    };
     let done = stream_lines(
         &cli,
         Via::Agy,
@@ -277,10 +282,11 @@ pub fn complete(
         cancel,
         &mut |line| stream.line(line, on_text),
     )?;
+    stream.tracker.flush(on_text);
     stream.finish(
         conn,
         &prompt,
-        schema_file.is_some(),
+        schema_sent,
         done.success,
         &done.status,
         &done.stderr,
@@ -292,6 +298,7 @@ pub fn complete(
 struct Stream {
     out: Completion,
     result: Option<Value>,
+    tracker: ThinkTracker,
 }
 
 impl Stream {
@@ -360,7 +367,7 @@ impl Stream {
                     && !delta.is_empty()
                 {
                     self.out.text.push_str(delta);
-                    on_text(Received::Text(delta));
+                    self.tracker.push(delta, on_text);
                 }
             }
             _ => {}
