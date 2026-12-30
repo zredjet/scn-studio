@@ -191,7 +191,7 @@ $ scn provenance . --record bible/entries/character/akari.md --key want --key "#
 - `--origin`：`ai`（既定）・`ai-edited`・`human`。
 - `--task`・`--model`：タスク名（外部エージェントなら `external:<名前>`）とモデル名（`ai` / `ai-edited` では両方必須）。
 
-### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--message 文] [--line 行ID] [--code 診断コード] [--source 発生元] [--strict-line-scope] [--tokens N] [--output-tokens N] [--json]`
+### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--message 文] [--line 行ID] [--code 診断コード] [--source 発生元] [--strict-line-scope] [--lang 言語] [--include-commented] [--tokens N] [--output-tokens N] [--json]`
 
 AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に渡す中身（指示と依頼）を出す。LLM は呼ばない（呼ぶのはアプリの「AI」の画面）。タスクの定義を直したときや、ローカルの LLM の文脈の長さに入るかを確かめるときに使う。入れた節・削った節・知らせは標準エラーに出る。
 
@@ -205,12 +205,14 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 - `--code`：診断コード（`finding_fix_scene` で指定。例：`W203`・`I204`・`W506`）。
 - `--source`：指摘・診断の発生元（`finding_fix_scene` で指定。省くと `cli`）。
 - `--strict-line-scope`：`--line` に指定した 1 行のみに差分範囲を限定する（`finding_fix_scene` で使用）。
+- `--lang`：多言語翻訳の対象言語コード（`translate_scene` で必須。例：`en`・`zh-CN`）。
+- `--include-commented`：既存コメントがある行も収録演技メモ提案の対象に含める（`acting_notes` で使用。既定は未記入行のみ）。
 - `--tokens`：文脈の長さ（省くとタスクの接続先の `context_tokens`）。返す分（答えの分）を取っておき、残りに入らない節を決まった順で削る。
 - `--output-tokens`：返す分の上限（省くとタスクの接続先の `output_tokens`。それも無ければ文脈の長さの4分の1、多くて4096。`--tokens` だけを渡しても、接続先に `output_tokens` があればそれを使う）。考えるモデルは考える分も返す分に数えるので、大きく取る（16384 など）。
 - 標準エラーの1行目に、文脈の長さ、返す分、文脈の上限（文脈の長さ − 返す分）、見積もりが出る。
 - 終了コード：文脈の組み立てで実行できない（シーンが要るのに無い、削っても入りきらない、返す分の上限が文脈の長さ以上）と1、無いタスクや引数指定の誤り（`--change` 必須タスクでの省略など）は2。
 
-組み込みのタスク29個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
+組み込みのタスク31個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
 
 | タスク | 中身 | 既定の接続先 |
 | --- | --- | --- |
@@ -243,6 +245,8 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 | `character_dialogue_reflect` | 掛け合いから口調・口癖や関係設定を反映案に | cloud |
 | `character_overhaul` | 設定DBエントリの一括見直し（方針転換の整合提案。全型対応） | cloud |
 | `character_impact_scan` | 設定変更の影響範囲スキャン（矛盾洗い出し。全型対応） | cloud |
+| `translate_scene` | シーンの多言語翻訳（キャラ設定・用語集・関係性つき、`i18n/<lang>.yaml` 連携） | cloud |
+| `acting_notes` | 収録演技メモの提案（感情・テンポ・ニュアンス、`notes/comments.yaml` 連携） | local |
 
 接続先（`local`・`cloud`）は `project.toml` に書かなくても組み込みで用意される（共有したい場合や追加したい場合だけ `[ai.<名前>]` を書く。規約の2節）。この端末だけの接続先の上書き（接続の種類・URL・モデル・文脈の長さ・返す分の上限・全タスク一括切替）とキーは、アプリの環境設定で行う。CLI はこの端末の上書きを読まないので、確かめるときは `--tokens`・`--output-tokens` で渡す。
 

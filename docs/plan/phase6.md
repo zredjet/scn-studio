@@ -2,7 +2,7 @@
 
 フェーズ6では、フェーズ5（Wave 0〜4）で整えた AI ワークベンチ・実制作基盤・別ウィンドウの上で、AI 機能の **実行基盤（キャッシュ・構造化出力・自動修復）**（Wave 0）、**共作ループと修正動線（軽量リファイン・ストリーミング表示・全指摘／診断からの 1 クリック修正）**（Wave 1）、**運用とスケール（役割別モデルプロファイル・履歴永続化・並列比較・一括バッチ点検）**（Wave 2）、**実制作 AI 拡張（多言語翻訳・収録演技メモ）**（Wave 3）の 6 テーマを段階的に計画・実装する。
 
-状態：Wave 0 完了（D102、2026-12-30）。Wave 1 完了（D103、2026-12-30）。Wave 2 完了（D104、2026-12-30）。次は Wave 3（T6-11〜T6-12）の詳細仕様・設計判断を確認のうえ着手予定。
+状態：Wave 0 完了（D102、2026-12-30）。Wave 1 完了（D103、2026-12-30）。Wave 2 完了（D104、2026-12-30）。Wave 3 完了（D105、2026-12-30）。フェーズ6 全 Wave（T6-01〜T6-12）完了。
 
 ---
 
@@ -751,12 +751,169 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
 
 ---
 
-## Wave 3 概要仕様（Wave 2 完了後に詳細仕様と設計判断を別途確定）
+## Wave 3 詳細仕様（実制作 AI 拡張：多言語翻訳＆収録演技メモ）
 
-- **T6-11 キャラ設定・用語集つきの AI 多言語翻訳**
-  - 前提基盤として `crates/scn-core/src/i18n.rs` を拡張し、① 台詞・地の文・選択肢問いかけ・選択肢表示文の正規化原文ハッシュ関数、② `{ text, source_hash }` の構造化読み書き API（手動編集時にも `source_hash` を正しく更新し、既存プレーン訳を「未計測ベースライン」として区別）、③ 言語別の翻訳出自記録を整備する。
-  - 登場キャラの一人称・口調・関係性・用語集・前後文脈を載せて未訳行／原文変更行のみを翻訳提案する（1 シーン単位＋章/全体バッチの両方に対応、Wave 0 の `FixedPrefix` キャッシュ活用）。
-  - 採用時は現在の原文と現行訳を再照合したうえで差分確認・行単位／一括選択採用を行い、訳文と `source_hash` を原子的に更新する。
-- **T6-12 収録演技メモ（行コメント）の AI 提案**
-  - 既存の `notes/comments.yaml`（行 ID ベース）に対して、登場キャラ設定とシーン前後の流れから台詞行ごとの感情・テンポ・ニュアンス等の収録演技メモ案（`kind: 収録`）を構造化出力で生成する。
-  - 既存の人間が書いた演出メモ（`kind: 演出` 等）を黙って上書きしないよう、既存コメントとの比較・追記マージ／明示置換の選択・採用前の楽観的競合チェック・AI 出自の扱い・台本書き出しの備考列連動オプションとの整合を担保する。
+Wave 3 では、フェーズ5（T5-15、D101）で構築した行 ID ベースのテキスト正本基盤（`i18n/<lang>.yaml`・`notes/comments.yaml`・`ai/provenance.jsonl`・台本書き出し `--with-comments`・通読テキスト `--lang`）と、フェーズ6 Wave 0〜2 の基盤（`FixedPrefix` Prompt Caching・構造化出力＋1 回自動修復・軽量 1 往復リファイン・役割プロファイル・実行履歴永続化・並列比較・一括バッチ点検）を接続し、実制作の翻訳・収録工程を AI 共作で大幅に底上げする。
+
+> 本仕様は、着工前 3 者並列 `/tri-review`（Gemini・Codex・Claude）の指摘（出自述語分離・トランザクション補償ロールバック・人間訳上書き防止・`AI_WINDOW` 同期＆下書き競合防止・単発 1 チャンク完結＆言語別チェックポイント＆欠落 ID `Partial` 再試行・`{=式}` 表現と `plaintext.rs` 整合・動的トリム可能コンテキスト節・未保存章ガード）をすべて反映済み。
+
+---
+
+### 共通土台：実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）の出自・安全書込・クロスウィンドウ同期
+
+Wave 3 の `T6-11`・`T6-12` は、以下の共通土台を共有する：
+
+1. **実制作ファイル専用出自述語と一覧・CSV・バッジ統合（`crates/scn-core/src/provenance.rs`・`app/src-tauri/src/export.rs`・`crates/scn-cli/src/main.rs`）**
+   - 既存の `is_field_file()` は **Markdown フロントマター対象（`concept.md`・`bible/entries/*/*.md`・`ideas/*.md`・`plot/*.md`）専用のまま広げない**（MCP エントリ編集やフロントマター書換の安全境界を厳守する）。
+   - JSONL 記録形式（`Record { line: "", file: Some("i18n/<lang>.yaml" | "notes/comments.yaml"), key: Some("<line_id>"), origin, task, model, at }`）を再利用しつつ、専用述語 `is_production_file(file: &str) -> bool`（`notes/comments.yaml` および `i18n/<lang>.yaml`［`is_valid_lang` 検証済み］）と YAML 対応の値読取関数（`production_field_value`、シンボリックリンク拒否）を新設する。
+   - `provenance_production_rows(root, provenance)` を追加し、`ai_lines` IPC（`production_counts` を `field_counts` と分けて返却し、`fields` マップへ実制作ファイル行も含める）・`export/provenance.csv`・`scn provenance` CLI・`ExportScreen`（「翻訳・行メモの、AIが書いた項目」を明示表示）へ統合する。
+   - フロントエンドは `aiFieldMap` を `App.tsx` → `EditorWorkspace` → `ContextPanel` → `LineNotesPanel` へ配線し、`set_comment` / `set_translation` / `adopt_*` / `restore_production_file` 後に `bumpProvenance()` を呼んで即座にバッジ更新する。
+2. **作品内シンボリックリンク拒否＋トランザクション補償ロールバック＋1 手 Undo（`crates/scn-core/src/workspace.rs`・`i18n.rs`・`comments.rs`）**
+   - `ensure_inside_root` は作品内シンボリックリンクを辿るため、`cache.rs` 同等の `symlink_metadata` ベースの非シンボリックリンク検証を `i18n/`・`notes/`・対象 YAML・`ai/provenance.jsonl` の読込・書込・削除前に適用する。
+   - 採用（`adopt_translations` / `adopt_comments`）は、事前に YAML 非破損・`ai/provenance.jsonl` 書込可否＆非シンボリックリンク・元のファイルバイト列（`before`）・変更対象キーの既存出自（`prior_provenance`）をプリフライト確保し、全採用行を 1 回の原子的 YAML 置換で書き出した後に `append_provenance` を実行する。`append_provenance` が失敗した場合は `safe_rollback_write` / `safe_rollback_remove` で YAML と `settings_written` 監視抑制状態を対称補償し、ロールバック自体が失敗した場合や途中外部編集が割り込んだ場合も明示エラーで報告する。
+   - **1 手 Undo（`Workspace::restore_production_file`）**：対象パスが `is_production_file` であること、`expected_session_id` 一致、ブランチ自律実行排他、`prior_provenance` の全件が対象ファイル＆変更キーに厳格一致すること、現行ディスクが `after` と完全一致することを検証したうえで、`before` への復元（新規作成の取り消し時はファイル削除＋**自己削除の監視抑制登録**で偽の「外部変更」警告を防止）＋出自ロールバック（失敗時は対称補償）を実行する。共通フロント Undo ユニオン（`ComparePanel` の `CompareUndo`、`HistoryView` の `LocalUndo`、両ワークベンチ）へ `production` バリアントを追加する。
+3. **未保存章ガード・楽観的競合検知・`AI_WINDOW` ⇔ `"main"` 双方向同期（`production.rs`・`AiWindow.tsx`・`aiWindowSync.ts`・`LineNotesPanel.tsx`）**
+   - **未保存章（dirty / 外部競合）ポリシー**：AI 生成（単発・バッチ・比較）および AI 採用（`adopt_translations` / `adopt_comments`）は、対象章に未保存編集または未解決の外部競合がある場合は保存を促して拒否する（未保存メモリ由来の `source_hash` がディスク YAML へ書き込まれるのを防止）。手動保存 `set_translation` は執筆フローを止めないよう許可するが、対象章が未保存／競合中は `source_hash` を付けず `Unmeasured` として保存し、画面に控えめな注意を表示する。
+   - **手動保存コマンドの楽観的競合検知**：`set_comment` および非同期化した `set_translation` に任意の `expected_session_id`・`expected_current` 引数（UI からは必須送信、既存 CLI／テスト互換は維持）を追加し、別窓採用や外部編集で値が変わっていた場合は無断上書きを拒否する。
+   - **クロスウィンドウ同期と下書き競合 UI**：`AiWindowMutation` に `{ kind: "notes", session_id, file, lang? }` を追加し、`AiWindowContext`（`aiWindowSync.ts`）に `notesVersion` およびハンドオフ用 `{ requestedTask?, requestedScene?, requestedLang?, requestedSeq? }` を追加する。`AiWindow.tsx` の `case "notes"` で `notesVersion` 更新を受信し、`App.tsx` でも `AiWindowMutation::Notes` 受信時に `notesVersion` と `provenanceVersion` を更新する。`LineNotesPanel` の未保存下書きは「編集開始時の基準値（baseline）」を保持し、`notesVersion` 更新でディスク側の値が基準値と食い違った場合は、下書きで黙って上書きせず非破壊の競合通知（最新を採用／自分の下書きを維持）を表示する。
+4. **共有実制作プランナ・`ContextSources` スナップショット・0 件ショートサーキット・関係性動的節（`crates/scn-core/src/ai/production.rs`・`context.rs`・`task.rs`・`run.rs`）**
+   - `ContextSources` に凍結済みの翻訳・コメントスナップショットを保持（破損 YAML は即 fail-closed 拒否し、空マップとして誤分類しない）し、単発・比較・バッチ・CLI 文脈プレビューが共通のプランナ（`plan_translation_task` / `plan_acting_notes_task`）を通る設計にする。
+   - 対象行が 0 件の場合はエラー／失敗履歴にせず、モデル解決・クラウド送信確認・LLM 呼出の前に型付き **`NoTargets { reason }`** を返してトークン消費ゼロで正常終了する。
+   - `translate_scene` / `acting_notes` で `route`（JSON リクエスト）が欠落・不正な場合は黙って元タスクへフォールバックせず必ずエラーにする（Tauri・CLI 双方）。
+   - **トリム可能な動的文脈節（`context.rs`）**：`SECTION_ORDER` と `TRIM_ORDER` に専用の動的節（`scene_relationships`・`scene_existing_translations`［最大 12 件の近傍 `Fresh` 訳］・`scene_existing_comments`［既存メモ参照］）を追加し、無制限な参考情報をトリム不能な `task.prompt` へ詰め込んで 8K ローカルモデルの `BudgetTooSmall` を招くのを防ぐ。関係性抽出は `Entry::outgoing_refs` ベース（2 端点がシーン内登場キャラに一致するものを優先、登場キャラ 1 名以下なら 1 端点一致も許容）とし、`!(fixed_prefix && task.context.contains(&ContextItem::Terms))` のときのみ動的添付＋組み立て済み `terms` とエントリパス単位で重複排除する。`entry_context` も更新して `BibleScreen` の「AI に渡す内容」開示を正確にする。
+   - **5 系統全対応と送信前開示**：OpenAI 互換 API（`strict: true`）・Anthropic API（`output_config.format`）・Codex CLI（`strict_schema`）・AGY CLI（基底スキーマ）・Claude Code CLI（通常 JSON 指示＋1 回自動修復）の 5 系統すべてで構造化出力 ON/OFF・nullable 項目・崩れた応答の修復をテストする（ネイティブ `Provider::Gemini` は見送り継続）。クラウド送信確認（`ai_prepare` / 比較 / バッチ）では実効送信先と含まれる実制作情報カテゴリ（既存訳・既存演出メモ・関係性）を明示開示する。
+
+---
+
+### T6-11 キャラ設定・用語集・関係性つきの AI 多言語翻訳（`i18n/<lang>.yaml` 連携）
+
+**目的**：登場キャラの一人称・口調・関係性・作品用語集・直前文脈を踏まえて、未訳行／原文変更行のみを高品質に翻訳提案し、単一シーン（チャンク単位）および章／ルート／作品全体バッチの両方で差分確認・人間訳保護・選択採用・1 手 Undo まで一貫して行えるようにする。
+
+**設計**
+1. **`i18n.rs` 基盤拡張：統一再帰行抽出・正規化原文ハッシュ・4 状態＋重複検知（`crates/scn-core/src/i18n.rs`・`workspace.rs`）**
+   - **統一再帰行抽出（`collect_translatable_lines`）**：既存の `collect_translatable_ids` と同じく `Op::If`・`Op::Choice` 本体も再帰走査し、`Op::Say`（`speaker`・`display_name`・`style`・`text: Vec<IrInline>`）・`Op::Narrate`（`text`）・`Op::Choice`（`line_id` と `prompt` が両方ある問いかけ＋各 `IrOption.text`）を IR 順に抽出する。ステータス計算・翻訳生成・採用検証・履歴再照合のすべてがこの単一関数を共有する。
+     - 作品全体で重複する `line_id`（E301）は `Ambiguous` として抽出対象・採用対象から安全除外し、警告・`duplicate_ids` へ報告する。
+     - ※ 選択肢の問いかけ文（`Choice.prompt`）は `i18n` 進捗・翻訳対象に含める一方、現行 `plain_text_with_translations` が選択した選択肢ラベルのみを出力する仕様であることは UI・仕様書へ明記する。
+   - **正規化原文ハッシュ（`line_source_hash(line: &TranslatableLine) -> String`）**：
+     - 行種別（`say` / `narrate` / `choice_prompt` / `choice_option`）・話者 ID・`display_name`・`style`（通常台詞⇔心の声の変更を検知）・意味インライン列（`Text`・`Ruby`・`Emphasis`・`Interpolation { expr_text }`・`LineBreak`）のみから FNV-1a 64-bit 16 桁 hex を算出する。
+     - **演出専用インライン（`Wait`・`PageBreak`・`Se`・`Speed`）はハッシュに含めない**（間や効果音の微調整だけで大量の確定訳が偽 `Stale` になるのを防ぐ）。
+   - **正規訳文表現と `{=式}` 検証（`plaintext.rs` 100% 互換）**：
+     - `i18n/<lang>.yaml` に保存する訳文の正規表現を **「平文テキスト＋改行 `\n`＋原文どおりの `{=式}` 埋め込みのみ」** と定義する（ルビ `｜《》`・傍点 `《《》》`・演出命令 `{w}`/`{p}`/`{se}`/`{speed}` は翻訳プロンプトで出力禁止とし、`plaintext.rs` の `escape(tr)` による文字化け・生コマンド露出を防ぐ）。
+     - 検証器は原文と訳文の `{=…}` を **多重集合（multiset）** として比較し、欠落・余剰・式改変・混入した演出命令や `《` を `warnings: Vec<String>` として差分カードへ明示警告する。
+   - **既存 `i18n/<lang>.yaml` 互換・4 状態分類・行単位状態 API**：
+     - `StoredTranslation::Structured` は `source_hash: Option<String>` を未知キー `extra` から独立して解析・保持する。`source_hash` は 16 桁小文字 hex のみ有効とし、不正形式は `Unmeasured` 扱い＋診断メッセージを出す。空白のみの値は `Untranslated` に統一する。
+     - 4 状態（`TranslationLineState`）：`Untranslated`（不在 / `Null` / 空白のみ）・`Stale`（有効 `source_hash` があり現行ハッシュと不一致）・`Fresh`（一致）・`Unmeasured`（平文や `source_hash` なし／不正形式の既存訳）に加え重複行は `Ambiguous`。
+     - `TranslationStatus` に `stale_lines`・`unmeasured_lines`・シーン別 `stale`/`unmeasured` に加え、バックエンド計算の **`stale_ids: Vec<String>`・`unmeasured_ids: Vec<String>`・`duplicate_ids: Vec<String>`** を追加する（TypeScript 側へ IR ハッシュ計算を重複実装せずに `LineNotesPanel` の現在行 `Stale` バッジを駆動する）。
+     - 手動保存（公開 `i18n::set_translation` 署名は後方互換維持し `set_translation_with_hash` を追加）：クリーンな章の通常行なら現行 `line_source_hash` を `{ text, source_hash }` で更新、孤立／重複／未保存章なら `source_hash` を付与・残存させない。`ai` 由来行の編集は `ai-edited`、空文字削除時は `human` を `ai/provenance.jsonl` へ記録する。既存 YAML に `#` コメントが含まれる場合は全再書込でコメントが消える旨を採用前警告に表示する。
+   - **人間訳保護の採用契約（`Workspace::adopt_translations`）**：
+     - **生成対象と既定の一括採用対象を明確分離**し、バックエンドで強制する：
+       - 既定の一括採用（`allow_replace_protected: false`）で自動許可されるのは **「未訳（不在／`Null`／空）」** または **「`Stale` かつ最新出自が `ai`」** の行のみ。
+       - 既存訳が **`human`・`ai-edited`・出自不明（`Unmeasured` 等）** の行は、警告ゼロであっても一括採用で上書きせず、UI で個別チェック＋明示置換フラグ（`allow_replace_protected: true`）を付けた行のみ採用する。
+     - 採用リクエスト各項目はバックエンドが送信時に凍結した不変ベースライン（`expected_source_hash`・`expected_current_text`・`expected_origin`）と現行ディスク／IR を照合し、重複 `line_id`・未保存章・原文変更・途中手動編集をすべて fail-closed で検証する。
+
+2. **AI タスク定義 `translate_scene`・単発 1 チャンク完結・構造化出力・履歴（`crates/scn-core/src/ai/`）**
+   - **新組み込みタスク `translate_scene`（`crates/scn-core/templates/ai/translate_scene.yaml`）**：
+     - `level: propose`、`output: translations`（`TaskOutput::Translations`）、`model: cloud`、`default_role_for_task` は `ModelRole::Writing`、`target_lang: Option<String>` を `AiTask` へ保持。
+     - `context`: `concept`, `style`, `characters`, `terms`, `previous_summaries`, `scene`。
+     - `scaffold::TEMPLATES`（38→40）・`builtin_tasks()`（29→31、`houkago` 30→32、サンプル一致 19 は不変、`schemas` 11→13）で自動補完（`samples/` 無変更）。
+   - **単発 1 チャンク完結プロトコル（`TranslateRequest`）**：
+     - `{ kind: "translate_scene", lang: String, lang_label?: String, mode: "untranslated_and_stale" | "include_unmeasured" | "all_lines", line_ids?: Vec<String>, instructions?: String }`
+     - 単発実行（`ai_prepare` / `ai_run` / `ComparePanel` / `RefineBar` / `streaming.ts`）は **常に「1 リクエスト＝1 チャンク」** を維持する（1 ダイジェスト＝1 クラウド確認＝1 実行＝1 履歴の契約を崩さない）。
+     - チャンク上限は **「最大 40 行 かつ 原文文字数／出力トークン予算上限（既定 ~2,400 文字・`output_tokens` 連動）」** の両方で決定し、出力上限切れ（`max_tokens` で修復不能になる問題）を防ぐ。長大シーンでは単発画面に「次のチャンク（残り N 行）を翻訳」と「このシーンを全チャンク一括翻訳（バッチ `BatchScope::Scene` へ切替）」の両方を提示する。
+   - **構造化出力スキーマ・欠落 ID 検知・不変ベースライン・履歴**：
+     - スキーマ：`{"translations": [{"line": string, "text": string, "note": string | null}]}`（`required` は `run.rs:575-580` 規約準拠で `strict_schema` / `anthropic_schema` / AGY すべて通過）。
+     - パース後検証：対象 `line_ids` 外の偽 ID・重複 ID・空白訳文を除外して `unread` へ記録し、さらに **`missing_line_ids = requested_ids − accepted_ids`** を必ず算出する。非空チャンクで応答が空（`ExplicitEmpty`）なら失敗扱い、一部欠落時は `missing_line_ids` を明示警告し欠落行のみの再試行を可能にする。
+     - バックエンドが `RunOutcome` の各提案へ送信時スナップショット由来の不変ベースライン（`source_hash`・`source_text`・`baseline_text`・`baseline_origin`・`warnings`）を必須添付する。
+     - `HistoryTarget` へ `lang: Option<String>`、`HistoryPayload::Translations { lang, scene, items }`（`<think>` 除去、`instructions` / 生 `route` は非保存）を追加。`ai_history_get` で現行 IR／YAML と再照合し、ベースライン欠落や `payload_omitted` はコピー専用にする。
+
+3. **章・ルート・作品全体（＋単一シーン全チャンク）の一括翻訳バッチ（`crates/scn-core/src/ai/translate_batch.rs`・`app/src-tauri/src/ai_production.rs`）**
+   - 対象範囲は `TranslateBatchScope`（`Scene` / `Chapter` / `Route` / `Project`）＋`lang`＋`mode`（既定 `untranslated_and_stale`）＋`skip_stubs`（既定 `true`）＋任意 `instructions`。
+   - **原則：バッチ実行中は `i18n/<lang>.yaml` へ一切自動書込しない**。
+   - **言語別独立チェックポイント（`.cache/ai-translate-batch-<lang>.json`）とサイズ上限**：
+     - `cache.rs` 経由で **言語ごとに独立保存**（`zh-CN` を開始しても未採用の `en` 案を消さない）。未採用の提案が残っている同言語で新規開始する場合は明示確認を必須とする。
+     - 書込前に直列化サイズを検証し 16 MiB 上限未満を保証（超過時は保存失敗を明示通知し、既存読取可能状態を壊さない）。
+     - 計画時（`ai_translate_batch_plan`）に `i18n/<lang>.yaml` のハッシュも含む不変プランを登録し、各チャンクの **凍結 `line_ids` 集合**・チャンクキー（`lang + scene_id + chunk_line_ids_hash`）・各行の不変ベースライン（`source_hash`・`baseline_text`・`baseline_origin`）・行状態（`pending / adopted / rejected`）を保持する。
+     - **一部採用後の再開＆欠落行 `Partial` 再試行**：再開用 `input_digest` には同シーンの可変な既存確定訳を含めず、計画時の対象 `(line_id, source_hash)`＋静的文脈＋`instructions_hash`＋`execution_signature` から算出する。すでに現行 YAML で `Fresh` 化（採用済み）の行はスキップし、一部欠落チャンクは **`Partial`** として有効提案を保持したまま `missing_line_ids` のみ再試行する。
+   - **種別付きプロセス排他（`AppState.batch`）**：`BatchRunning`・`BatchActiveRun`・`ai-batch-changed` に `kind: BatchKind`（`Inspect` | `Translate { lang }`）を導入し、`auto → batch` の固定ロック順を保ちつつ点検バッチ UI と翻訳バッチ UI が互いの実行状態を誤表示しないようにする。
+   - **集約差分レビュー＆選択採用**：全シーンの提案を現行 IR・現行 YAML・最新出自と再照合し、陳腐化・途中編集競合・人間訳保護・`{=式}` 警告・欠落行バッジを明示したうえで「チェック選択採用」「シーン単位採用」「安全な未訳／AI旧訳のみ一括採用」＋1 手 Undo で反映する。
+
+4. **UI 統合（`LineNotesPanel.tsx`・`TranslationWorkbench.tsx`・`AiScreen.tsx`・`AiWindow.tsx`・`ComparePanel.tsx`・`HistoryView.tsx`）**
+   - **`LineNotesPanel.tsx`**：言語進捗に `未訳`・`要再翻訳（stale）` バッジを表示（言語未作成時でもワークベンチ起動可）。現在行が `stale_ids` に含まれれば「原文が変更されています（要再翻訳）」、AI 出自なら `AI` / `AI編集` バッジを表示。「このシーンを AI 翻訳」から `{ task: "translate_scene", scene, lang }` を `AiScreen` / `AI_WINDOW` へ引き継ぐ。
+   - **`TranslationWorkbench.tsx`**：1 シーン翻訳（1 チャンク＋次チャンク／全チャンクバッチ切替・`RefineBar`［チャンク／行単位フォーマッタ追加］・ストリーミング・`ComparePanel`［`externalCompareRequest` 経由、`isStandaloneCompareTask` は `false`］・`HistoryView`）と一括翻訳バッチをシームレスに切替可能。各行の訳文インライン編集・キーボード確定／キャンセルはすべて `isComposingKey` で IME 安全にし、`tokens.css` 規約を厳守する。
+
+**完了条件**
+- [x] `i18n.rs` / `provenance.rs` / `workspace.rs` の統一再帰抽出・`line_source_hash`（演出インライン非含有・`style`/`display_name` 含有）・4 状態＋`stale_ids`/`unmeasured_ids`/`duplicate_ids`・`is_production_file` 分離（`is_field_file` 不変）・非シンボリックリンク検証・人間訳保護付き `adopt_translations`・出自追記失敗ロールバック注入テスト・`restore_production_file`（自己削除監視抑制・`prior_provenance` 検証・ロールバック注入）の Rust テストがある
+- [x] `translate_scene` の共有プランナ・破損 YAML 拒否・未保存章拒否・0 件 `NoTargets`・`scene_relationships`/`scene_existing_translations` 動的トリム節＆`entry_context`・1 チャンク上限（行数＋文字数）・`translations_schema` 5 系統互換（構造化 ON/OFF・nullable・修復）・`{=式}` 多重集合警告・`missing_line_ids` (`Partial`)・履歴不変ベースライン往復・言語別翻訳バッチ（`FixedPrefix`・一部採用後再開・16 MiB 上限・`BatchKind` 排他・ゼロ自動書込）・`scn ai context` CLI の Rust 結合テストがある
+- [x] `model.ts` / `history.ts` / `compare.ts`（`never` 網羅化）・`refineFormat.ts`・`LineNotesPanel`（`stale_ids`・出自バッジ・下書き競合 UI・起動ハンドオフ）・`TranslationWorkbench`・`ComparePanel`・`HistoryView`・`AiWindow` 双方向同期・`ExportScreen`・IME (`isComposingKey`)・`tokens.css` のフロント単体テストが通る
+- [x] `docs/spec/project-files.md`・`docs/guide/scn.md`・`docs/guide/app.md` の更新、およびテンプレート／組み込みタスク件数テスト（`TEMPLATES` 38→40、組み込み 29→31、`houkago` 30→32、サンプル一致 **19** 不変、スキーマ 11→13）が通る
+
+---
+
+### T6-12 収録演技メモ（行コメント `notes/comments.yaml`）の AI 提案と選択採用
+
+**目的**：登場キャラ設定とシーン前後の流れ（感情の起伏・関係性・既存演出指示）から、台詞行ごとの感情・テンポ・ニュアンス等の収録演技メモ案を生成し、既存の人間の演出メモを壊さずに選択採用できるようにする。
+
+**設計**
+1. **`comments.rs` 基盤拡張：安全な選択採用・冪等追記マージ・混合出自・競合検知（`crates/scn-core/src/comments.rs`・`workspace.rs`）**
+   - `LineComment` の YAML 構造（`{ text, kind, updated_at }`＋未知キー保持）は完全後方互換のまま維持する（`LineNotesPanel`・`script.rs --with-comments` がそのまま連動）。
+   - **出自記録と混合出自規則（`ai/provenance.jsonl`）**：`file: Some("notes/comments.yaml"), key: Some("<line_id>")` で共通土台を使用。
+     - 新規作成・明示置換で AI 案を書き込んだ行：`origin: "ai"`
+     - 人間メモまたは `ai-edited` メモへ AI 案を追記マージした行：人間文と AI 文の混合のため **`origin: "ai-edited"`**
+     - 既存の `Workspace::set_comment` で `ai` 行を人が編集したら `ai-edited`、削除したら `human` を記録。
+   - **既存メモ保護の 3 モード（`CommentAdoptMode`）と冪等性**：
+     - `SkipIfExists`：既存メモがある行はスキップ（既定の一括安全動作）。
+     - `Append`（冪等追記マージ）：正規化比較で同一提案が既に `existing.text` に含まれていれば重複追記せず `AlreadyPresent` としてスキップ。未含有なら改行区切りで追記し、既存 `kind` を維持する（既存 `kind` が `"収録"` 以外のときのみ先頭に `【収録】` ラベルを付け、既存 `kind == Some("収録")` のときは二重ラベルを避ける；`kind` 未設定時は `"収録"` を付与）。
+     - `Replace`（明示置換）：ユーザーが明示確認した行のみ新メモ（`kind: "収録"`）で置換。
+   - **安全一括採用＆1 手 Undo（`Workspace::adopt_comments`・`Workspace::restore_production_file`）**：
+     - `T6-11` と共通のトランザクション保護（`expected_session_id`・未保存章拒否・ブランチ自律実行排他・重複 `line_id` リクエスト拒否・非シンボリックリンク検証・現行 IR `line_source_hash` ＆現行 `(text, kind)` 楽観的競合検知・出自追記失敗時ロールバック・1 手 Undo）を適用する。
+
+2. **AI タスク定義 `acting_notes`・厳格な未記入フィルタ・構造化出力・整形（`crates/scn-core/src/ai/`）**
+   - **新組み込みタスク `acting_notes`（`crates/scn-core/templates/ai/acting_notes.yaml`）**：
+     - `level: propose`、`output: acting_notes`（`TaskOutput::ActingNotes`、`#[serde(rename = "acting_notes")]` 明示）、`model: local`、`default_role_for_task` は `ModelRole::Writing`。
+     - `context`: `concept`, `style`, `characters`, `previous_summaries`, `scene`（`terms` を持たないため、共通の動的 `scene_relationships` 節が `FixedPrefix` / `Compact` 双方で確実に添付され、`entry_context` にも開示される）。
+     - クラウド系接続先や役割プロファイルが実効選択された場合は、送信前確認で実効送信先と「既存の演出・収録メモが含まれる」旨を明示開示する。
+   - **構造化リクエスト（`ActingNotesRequest`）と厳格フィルタ**：
+     - `{ kind: "acting_notes", scope: "dialogue_only" | "dialogue_and_narration", only_uncommented: bool, speakers?: Vec<String>, direction?: String, line_ids?: Vec<String> }`
+     - 対象行抽出は `T6-11` と共通の再帰抽出器（`Op::If`/`Op::Choice` 含む、重複 `line_id` 除外）を使用。`scope: "dialogue_and_narration"` かつ `speakers` 指定時は該当話者の台詞のみに絞る。長大シーンは `T6-11` と共通の 1 チャンク上限（最大 40 行＋文字数予算）＋「次のチャンク」で安全処理する。
+     - **`only_uncommented: true` の厳格分離**：既存コメントがある行は読取専用の動的節 `scene_existing_comments`（参考文脈）にのみ載せ、出力許可対象集合（`eligible_line_ids`）からは **完全除外** する。パーサは初回応答・JSON 修復後応答の双方で `eligible_line_ids` 外の行を fail-closed 拒否する。
+     - 対象行 0 件なら LLM を呼ばずに型付き `NoTargets` で正常終了する。
+   - **構造化出力スキーマ（`acting_notes_schema`）・二重括弧回避整形・履歴**：
+     - スキーマ：`{"notes": [{"line": string, "emotion": string | null, "tempo": string | null, "note": string}]}`（5 系統互換＋JSON 自動修復）。
+     - **整形規則（`format_acting_note(emotion, tempo, note)`）**：`script.rs --with-comments` が `[収録] ...` を前置するため、感情・テンポは角括弧 `[...]` を避けて **`（照れ隠し・少し間を置いて）語尾を弱めに、視線を逸らす感じで`** の形式とし、`[収録] [照れ隠し]` の二重角括弧を防ぐ。
+     - `ActingNotes` のスパース応答（一部行のみ提案）は正常な結果として許容しつつ、読取不能（`Unreadable`）と正当な空提案と対象 0 件（`NoTargets`）を明確区別する。
+     - バックエンドが各提案へ不変ベースライン（`source_hash`・`existing_text`・`existing_kind`・`existing_origin`）を必須添付し、`HistoryPayload::ActingNotes { scene, items }`（`<think>` 除去、`direction` / 生 `route` 非保存）として保存・ライブ再照合する。
+
+3. **UI 統合と台本書き出し連動（`LineNotesPanel.tsx`・`ActingNotesWorkbench.tsx`・`AiScreen.tsx`・`ExportScreen.tsx`）**
+   - **`LineNotesPanel.tsx`**：行メモ節に「このシーンの演技メモを AI 提案」ボタンを配置し、`{ task: "acting_notes", scene }` を `AiScreen` / `AI_WINDOW` へ引き継ぐ。`aiFieldMap` から `notes/comments.yaml` の `AI` / `AI編集` バッジを表示。
+   - **`ActingNotesWorkbench.tsx`**：対象シーン・範囲（台詞のみ／台詞＋地の文）・話者絞り込み・未記入行のみ・演出方針メモを指定して実行。地の文を含める選択時は **「台本 CSV/XLSX（`--with-comments`）へ出力されるのは台詞行のみ（地の文のメモはエディタ内参照用）」** と明示注記する。
+   - 結果カードで話者・原文・感情/テンポ・提案メモ（インライン微調整可、IME 安全）・既存メモ比較を並べ、既存メモ行は既定チェックオフ＋`スキップ`／`追記マージ`／`置換` を明示選択。`RefineBar`・ストリーミング・`ComparePanel`（`externalCompareRequest` 経由）・`HistoryView`・1 手 Undo すべてに対応し、`script.rs --with-comments` の CSV/XLSX 出力（複数行・引用符・再収録候補併用）を結合テストで検証する。
+
+**完了条件**
+- [x] `comments.rs` / `workspace.rs` の `adopt_comments`（`SkipIfExists` / 冪等 `Append`＋`ai-edited` 出自 / 明示 `Replace`・重複 `line_id` リクエスト拒否・原文ハッシュ＆現行 `(text, kind)` 楽観的競合検知・出自追記失敗ロールバック注入）・`restore_production_file` 1 手 Undo・`script.rs --with-comments`（CSV/XLSX の複数行・引用符・`[演出]`＋追記・再収録候補併用）の Rust テストがある
+- [x] `acting_notes` の共有プランナ・0 件 `NoTargets`・`only_uncommented: true` 厳格除外（初回＆修復後）・`scene_relationships`/`scene_existing_comments` 動的節＆`entry_context`・`format_acting_note`（二重角括弧回避）・`acting_notes_schema` 5 系統互換・履歴不変ベースライン往復の Rust 結合テストがある
+- [x] `LineNotesPanel`（AI 起動・出自バッジ・下書き競合 UI）と `ActingNotesWorkbench`（話者絞り込み・地の文注記・既存メモ保護 3 モード・インライン編集・選択採用・1 手 Undo・リファイン・比較・履歴・IME 安全・`tokens.css`）のフロント単体テストが通る
+
+---
+
+## Wave 3 設計判断（着工前確認項目 → 合意後に D105 へ記録）
+
+3 者並列 `/tri-review`（Gemini・Codex・Claude）の指摘を反映したうえで、Wave 3 着工前に以下の **6 点** を確認したい（すべて推奨案で進めてよいか）：
+
+1. **`i18n/<lang>.yaml` の `source_hash`・未保存章・人間訳保護のポリシー（`T6-11`）**
+   - **推奨案**：クリーンな章の AI 採用および手動保存時に `{ text, source_hash }`（16 桁 FNV-1a、話者・`display_name`・`style`・本文意味インラインを含め、**待ち時間・効果音・速度・改ページなどの演出専用インラインは含めない**）で保存し、既存の手書き平文や不正ハッシュは `Unmeasured` として区別する。既定の AI 生成対象は **`Untranslated`＋`Stale`** のみ、さらに **既定の一括採用は「未訳」または「`Stale` かつ AI 出自（`ai`）」のみに限定** し、人間訳・`ai-edited`・出自不明の行はバックエンド強制で個別明示確認がない限り上書きしない。対象章に未保存編集があるときは AI 生成・採用を拒否し、手動保存のみ `source_hash` なし（`Unmeasured`）で許可する。
+   - **代替案**：既存平文や人間訳の `Stale` 行も一括採用の対象に含め、未保存バッファの原文ハッシュもそのままディスクへ書き込む。
+2. **訳文に許容するインライン記法と `plaintext.rs` 互換性（`T6-11`）**
+   - **推奨案**：`i18n/<lang>.yaml` の正規訳文表現を **「平文テキスト＋改行 `\n`＋原文どおりの `{=式}` 埋め込みのみ」** とし、翻訳プロンプトでルビ `｜《》`・傍点・演出命令（`{w}`/`{p}`/`{se}`/`{speed}`）の出力を禁止、パーサ側で `{=式}` の多重集合一致と混入記法を警告する。既存の `plain_text_with_translations`（`escape(tr)` のみ適用）を壊さず 100% 互換を維持する（選択肢問いかけ文は翻訳管理対象としつつ、通読テキスト書き出しでは現行どおり選択した選択肢のみ出力する旨を明記）。
+   - **代替案**：`plain_text_with_translations` 側を拡張して訳文内のルビ・傍点・`{=式}` 評価パーサを新設する。
+3. **長大シーンの単発翻訳チャンク方式と、言語別一括翻訳バッチ（`T6-11`）**
+   - **推奨案**：AI は共作者の原則に従い、バッチ実行中は `i18n/<lang>.yaml` へ自動書込しない。単発 `translate_scene`（`ai_prepare`・`ComparePanel`・`RefineBar`）は **1 リクエスト＝1 チャンク（最大 40 行かつ文字数／出力トークン予算上限）** に固定してクラウド確認ダイジェスト・ストリーミング・リファインの整合を守り、長大シーンは「次のチャンク」または **バッチ（`BatchScope::Scene`）への 1 クリック切替** で全行処理する。バッチチェックポイントは **言語別に独立保存（`.cache/ai-translate-batch-<lang>.json`、16 MiB 上限検査つき）** し、未採用案が残っているときの破棄は確認必須、計画時に凍結した行 ID 集合＋行別状態（`pending`/`adopted`/`rejected`）＋欠落 ID の **`Partial` 部分再試行** で一部採用後の再開も壊れないようにする。`AppState.batch` には `Inspect | Translate { lang }` 種別を追加して排他しつつ UI 表示を分離する。
+   - **代替案**：単発 `ai_run` 内部で複数チャンクを連続実行し、バッチチェックポイントは全言語共通の 1 ファイルで上書き運用する。
+4. **収録演技メモ（`notes/comments.yaml`、`T6-12`）の対象範囲・既存メモ保護・整形・混合出自**
+   - **推奨案**：既定は **台詞行のみ（`dialogue_only`）かつ未記入行のみ（`only_uncommented: true`）** とし、既存コメント行は読取専用の参考文脈にのみ載せて出力パーサ（初回＆修復後）で厳格除外する。採用時は既定 `SkipIfExists`、明示選択時は **冪等な `Append`（同一内容なら重複追記しない・既存 `kind` 維持・人間メモへの追記は `origin: "ai-edited"` と記録）** または `Replace` を選択可。メモ整形は `script.rs` の `[収録]` との二重角括弧を避け **`（感情・テンポ）本文`** とする。地の文メモを含める場合は「台本 CSV/XLSX へ出力されるのは台詞行のみ」と UI に明示する。
+   - **代替案**：既存コメント行も常に生成対象へ含め、追記マージも `origin: "ai"` として記録する。
+5. **実制作ファイルの出自統合・トランザクション補償・クロスウィンドウ同期（`T6-11`・`T6-12` 共通）**
+   - **推奨案**：`ai/provenance.jsonl` の既存 JSONL 記録形式と `builtin_tasks()` 自動補完（`samples/` 無変更）を再利用する一方、既存の Markdown 用 `is_field_file()` は広げず **専用述語 `is_production_file()`＋YAML 値読取** を新設して `ai_lines`・`export/provenance.csv`・`scn provenance`・`LineNotesPanel` バッジへ安全統合する（`ExportScreen` では翻訳・行メモ件数を企画書・設定DB件数と区別して表示）。採用・1 手 Undo（`restore_production_file`）では作品内シンボリックリンク拒否と出自追記失敗時の対称ロールバックを必須化し、`AI_WINDOW` ⇔ `"main"` の `notes` 双方向同期と `LineNotesPanel` の下書き基準値による競合通知＋手動保存の楽観的競合検知を備える。
+   - **代替案**：既存の `is_field_file()` をそのまま YAML へ拡張し、手動保存には楽観的競合検知を入れない。
+6. **クラウド送信時の実制作情報開示（`T6-11`・`T6-12` 共通）**
+   - **推奨案**：`acting_notes` は既定 `model: local`、`translate_scene` は既定 `model: cloud`（役割プロファイルで変更可）とし、クラウド接続先が実効選択された場合は、既存の送信前確認ダイアログに **実効送信先・含まれる実制作情報カテゴリ（既存訳・既存演出メモ・キャラ関係性）** を明示表示して確認する（別個のオプトイン設定は増やさず既存のクラウド確認基盤へ統一）。
+   - **代替案**：既存演出メモのクラウド送信だけ別個の設定トグルを環境設定へ新設する。

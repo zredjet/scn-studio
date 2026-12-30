@@ -44,6 +44,28 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ6 Wave 3：キャラ設定・用語集つきの AI 多言語翻訳 ＆ 収録演技メモの AI 提案（T6-11〜T6-12、D105、人の頼み）
+
+- フェーズ6の Wave 3（T6-11〜T6-12：`docs/plan/phase6.md`）を完了し、フェーズ6（Wave 0〜3）の計画項目をすべて終えた
+- 主な変更：
+  - **T6-11（キャラ設定・用語集つきの AI 多言語翻訳：`translate_scene` ＋ 章/全体バッチ翻訳）**：
+    - `crates/scn-core/src/i18n.rs` に 16 桁小文字 hex の FNV-1a 64-bit 原文ハッシュ（`source_line_hash`：行種別・話者 ID・`display_name`・`style`・本文意味インラインのみを対象とし演出命令は除外）、5 状態分類（`Untranslated` / `Stale` / `Fresh` / `Unmeasured` / `Ambiguous`）、`{=式}` 多重集合照合・演出命令（全角空白含む）／ルビ・傍点混入検査（`validate_translation_text`）、大文字小文字衝突拒否（`ensure_canonical_lang`）、未知拡張キー・BOM・CRLF・未訳 `null` 保持と重複キー／壊れた YAML／シンボリックリンク拒否、選択採用 API（`adopt_translations`、`expected_origin` と `source_hash` CAS 保護、既定安全モードは未訳＋`Stale` かつ `ai` 出自のみ）、1 手 Undo（`restore_production_file`）を実装
+    - `crates/scn-core/src/provenance.rs` に実制作ファイル専用述語（`is_production_file`）と `value_hash`（外部手動編集の上書き保護用）・`append_records`（`ai/.provenance.lock` ロック付き原子的追記＋失敗時ロールバック対応）を追加し、`scn provenance`・`export/provenance.csv`・アプリの出自バッジへ統合
+    - `crates/scn-core/src/ai/production.rs`・`crates/scn-core/templates/ai/translate_scene.yaml`（`TaskOutput::Translations`）・`context.rs`・`run.rs`・`history.rs` に共有実制作プランナ（80 行／出力予算連動自動チャンク分割、`next_chunk_line_ids` 引き継ぎ、関連キャラの一人称・口調・関係性・用語集・同一シーン確定訳サンプルの動的文脈注入、長大シーン時の対象チャンク前後抜粋縮退、`<think>` 除去＋厳格 JSON パース＋JSON 自動修復、全 5 バックエンド strict schema 対応）を実装
+    - `crates/scn-core/src/ai/translate_batch.rs` に章・ルート・作品全体の一括翻訳バッチ（言語別キャッシュ `.cache/ai-translate-batch-<lang>.json` によるゼロ自動書込・`FixedPrefix` キャッシュ最大化・`Partial` 行単位再試行・`revision` CAS・中断時の途中保存・致命停止／サーキットブレーカー）を実装
+    - `crates/scn-cli/src/main.rs` へ `scn ai context translate_scene` / `acting_notes`（`--lang`・`--mode`・`--line`・`--instructions`・`--all-lines`・`--include-narration`・`--comment-kind`）を追加し、`docs/guide/scn.md`・`docs/guide/app.md`・`docs/spec/project-files.md` を同期
+  - **T6-12（収録演技メモの AI 提案：`acting_notes`）**：
+    - `crates/scn-core/src/comments.rs` に `notes/comments.yaml` の未知拡張キー・BOM・CRLF 保持、重複キー／壊れた YAML／シンボリックリンク拒否、3 モード選択採用（`skip_if_exists`・冪等 `append`［行単位比較＋人間メモ追記時 `ai-edited` 出自］・明示 `replace`）、`expected_origin` 照合、1 手 Undo を実装
+    - `crates/scn-core/templates/ai/acting_notes.yaml`（`TaskOutput::ActingNotes`）と `ai/production.rs` の演技メモプランナ（既定は台詞行かつ未記入行のみ、キャラ設定・関係性・既存コメント参考の注入、台本出力 `scn export script --with-comments` との整合）を実装
+  - **Tauri IPC ＆ フロント UI 統合**：
+    - `app/src-tauri/src/{ai_production.rs, production.rs, state.rs, story.rs, export.rs, ai/tasks.rs, ai/compare.rs, ai/history.rs}` に `adopt_translations` / `adopt_comments` / `restore_production_file`（バックエンド発行単回消費 `undo_token` 検証付き）・`ai_translate_batch_{plan,run,load,mark,clear}`・`translation_status` を実装し、並列比較（最小出力予算で全スロット同一チャンク凍結）・実行履歴（再採用・Undo）・`AI_WINDOW` 排他ロック／プロジェクト切替クリア・`ai_lines`／`export_provenance` のロック解放後解析へ統合
+    - フロント `app/src/ai/{production.ts, ProductionProposalList.tsx, TranslationWorkbench.tsx, ActingNotesWorkbench.tsx, useAiTranslateBatch.ts}`・`ComparePanel.tsx`・`HistoryView.tsx`・`AiScreen.tsx`・`RefineBar.tsx`・`editor/LineNotesPanel.tsx`・`export/ExportScreen.tsx`・`styles/app.css` で翻訳ワークベンチ（1 シーン＋章/ルート/全体一括翻訳バッチ・次チャンク連続実行・単一行インプレースリファイン・ライブ訳文警告・人間訳保護チェック・1 手 Undo）、収録演技メモワークベンチ（3 採用モード・既存メモ比較・台本出力連携）、および行パネルの競合検出・再読込・直接誘導動線を実装
+  - 品質レビュー（`/tri-review`：Rust コア／CLI と Tauri／フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust コア／CLI**：`i18n.rs` の大文字小文字言語コード衝突検知・`source_hash` 無意味差結合・プロンプトなし `@選択` 行 ID 重複検知・全角空白 `{w　0.5}` 検査・`comments.rs` の引用符内 `#` 誤検知修正と行単位 `merge_append_comment`・`provenance.rs` の `value_hash` 外部編集保護と `ai/.provenance.lock` ポストプリフライト失敗ロールバック・`production.rs` の明示 `line_ids` 80 行チャンク化・重複シーン ID 拒否・`<think>` 除去・壊れた YAML ライブ検査・`@もし` のみ非スタブ判定・`translate_batch.rs` の `AllLines`/`Partial` 再開・`instructions` 継承／変更検知・CAS クリア／マーク・チャンク間キャンセル永続化
+    - **Tauri IPC**：`state.rs` の単回消費 `production_undo_tokens` と `clear_all_prepared` への `translate_batch_plans` 追加、`ai_production.rs` の `resume: true` 時未保存章検査・計画／実行／チャンク毎ライブ接続／クラウド確認／セッション検証・完了後ライブ再読込・実行中マーク拒否＋`ai-batch-changed` 送出、`production.rs` の `with_ir` 跨ぎプロジェクト指紋競合検知と `create_language` セッション検証、`export.rs` のミューテックス解放後 `with_ir` 化、`history.rs` の `read_provenance` エラー伝播
+    - **フロント UI**：`ProductionProposalList.tsx` の再描画時ドラフト消失修正（`resetKey` 基準＋非破壊プルーニング）・ライブドラフト警告・`safeOnly` の採用済/却下済除外・`ComparePanel` 排他採用フック、`TranslationWorkbench.tsx`/`ActingNotesWorkbench.tsx` のクラウド確認バイパス防止・`activePrepareReqRef` 競合防止・`next_chunk_line_ids` 連続実行・単一行リファインのインプレース反映・`requestedLangSeq` 単回適用・クリア／再生成確認、`LineNotesPanel.tsx` の競合検出と `"最新を取り込む"` `draftVersion` 同期・保存失敗時即再読込、`App.tsx` のプロジェクト切替／別窓終了時 `aiWindowRequest` 消去
+  - 確かめたこと：`scripts/check-all` 成功（36 秒、Rust 640 件［`scn-app` 7 件含む］・app 396 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ6 Wave 2：役割別モデルプロファイル・実行履歴永続化・複数モデル並列比較・一括バッチ AI 点検（T6-07〜T6-10、D104、人の頼み）
 
 - フェーズ6の Wave 2（T6-07〜T6-10：`docs/plan/phase6.md`）を完了した
