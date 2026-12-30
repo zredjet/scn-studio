@@ -13,6 +13,11 @@
 
 import { useState } from "react";
 import {
+  type FindingFixAi,
+  FindingFixDrawer,
+} from "../ai/FindingFixDrawer.tsx";
+import { optionsForAiFinding } from "../ai/findingFix.ts";
+import {
   ideaRequestRoute,
   plotCandidatesArg,
   plotRequestArg,
@@ -22,6 +27,11 @@ import {
   type TaskRunner,
 } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
+import { RefineBar } from "../ai/RefineBar.tsx";
+import {
+  plotCandidatesRefineOptions,
+  plotRefineOptions,
+} from "../ai/refineFormat.ts";
 import {
   IdeaBrainstorm,
   type IdeaBrainstormAi,
@@ -134,6 +144,8 @@ interface Props {
   readonly onSelectScene: (id: string) => void;
   /** ルート選択を外側の対象バーで制御する場合（AiScreen ワークベンチ用。T5-04）。 */
   readonly controlledColumn?: boolean;
+  /** Wave 1：プロット点検の指摘カードからの 1 クリック修正ドロワー（T6-06）。 */
+  readonly findingFix?: FindingFixAi;
 }
 
 export function PlotAiPanel({
@@ -152,6 +164,7 @@ export function PlotAiPanel({
   onAdoptSummary,
   onSelectScene,
   controlledColumn = false,
+  findingFix,
 }: Props) {
   const [picked, setPicked] = useState<string | null>(null);
   const key = controlledColumn
@@ -235,6 +248,16 @@ export function PlotAiPanel({
             key={draftResult.run}
             task={ai.draft.id ?? "draft_plot"}
             result={draftResult}
+            refineRunner={ai.draft.runner(
+              draftResult.kind === "ok" && draftResult.request != null
+                ? draftResult.request
+                : request,
+            )}
+            baseRequestKey={
+              draftResult.kind === "ok" && draftResult.request != null
+                ? draftResult.request
+                : request
+            }
             onHide={ai.onHide}
             onAdopt={onAdoptPlot}
           />
@@ -251,6 +274,17 @@ export function PlotAiPanel({
             key={syncResult.run}
             task={ai.sync.id ?? "plot_sync"}
             result={syncResult}
+            refineRunner={ai.sync.runner(
+              syncResult.kind === "ok" && syncResult.request != null
+                ? syncResult.request
+                : plotRequestArg(column.route, ""),
+            )}
+            baseRequestKey={
+              syncResult.kind === "ok" && syncResult.request != null
+                ? syncResult.request
+                : plotRequestArg(column.route, "")
+            }
+            disabledReason={ai.sync.blockedReason ?? null}
             onHide={ai.onHide}
             onAdopt={onAdoptPlot}
           />
@@ -330,6 +364,16 @@ export function PlotAiPanel({
             result={candidatesResult}
             route={column.route}
             sceneOf={sceneOf}
+            refineRunner={ai.alternatives.runner(
+              candidatesResult.kind === "ok" && candidatesResult.request != null
+                ? candidatesResult.request
+                : (candidatesRequest ?? ""),
+            )}
+            baseRequestKey={
+              candidatesResult.kind === "ok" && candidatesResult.request != null
+                ? candidatesResult.request
+                : (candidatesRequest ?? "")
+            }
             onHide={ai.onHide}
             onAdd={onAddCandidate}
             onAdoptSummary={onAdoptSummary}
@@ -346,6 +390,9 @@ export function PlotAiPanel({
         />
         <ReviewResult
           task={ai.review}
+          route={column.route}
+          sceneOf={sceneOf}
+          findingFix={findingFix}
           onHide={ai.onHide}
           onSelect={onSelectScene}
         />
@@ -357,15 +404,21 @@ export function PlotAiPanel({
   );
 }
 
-/** あらすじの下書き・作り直しの結果：書いた、または今／案と採用・却下。 */
+/** あらすじの下書き・作り直しの結果：書いた、または今／案と採用・却下＋軽量リファイン。 */
 function PlotDraftResult({
   task,
   result,
+  refineRunner,
+  baseRequestKey,
+  disabledReason = null,
   onHide,
   onAdopt,
 }: {
   readonly task: string;
   readonly result: RunResult | undefined;
+  readonly refineRunner: TaskRunner;
+  readonly baseRequestKey: string;
+  readonly disabledReason?: string | null;
   readonly onHide: (run: number) => void;
   readonly onAdopt: Props["onAdoptPlot"];
 }) {
@@ -402,10 +455,25 @@ function PlotDraftResult({
       結果を閉じる
     </button>
   );
+  // フロントマターを含まない純粋本文 `result.plotBody` をリファインのベースに使う（PlotDraft::Written でも安全。D103）。
+  const cleanBody =
+    result.plotBody ?? (draft.kind === "proposed" ? draft.proposed : "");
+  const refineOptions = plotRefineOptions(cleanBody);
   if (draft.kind === "written") {
     return (
       <div className="plot-ai-result">
         <p className="hint">空いていたので、{draft.file} に書きました。</p>
+        {refineOptions.length > 0 && (
+          <RefineBar
+            runner={refineRunner}
+            scene={null}
+            baseRequestKey={baseRequestKey}
+            options={refineOptions}
+            refineError={result.refineError ?? null}
+            disabledReason={disabledReason}
+            placeholder="一言足してあらすじを作り直す（確認案として表示されます）"
+          />
+        )}
         {close}
       </div>
     );
@@ -449,6 +517,17 @@ function PlotDraftResult({
           却下
         </button>
       </span>
+      {refineOptions.length > 0 && (
+        <RefineBar
+          runner={refineRunner}
+          scene={null}
+          baseRequestKey={baseRequestKey}
+          options={refineOptions}
+          refineError={result.refineError ?? null}
+          disabledReason={disabledReason}
+          placeholder="一言足してあらすじを作り直す（例：中盤の葛藤を強める）"
+        />
+      )}
     </div>
   );
 }
@@ -620,11 +699,13 @@ function AddTasks({ onAdd }: { readonly onAdd: () => Promise<string | null> }) {
   );
 }
 
-/** 箱の案の結果：前後の案は「ここに足す」（書く行を見せる欄を開く）、差し替えの案は要約の今／案と採用。 */
+/** 箱の案の結果：前後の案は「ここに足す」（書く行を見せる欄を開く）、差し替えの案は要約の今／案と採用＋軽量リファイン。 */
 function CandidatesResult({
   result,
   route,
   sceneOf,
+  refineRunner,
+  baseRequestKey,
   onHide,
   onAdd,
   onAdoptSummary,
@@ -632,6 +713,8 @@ function CandidatesResult({
   readonly result: RunResult;
   readonly route: string | null;
   readonly sceneOf: Props["sceneOf"];
+  readonly refineRunner: TaskRunner;
+  readonly baseRequestKey: string;
   readonly onHide: (run: number) => void;
   readonly onAdd: Props["onAddCandidate"];
   readonly onAdoptSummary: Props["onAdoptSummary"];
@@ -749,18 +832,34 @@ function CandidatesResult({
           {problem}
         </p>
       )}
+      {baseRequestKey !== "" && (
+        <RefineBar
+          runner={refineRunner}
+          scene={null}
+          baseRequestKey={baseRequestKey}
+          options={plotCandidatesRefineOptions(candidates)}
+          refineError={result.refineError ?? null}
+          placeholder="一言足して箱の案を作り直す（例：もう少し意外性のある展開に）"
+        />
+      )}
       {close}
     </div>
   );
 }
 
-/** プロットの点検の結果：指摘と、シーンを選ぶとカードへ移る。 */
+/** プロットの点検の結果：指摘と、シーンを選ぶとカードへ移る＋1クリック修正ドロワー。 */
 function ReviewResult({
   task,
+  route,
+  sceneOf,
+  findingFix,
   onHide,
   onSelect,
 }: {
   readonly task: PlotAi["review"];
+  readonly route: string | null;
+  readonly sceneOf: Props["sceneOf"];
+  readonly findingFix?: FindingFixAi;
   readonly onHide: (run: number) => void;
   readonly onSelect: (id: string) => void;
 }) {
@@ -780,33 +879,54 @@ function ReviewResult({
         <p className="hint">指摘はありません（閉じた指摘は出しません）。</p>
       ) : (
         <ul className="plot-ai-findings">
-          {task.findings.map((f, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 指摘の並びは回ごとに決まる
-            <li key={i}>
-              <span className={`ai-severity ${f.severity}`}>
-                {SEVERITY_LABEL[f.severity]}
-              </span>
-              {f.scene !== null && !f.unresolved ? (
-                <button
-                  type="button"
-                  className="btn-link mono plot-ai-finding-scene"
-                  title="カードへ移る"
-                  onClick={() => {
-                    if (f.scene !== null) onSelect(f.scene);
-                  }}
-                >
-                  {f.scene}
-                </button>
-              ) : (
-                f.scene !== null && (
-                  <span className="mono context-faint plot-ai-finding-scene">
+          {task.findings.map((f, i) => {
+            const fixPlan =
+              findingFix !== undefined
+                ? optionsForAiFinding({
+                    task: task.id ?? "plot_review",
+                    finding: f,
+                    sceneSummary:
+                      f.scene !== null ? (sceneOf(f.scene) ?? null) : null,
+                    route,
+                  })
+                : null;
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 指摘の並びは回ごとに決まる
+              <li key={`${result.run}:${i}`}>
+                <span className={`ai-severity ${f.severity}`}>
+                  {SEVERITY_LABEL[f.severity]}
+                </span>
+                {f.scene !== null && !f.unresolved ? (
+                  <button
+                    type="button"
+                    className="btn-link mono plot-ai-finding-scene"
+                    title="カードへ移る"
+                    onClick={() => {
+                      if (f.scene !== null) onSelect(f.scene);
+                    }}
+                  >
                     {f.scene}
-                  </span>
-                )
-              )}
-              <span>{f.message}</span>
-            </li>
-          ))}
+                  </button>
+                ) : (
+                  f.scene !== null && (
+                    <span className="mono context-faint plot-ai-finding-scene">
+                      {f.scene}
+                    </span>
+                  )
+                )}
+                <span>{f.message}</span>
+                {findingFix !== undefined && fixPlan !== null && (
+                  <FindingFixDrawer
+                    findingKey={`plot-review:${result.run}:${i}`}
+                    originKind="finding_fix"
+                    options={fixPlan.options}
+                    blockedReason={fixPlan.blockedReason}
+                    fixAi={findingFix}
+                  />
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       <button

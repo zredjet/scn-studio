@@ -6,6 +6,8 @@
 import { type KeyboardEvent, useState } from "react";
 import { ideaCount, ideaRequestArg, type TaskRunner } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
+import { RefineBar } from "../ai/RefineBar.tsx";
+import { ideaCandidatesRefineOptions } from "../ai/refineFormat.ts";
 import { isComposingKey } from "../bible/fields.ts";
 import type { IdeaCandidate } from "../core/types.ts";
 
@@ -28,12 +30,14 @@ export interface IdeaBrainstormAi {
         readonly candidates: readonly IdeaCandidate[];
         /** 頼み（`ideaRequestArg` の文字。どの画面から頼んだかを見分ける。T4-38）。 */
         readonly request?: string | null;
+        readonly refineError?: string | null;
       }
     | {
         readonly run: number;
         readonly ok: false;
         readonly message: string;
         readonly request?: string | null;
+        readonly refineError?: string | null;
       }
     | null;
   /** メモにした候補（回と順番の `keyOf`。App が持つので、画面を作り直しても二重に足さない）。 */
@@ -229,17 +233,36 @@ export function IdeaBrainstorm({
         </div>
       )}
       {result?.ok === true && result.candidates.length > 0 && (
-        <div className="ai-actions">
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={busy || picked.length === 0}
-            onClick={addPicked}
-          >
-            {plot ? "選んだものを採用のメモにする" : "選んだものをメモにする"}（
-            {picked.length}）
-          </button>
-        </div>
+        <>
+          <div className="ai-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy || picked.length === 0}
+              onClick={addPicked}
+            >
+              {plot ? "選んだものを採用のメモにする" : "選んだものをメモにする"}
+              （{picked.length}）
+            </button>
+          </div>
+          <RefineBar
+            runner={ai.runner(
+              result.request ??
+                ideaRequestArg(direction, ideaCount(count), route),
+            )}
+            scene={null}
+            baseRequestKey={
+              result.request ??
+              ideaRequestArg(direction, ideaCount(count), route)
+            }
+            options={ideaCandidatesRefineOptions(result.candidates)}
+            refineError={result.refineError ?? null}
+            disabledReason={
+              ai.otherRunning ? "ほかのタスクを実行しています" : null
+            }
+            placeholder="一言足してネタを作り直す（例：もう少し日常寄りにする）"
+          />
+        </>
       )}
       {message !== null && <p className="context-faint">{message}</p>}
     </section>

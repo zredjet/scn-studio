@@ -6,6 +6,11 @@
 import { useState } from "react";
 import { type FieldDecision, FieldProposals } from "../ai/FieldProposals.tsx";
 import {
+  type FindingFixAi,
+  FindingFixDrawer,
+} from "../ai/FindingFixDrawer.tsx";
+import { optionsForAiFinding } from "../ai/findingFix.ts";
+import {
   connectionBlocker,
   type FindingRecord,
   type TaskRunner,
@@ -67,6 +72,8 @@ interface Props {
   readonly draft: ConceptDraftAi;
   /** ネタ出し（T4-29）。 */
   readonly brainstorm: IdeaBrainstormAi;
+  /** Wave 1：問い返し指摘カードからの企画書追記案ドロワー（T6-06）。 */
+  readonly findingFix?: FindingFixAi;
 }
 
 export function AiAside({
@@ -82,6 +89,7 @@ export function AiAside({
   onSkeleton,
   draft,
   brainstorm,
+  findingFix,
 }: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -147,6 +155,22 @@ export function AiAside({
                   閉じる
                 </button>
               </div>
+              {findingFix !== undefined &&
+                (() => {
+                  const fixPlan = optionsForAiFinding({
+                    task: f.task,
+                    finding: f.finding,
+                  });
+                  return (
+                    <FindingFixDrawer
+                      findingKey={`concept-q:${f.id}`}
+                      originKind="finding_fix"
+                      options={fixPlan.options}
+                      blockedReason={fixPlan.blockedReason}
+                      fixAi={findingFix}
+                    />
+                  );
+                })()}
             </div>
           ))}
         </section>

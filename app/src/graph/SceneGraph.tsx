@@ -24,6 +24,7 @@ import {
   useStore,
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import type { RunResult, TaskRunner } from "../ai/model.ts";
 import { branchTargetText, proposalLetter, resultKey } from "../ai/model.ts";
 import { bodyOfText } from "../bible/fields.ts";
@@ -104,6 +105,7 @@ const edgeTypes = { labeled: LabeledEdge };
 
 interface Props {
   readonly projectRoot: string;
+  readonly sessionId?: number | null;
   readonly summary: Summary;
   readonly checks: readonly IrDiagnostic[];
   readonly level: GraphLevel;
@@ -159,6 +161,8 @@ interface Props {
     readonly route: string | null;
     readonly seq: number;
   } | null;
+  /** Wave 1：プロット点検指摘カードからの 1 クリック修正ドロワー（T6-06）。 */
+  readonly findingFix?: FindingFixAi;
 }
 
 /** フロー図の AI の分岐案（T3-10）。 */
@@ -262,6 +266,7 @@ function FitOnLoad({
 
 export function SceneGraph({
   projectRoot,
+  sessionId = null,
   summary,
   checks,
   level,
@@ -289,6 +294,7 @@ export function SceneGraph({
   shown,
   plotAi,
   focusSynopsis = null,
+  findingFix,
 }: Props) {
   /**
    * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
@@ -486,9 +492,12 @@ export function SceneGraph({
     label: string,
     changes: readonly FileChange[] | undefined,
     layout: UndoEntry["layout"] = null,
+    priorFieldProvenance?: UndoEntry["priorFieldProvenance"],
   ) => {
     if (changes === undefined) return;
-    setUndo((u) => pushUndo(u, { label, changes, layout }));
+    setUndo((u) =>
+      pushUndo(u, { label, changes, layout, priorFieldProvenance }),
+    );
   };
   /** 動かした・消した・戻した章をエディタと表示に入れる。メモを書いたら企画の画面に知らせる。 */
   const applyEdited = (
@@ -592,9 +601,18 @@ export function SceneGraph({
     const entry = undo.at(-1);
     if (entry === undefined) return;
     setUndo((u) => u.slice(0, -1));
-    restoreFiles(entry.changes)
+    restoreFiles(
+      entry.changes,
+      undefined,
+      entry.priorFieldProvenance,
+      sessionId,
+    )
       .then((result) => {
         applyEdited(result, entry.changes);
+        if (entry.changes.some((c) => c.path.startsWith("plot/"))) {
+          reloadSynopses();
+          onPlotWritten();
+        }
         if (entry.layout !== null) {
           const { id, point } = entry.layout;
           setScenePosition(id, point);
@@ -1439,6 +1457,7 @@ export function SceneGraph({
                         )?.file ?? null
                     }
                     dirtyChapters={dirtyChapters}
+                    findingFix={findingFix}
                     onAdoptPlot={async (draft, task, model) => {
                       try {
                         const written = await adoptPlotDraft(
@@ -1448,12 +1467,28 @@ export function SceneGraph({
                           draft.proposed,
                           task,
                           model,
+                          sessionId,
                         );
-                        reloadSynopses();
-                        onPlotWritten();
-                        return written.kind === "saved"
-                          ? null
-                          : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+                        if (written.kind === "saved") {
+                          record(
+                            `あらすじ（${written.file}）を採用`,
+                            [
+                              {
+                                path: written.file,
+                                before: written.before,
+                                after: written.text,
+                              },
+                            ],
+                            null,
+                            written.prior_provenance != null
+                              ? [written.prior_provenance]
+                              : undefined,
+                          );
+                          reloadSynopses();
+                          onPlotWritten();
+                          return null;
+                        }
+                        return "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
                       } catch (e) {
                         return String(e);
                       }

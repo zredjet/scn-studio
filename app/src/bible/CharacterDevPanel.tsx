@@ -14,6 +14,11 @@ import {
 import { fieldLabel, proposalFolded, proposalValueText } from "../ai/fields.ts";
 import type { RunResult, TaskRunner } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
+import { RefineBar } from "../ai/RefineBar.tsx";
+import {
+  dialogueRefineOptions,
+  fieldCandidatesRefineOptions,
+} from "../ai/refineFormat.ts";
 import type {
   Entry,
   FieldAdoptItem,
@@ -868,11 +873,12 @@ export function CharacterDevPanel({
         info: Parameters<TaskRunner["onRun"]>[0],
         scene: string | null,
         digest: string | null,
+        extra?: Parameters<TaskRunner["onRun"]>[3],
       ) => {
         if (relSpeakerSig !== null) {
           relSpeakersByRunRef.current.set(-1, relSpeakerSig);
         }
-        dialogueRunnerBase.onRun(info, scene, digest);
+        dialogueRunnerBase.onRun(info, scene, digest, extra);
       },
     }),
     [dialogueRunnerBase, relSpeakerSig],
@@ -1113,23 +1119,46 @@ export function CharacterDevPanel({
             </div>
           )}
           {candidatesOk !== null && (
-            <CandidateCards
-              run={candidatesOk.run}
-              taskId={ai.candidates.id ?? "character_candidates"}
-              model={candidatesOk.model}
-              candidates={candidatesOk.fieldCandidates ?? []}
-              unread={candidatesOk.unread}
-              tokens={candidatesOk.tokens}
-              entry={entry}
-              fieldMap={fieldMap}
-              fieldLabels={fieldLabels}
-              decisions={ai.decisions}
-              adoptBlockedReason={adoptBlockedReason}
-              onAdopt={onAdopt}
-              onMark={ai.onMarkDecision}
-              onReset={ai.onResetDecision}
-              onDismiss={ai.onDismiss}
-            />
+            <>
+              <CandidateCards
+                run={candidatesOk.run}
+                taskId={ai.candidates.id ?? "character_candidates"}
+                model={candidatesOk.model}
+                candidates={candidatesOk.fieldCandidates ?? []}
+                unread={candidatesOk.unread}
+                tokens={candidatesOk.tokens}
+                entry={entry}
+                fieldMap={fieldMap}
+                fieldLabels={fieldLabels}
+                decisions={ai.decisions}
+                adoptBlockedReason={adoptBlockedReason}
+                onAdopt={onAdopt}
+                onMark={ai.onMarkDecision}
+                onReset={ai.onResetDecision}
+                onDismiss={ai.onDismiss}
+              />
+              {(candidatesOk.fieldCandidates ?? []).length > 0 &&
+                (() => {
+                  const parentReq = candidatesOk.request ?? candidatesReq;
+                  return (
+                    <RefineBar
+                      runner={ai.candidates.runner(parentReq)}
+                      scene={null}
+                      baseRequestKey={parentReq}
+                      options={fieldCandidatesRefineOptions(
+                        candidatesOk.fieldCandidates ?? [],
+                      )}
+                      refineError={candidatesOk.refineError ?? null}
+                      disabledReason={taskDisabledReason(
+                        ai.candidates,
+                        entry.path,
+                        null,
+                      )}
+                      placeholder="一言足して設定案を作り直す（例：もう少し落ち着いた性格に）"
+                    />
+                  );
+                })()}
+            </>
           )}
         </section>
       )}
@@ -1298,23 +1327,46 @@ export function CharacterDevPanel({
             </div>
           )}
           {fromAnswersOk !== null && (
-            <CandidateCards
-              run={fromAnswersOk.run}
-              taskId={ai.fromAnswers.id ?? "character_from_answers"}
-              model={fromAnswersOk.model}
-              candidates={fromAnswersOk.fieldCandidates ?? []}
-              unread={fromAnswersOk.unread}
-              tokens={fromAnswersOk.tokens}
-              entry={entry}
-              fieldMap={fieldMap}
-              fieldLabels={fieldLabels}
-              decisions={ai.decisions}
-              adoptBlockedReason={adoptBlockedReason}
-              onAdopt={onAdopt}
-              onMark={ai.onMarkDecision}
-              onReset={ai.onResetDecision}
-              onDismiss={ai.onDismiss}
-            />
+            <>
+              <CandidateCards
+                run={fromAnswersOk.run}
+                taskId={ai.fromAnswers.id ?? "character_from_answers"}
+                model={fromAnswersOk.model}
+                candidates={fromAnswersOk.fieldCandidates ?? []}
+                unread={fromAnswersOk.unread}
+                tokens={fromAnswersOk.tokens}
+                entry={entry}
+                fieldMap={fieldMap}
+                fieldLabels={fieldLabels}
+                decisions={ai.decisions}
+                adoptBlockedReason={adoptBlockedReason}
+                onAdopt={onAdopt}
+                onMark={ai.onMarkDecision}
+                onReset={ai.onResetDecision}
+                onDismiss={ai.onDismiss}
+              />
+              {(fromAnswersOk.fieldCandidates ?? []).length > 0 &&
+                (() => {
+                  const parentReq = fromAnswersOk.request ?? answersReq;
+                  return (
+                    <RefineBar
+                      runner={ai.fromAnswers.runner(parentReq)}
+                      scene={null}
+                      baseRequestKey={parentReq}
+                      options={fieldCandidatesRefineOptions(
+                        fromAnswersOk.fieldCandidates ?? [],
+                      )}
+                      refineError={fromAnswersOk.refineError ?? null}
+                      disabledReason={taskDisabledReason(
+                        ai.fromAnswers,
+                        entry.path,
+                        null,
+                      )}
+                      placeholder="一言足して更新案を作り直す（例：動機をもっと具体化する）"
+                    />
+                  );
+                })()}
+            </>
           )}
         </section>
       )}
@@ -1530,6 +1582,34 @@ export function CharacterDevPanel({
                       </button>
                     )}
                   </div>
+                  {(() => {
+                    const parentReq = dialogueOk.request ?? dialogueReq;
+                    const parentBase = ai.dialogue.runner(parentReq);
+                    const refineDialogueRunner: TaskRunner = {
+                      ...parentBase,
+                      onRun: (info, sc, digest, extra) => {
+                        if (relSpeakerSig !== null) {
+                          relSpeakersByRunRef.current.set(-1, relSpeakerSig);
+                        }
+                        parentBase.onRun(info, sc, digest, extra);
+                      },
+                    };
+                    return (
+                      <RefineBar
+                        runner={refineDialogueRunner}
+                        scene={null}
+                        baseRequestKey={parentReq}
+                        options={dialogueRefineOptions(generatedDialogue)}
+                        refineError={dialogueOk?.refineError ?? null}
+                        disabledReason={taskDisabledReason(
+                          ai.dialogue,
+                          entry.path,
+                          null,
+                        )}
+                        placeholder="一言足して掛け合いを作り直す（例：もう少し距離が近い口調で）"
+                      />
+                    );
+                  })()}
                 </>
               )}
             </div>
@@ -1547,23 +1627,46 @@ export function CharacterDevPanel({
             </div>
           )}
           {reflectOk !== null && (
-            <CandidateCards
-              run={reflectOk.run}
-              taskId={ai.dialogueReflect.id ?? "character_dialogue_reflect"}
-              model={reflectOk.model}
-              candidates={reflectOk.fieldCandidates ?? []}
-              unread={reflectOk.unread}
-              tokens={reflectOk.tokens}
-              entry={entry}
-              fieldMap={fieldMap}
-              fieldLabels={fieldLabels}
-              decisions={ai.decisions}
-              adoptBlockedReason={adoptBlockedReason}
-              onAdopt={onAdopt}
-              onMark={ai.onMarkDecision}
-              onReset={ai.onResetDecision}
-              onDismiss={ai.onDismiss}
-            />
+            <>
+              <CandidateCards
+                run={reflectOk.run}
+                taskId={ai.dialogueReflect.id ?? "character_dialogue_reflect"}
+                model={reflectOk.model}
+                candidates={reflectOk.fieldCandidates ?? []}
+                unread={reflectOk.unread}
+                tokens={reflectOk.tokens}
+                entry={entry}
+                fieldMap={fieldMap}
+                fieldLabels={fieldLabels}
+                decisions={ai.decisions}
+                adoptBlockedReason={adoptBlockedReason}
+                onAdopt={onAdopt}
+                onMark={ai.onMarkDecision}
+                onReset={ai.onResetDecision}
+                onDismiss={ai.onDismiss}
+              />
+              {(reflectOk.fieldCandidates ?? []).length > 0 &&
+                (() => {
+                  const parentReq = reflectOk.request ?? reflectReq;
+                  return (
+                    <RefineBar
+                      runner={ai.dialogueReflect.runner(parentReq)}
+                      scene={null}
+                      baseRequestKey={parentReq}
+                      options={fieldCandidatesRefineOptions(
+                        reflectOk.fieldCandidates ?? [],
+                      )}
+                      refineError={reflectOk.refineError ?? null}
+                      disabledReason={taskDisabledReason(
+                        ai.dialogueReflect,
+                        entry.path,
+                        null,
+                      )}
+                      placeholder="一言足して抽出案を作り直す（例：口癖の例をもう少し絞る）"
+                    />
+                  );
+                })()}
+            </>
           )}
         </section>
       )}

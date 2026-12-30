@@ -14,6 +14,7 @@ import type {
   Idea,
   LayoutPoint,
   PlotAt,
+  PriorFieldProvenance,
   StubPlace,
   Summary,
   Synopsis,
@@ -323,6 +324,7 @@ export interface UndoEntry {
   readonly label: string;
   readonly changes: readonly FileChange[];
   readonly layout: { readonly id: string; readonly point: LayoutPoint } | null;
+  readonly priorFieldProvenance?: readonly PriorFieldProvenance[];
 }
 
 /** 取り消しを積む（上限を超えたら古いものから捨てる。書き換えていなければ積まない）。 */

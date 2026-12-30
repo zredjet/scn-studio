@@ -5,6 +5,8 @@
 import { useMemo, useRef, useState } from "react";
 import { fieldLabel, proposalValueText } from "../ai/fields.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
+import { RefineBar } from "../ai/RefineBar.tsx";
+import { fieldCandidatesRefineOptions } from "../ai/refineFormat.ts";
 import type {
   Entry,
   FieldAdoptItem,
@@ -693,6 +695,17 @@ export function CharacterOverhaulTab({
                 );
               })}
             </div>
+          )}
+          {candidates.length > 0 && (
+            <RefineBar
+              runner={task.runner(overhaulOk.request ?? overhaulReq)}
+              scene={null}
+              baseRequestKey={overhaulOk.request ?? overhaulReq}
+              options={fieldCandidatesRefineOptions(candidates)}
+              refineError={overhaulOk.refineError ?? null}
+              disabledReason={disabledReasonOf(task, null)}
+              placeholder="一言足して見直し案を作り直す（固定項目はそのまま維持されます）"
+            />
           )}
         </div>
       )}

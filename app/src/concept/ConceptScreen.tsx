@@ -6,6 +6,7 @@
 // ファイルの中身を添え、外で同じところが変わっていれば、コアが書かずに知らせる。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import {
   type FindingRecord,
   mergedTags,
@@ -100,6 +101,8 @@ interface Props {
   readonly ai: ConceptAi;
   /** AI が書いた項目（ファイルとキー → 出自。T4-3）。 */
   readonly aiFields: ReadonlyMap<string, FieldOrigin>;
+  /** Wave 1：問い返し指摘カードからの企画書追記案ドロワー（T6-06）。 */
+  readonly findingFix?: FindingFixAi;
 }
 
 /** 企画の画面の AI（T3-10）：問い返しと分類案のタスク、その結果。 */
@@ -211,6 +214,7 @@ export function ConceptScreen({
   onUnsaved,
   ai,
   aiFields,
+  findingFix,
 }: Props) {
   const [ideas, setIdeas] = useState<readonly Idea[] | null>(null);
   const [concept, setConcept] = useState<ConceptData | null>(null);
@@ -952,6 +956,7 @@ export function ConceptScreen({
         onSkeleton={ai.onSkeleton}
         draft={ai.draft}
         brainstorm={ai.brainstorm}
+        findingFix={findingFix}
       />
     </div>
   );

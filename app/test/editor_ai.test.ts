@@ -11,6 +11,7 @@ import {
   buildReplaceRangePatch,
   detectMixedLineIds,
   extractLineIds,
+  inlineLineKind,
   isRephraseSelectionRequest,
   parseRephraseSelectionRequest,
   stripLineIdFromLine,
@@ -109,17 +110,50 @@ describe("editor right-panel 1-click AI assist (T5-07)", () => {
       " ^a1b3",
     );
 
-    // 元の行が変わっている（before 不一致）・改行・見出し・空案・不在・重複は拒否する（fail-closed）。
+    // 元の行が変わっている（before 不一致）・空の before・行種別変更・改行・見出し・空案・不在・重複は拒否する（fail-closed、D103）。
     assert.equal(
       applyLineIdInlinePatch(doc, "a1b3", "灯「変更」", "すでに古い本文"),
       null,
     );
-    assert.equal(applyLineIdInlinePatch(doc, "a1b3", "## 見出し #x"), null);
-    assert.equal(applyLineIdInlinePatch(doc, "a1b3", "1行目\n2行目"), null);
-    assert.equal(applyLineIdInlinePatch(doc, "a1b3", "   "), null);
-    assert.equal(applyLineIdInlinePatch(doc, "zzzz", "置換"), null);
+    assert.equal(applyLineIdInlinePatch(doc, "a1b3", "灯「変更」", null), null);
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b3", "灯「変更」", "   "),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(
+        doc,
+        "a1b3",
+        "- 選択肢に勝手に変えてしまう -> s010",
+        "灯「おはよ、湊」",
+      ),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b3", "@背景 屋上", "灯「おはよ、湊」"),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b3", "## 見出し #x", "灯「おはよ、湊」"),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b3", "1行目\n2行目", "灯「おはよ、湊」"),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b3", "   ", "灯「おはよ、湊」"),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "zzzz", "置換", "灯「おはよ、湊」"),
+      null,
+    );
     const dupDoc = "灯「A」 ^a1b3\n灯「B」 ^a1b3";
-    assert.equal(applyLineIdInlinePatch(dupDoc, "a1b3", "灯「C」"), null);
+    assert.equal(
+      applyLineIdInlinePatch(dupDoc, "a1b3", "灯「C」", "灯「A」"),
+      null,
+    );
   });
 
   it("handles CRLF CodeMirror EditorState cleanly for continuation inserts and multiline replace_range without corrupting line IDs", () => {
@@ -281,6 +315,81 @@ describe("editor right-panel 1-click AI assist (T5-07)", () => {
         "continuation_candidates",
       ),
       "続きの案 2件",
+    );
+  });
+
+  it("matches Rust proposal.rs line_kind rules for inline line-ID patches (T6-06)", () => {
+    assert.equal(inlineLineKind("// メモ"), "comment");
+    assert.equal(inlineLineKind("## 見出し #s001"), "heading");
+    assert.equal(inlineLineKind("-> s002"), "jump");
+    assert.equal(inlineLineKind("@背景 屋上"), "directive");
+    assert.equal(inlineLineKind("- 選択肢 -> s002"), "option");
+    assert.equal(inlineLineKind("---"), "meta");
+    assert.equal(inlineLineKind("灯「おはよう」"), "text");
+    assert.equal(inlineLineKind("　「おはよう」と呟いた。"), "text");
+
+    const doc = [
+      "## 朝 #s010",
+      "　窓の外で鳥が鳴いた。 ^a1b3",
+      "灯「おはよう」 ^a1b4",
+      "- 返事をする -> s011 ^a1b5",
+    ].join("\n");
+
+    // 地の文を「…」終わりの表現へ書き換えても text→text なので受理される
+    const okNarration = applyLineIdInlinePatch(
+      doc,
+      "a1b3",
+      "　誰かが小さく「おはよう」と言った",
+      "　窓の外で鳥が鳴いた。",
+    );
+    assert.ok(okNarration !== null);
+    assert.equal(
+      okNarration.insert,
+      "　誰かが小さく「おはよう」と言った ^a1b3",
+    );
+
+    // テキスト行をコメント・命令・選択肢・ジャンプへ変える案は拒否される
+    for (const bad of [
+      "// コメント化",
+      "@背景 教室",
+      "-> s011",
+      "- 選択肢化 -> s011",
+      "---",
+    ]) {
+      assert.equal(
+        applyLineIdInlinePatch(doc, "a1b4", bad, "灯「おはよう」"),
+        null,
+      );
+    }
+
+    // expectedBefore 欠落・空文字・不一致は拒否される
+    assert.equal(applyLineIdInlinePatch(doc, "a1b4", "灯「おはよ」"), null);
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b4", "灯「おはよ」", "  "),
+      null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(doc, "a1b4", "灯「おはよ」", "灯「こんばんは」"),
+      null,
+    );
+
+    // 選択肢同士は受理、選択肢→テキストは拒否
+    assert.ok(
+      applyLineIdInlinePatch(
+        doc,
+        "a1b5",
+        "- 元気に返事をする -> s011",
+        "- 返事をする -> s011",
+      ) !== null,
+    );
+    assert.equal(
+      applyLineIdInlinePatch(
+        doc,
+        "a1b5",
+        "返事をした。",
+        "- 返事をする -> s011",
+      ),
+      null,
     );
   });
 });
