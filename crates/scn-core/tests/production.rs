@@ -8,14 +8,12 @@ use scn_core::i18n::{
     create_language, is_valid_lang, list_languages, read_existing_translations, read_translations,
     set_translation, translation_status,
 };
-use scn_core::plaintext::{plain_text_with_translations, write_plain_text};
+use scn_core::plaintext::plain_text_with_translations;
 use scn_core::preview::preview_data;
-use scn_core::provenance::write_provenance_csv;
 use scn_core::route::{ReadingTarget, Variables, read as read_route};
 use scn_core::script::{
     RetakeKind, ScriptFilter, ScriptFormat, ScriptRow, ScriptSheet, apply_comments, attach_voices,
-    baseline_of, filter_script, mark_retakes, read_baseline, script, write_script,
-    write_script_split_by_character,
+    baseline_of, filter_script, mark_retakes, script, write_script_split_by_character,
 };
 use scn_core::voice::{collect_voices_for_ir, resolve_voice_file};
 use scn_core::workspace::{Change, Workspace};
@@ -453,6 +451,9 @@ fn voice_symlink_and_script_edge_cases() {
 
     #[cfg(unix)]
     {
+        use scn_core::plaintext::write_plain_text;
+        use scn_core::provenance::write_provenance_csv;
+        use scn_core::script::{read_baseline, write_script};
         use std::os::unix::fs::symlink;
         // assets 内の非音声ファイルへの symlink はボイス解決で拒否される。
         fs::create_dir_all(dir.join("assets/voice")).unwrap();

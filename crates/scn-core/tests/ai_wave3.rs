@@ -26,11 +26,11 @@ use scn_core::comments::{
 };
 use scn_core::i18n::{
     TranslationLineState, classify_translation_line, collect_project_lines, ensure_canonical_lang,
-    read_translations, set_translation, translation_status, validate_translation_text,
+    read_translations, translation_status, validate_translation_text,
 };
 use scn_core::provenance::{
-    AI, AI_EDITED, HUMAN, PROVENANCE_FILE, is_field_file, is_production_file,
-    provenance_production_rows, read_provenance,
+    AI, AI_EDITED, HUMAN, is_field_file, is_production_file, provenance_production_rows,
+    read_provenance,
 };
 use scn_core::script::{ScriptFormat, apply_comments, script};
 use scn_core::workspace::{
@@ -224,7 +224,7 @@ fn t6_11_source_hash_states_validation_and_provenance_boundary() {
     {
         std::os::unix::fs::symlink(dir.join("project.toml"), dir.join("i18n/ja.yaml")).unwrap();
         assert!(read_translations(&dir, "ja").is_err());
-        assert!(set_translation(&dir, "ja", "a001", "evil").is_err());
+        assert!(scn_core::i18n::set_translation(&dir, "ja", "a001", "evil").is_err());
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -412,7 +412,11 @@ fn t6_11_workspace_adopt_human_protection_dirty_guard_rollback_and_undo() {
     //    YAML 書込後の append_provenance -> acquire_provenance_lock で即座に失敗してロールバック経路を踏む。
     #[cfg(unix)]
     {
-        let prov_dir = dir.join(PROVENANCE_FILE).parent().unwrap().to_path_buf();
+        let prov_dir = dir
+            .join(scn_core::provenance::PROVENANCE_FILE)
+            .parent()
+            .unwrap()
+            .to_path_buf();
         fs::create_dir_all(&prov_dir).unwrap();
         let lock_symlink = prov_dir.join(".provenance.lock");
         let _ = fs::remove_file(&lock_symlink);
