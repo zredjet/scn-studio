@@ -22,7 +22,7 @@ pub struct ResolvedTaskConnection {
     pub role_override: Option<ModelRole>,
 }
 
-/// タスク種別に対する既定の役割プロファイルを決定する（全 29 組み込みタスク＋独自タスク対応。T6-07、D104）。
+/// タスク種別に対する既定の役割プロファイルを決定する（全 31 組み込みタスク＋独自タスク対応。T6-07・T6-11・T6-12、D104・D105）。
 /// 組み込み ID のタスクでも、作品側の `ai/*.yaml` で `output` が大きく書き換えられていれば出力種別から分類する。
 pub fn default_role_for_task(task: &AiTask) -> ModelRole {
     match (task.id.as_str(), task.output) {
@@ -59,7 +59,9 @@ pub fn default_role_for_task(task: &AiTask) -> ModelRole {
         | ("character_from_answers", TaskOutput::FieldCandidates)
         | ("character_dialogue_reflect", TaskOutput::FieldCandidates)
         | ("draft_concept", TaskOutput::Concept)
-        | ("draft_entries", TaskOutput::Entries) => ModelRole::Writing,
+        | ("draft_entries", TaskOutput::Entries)
+        | ("translate_scene", TaskOutput::Translations)
+        | ("acting_notes", TaskOutput::ActingNotes) => ModelRole::Writing,
 
         // カスタムタスクまたは出力変更済みタスクは出力形式・段階から決定的に分類する。
         (_, TaskOutput::Summary | TaskOutput::Ideas | TaskOutput::EntryQuestions) => {

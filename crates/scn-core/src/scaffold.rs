@@ -23,7 +23,7 @@ const GUIDE: &str = include_str!("../../../docs/guide/scn.md");
 pub const GENERATED_DOCS: [&str; 2] = ["FORMAT.md", "SCN.md"];
 
 /// 作品フォルダの中に置くファイル（パスと中身）。`{{title}}` は作品名にする。
-const TEMPLATES: [(&str, &str); 38] = [
+const TEMPLATES: [(&str, &str); 40] = [
     ("project.toml", include_str!("../templates/project.toml")),
     ("CLAUDE.md", include_str!("../templates/CLAUDE.md")),
     ("concept.md", include_str!("../templates/concept.md")),
@@ -37,7 +37,11 @@ const TEMPLATES: [(&str, &str); 38] = [
         include_str!("../templates/chapter01.scn"),
     ),
     ("ai/provenance.jsonl", ""),
-    // 組み込みの AI タスク（T3-6、D067。T3-10 で分岐案・問い返し・メモの分類案、T4-4・T4-5 で企画書と設定の下書きを足した）。
+    // 組み込みの AI タスク（T3-6、D067。T3-10 で分岐案・問い返し・メモの分類案、T4-4・T4-5 で企画書と設定の下書き、T6-11・T6-12 で翻訳と収録演技メモを足した）。
+    (
+        "ai/acting_notes.yaml",
+        include_str!("../templates/ai/acting_notes.yaml"),
+    ),
     (
         "ai/branch_ideas.yaml",
         include_str!("../templates/ai/branch_ideas.yaml"),
@@ -149,6 +153,10 @@ const TEMPLATES: [(&str, &str); 38] = [
     (
         "ai/tone_check.yaml",
         include_str!("../templates/ai/tone_check.yaml"),
+    ),
+    (
+        "ai/translate_scene.yaml",
+        include_str!("../templates/ai/translate_scene.yaml"),
     ),
     (
         "ai/wording_check.yaml",
@@ -469,11 +477,14 @@ mod tests {
     #[test]
     fn format_doc_has_sections_1_to_16_only() {
         let doc = format_doc();
-        assert!(doc.contains("\n## 1. 基本方針"));
-        assert!(doc.contains("\n## 16. 診断の一覧"));
-        assert!(!doc.contains("\n## 17. "));
-        assert!(!doc.contains("\n## 18. "));
-        assert!(doc.contains("# 作品フォルダの規約"));
+        let (part1, part2) = doc
+            .split_once("\n---\n\n# 作品フォルダの規約")
+            .expect("FORMAT.md should have both parts");
+        assert!(part1.contains("\n## 1. 基本方針"));
+        assert!(part1.contains("\n## 16. 診断の一覧"));
+        assert!(!part1.contains("\n## 17. "));
+        assert!(!part1.contains("\n## 18. "));
+        assert!(part2.contains("\n## 17. 実制作ファイル"));
         assert!(doc.contains(env!("CARGO_PKG_VERSION")));
     }
 

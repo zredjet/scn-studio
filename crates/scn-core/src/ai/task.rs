@@ -82,6 +82,11 @@ pub enum TaskOutput {
     /// カーソル位置の続き複数方向提案（提案の段階。T5-07、D098）。
     #[serde(rename = "continuation_candidates")]
     ContinuationCandidates,
+    /// 行 ID ベースの多言語翻訳提案（提案の段階。T6-11、D105）。
+    Translations,
+    /// 行 ID ベースの収録演技メモ提案（提案の段階。T6-12、D105）。
+    #[serde(rename = "acting_notes")]
+    ActingNotes,
 }
 
 impl TaskOutput {
@@ -103,6 +108,8 @@ impl TaskOutput {
             "dialogue" => Some(Self::Dialogue),
             "impact_findings" => Some(Self::ImpactFindings),
             "continuation_candidates" => Some(Self::ContinuationCandidates),
+            "translations" => Some(Self::Translations),
+            "acting_notes" => Some(Self::ActingNotes),
             _ => None,
         }
     }
@@ -128,6 +135,8 @@ impl TaskOutput {
                         | Self::FieldCandidates
                         | Self::Dialogue
                         | Self::ContinuationCandidates
+                        | Self::Translations
+                        | Self::ActingNotes
                 )
             }
             TaskLevel::Generate => {
@@ -314,9 +323,15 @@ pub struct AiTask {
     /// `branch_ideas` を W504（到達不能シーン接続）から呼ぶ際に接続先シーンを固定し新規スタブ追加を抑止する（T6-06、D103）。
     #[serde(skip)]
     pub target_branch_scene: Option<String>,
+    /// 多言語翻訳（`translate_scene`）の対象言語コード（履歴表示用。定義ファイルには書かない。T6-11、D105）。
+    #[serde(skip)]
+    pub target_lang: Option<String>,
+    /// 実制作 AI タスク（`translate_scene`・`acting_notes`）の動的文脈・厳格パース用スナップショット（T6-11・T6-12、D105）。
+    #[serde(skip)]
+    pub production_context: Option<Box<super::production::ProductionContextData>>,
 }
 
-/// 組み込みの AI タスク定義（26種。ひな形から読む。D093・D095・D096）。
+/// 組み込みの AI タスク定義（31種。ひな形から読む。D093・D095・D096・D103・D105）。
 pub fn builtin_tasks() -> Vec<AiTask> {
     crate::scaffold::builtin_task_templates()
         .into_iter()
@@ -388,7 +403,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions・impact_findings、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue・continuation_candidates、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
+                        "{path} の output「{output}」は、level に合いません（review は findings・summary・ideas・entry_questions・impact_findings、propose は diff・proposals・idea_candidates・plot・plot_candidates・field_candidates・dialogue・continuation_candidates・translations・acting_notes、generate は draft・concept・entries・plot、auto は draft）。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -397,7 +412,7 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
                 problems.push((
                     "output",
                     format!(
-                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue・impact_findings・continuation_candidates）ではありません。既定の形にします"
+                        "{path} の output「{output}」は既知の出力の形（findings・summary・diff・proposals・draft・ideas・concept・entries・idea_candidates・plot・plot_candidates・field_candidates・entry_questions・dialogue・impact_findings・continuation_candidates・translations・acting_notes）ではありません。既定の形にします"
                     ),
                 ));
                 level.default_output()
@@ -532,6 +547,8 @@ pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static 
             is_refined: false,
             filter_entry_target: None,
             target_branch_scene: None,
+            target_lang: None,
+            production_context: None,
         },
         problems,
     )

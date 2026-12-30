@@ -53,6 +53,8 @@ pub struct ContextSources {
     pub ideas: Vec<super::plot::IdeaNote>,
     /// あらすじ（T4-36。文脈の `plot`）。
     pub synopses: crate::synopsis::Synopses,
+    /// 実制作ファイル（翻訳・行コメント・出自）の凍結スナップショット（T6-11・T6-12、D105）。
+    pub production: super::production::ProductionSnapshot,
     /// 読めなかったもの（知らせる文）。
     pub problems: Vec<String>,
 }
@@ -103,6 +105,7 @@ pub fn read_sources(root: &Path) -> ContextSources {
         summaries,
         ideas: super::plot::read_idea_notes(root),
         synopses: crate::synopsis::read_synopses(root),
+        production: super::production::ProductionSnapshot::default(),
         problems,
     }
 }
@@ -471,11 +474,14 @@ pub(super) const NO_ROUTE_LABEL: &str = "ルートの無いシーン";
 /// 2度目で最小見出しに短くし、節ごとは削らない（根拠ゼロのままスキャンしない。T4-41）。`style` は指摘と提案のタスクだけ。
 /// `plot_order`（プロットの並び。T4-38）は入れない：箱の数と順番はコアが計算したものだけを渡すので削らない（入らなけ
 /// れば実行しない）。
-pub const TRIM_ORDER: [&str; 20] = [
+pub const TRIM_ORDER: [&str; 23] = [
+    "scene_existing_translations",
+    "scene_existing_comments",
     "previous_summaries",
     "scene_summaries",
     "chapter_summaries",
     "route_summaries",
+    "scene_relationships",
     "terms",
     "ideas",
     "characters",
@@ -497,7 +503,7 @@ pub const TRIM_ORDER: [&str; 20] = [
 
 /// 節を並べる順（上から下へ。`concept → plot → style` の順を維持し、静的節を先頭・動的節を末尾へ分離。T6-01、D102）。
 /// `target_entry` は `TRIM_ORDER` に入れず削らない（T4-39）。
-const SECTION_ORDER: [&str; 20] = [
+const SECTION_ORDER: [&str; 23] = [
     // 静的プレフィックス（対象エントリ非依存）
     "concept",
     "plot",
@@ -516,6 +522,9 @@ const SECTION_ORDER: [&str; 20] = [
     "missing_entries",
     "previous_summaries",
     "variables",
+    "scene_relationships",
+    "scene_existing_translations",
+    "scene_existing_comments",
     "target_related",
     "impact_excerpts",
     "impact_scope",
@@ -619,6 +628,14 @@ key は対象エントリの「項目定義」にあるキー（本文は \"#bod
             "指定の JSON スキーマ（トップレベル candidates 配列：各要素 label・reason・text）に従って返してください。
 text はそのまま挿入できる 3〜6 行の .scn 本文（見出し ##・メタ情報 ---・行ID ^xxxx は書かない）とし、登場キャラの一人称・口調と作品文体を守ってください。"
         }
+        TaskOutput::Translations => {
+            "指定の JSON スキーマ（トップレベル translations 配列：各要素 line・text・note［任意］）に従って返してください。
+line は指定された対象行 ID（`^` を除く）のみとし、全対象行を漏れなく 1 件ずつ返してください。text は平文テキスト・改行・原文どおりの {=式} 埋め込みのみとし、ルビ記法（｜《》）・傍点（《《》》）・演出命令（{w}・{p}・{se}・{speed}）は出力しないでください。"
+        }
+        TaskOutput::ActingNotes => {
+            "指定の JSON スキーマ（トップレベル notes 配列：各要素 line・emotion［任意］・tempo［任意］・note）に従って返してください。
+line は指定された対象行 ID（`^` を除く）のみとし、対象外や参考文脈のみの行 ID は含めないでください。note には声優がすぐ演技に活かせる簡潔なニュアンスを書いてください。"
+        }
         TaskOutput::Summary
         | TaskOutput::Proposals
         | TaskOutput::Draft
@@ -715,6 +732,14 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         TaskOutput::ContinuationCandidates => {
             "カーソル位置の続きの案を、1つの JSON で返してください：{\"candidates\": [{\"label\": \"方向性の見出し（一言）\", \"reason\": \"この方向の狙い\", \"text\": \"そのまま挿入できる 3〜6 行の .scn 本文（行IDなし）\"}]}。
 見出し（##）やメタ情報（---）や行ID（^xxxx）は書かず、登場キャラの一人称・口調と作品文体を守ってください。"
+        }
+        TaskOutput::Translations => {
+            "翻訳案を、1つの JSON で返してください：{\"translations\": [{\"line\": \"行ID（^ を除く）\", \"text\": \"訳文\", \"note\": \"任意の翻訳メモ（不要なら null）\"}]}。
+指定された対象行 ID すべてを漏れなく 1 件ずつ返し、対象外の行 ID は含めないでください。訳文は平文テキスト・改行・原文どおりの {=式} 埋め込みのみとし、ルビ記法（｜《》）・傍点・演出命令（{w}・{p}・{se}・{speed}）は出力しないでください。"
+        }
+        TaskOutput::ActingNotes => {
+            "収録演技メモ案を、1つの JSON で返してください：{\"notes\": [{\"line\": \"行ID（^ を除く）\", \"emotion\": \"感情（任意）\", \"tempo\": \"間・テンポ（任意）\", \"note\": \"演技メモ本文\"}]}。
+指定された対象行 ID のみを含め、対象外や参考文脈のみの行 ID は含めないでください。"
         }
     }
 }
@@ -954,6 +979,8 @@ struct Builder<'a> {
     target_parts: Option<(String, Option<String>, BTreeSet<String>)>,
     /// `impact_scope`（段階短縮版）と `impact_excerpts`・重複除外パス（T4-41）。
     impact_parts: Option<super::impact::ImpactScopeParts>,
+    /// 既に `terms` 節へ投入したエントリパス（`scene_relationships` との重複防止。T6-11・T6-12）。
+    included_term_paths: BTreeSet<String>,
     notes: Vec<String>,
 }
 
@@ -1041,6 +1068,24 @@ impl Builder<'_> {
                 .impact_parts
                 .as_ref()
                 .is_some_and(|p| p.excerpts.is_some());
+        }
+        if name == "scene_relationships" {
+            return self.task.production_context.is_some()
+                && !(self.fixed_prefix && self.task.context.contains(&ContextItem::Terms));
+        }
+        if name == "scene_existing_translations" {
+            return self
+                .task
+                .production_context
+                .as_ref()
+                .is_some_and(|p| !p.existing_translation_samples.is_empty());
+        }
+        if name == "scene_existing_comments" {
+            return self
+                .task
+                .production_context
+                .as_ref()
+                .is_some_and(|p| !p.existing_comment_samples.is_empty());
         }
         self.task.context.iter().any(|i| i.name() == name)
             || (name == "style" && writes_body(self.task))
@@ -1317,6 +1362,9 @@ impl Builder<'_> {
                 if self.fixed_prefix {
                     entries.sort_by(|a, b| a.path.cmp(&b.path));
                 }
+                for e in &entries {
+                    self.included_term_paths.insert(e.path.clone());
+                }
                 let blocks: Vec<String> = entries
                     .into_iter()
                     .map(|e| {
@@ -1370,6 +1418,86 @@ impl Builder<'_> {
                     "variables",
                     "変数",
                     format!("## 変数\n\n{}", lines.join("\n")),
+                ))
+            }
+            "scene_relationships" => {
+                let scene = self.scene?;
+                let rels: Vec<&Entry> =
+                    super::production::scene_relationship_entries(self.project, self.ir, scene)
+                        .into_iter()
+                        .filter(|e| {
+                            !self.included_term_paths.contains(&e.path)
+                                && !self.is_excluded_path(&e.path)
+                        })
+                        .collect();
+                if rels.is_empty() {
+                    return None;
+                }
+                let blocks: Vec<String> = rels
+                    .into_iter()
+                    .map(|e| {
+                        render_entry(
+                            &format!("{}（関係）", entry_name(e)),
+                            &entry_parts(self.project, e, &EntryShape::Full),
+                        )
+                    })
+                    .collect();
+                Some(section(
+                    "scene_relationships",
+                    "登場キャラ間の関係性",
+                    format!("## 登場キャラ間の関係性\n\n{}", blocks.join("\n\n")),
+                ))
+            }
+            "scene_existing_translations" => {
+                let prod = self.task.production_context.as_deref()?;
+                if prod.existing_translation_samples.is_empty() {
+                    return None;
+                }
+                let lines: Vec<String> = prod
+                    .existing_translation_samples
+                    .iter()
+                    .map(|(id, sp, src, tr)| {
+                        let who = sp.as_deref().map(|s| format!(" {s}")).unwrap_or_default();
+                        format!(
+                            "- [{id}{who}] 原文：{} / 確定訳：{}",
+                            src.replace('\n', "\\n"),
+                            tr.replace('\n', "\\n")
+                        )
+                    })
+                    .collect();
+                Some(section(
+                    "scene_existing_translations",
+                    "同一シーンの既存確定訳（トーン参考）",
+                    format!(
+                        "## 同一シーンの既存確定訳（トーン統一の参考・出力対象外）\n\n{}",
+                        lines.join("\n")
+                    ),
+                ))
+            }
+            "scene_existing_comments" => {
+                let prod = self.task.production_context.as_deref()?;
+                if prod.existing_comment_samples.is_empty() {
+                    return None;
+                }
+                let lines: Vec<String> = prod
+                    .existing_comment_samples
+                    .iter()
+                    .map(|(id, sp, kind, text)| {
+                        let who = sp.as_deref().map(|s| format!(" {s}")).unwrap_or_default();
+                        let k = kind
+                            .as_deref()
+                            .map(|s| format!("[{s}] "))
+                            .unwrap_or_default();
+                        format!("- [{id}{who}] {k}{}", text.replace('\n', "\\n"))
+                    })
+                    .collect();
+                Some(section(
+                    "scene_existing_comments",
+                    "既存の演出・収録メモ（参考）",
+                    format!(
+                        "## 既存の演出・収録メモ（演出方針の参考）\n\n{}",
+                        lines.join("\n")
+                    ),
                 ))
             }
             "target_related" => {
@@ -1540,6 +1668,7 @@ pub fn can_use_fixed_prefix(
         fixed_prefix: true,
         target_parts: None,
         impact_parts: None,
+        included_term_paths: BTreeSet::new(),
         notes: Vec::new(),
     };
     let has_target_or_impact = task.context.contains(&ContextItem::TargetEntry)
@@ -1798,6 +1927,7 @@ fn assemble_inner(
         fixed_prefix,
         target_parts,
         impact_parts,
+        included_term_paths: BTreeSet::new(),
         notes: Vec::new(),
     };
     let mut sections: Vec<Section> = Vec::new();
@@ -1898,6 +2028,78 @@ fn assemble_inner(
             tokens: old.tokens,
             how: "removed",
         });
+    }
+    // 長大シーンの翻訳・演技メモでは、他節を削っても予算超過する場合のみ `# 今のシーン` を
+    // 対象チャンク前後の窓へ短縮（さらに超過すれば省略。対象行一覧は `# 依頼` に保持済み。T6-11・T6-12）。
+    if measure(&sections) > limit
+        && let Some(prod) = task.production_context.as_deref()
+        && let Some(at) = sections.iter().position(|s| s.item == "scene")
+        && let Some(old) = sections.get(at).cloned()
+        && let Some(this_scene) = this
+        && let Some(raw_scene) = scene_source(project, ir, &this_scene.id)
+    {
+        let target_ids: BTreeSet<&str> = prod
+            .target_lines
+            .iter()
+            .map(|l| l.line_id.as_str())
+            .collect();
+        let raw_lines: Vec<&str> = raw_scene.trim_end().lines().collect();
+        let mut first_hit: Option<usize> = None;
+        let mut last_hit: Option<usize> = None;
+        for (i, line) in raw_lines.iter().enumerate() {
+            if let Some((_, raw_id)) = line.rsplit_once(" ^") {
+                let id = raw_id.trim();
+                if target_ids.contains(id) {
+                    if first_hit.is_none() {
+                        first_hit = Some(i);
+                    }
+                    last_hit = Some(i);
+                }
+            }
+        }
+        let excerpt_applied = if let (Some(lo), Some(hi)) = (first_hit, last_hit) {
+            let start = lo.saturating_sub(8);
+            let end = (hi + 9).min(raw_lines.len());
+            let slice = raw_lines.get(start..end).unwrap_or_default().join("\n");
+            let fence = backtick_fence(&slice);
+            let shrunk = section(
+                "scene",
+                "今のシーン（対象チャンク前後抜粋）",
+                format!(
+                    "## シーン {}「{}」（対象チャンク前後抜粋）\n\n{fence}scn\n{slice}\n{fence}",
+                    this_scene.id, this_scene.title
+                ),
+            );
+            if shrunk.tokens < old.tokens {
+                out.trimmed.push(Trimmed {
+                    item: old.item,
+                    title: old.title.clone(),
+                    tokens: old.tokens.saturating_sub(shrunk.tokens),
+                    how: "shortened",
+                });
+                if let Some(slot) = sections.get_mut(at) {
+                    *slot = shrunk;
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if measure(&sections) > limit {
+            let removed = sections.remove(at);
+            out.trimmed.push(Trimmed {
+                item: removed.item,
+                title: if excerpt_applied {
+                    "今のシーン（対象チャンク前後抜粋）".to_owned()
+                } else {
+                    old.title
+                },
+                tokens: removed.tokens,
+                how: "removed",
+            });
+        }
     }
     let static_trimmed = out.trimmed.iter().any(|t| {
         is_static_section(
@@ -2041,6 +2243,11 @@ pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
             } else if ((has_target || has_impact)
                 && (!dialogue_only || entry.type_id == "relationship"))
                 || task.context.contains(&ContextItem::Terms)
+                || (entry.type_id == "relationship"
+                    && matches!(
+                        task.output,
+                        TaskOutput::Translations | TaskOutput::ActingNotes
+                    ))
                 || (has_target && !has_impact && related_to_char)
             {
                 full.clone()

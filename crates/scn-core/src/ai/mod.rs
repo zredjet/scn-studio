@@ -32,12 +32,14 @@ mod history;
 mod impact;
 mod keys;
 mod plot;
+mod production;
 mod proposal;
 mod refine;
 mod repair;
 mod run;
 mod schema;
 mod task;
+mod translate_batch;
 
 pub use agy::{
     CLI_NAME as AGY_CLI_NAME, cli_args as agy_cli_args, cli_logged_in as agy_cli_logged_in,
@@ -67,12 +69,14 @@ pub use history::*;
 pub use impact::*;
 pub use keys::*;
 pub use plot::*;
+pub use production::*;
 pub use proposal::*;
 pub use refine::*;
 pub use repair::*;
 pub use run::*;
 pub use schema::*;
 pub use task::*;
+pub use translate_batch::*;
 
 /// 呼び方に応じた外部 CLI の場所を探す（D094）。`Via::Api` は常に `None`。
 pub fn find_cli_for(via: Via, written: Option<&str>) -> Option<PathBuf> {

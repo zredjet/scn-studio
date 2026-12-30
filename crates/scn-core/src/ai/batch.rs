@@ -139,6 +139,7 @@ pub fn classify_batch_task(task: &AiTask) -> BatchTaskEligibility {
         TaskOutput::Summary if task_needs_scene(task) => BatchTaskEligibility::SceneBatch,
         TaskOutput::Findings if task_needs_scene(task) => BatchTaskEligibility::SceneBatch,
         TaskOutput::Findings => BatchTaskEligibility::ProjectBatch,
+        TaskOutput::Translations | TaskOutput::ActingNotes => BatchTaskEligibility::NotEligible,
         _ => BatchTaskEligibility::NotEligible,
     }
 }
@@ -844,7 +845,7 @@ pub trait BatchHost {
     fn emit_progress(&mut self, event: BatchProgressEvent);
 }
 
-fn classify_run_error(err: &RunError) -> (bool, &'static str, bool) {
+pub(super) fn classify_run_error(err: &RunError) -> (bool, &'static str, bool) {
     // 戻り値：(is_fatal_stop, code, is_transient_transport)
     match err {
         RunError::Ai(AiError::Cancelled) => (true, "cancelled", false),

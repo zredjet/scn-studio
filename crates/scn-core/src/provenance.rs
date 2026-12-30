@@ -61,6 +61,49 @@ pub struct Record {
     /// 日時（ISO 8601、時差つき）。
     #[serde(default)]
     pub at: String,
+    /// 実制作ファイル（`i18n/*.yaml`・`notes/comments.yaml`）採用時の内容フィンガープリント（T6-11・T6-12）。
+    /// 外部エディタによる手直しを検知し、AI 生成訳の自動上書きから人手修正を守るために使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_hash: Option<String>,
+}
+
+/// 実制作ファイル（翻訳・行メモ）の内容フィンガープリントを計算する（128-bit 2 系列 FNV-1a）。
+pub fn production_value_hash(text: &str) -> String {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
+    let bytes = text.as_bytes();
+    for &b in &(bytes.len() as u64).to_le_bytes() {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(b);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &b in bytes {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(b.wrapping_add(0x3d));
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+/// 実制作ファイルの最新出自レコードと現行ディスク値から実効出自を判定する。
+/// `origin == "ai"` でも現行テキストの `value_hash` が一致しない（外部エディタで人が修正した／ハッシュ未記録の旧記録）場合は
+/// `ai-edited` 相当として保護する。
+pub fn effective_production_origin(
+    record: Option<&Record>,
+    current_text: &str,
+) -> Option<&'static str> {
+    let rec = record?;
+    match rec.origin.as_str() {
+        AI => match rec.value_hash.as_deref() {
+            Some(expected) if expected == production_value_hash(current_text) => Some(AI),
+            _ => Some(AI_EDITED),
+        },
+        AI_EDITED => Some(AI_EDITED),
+        HUMAN => Some(HUMAN),
+        _ => None,
+    }
 }
 
 /// 読んだ記録。
@@ -103,10 +146,9 @@ impl Provenance {
     }
 }
 
-/// 記録を読む（無ければ空）。作品フォルダ外へのリンクは拒否する。
+/// 記録を読む（無ければ空）。作品フォルダ外や内部シンボリックリンクは拒否する。
 pub fn read_provenance(root: &Path) -> Result<Provenance, ProjectError> {
-    let path = root.join(PROVENANCE_FILE);
-    crate::project::ensure_inside_root(root, &path)?;
+    let path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Provenance::default()),
@@ -159,7 +201,7 @@ impl Drop for ProvenanceLock {
 }
 
 fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> {
-    let lock_path = root.join(PROVENANCE_LOCK_FILE);
+    let lock_path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_LOCK_FILE)?;
     if let Some(dir) = lock_path.parent() {
         crate::project::ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
@@ -167,7 +209,7 @@ fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> 
             source,
         })?;
     }
-    crate::project::ensure_inside_root(root, &lock_path)?;
+    let lock_path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_LOCK_FILE)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match fs::OpenOptions::new()
@@ -209,8 +251,7 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
     if records.is_empty() {
         return Ok(());
     }
-    let path = root.join(PROVENANCE_FILE);
-    crate::project::ensure_inside_root(root, &path)?;
+    let path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
     let _lock = acquire_provenance_lock(root)?;
     let current = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -239,7 +280,7 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
             source,
         })?;
     }
-    crate::project::ensure_inside_root(root, &path)?;
+    crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
     write_source(root, PROVENANCE_FILE, &text)
 }
 
@@ -381,6 +422,7 @@ pub fn record_field_provenance(
             task: norm_task.to_owned(),
             model: norm_model.to_owned(),
             at: at.clone(),
+            value_hash: None,
         });
     }
     append_provenance(root, &records)?;
@@ -436,6 +478,7 @@ pub fn record_line_provenance(
             task: norm_task.to_owned(),
             model: norm_model.to_owned(),
             at: at.clone(),
+            value_hash: None,
         });
     }
     append_provenance(root, &records)?;
@@ -662,6 +705,7 @@ pub fn provenance_csv(rows: &[ProvenanceRow]) -> String {
 }
 
 /// 項目の記録を持てるファイル（企画書と設定DBのエントリ。T4-3。アイデアメモ。T4-29。あらすじ。T4-36）。
+/// ※ Markdown フロントマター／本文編集および MCP エントリ編集の許可境界を兼ねるため、YAML 系の実制作ファイルは含めない。
 pub fn is_field_file(file: &str) -> bool {
     let parts: Vec<&str> = file.split('/').collect();
     let safe = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.contains('\\');
@@ -674,6 +718,128 @@ pub fn is_field_file(file: &str) -> bool {
         ["plot", name] => safe(name) && name.ends_with(".md"),
         _ => false,
     }
+}
+
+/// 実制作ファイル（行コメント `notes/comments.yaml` と多言語翻訳 `i18n/<lang>.yaml`）か判定する（T6-11・T6-12、D105）。
+/// Markdown 用の [`is_field_file`] とは分離して管理する。
+pub fn is_production_file(file: &str) -> bool {
+    if file == crate::comments::COMMENTS_FILE {
+        return true;
+    }
+    let parts: Vec<&str> = file.split('/').collect();
+    match parts.as_slice() {
+        [dir, name] if *dir == crate::i18n::I18N_DIR => name
+            .strip_suffix(".yaml")
+            .is_some_and(crate::i18n::is_valid_lang),
+        _ => false,
+    }
+}
+
+/// 実制作 YAML ファイルを 1 回だけ解析して `key -> 表示文字列` のマップを返す（O(N) 化）。
+fn parse_production_file_values(file: &str, text: &str) -> Option<BTreeMap<String, String>> {
+    if file == crate::comments::COMMENTS_FILE {
+        let map = crate::comments::parse_comments(text).ok()?;
+        return Some(
+            map.into_iter()
+                .filter_map(|(k, comment)| {
+                    let trimmed = comment.text.trim();
+                    (!trimmed.is_empty()).then(|| (k, trimmed.to_owned()))
+                })
+                .collect(),
+        );
+    }
+    let lang = file
+        .strip_prefix(&format!("{}/", crate::i18n::I18N_DIR))?
+        .strip_suffix(".yaml")?;
+    if !crate::i18n::is_valid_lang(lang) {
+        return None;
+    }
+    let map = crate::i18n::parse_translations(lang, text).ok()?;
+    Some(
+        map.into_iter()
+            .filter_map(|(k, value)| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then_some((k, value))
+            })
+            .collect(),
+    )
+}
+
+/// 出自記録ファイル（`ai/provenance.jsonl`）が書き込み可能でシンボリックリンクでないことを事前に確かめる（T6-11・T6-12、D105）。
+pub fn preflight_provenance_writable(root: &Path) -> Result<(), ProjectError> {
+    let full = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
+    if let Ok(meta) = fs::metadata(&full)
+        && meta.permissions().readonly()
+    {
+        return Err(ProjectError::Write {
+            path: full,
+            source: io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "出自の記録（ai/provenance.jsonl）が読み取り専用のため書き込めません",
+            ),
+        });
+    }
+    if let Some(parent) = full.parent()
+        && let Ok(meta) = fs::metadata(parent)
+        && meta.permissions().readonly()
+    {
+        return Err(ProjectError::Write {
+            path: parent.to_owned(),
+            source: io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "ai/ フォルダが読み取り専用のため出自を記録できません",
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// 実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）のうち、今の出自が `ai` か `ai-edited` の項目一覧と件数（T6-11・T6-12、D105）。
+/// ファイル単位で 1 度だけ YAML を解析し、外部手直しされた AI 項目は `ai-edited` として計上する。
+pub fn provenance_production_rows(
+    root: &Path,
+    provenance: &Provenance,
+) -> (Vec<ProvenanceRow>, FieldCounts) {
+    let mut rows = Vec::new();
+    let mut counts = FieldCounts::default();
+    let mut parsed_files: BTreeMap<&str, Option<BTreeMap<String, String>>> = BTreeMap::new();
+    for ((file, key), record) in provenance.latest_fields() {
+        if !is_production_file(file) || !matches!(record.origin.as_str(), AI | AI_EDITED) {
+            continue;
+        }
+        let values = parsed_files.entry(file).or_insert_with(|| {
+            let full = crate::comments::ensure_no_symlink_components(root, file).ok()?;
+            let text = fs::read_to_string(&full).ok()?;
+            parse_production_file_values(file, &text)
+        });
+        let Some(raw_value) = values.as_ref().and_then(|m| m.get(key)) else {
+            continue;
+        };
+        let eff_origin = match effective_production_origin(Some(record), raw_value) {
+            Some(AI) => {
+                counts.ai += 1;
+                AI
+            }
+            Some(AI_EDITED) => {
+                counts.ai_edited += 1;
+                AI_EDITED
+            }
+            _ => continue,
+        };
+        rows.push(ProvenanceRow {
+            id: String::new(),
+            file: file.to_owned(),
+            key: key.to_owned(),
+            span: Span::default(),
+            scene: String::new(),
+            origin: eff_origin.to_owned(),
+            task: record.task.clone(),
+            model: record.model.clone(),
+            at: record.at.clone(),
+            text: raw_value.trim().to_owned(),
+        });
+    }
+    (rows, counts)
 }
 
 /// 項目の値の文字（一覧と比べるため）。フロントマターの値は文字列ならそのまま、ほかは JSON。本文は前後の空白を

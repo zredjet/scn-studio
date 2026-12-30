@@ -67,6 +67,8 @@ pub enum HistoryTarget {
         scene: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lang: Option<String>,
     },
     Plot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +195,17 @@ pub enum HistoryPayload {
         draft: EntriesDraft,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_entry: Option<(String, String)>,
+    },
+    Translations {
+        lang: String,
+        scene: String,
+        items: Vec<super::production::TranslationProposalItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missing_line_ids: Vec<String>,
+    },
+    ActingNotes {
+        scene: String,
+        items: Vec<super::production::ActingNoteProposalItem>,
     },
 }
 
@@ -885,11 +898,17 @@ pub fn extract_history_target(
     let effective_scene = task.target_scene.as_deref().or(scene);
     if let Some(sc_id) = effective_scene {
         let sc = ir.scenes.iter().find(|s| s.id == sc_id);
-        let label = sc.map_or_else(|| sc_id.to_owned(), |s| format!("{}（{}）", s.title, s.id));
+        let base_label =
+            sc.map_or_else(|| sc_id.to_owned(), |s| format!("{}（{}）", s.title, s.id));
+        let label = match task.target_lang.as_deref() {
+            Some(lang) if !lang.is_empty() => format!("{base_label} [{lang}]"),
+            _ => base_label,
+        };
         return (
             HistoryTarget::Scene {
                 scene: sc_id.to_owned(),
                 file: sc.map(|s| s.file.clone()),
+                lang: task.target_lang.clone(),
             },
             Some(label),
         );
@@ -994,6 +1013,30 @@ fn summarize_outcome_status(task: &AiTask, outcome: &RunOutcome) -> String {
         TaskOutput::ImpactFindings => format!("影響指摘 {}件", outcome.impact_findings.len()),
         TaskOutput::ContinuationCandidates => {
             format!("続きの案 {}件", outcome.continuation_candidates.len())
+        }
+        TaskOutput::Translations => {
+            if outcome.translations.is_empty() && !outcome.unread.is_empty() {
+                "翻訳を読めません".to_owned()
+            } else if outcome.translations.is_empty() {
+                "翻訳案なし".to_owned()
+            } else if !outcome.missing_line_ids.is_empty() {
+                format!(
+                    "翻訳 {}件（未出力 {}件）",
+                    outcome.translations.len(),
+                    outcome.missing_line_ids.len()
+                )
+            } else {
+                format!("翻訳 {}件", outcome.translations.len())
+            }
+        }
+        TaskOutput::ActingNotes => {
+            if outcome.acting_notes.is_empty() && !outcome.unread.is_empty() {
+                "演技メモを読めません".to_owned()
+            } else if outcome.acting_notes.is_empty() {
+                "演技メモなし".to_owned()
+            } else {
+                format!("演技メモ {}件", outcome.acting_notes.len())
+            }
         }
     }
 }
@@ -1118,6 +1161,73 @@ fn project_payload(
                 draft: draft.clone(),
                 only_entry: task.filter_entry_target.clone(),
             }),
+        TaskOutput::Translations => {
+            if outcome.translations.is_empty() {
+                return None;
+            }
+            let lang = task.target_lang.clone()?;
+            let scene = task
+                .target_scene
+                .clone()
+                .or_else(|| outcome.scene.clone())?;
+            let items = outcome
+                .translations
+                .iter()
+                .map(|it| {
+                    let mut c = it.clone();
+                    c.text = strip_thinking_blocks(&c.text);
+                    c.note = c
+                        .note
+                        .as_deref()
+                        .map(strip_thinking_blocks)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    c
+                })
+                .collect();
+            Some(HistoryPayload::Translations {
+                lang,
+                scene,
+                items,
+                missing_line_ids: outcome.missing_line_ids.clone(),
+            })
+        }
+        TaskOutput::ActingNotes => {
+            if outcome.acting_notes.is_empty() {
+                return None;
+            }
+            let scene = task
+                .target_scene
+                .clone()
+                .or_else(|| outcome.scene.clone())?;
+            let items = outcome
+                .acting_notes
+                .iter()
+                .map(|it| {
+                    let mut c = it.clone();
+                    c.emotion = c
+                        .emotion
+                        .as_deref()
+                        .map(strip_thinking_blocks)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    c.tempo = c
+                        .tempo
+                        .as_deref()
+                        .map(strip_thinking_blocks)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    c.note = strip_thinking_blocks(&c.note).trim().to_owned();
+                    c.formatted = crate::comments::format_acting_note(
+                        c.emotion.as_deref(),
+                        c.tempo.as_deref(),
+                        &c.note,
+                    );
+                    c
+                })
+                .collect();
+            Some(HistoryPayload::ActingNotes { scene, items })
+        }
     }
 }
 
@@ -1143,6 +1253,23 @@ pub fn build_history_record(
         },
         None => (None, false),
     };
+    let empty_required_translation_err = if task.output == TaskOutput::Translations
+        && outcome.translations.is_empty()
+        && task
+            .production_context
+            .as_ref()
+            .is_some_and(|ctx| !ctx.target_lines.is_empty())
+    {
+        Some(sanitize_persisted_error(
+            outcome
+                .unread
+                .first()
+                .map(String::as_str)
+                .unwrap_or("有効な翻訳結果を 1 行も読み取れませんでした"),
+        ))
+    } else {
+        None
+    };
     AiHistoryRecord {
         id: new_history_id(),
         at: now_utc_iso(),
@@ -1163,7 +1290,7 @@ pub fn build_history_record(
         usage: outcome.completion.usage,
         elapsed_ms,
         repaired: outcome.repaired,
-        error: None,
+        error: empty_required_translation_err,
         payload_omitted,
         payload,
     }

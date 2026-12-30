@@ -478,6 +478,15 @@ pub struct RunOutcome {
     pub impact_findings: Vec<super::impact::ImpactFinding>,
     /// カーソル位置の続き複数案（`output: continuation_candidates`。T5-07、D098）。
     pub continuation_candidates: Vec<super::assist::ContinuationCandidate>,
+    /// 行 ID ベースの多言語翻訳提案（`output: translations`。T6-11、D105）。
+    #[serde(default)]
+    pub translations: Vec<super::production::TranslationProposalItem>,
+    /// 翻訳要求に対して応答から欠落した行 ID 一覧（T6-11、D105）。
+    #[serde(default)]
+    pub missing_line_ids: Vec<String>,
+    /// 行 ID ベースの収録演技メモ提案（`output: acting_notes`。T6-12、D105）。
+    #[serde(default)]
+    pub acting_notes: Vec<super::production::ActingNoteProposalItem>,
     /// 応答のうち、読めなかった行。
     pub unread: Vec<String>,
     /// 応答の文（そのまま）。
@@ -538,7 +547,9 @@ pub fn runnable(task: &AiTask) -> Result<(), String> {
             | TaskOutput::PlotCandidates
             | TaskOutput::FieldCandidates
             | TaskOutput::Dialogue
-            | TaskOutput::ContinuationCandidates,
+            | TaskOutput::ContinuationCandidates
+            | TaskOutput::Translations
+            | TaskOutput::ActingNotes,
         ) => Ok(()),
         // 提案ノードは、対象のシーンの後に足す選択肢の案（T3-10）。
         (TaskLevel::Propose, _) if task.context.contains(&ContextItem::Scene) => Ok(()),
@@ -638,6 +649,8 @@ pub fn output_schema(output: TaskOutput) -> Option<OutputSchema> {
         TaskOutput::ContinuationCandidates => {
             return Some(super::assist::continuation_candidates_schema());
         }
+        TaskOutput::Translations => return Some(super::production::translations_schema()),
+        TaskOutput::ActingNotes => return Some(super::production::acting_notes_schema()),
         TaskOutput::Summary
         | TaskOutput::Proposals
         | TaskOutput::Draft
@@ -775,6 +788,9 @@ struct ParsedTaskOutput {
     dialogue: Option<String>,
     impact_findings: Vec<super::impact::ImpactFinding>,
     continuation_candidates: Vec<super::assist::ContinuationCandidate>,
+    translations: Vec<super::production::TranslationProposalItem>,
+    missing_line_ids: Vec<String>,
+    acting_notes: Vec<super::production::ActingNoteProposalItem>,
     unread: Vec<String>,
 }
 
@@ -796,6 +812,8 @@ impl ParsedTaskOutput {
             TaskOutput::EntryQuestions => !self.entry_questions.is_empty(),
             TaskOutput::ImpactFindings => !self.impact_findings.is_empty(),
             TaskOutput::ContinuationCandidates => !self.continuation_candidates.is_empty(),
+            TaskOutput::Translations => !self.translations.is_empty(),
+            TaskOutput::ActingNotes => !self.acting_notes.is_empty(),
             TaskOutput::Summary => self.summary.is_some(),
             TaskOutput::Proposals => !self.branches.is_empty(),
             TaskOutput::Draft => !self.draft.is_empty() || !self.skeleton.is_empty(),
@@ -1042,6 +1060,31 @@ fn parse_task_output(
                 unread.extend(unread_if(true));
             }
             out.continuation_candidates = found;
+            out.unread = unread;
+            Some(kind)
+        }
+        TaskOutput::Translations => {
+            let (found, missing, mut unread, kind) = super::production::parse_translations_report(
+                text,
+                task.production_context.as_deref(),
+            );
+            if found.is_empty() && unread.is_empty() {
+                unread.extend(unread_if(true));
+            }
+            out.translations = found;
+            out.missing_line_ids = missing;
+            out.unread = unread;
+            Some(kind)
+        }
+        TaskOutput::ActingNotes => {
+            let (found, mut unread, kind) = super::production::parse_acting_notes_report(
+                text,
+                task.production_context.as_deref(),
+            );
+            if found.is_empty() && unread.is_empty() && kind != ParseKind::ExplicitEmpty {
+                unread.extend(unread_if(true));
+            }
+            out.acting_notes = found;
             out.unread = unread;
             Some(kind)
         }
@@ -1352,6 +1395,9 @@ pub fn run_task_with_progress(
         dialogue: parsed.dialogue,
         impact_findings: parsed.impact_findings,
         continuation_candidates: parsed.continuation_candidates,
+        translations: parsed.translations,
+        missing_line_ids: parsed.missing_line_ids,
+        acting_notes: parsed.acting_notes,
         unread: parsed.unread,
         text,
         completion,
