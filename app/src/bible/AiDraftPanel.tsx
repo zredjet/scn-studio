@@ -2,10 +2,18 @@
 // のエントリを作るか、選んだエントリの空いている項目を書く（タスク `draft_entries`）。書くのはコアで、値のある項目への
 // 案は並べて採用・却下させる。
 
-import { type FieldDecision, FieldProposals } from "../ai/FieldProposals.tsx";
+import {
+  type FieldDecision,
+  FieldProposals,
+  PendingEntriesPanel,
+} from "../ai/FieldProposals.tsx";
 import type { TaskRunner } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
-import type { FieldProposal, FieldsWritten } from "../core/types.ts";
+import type {
+  EntryDraft,
+  FieldProposal,
+  FieldsWritten,
+} from "../core/types.ts";
 
 /** 設定DBの画面の AI（T4-5）。 */
 export interface BibleAi {
@@ -19,6 +27,8 @@ export interface BibleAi {
     readonly fields: readonly FieldsWritten[];
     /** 書かなかったもの・読まなかったもののわけ。 */
     readonly notes: readonly string[];
+    /** JSON 自動修復で救済された新規エントリ作成候補（T6-04、D102）。 */
+    readonly pendingEntries?: readonly EntryDraft[];
   } | null;
   readonly decisions: ReadonlyMap<string, FieldDecision>;
   readonly onAdopt: (
@@ -27,6 +37,7 @@ export interface BibleAi {
     written: FieldsWritten,
   ) => Promise<string | null>;
   readonly onReject: (run: number, proposal: FieldProposal) => void;
+  readonly onCreatePendingEntry?: (entry: EntryDraft) => Promise<string | null>;
   /** 結果を閉じる（この画面で見せなくなる。AI実行の画面の履歴には残る。T4-27）。 */
   readonly onDismiss: (run: number) => void;
 }
@@ -95,6 +106,13 @@ export function AiDraftResult({
           onReject={(p) => ai.onReject(result.run, p)}
         />
       ))}
+      {result.pendingEntries !== undefined &&
+        result.pendingEntries.length > 0 && (
+          <PendingEntriesPanel
+            entries={result.pendingEntries}
+            onCreate={ai.onCreatePendingEntry}
+          />
+        )}
     </section>
   );
 }

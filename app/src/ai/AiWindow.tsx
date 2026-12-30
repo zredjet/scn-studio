@@ -649,6 +649,7 @@ export function AiWindow() {
             fieldDecisions={aiWork.fieldDecisions}
             onAdoptField={aiWork.adoptField}
             onRejectField={aiWork.rejectField}
+            onCreatePendingEntry={aiWork.adoptPendingEntry}
             autoRun={aiWork.aiAutoRun}
             autoResult={aiWork.aiAutoResult}
             autoError={aiWork.aiAutoError}

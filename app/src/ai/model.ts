@@ -18,6 +18,7 @@ import type {
   AutoStageName,
   BranchProposal,
   ContinuationCandidate,
+  EntryDraft,
   EntryQuestion,
   FieldCandidate,
   FieldsWritten,
@@ -297,6 +298,10 @@ export interface RunState {
 export const STRUCTURED_NOTE =
   "構造化出力：返す形（JSON Schema）を指定して送ります（環境設定で切れます）";
 
+/** クラウド送信前確認時に添える JSON 自動修復リトライの明示（T6-04、D102）。 */
+export const AUTO_REPAIR_CONFIRM_NOTE =
+  "応答の JSON が崩れた場合のみ、同じ接続先へ 1 回だけ整形リトライを行います";
+
 /** 送る中身に考える量を付けるときの知らせ（T4-28）。付けなければ null。 */
 export function effortNote(effort: AiEffort | null): string | null {
   if (effort === null) return null;
@@ -363,6 +368,10 @@ export type RunResult =
       readonly request?: string | null;
       readonly preview?: boolean;
       readonly sessionKey?: string;
+      /** JSON 自動修復で救済された新規エントリ作成候補（人の確認後に作成。T6-04、D102）。 */
+      readonly pendingEntries?: readonly EntryDraft[];
+      /** JSON 自動修復リトライで結果を採用したか（T6-04、D102）。 */
+      readonly repaired?: boolean;
       readonly unread: readonly string[];
       readonly tokens: string;
     }
@@ -464,15 +473,27 @@ export function historyStatus(
       }
       if (output === "concept" || output === "entries") {
         // 企画書・設定の下書き（T4-4・T4-5）：作ったエントリ、書いた項目、案の数。
-        if (result.fields.length === 0 && result.created.length === 0)
+        const pendingCount = result.pendingEntries?.length ?? 0;
+        const p = result.fields.reduce((n, f) => n + f.proposals.length, 0);
+        if (
+          result.repaired === true &&
+          !result.wroteOk &&
+          (p > 0 || pendingCount > 0)
+        ) {
+          return `自動修復案（確認待ち ${p + pendingCount}件）`;
+        }
+        if (
+          result.fields.length === 0 &&
+          result.created.length === 0 &&
+          pendingCount === 0
+        )
           return result.wroteOk ? "書く項目なし" : "書き込めませんでした";
         const w = result.fields.reduce((n, f) => n + f.written.length, 0);
-        const p = result.fields.reduce((n, f) => n + f.proposals.length, 0);
         const made =
           result.created.length > 0 ? `${result.created.length}件作り、` : "";
-        return w === 0 && p === 0
+        return w === 0 && p === 0 && pendingCount === 0
           ? "書く項目なし"
-          : `${made}${w}項目を書き、案 ${p}件`;
+          : `${made}${w}項目を書き、案 ${p + pendingCount}件`;
       }
       if (output === "draft")
         return result.written === null
@@ -480,6 +501,7 @@ export function historyStatus(
           : result.wroteOk
             ? "書き込みました"
             : "書き込めませんでした";
+      if (findings === 0 && result.unread.length > 0) return "指摘を読めません";
       return findings === 0 ? "指摘なし" : `指摘 ${findings}件`;
     case "failed":
       return "失敗";
@@ -488,13 +510,71 @@ export function historyStatus(
   }
 }
 
-/** 実行の結果のトークン数の文。 */
+/** JSON 自動修復リトライの対象となる JSON 出力タスクか（T6-04、D102）。 */
+export function supportsJsonRepair(output: AiTask["output"]): boolean {
+  return (
+    output !== "summary" &&
+    output !== "proposals" &&
+    output !== "draft" &&
+    output !== "plot" &&
+    output !== "dialogue"
+  );
+}
+
+/** JSON 自動修復で救済された `concept`/`entries` の自動書き込みを見送り人の確認へ回すべきか（T6-04、D102）。 */
+export function shouldDeferRepairedAutoWrite(
+  output: AiTask["output"],
+  repaired: boolean | undefined,
+): boolean {
+  return repaired === true && (output === "concept" || output === "entries");
+}
+
+/** 自律実行の課金相当トークン進捗（`budget <= 0` 防御・`aria-valuenow` の上限クランプ付き。T6-02、D102）。 */
+export function autoBudgetProgress(
+  tokens: number,
+  cachedTokens: number,
+  budget: number | null,
+): {
+  readonly billable: number;
+  readonly valueNow: number;
+  readonly percent: number;
+} | null {
+  if (budget === null || budget <= 0) return null;
+  const billable = Math.max(0, tokens - Math.max(0, cachedTokens));
+  const valueNow = Math.min(budget, billable);
+  const percent = Math.min(100, Math.max(0, (billable / budget) * 100));
+  return { billable, valueNow, percent };
+}
+
+/** 実行の結果のトークン数の文（キャッシュヒット・作成内数付き。T6-02、D102）。 */
 export function tokensText(usage: {
   readonly input_tokens: number;
   readonly output_tokens: number;
+  readonly cached_input_tokens?: number;
+  readonly cache_creation_input_tokens?: number;
   readonly estimated: boolean;
 }): string {
-  return `入力 ${usage.input_tokens.toLocaleString("ja-JP")}・出力 ${usage.output_tokens.toLocaleString("ja-JP")} トークン${usage.estimated ? "（文字数からの見積もり）" : ""}`;
+  const cached = usage.cached_input_tokens ?? 0;
+  const created = usage.cache_creation_input_tokens ?? 0;
+  let cacheNote = "";
+  if (usage.input_tokens > 0) {
+    if (cached > 0 && created > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((cached / usage.input_tokens) * 100),
+      );
+      cacheNote = `（キャッシュ ${cached.toLocaleString("ja-JP")} / ${pct}%・作成 ${created.toLocaleString("ja-JP")}）`;
+    } else if (cached > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((cached / usage.input_tokens) * 100),
+      );
+      cacheNote = `（キャッシュ ${cached.toLocaleString("ja-JP")} / ${pct}%）`;
+    } else if (created > 0) {
+      cacheNote = `（キャッシュ作成 ${created.toLocaleString("ja-JP")}）`;
+    }
+  }
+  return `入力 ${usage.input_tokens.toLocaleString("ja-JP")}${cacheNote}・出力 ${usage.output_tokens.toLocaleString("ja-JP")} トークン${usage.estimated ? "（文字数からの見積もり）" : ""}`;
 }
 
 /**
@@ -625,6 +705,7 @@ export interface AutoRun {
   /** 終わったシーン。 */
   readonly done: readonly AutoScene[];
   readonly tokens: number;
+  readonly cachedTokens?: number;
   readonly budget: number | null;
   /** 今の企画と設定の段と、終わった段（T4-6）。 */
   readonly stage: AutoStageName | null;
@@ -677,7 +758,7 @@ export function applyAutoEvent(run: AutoRun, event: AutoEvent): AutoRun {
     case "scene_done":
       return { ...run, current: null, done: [...run.done, event.scene] };
     case "tokens":
-      return { ...run, tokens: event.used };
+      return { ...run, tokens: event.used, cachedTokens: event.cached ?? 0 };
     case "stage":
       return { ...run, stage: event.stage };
     case "stage_done":
@@ -711,12 +792,18 @@ export function autoBranchText(
 export function autoSceneText(run: AutoRun, scene: string): string {
   const done = run.done.find((d) => d.scene === scene);
   if (done !== undefined) {
-    if (done.status === "written")
+    if (done.status === "written") {
+      if (done.message !== null) {
+        return done.issues.length === 0
+          ? `書き込みました（${done.message}）`
+          : `書き込みました（${done.message}・点検 ${done.issues.length}件）`;
+      }
       return done.issues.length === 0
         ? done.iterations === 0
           ? "書き込みました（点検 問題なし）"
           : `書き込みました（${done.iterations}回直して 問題なし）`
         : `書き込みました（点検が ${done.issues.length}件残っています）`;
+    }
     return (
       done.message ??
       (done.status === "failed" ? "失敗" : "書き込みませんでした")

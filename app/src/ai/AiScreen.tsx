@@ -19,6 +19,7 @@ import type {
   AiTaskInfo,
   AutoResult,
   AutoStages,
+  EntryDraft,
   FieldProposal,
   FieldsWritten,
   IrDiagnostic,
@@ -32,8 +33,13 @@ import { Icon } from "../shell/icons.tsx";
 import { AutoPanel } from "./AutoPanel.tsx";
 import { BranchProposals } from "./BranchProposals.tsx";
 import { CharacterWorkbench } from "./CharacterWorkbench.tsx";
-import { type FieldDecision, FieldProposals } from "./FieldProposals.tsx";
 import {
+  type FieldDecision,
+  FieldProposals,
+  PendingEntriesPanel,
+} from "./FieldProposals.tsx";
+import {
+  AUTO_REPAIR_CONFIRM_NOTE,
   type AutoRun,
   blocker,
   connectionBlocker,
@@ -60,6 +66,7 @@ import {
   SEVERITY_LABEL,
   type SkeletonTarget,
   STRUCTURED_NOTE,
+  supportsJsonRepair,
   taskBlocker,
   trimmedText,
 } from "./model.ts";
@@ -156,6 +163,12 @@ interface Props {
     run: number | string,
     proposal: FieldProposal,
   ) => void;
+  readonly onCreatePendingEntry?: (
+    entry: EntryDraft,
+    task: string,
+    model: string,
+    only?: string | null,
+  ) => Promise<string | null>;
   /** 自律（T3-9）：走っている回、最後の結果、誤り、実行と取り消し。 */
   readonly autoRun: AutoRun | null;
   readonly autoResult: (AutoResult & { readonly run: number }) | null;
@@ -257,6 +270,7 @@ export function AiScreen({
   fieldDecisions,
   onAdoptField,
   onRejectField,
+  onCreatePendingEntry,
   autoRun,
   autoResult,
   autoError,
@@ -795,6 +809,7 @@ export function AiScreen({
                 fieldDecisions={fieldDecisions}
                 onAdoptField={onAdoptField}
                 onRejectField={onRejectField}
+                onCreatePendingEntry={onCreatePendingEntry}
               />
             ) : (
               <>
@@ -1030,6 +1045,11 @@ export function AiScreen({
                           {shown.connection.model}
                           ）へ次の中身を送ります。
                         </p>
+                        {supportsJsonRepair(task.output) && (
+                          <p className="context-faint ai-prepared-note">
+                            {AUTO_REPAIR_CONFIRM_NOTE}
+                          </p>
+                        )}
                         <div className="ai-actions">
                           <button
                             type="button"
@@ -1104,6 +1124,23 @@ export function AiScreen({
                             onReject={(p) => onRejectField(result.run, p)}
                           />
                         ))}
+                        {result.pendingEntries !== undefined &&
+                          result.pendingEntries.length > 0 && (
+                            <PendingEntriesPanel
+                              entries={result.pendingEntries}
+                              onCreate={
+                                onCreatePendingEntry === undefined
+                                  ? undefined
+                                  : (entry) =>
+                                      onCreatePendingEntry(
+                                        entry,
+                                        task.id,
+                                        result.model,
+                                        result.request ?? null,
+                                      )
+                              }
+                            />
+                          )}
                         {skeleton &&
                           !result.wroteOk &&
                           result.skeleton.length > 0 &&
@@ -1314,8 +1351,16 @@ export function AiScreen({
                         )}
                         {task.output === "findings" &&
                           resultFindings.length === 0 && (
-                            <p className="context-empty">
-                              指摘はありません（閉じた指摘は出しません）。
+                            <p
+                              className={
+                                result.unread.length > 0
+                                  ? "notice notice-warn"
+                                  : "context-empty"
+                              }
+                            >
+                              {result.unread.length > 0
+                                ? "応答から指摘を読めませんでした（下の読めなかった応答を確認してください）。"
+                                : "指摘はありません（閉じた指摘は出しません）。"}
                             </p>
                           )}
                         {resultFindings.map((r) => (

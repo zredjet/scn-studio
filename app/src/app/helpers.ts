@@ -3,6 +3,7 @@ import { devReport, parseBuffer } from "../core/api.ts";
 import type {
   AssistData,
   Bracket,
+  EntryDraft,
   FieldsWritten,
   IrDiagnostic,
   OpenedProject,
@@ -39,6 +40,8 @@ export interface Written {
   readonly created?: readonly string[];
   /** 書かなかったもののわけ（T4-5）。 */
   readonly notes?: readonly string[];
+  /** JSON 自動修復で救済された新規エントリ作成候補（T6-04、D102）。 */
+  readonly pendingEntries?: readonly EntryDraft[];
 }
 
 export interface WorkspaceLatest {

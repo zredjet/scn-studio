@@ -111,7 +111,8 @@ export function SyncPanel({
               ）へ、{file} の要約を作り直す {count}{" "}
               シーンについて、シーンごとに文脈（
               {info.task.context.map((c) => c.kind).join("、")}
-              ）を送る（{count}回）ことを確かめました
+              ）を送る（{count}
+              回）ことを確かめました（キャッシュ効率化のため、文脈に収まる場合は全キャラクター・全用語・全ルートあらすじを含めて送ることがあります）
             </span>
           </label>
         )}

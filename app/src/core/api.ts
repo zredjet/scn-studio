@@ -50,6 +50,7 @@ import type {
   DraftWriteResult,
   EditorCompletion,
   EntriesDraft,
+  EntriesWritten,
   EntriesWrittenResult,
   EntryHistoryDiff,
   EntrySnapshotResult,
@@ -59,6 +60,7 @@ import type {
   FieldDiffItem,
   FieldProposal,
   FieldRestoreItem,
+  FieldsWritten,
   FieldsWrittenResult,
   FileChange,
   FileHistory,
@@ -837,6 +839,21 @@ export function writeConceptDraft(
     draft,
     task,
     model,
+    proposeOnly: false,
+  });
+}
+
+/** JSON 自動修復で救済された企画書下書きを書き込まずに全項目を案へ変換する（T6-04、D102）。 */
+export function previewConceptDraft(
+  draft: ConceptDraft,
+  task: string,
+  model: string,
+): Promise<{ readonly written: FieldsWritten }> {
+  return invoke<{ readonly written: FieldsWritten }>("write_concept_draft", {
+    draft,
+    task,
+    model,
+    proposeOnly: true,
   });
 }
 
@@ -852,6 +869,29 @@ export function writeEntriesDraft(
     task,
     model,
     only,
+    proposeOnly: false,
+  });
+}
+
+/** JSON 自動修復で救済された設定下書きを書き込まずに既存エントリ案と新規作成候補へ変換する（T6-04、D102）。 */
+export function previewEntriesDraft(
+  draft: EntriesDraft,
+  task: string,
+  model: string,
+  only: string | null,
+): Promise<{
+  readonly written: EntriesWritten;
+  readonly pending_entries: readonly EntriesDraft["entries"][number][];
+}> {
+  return invoke<{
+    readonly written: EntriesWritten;
+    readonly pending_entries: readonly EntriesDraft["entries"][number][];
+  }>("write_entries_draft", {
+    draft,
+    task,
+    model,
+    only,
+    proposeOnly: true,
   });
 }
 

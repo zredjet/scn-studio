@@ -2,7 +2,11 @@
 // 採用はコア（`adopt_field_proposal`）が、その項目の値を案で置き換えて書き、出自を ai と記録する。却下は画面の中だけ。
 
 import { useState } from "react";
-import type { FieldProposal, FieldsWritten } from "../core/types.ts";
+import type {
+  EntryDraft,
+  FieldProposal,
+  FieldsWritten,
+} from "../core/types.ts";
 import {
   CONCEPT_FIELD_LABELS,
   fieldLabel,
@@ -153,6 +157,105 @@ export function FieldProposals({
               <p className="context-faint">
                 {decision === "adopted" ? "採用しました" : "却下しました"}
               </p>
+            )}
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+/** JSON 自動修復で救済された新規エントリ作成候補の確認・作成カード（T6-04、D102）。 */
+export function PendingEntriesPanel({
+  entries,
+  readOnly,
+  onCreate,
+}: {
+  readonly entries: readonly EntryDraft[];
+  readonly readOnly?: string;
+  readonly onCreate?: (entry: EntryDraft) => Promise<string | null>;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [created, setCreated] = useState<ReadonlySet<string>>(new Set());
+  const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
+  const [problems, setProblems] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
+  if (entries.length === 0) return null;
+  return (
+    <section
+      className="ai-field-proposals"
+      aria-label="確認待ちの新規エントリ候補"
+    >
+      {entries.map((entry) => {
+        const key = `${entry.type}:${entry.id}`;
+        const isCreated = created.has(key);
+        const isRejected = rejected.has(key);
+        const problem = problems.get(key);
+        const fieldList = Object.entries(entry.fields);
+        return (
+          <article key={key} className="ai-field-proposal">
+            <header>
+              <span className="tag tag-ai">{entry.type}</span>
+              <strong>{entry.name}</strong>
+              <span className="context-mono">{entry.id}</span>
+            </header>
+            {fieldList.length > 0 && (
+              <dl>
+                {fieldList.map(([k, v]) => (
+                  <div key={k}>
+                    <dt>{k}</dt>
+                    <dd className="ai-field-proposed">
+                      {proposalValueText(v)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {entry.body !== null && entry.body.trim() !== "" && (
+              <p className="context-faint">{entry.body.trim()}</p>
+            )}
+            {problem !== undefined && (
+              <p className="notice notice-warn">{problem}</p>
+            )}
+            {readOnly !== undefined ? (
+              <p className="context-faint">{readOnly}</p>
+            ) : isCreated ? (
+              <p className="context-faint">作成しました</p>
+            ) : isRejected ? (
+              <p className="context-faint">見送りました</p>
+            ) : (
+              onCreate !== undefined && (
+                <div className="ai-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setBusy(key);
+                      onCreate(entry)
+                        .then((err) => {
+                          if (err === null) {
+                            setCreated((s) => new Set(s).add(key));
+                          } else {
+                            setProblems((m) => new Map(m).set(key, err));
+                          }
+                        })
+                        .finally(() => setBusy(null));
+                    }}
+                  >
+                    確認して作成
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => setRejected((s) => new Set(s).add(key))}
+                  >
+                    見送る
+                  </button>
+                </div>
+              )
             )}
           </article>
         );

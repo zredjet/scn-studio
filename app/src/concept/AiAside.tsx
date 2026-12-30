@@ -31,6 +31,7 @@ export interface ConceptDraftAi {
     readonly text: string;
     readonly ok: boolean;
     readonly fields: FieldsWritten | null;
+    readonly notes?: readonly string[];
   } | null;
   readonly decisions: ReadonlyMap<string, FieldDecision>;
   readonly onAdopt: (
@@ -179,6 +180,11 @@ export function AiAside({
                   結果を閉じる
                 </button>
               </div>
+              {draftResult.notes?.map((n) => (
+                <p key={n} className="context-faint ai-prepared-note">
+                  {n}
+                </p>
+              ))}
               {draftResult.fields !== null && (
                 <FieldProposals
                   written={draftResult.fields}

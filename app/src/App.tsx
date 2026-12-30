@@ -1700,6 +1700,12 @@ export function App() {
                                         fields:
                                           aiAdapters.conceptDraftResult
                                             .fields[0] ?? null,
+                                        notes: [
+                                          ...aiAdapters.conceptDraftResult
+                                            .notes,
+                                          ...aiAdapters.conceptDraftResult
+                                            .unread,
+                                        ],
                                       }
                                     : aiAdapters.conceptDraftResult?.kind ===
                                         "failed"
@@ -1766,6 +1772,8 @@ export function App() {
                                         ...aiAdapters.entriesResult.notes,
                                         ...aiAdapters.entriesResult.unread,
                                       ],
+                                      pendingEntries:
+                                        aiAdapters.entriesResult.pendingEntries,
                                     }
                                   : aiAdapters.entriesResult?.kind === "failed"
                                     ? {
@@ -1789,6 +1797,16 @@ export function App() {
                                       aiAdapters.entriesResult.model,
                                     ),
                               onReject: aiWork.rejectField,
+                              onCreatePendingEntry: (entry) =>
+                                aiAdapters.entriesTask === null ||
+                                aiAdapters.entriesResult?.kind !== "ok"
+                                  ? Promise.resolve(null)
+                                  : aiWork.adoptPendingEntry(
+                                      entry,
+                                      aiAdapters.entriesTask.task.id,
+                                      aiAdapters.entriesResult.model,
+                                      aiAdapters.entriesResult.request ?? null,
+                                    ),
                               onDismiss: aiWork.hideResult,
                             }}
                             characterDev={characterDevAi}
@@ -1973,6 +1991,7 @@ export function App() {
                             fieldDecisions={aiWork.fieldDecisions}
                             onAdoptField={aiWork.adoptField}
                             onRejectField={aiWork.rejectField}
+                            onCreatePendingEntry={aiWork.adoptPendingEntry}
                             autoRun={aiWork.aiAutoRun}
                             autoResult={aiWork.aiAutoResult}
                             autoError={aiWork.aiAutoError}

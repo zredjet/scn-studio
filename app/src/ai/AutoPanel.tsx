@@ -8,21 +8,29 @@ import type {
   AiTaskInfo,
   AutoResult,
   AutoStages,
+  EntryDraft,
   FieldProposal,
   FieldsWritten,
   SceneSummary,
 } from "../core/types.ts";
 import { AiMark } from "../shell/AiMark.tsx";
-import { type FieldDecision, FieldProposals } from "./FieldProposals.tsx";
 import {
+  type FieldDecision,
+  FieldProposals,
+  PendingEntriesPanel,
+} from "./FieldProposals.tsx";
+import {
+  AUTO_REPAIR_CONFIRM_NOTE,
   type AutoRun,
   autoBranchText,
+  autoBudgetProgress,
   autoCloudConfirmEntries,
   autoSceneText,
   autoStageText,
   connectionBlocker,
   needsCloudConfirm,
   STAGE_LABEL,
+  supportsJsonRepair,
 } from "./model.ts";
 
 interface Props {
@@ -51,6 +59,11 @@ interface Props {
     run: number | string,
     proposal: FieldProposal,
   ) => void;
+  readonly onCreatePendingEntry?: (
+    entry: EntryDraft,
+    task: string,
+    model: string,
+  ) => Promise<string | null>;
   readonly error: string | null;
   /** ほかの実行（自律を含む）が走っている。 */
   readonly busy: boolean;
@@ -92,6 +105,7 @@ export function AutoPanel({
   fieldDecisions,
   onAdoptField,
   onRejectField,
+  onCreatePendingEntry,
 }: Props) {
   // スタブのある章（スタブの数）。
   const chapters = [...new Set(scenes.map((s) => s.file))].map((file) => ({
@@ -207,10 +221,18 @@ export function AutoPanel({
                   {t.task.id === info.task.id
                     ? "と今のシーン、前のシーンまでの要約"
                     : stageInfos.includes(t)
-                      ? "（企画と設定の段で、段ごとに1回）"
+                      ? "（企画と設定の段で、段ごとに1回・JSON が崩れた場合は修復で最大もう1回）"
                       : "と下書きを入れた今のシーン"}
                 </span>
               ))}
+              <span className="ai-auto-cloud-task">
+                キャッシュ効率化のため、文脈に収まる場合は作品内の全キャラクター・全用語・全ルートあらすじを含めて送ることがあります。
+              </span>
+              {cloudTasks.some((t) => supportsJsonRepair(t.task.output)) && (
+                <span className="ai-auto-cloud-task">
+                  {AUTO_REPAIR_CONFIRM_NOTE}
+                </span>
+              )}
             </span>
           </label>
         )}
@@ -257,60 +279,73 @@ export function AutoPanel({
         </div>
       </div>
       {error !== null && <p className="notice notice-warn">{error}</p>}
-      {running && run !== null && (
-        <div className="ai-auto-progress" role="status">
-          <p className="context-faint">
-            トークン {run.tokens.toLocaleString("ja-JP")}
-            {run.budget !== null
-              ? ` / ${run.budget.toLocaleString("ja-JP")}`
-              : ""}
-          </p>
-          {run.budget !== null && (
-            <div
-              className="ai-progressbar"
-              role="progressbar"
-              aria-label="トークン使用量"
-              aria-valuemin={0}
-              aria-valuemax={run.budget}
-              aria-valuenow={run.tokens}
-            >
-              <div
-                style={{
-                  width: `${Math.min(100, (run.tokens / run.budget) * 100)}%`,
-                }}
-              />
-            </div>
-          )}
-          {(run.stage !== null || run.stagesDone.length > 0) && (
-            <ul className="ai-auto-scenes">
-              {run.stagesDone.map((s) => (
-                <li key={s.stage}>
-                  {STAGE_LABEL[s.stage]}
-                  <span className="context-faint"> · {autoStageText(s)}</span>
-                </li>
-              ))}
-              {run.stage !== null && (
-                <li>
-                  {STAGE_LABEL[run.stage]}
-                  <span className="context-faint"> · 実行中</span>
-                </li>
+      {running &&
+        run !== null &&
+        (() => {
+          const progress = autoBudgetProgress(
+            run.tokens,
+            run.cachedTokens ?? 0,
+            run.budget,
+          );
+          const billable = Math.max(0, run.tokens - (run.cachedTokens ?? 0));
+          return (
+            <div className="ai-auto-progress" role="status">
+              <p className="context-faint">
+                トークン {run.tokens.toLocaleString("ja-JP")}
+                {(run.cachedTokens ?? 0) > 0
+                  ? `（うちキャッシュ ${(run.cachedTokens ?? 0).toLocaleString("ja-JP")}）`
+                  : ""}
+                {run.budget !== null
+                  ? ` / 上限 ${run.budget.toLocaleString("ja-JP")}（実質 ${billable.toLocaleString("ja-JP")}）`
+                  : ""}
+              </p>
+              {progress !== null && run.budget !== null && (
+                <div
+                  className="ai-progressbar"
+                  role="progressbar"
+                  aria-label="トークン使用量"
+                  aria-valuemin={0}
+                  aria-valuemax={run.budget}
+                  aria-valuenow={progress.valueNow}
+                  aria-valuetext={`${progress.billable.toLocaleString("ja-JP")} / ${run.budget.toLocaleString("ja-JP")}`}
+                >
+                  <div style={{ width: `${progress.percent}%` }} />
+                </div>
               )}
-            </ul>
-          )}
-          <ol className="ai-auto-scenes">
-            {run.planned.map((scene) => (
-              <li key={scene}>
-                <span className="context-mono">{scene}</span>{" "}
-                {titles.get(scene) ?? ""}
-                <span className="context-faint">
-                  {" "}
-                  · {autoSceneText(run, scene)}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
+              {(run.stage !== null || run.stagesDone.length > 0) && (
+                <ul className="ai-auto-scenes">
+                  {run.stagesDone.map((s) => (
+                    <li key={s.stage}>
+                      {STAGE_LABEL[s.stage]}
+                      <span className="context-faint">
+                        {" "}
+                        · {autoStageText(s)}
+                      </span>
+                    </li>
+                  ))}
+                  {run.stage !== null && (
+                    <li>
+                      {STAGE_LABEL[run.stage]}
+                      <span className="context-faint"> · 実行中</span>
+                    </li>
+                  )}
+                </ul>
+              )}
+              <ol className="ai-auto-scenes">
+                {run.planned.map((scene) => (
+                  <li key={scene}>
+                    <span className="context-mono">{scene}</span>{" "}
+                    {titles.get(scene) ?? ""}
+                    <span className="context-faint">
+                      {" "}
+                      · {autoSceneText(run, scene)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          );
+        })()}
       {result !== null && result.outcome.task === info.task.id && !running && (
         <div className="ai-auto-result">
           {result.outcome.stages.length > 0 && (
@@ -353,6 +388,23 @@ export function AutoPanel({
                       }
                     />
                   ))}
+                  {s.pending_entries !== undefined &&
+                    s.pending_entries.length > 0 && (
+                      <PendingEntriesPanel
+                        entries={s.pending_entries}
+                        readOnly={
+                          result.branch?.kept === true
+                            ? "AIのブランチで生成した新規候補です。ブランチを取り込んでから実行してください"
+                            : undefined
+                        }
+                        onCreate={
+                          onCreatePendingEntry === undefined
+                            ? undefined
+                            : (entry) =>
+                                onCreatePendingEntry(entry, s.task, s.model)
+                        }
+                      />
+                    )}
                 </div>
               ))}
             </>
@@ -394,11 +446,15 @@ export function AutoPanel({
                     <td>
                       {s.status !== "written"
                         ? (s.message ?? "")
-                        : s.issues.length === 0
-                          ? s.iterations === 0
-                            ? "問題なし"
-                            : `${s.iterations}回直して 問題なし`
-                          : `残り ${s.issues.length}件：${s.issues.join("／")}`}
+                        : s.message !== null
+                          ? s.issues.length === 0
+                            ? s.message
+                            : `${s.message}（残り ${s.issues.length}件：${s.issues.join("／")}）`
+                          : s.issues.length === 0
+                            ? s.iterations === 0
+                              ? "問題なし"
+                              : `${s.iterations}回直して 問題なし`
+                            : `残り ${s.issues.length}件：${s.issues.join("／")}`}
                     </td>
                   </tr>
                 ))}
@@ -407,8 +463,11 @@ export function AutoPanel({
           </div>
           <p className="context-faint">
             トークン {result.outcome.tokens.toLocaleString("ja-JP")}
+            {(result.outcome.cached_tokens ?? 0) > 0
+              ? `（うちキャッシュ ${(result.outcome.cached_tokens ?? 0).toLocaleString("ja-JP")}）`
+              : ""}
             {result.outcome.budget !== null
-              ? ` / ${result.outcome.budget.toLocaleString("ja-JP")}`
+              ? ` / 上限 ${result.outcome.budget.toLocaleString("ja-JP")}（実質 ${Math.max(0, result.outcome.tokens - (result.outcome.cached_tokens ?? 0)).toLocaleString("ja-JP")}）`
               : ""}
           </p>
           {result.branch !== null && (

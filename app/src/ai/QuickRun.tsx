@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AiPrepared } from "../core/types.ts";
 import { AiMark } from "../shell/AiMark.tsx";
 import {
+  AUTO_REPAIR_CONFIRM_NOTE,
   blocker,
   connectionBlocker,
   connectionOptions,
@@ -15,6 +16,7 @@ import {
   preparedFor,
   progressText,
   STRUCTURED_NOTE,
+  supportsJsonRepair,
   type TaskRunner,
   taskBlocker,
   trimmedText,
@@ -202,6 +204,11 @@ export function QuickRun({
             ）へ次の中身を送ります：
             {shown.assembled.sections.map((s) => s.title).join("、")}
           </p>
+          {supportsJsonRepair(info.task.output) && (
+            <p className="context-faint ai-prepared-note">
+              {AUTO_REPAIR_CONFIRM_NOTE}
+            </p>
+          )}
           <p className="context-faint">{estimateText(shown.assembled)}</p>
           {trimmedText(shown.assembled).map((t) => (
             <p key={t} className="context-faint ai-prepared-note">

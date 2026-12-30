@@ -32,6 +32,7 @@ import {
   type RunState,
   type SkeletonTarget,
   type SummarizeRun,
+  shouldDeferRepairedAutoWrite,
   tokensText,
 } from "../ai/model.ts";
 import {
@@ -44,6 +45,8 @@ import {
   onAiDraftWritten,
   onAiRunProgress,
   onAiSummarizeProgress,
+  previewConceptDraft,
+  previewEntriesDraft,
   proposalFiles as readProposalFiles,
   restoreFiles,
   runAiAuto,
@@ -68,6 +71,7 @@ import type {
   BranchProposal,
   ConceptDraft,
   EntriesDraft,
+  EntryDraft,
   FieldProposal,
   FieldsWritten,
   FileChange,
@@ -358,6 +362,30 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [onSettingsWritten, setSettingsVersion],
   );
 
+  /** JSON 自動修復で救済された企画書下書きを書き込まず、すべて案として返す（T6-04、D102）。 */
+  const previewConcept = useCallback(
+    async (
+      draft: ConceptDraft | null,
+      task: string,
+      model: string,
+    ): Promise<Written> => {
+      if (draft === null)
+        return { text: "応答から企画書の下書きを読めませんでした", ok: false };
+      try {
+        const result = await previewConceptDraft(draft, task, model);
+        return {
+          text: "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
+          ok: false,
+          fields: [result.written],
+          notes: result.written.notes,
+        };
+      } catch (e) {
+        return { text: String(e), ok: false };
+      }
+    },
+    [],
+  );
+
   /** 設定の下書きを書く（T4-5）。`only` があれば、そのエントリにだけ書く。 */
   const writeEntries = useCallback(
     async (
@@ -381,6 +409,60 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         };
       } catch (e) {
         return { text: String(e), ok: false };
+      }
+    },
+    [onSettingsWritten, setSettingsVersion],
+  );
+
+  /** JSON 自動修復で救済された設定下書きを書き込まず、既存案＋新規作成候補として返す（T6-04、D102）。 */
+  const previewEntries = useCallback(
+    async (
+      draft: EntriesDraft | null,
+      task: string,
+      model: string,
+      only: string | null,
+    ): Promise<Written> => {
+      if (draft === null)
+        return { text: "応答から設定の下書きを読めませんでした", ok: false };
+      try {
+        const result = await previewEntriesDraft(draft, task, model, only);
+        return {
+          text: "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
+          ok: false,
+          fields: result.written.files,
+          notes: result.written.notes,
+          pendingEntries: result.pending_entries,
+        };
+      } catch (e) {
+        return { text: String(e), ok: false };
+      }
+    },
+    [],
+  );
+
+  /** JSON 自動修復で救済された新規エントリ候補を人の確認後に作成する（T6-04、D102）。 */
+  const adoptPendingEntry = useCallback(
+    async (
+      entry: EntryDraft,
+      task: string,
+      model: string,
+      only: string | null = null,
+    ): Promise<string | null> => {
+      try {
+        const result = await writeEntriesDraft(
+          { entries: [entry] },
+          task,
+          model,
+          only,
+        );
+        onSettingsWritten(result);
+        setSettingsVersion((n) => n + 1);
+        if (result.edit.created.length === 0 && result.edit.notes.length > 0) {
+          return result.edit.notes.join(" / ");
+        }
+        return result.edit.provenance_problem;
+      } catch (e) {
+        return String(e);
       }
     },
     [onSettingsWritten, setSettingsVersion],
@@ -666,16 +748,30 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
             return;
           // 生成は、下書きをスタブに書き込む・ルートの骨格のスタブを足す（人が書いた行は変えない）。企画書と設定の
           // 下書きは空いている項目にだけ書き、値のある項目は案にする（T4-4・T4-5）。
+          // JSON 自動修復で救済された concept / entries は安全のため自動書き込みせず人の確認へ回す（T6-04、D102）。
+          const deferRepairedAutoWrite = shouldDeferRepairedAutoWrite(
+            task.output,
+            outcome.repaired,
+          );
           const written =
             task.output === "concept"
-              ? await writeConcept(outcome.concept, task.id, outcome.model)
+              ? deferRepairedAutoWrite
+                ? await previewConcept(outcome.concept, task.id, outcome.model)
+                : await writeConcept(outcome.concept, task.id, outcome.model)
               : task.output === "entries"
-                ? await writeEntries(
-                    outcome.entries,
-                    task.id,
-                    outcome.model,
-                    target?.route ?? null,
-                  )
+                ? deferRepairedAutoWrite
+                  ? await previewEntries(
+                      outcome.entries,
+                      task.id,
+                      outcome.model,
+                      target?.route ?? null,
+                    )
+                  : await writeEntries(
+                      outcome.entries,
+                      task.id,
+                      outcome.model,
+                      target?.route ?? null,
+                    )
                 : isSkeleton(task) && target?.preview !== true
                   ? await writeSkeleton(
                       outcome.skeleton,
@@ -729,10 +825,19 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               finding,
             }),
           );
+          // 読めなかった点検（findings 0 件かつ unread あり）は前回の有効な指摘を消さない（fail-closed。T6-04）。
+          const unreadableFindings =
+            task.output === "findings" &&
+            records.length === 0 &&
+            outcome.unread.length > 0;
           // 変換中は画面を変えない（変換が終わってから入れる）。
-          whenIdle(() =>
-            setAiFindings((old) => mergeFindings(old, records, task.id, scene)),
-          );
+          if (!unreadableFindings) {
+            whenIdle(() =>
+              setAiFindings((old) =>
+                mergeFindings(old, records, task.id, scene),
+              ),
+            );
+          }
           finish(
             {
               kind: "ok",
@@ -760,12 +865,14 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               sessionKey: runSession,
               fields: written?.fields ?? [],
               created: written?.created ?? [],
+              pendingEntries: written?.pendingEntries,
+              repaired: outcome.repaired === true,
               notes: [
                 ...(written?.notes ?? []),
                 ...(plotProblem === null ? [] : [plotProblem]),
               ],
               unread: outcome.unread,
-              tokens: tokensText(outcome.completion.usage),
+              tokens: `${tokensText(outcome.completion.usage)}${outcome.repaired === true ? " · JSON自動修復（1回リトライ）" : ""}`,
             },
             records.length,
           );
@@ -791,6 +898,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     },
     [
       aiRun,
+      previewConcept,
+      previewEntries,
       setPlotVersion,
       skeletonProblem,
       whenIdle,
@@ -1053,6 +1162,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         current: null,
         done: [],
         tokens: 0,
+        cachedTokens: 0,
         budget: task.budget_tokens,
         stage: null,
         stagesDone: [],
@@ -1452,6 +1562,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     hideResult,
     adoptField,
     rejectField,
+    adoptPendingEntry,
     runTask,
     rewriteSkeleton,
     adoptBranch,

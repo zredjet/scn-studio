@@ -525,15 +525,18 @@ export interface ConceptDraft {
   readonly body: string | null;
 }
 
+/** 設定の下書きのエントリ 1 件（コアの `ai::EntryDraft`。T4-5・T6-04）。 */
+export interface EntryDraft {
+  readonly type: string;
+  readonly id: string;
+  readonly name: string;
+  readonly fields: Readonly<Record<string, JsonValue>>;
+  readonly body: string | null;
+}
+
 /** 設定の下書き（コアの `ai::EntriesDraft`。T4-5）。 */
 export interface EntriesDraft {
-  readonly entries: readonly {
-    readonly type: string;
-    readonly id: string;
-    readonly name: string;
-    readonly fields: Readonly<Record<string, JsonValue>>;
-    readonly body: string | null;
-  }[];
+  readonly entries: readonly EntryDraft[];
 }
 
 /** 設定の下書きを書いた結果（コアの `workspace::EntriesWritten`。T4-5）。 */
@@ -872,6 +875,10 @@ export interface AiTestResult {
   readonly usage: {
     readonly input_tokens: number;
     readonly output_tokens: number;
+    /** キャッシュから読まれた入力トークン数（`input_tokens` の内数。T6-02）。 */
+    readonly cached_input_tokens?: number;
+    /** キャッシュへ新規書き込みされた入力トークン数（`input_tokens` の内数。T6-02）。 */
+    readonly cache_creation_input_tokens?: number;
     /** 応答に数が無く、文字数から見積もった。 */
     readonly estimated: boolean;
   };
@@ -976,6 +983,9 @@ export interface AiAssembled {
   readonly notes: readonly string[];
   readonly system: string;
   readonly user: string;
+  readonly stable_prefix_bytes?: number | null;
+  readonly fixed_prefix?: boolean;
+  readonly structured?: boolean;
   readonly tokens: number;
   readonly problem: string | null;
 }
@@ -1055,10 +1065,16 @@ export interface AiRunOutcome {
     readonly usage: {
       readonly input_tokens: number;
       readonly output_tokens: number;
+      readonly cached_input_tokens?: number;
+      readonly cache_creation_input_tokens?: number;
       readonly estimated: boolean;
     };
     readonly stop_reason: string | null;
   };
+  /** JSON パース失敗からの 1 回自動修復リトライで結果を採用したか（T6-04、D102）。 */
+  readonly repaired?: boolean;
+  /** JSON 自動修復リトライを試行したか（T6-04、D102）。 */
+  readonly repair_attempted?: boolean;
   /** シーンの要約をキャッシュに書けなかった理由。 */
   readonly summary_problem: string | null;
 }
@@ -1434,7 +1450,11 @@ export type AutoEvent =
       readonly iteration: number;
     }
   | { readonly kind: "scene_done"; readonly scene: AutoScene }
-  | { readonly kind: "tokens"; readonly used: number }
+  | {
+      readonly kind: "tokens";
+      readonly used: number;
+      readonly cached?: number;
+    }
   | { readonly kind: "stage"; readonly stage: AutoStageName }
   | { readonly kind: "stage_done"; readonly stage: AutoStage };
 
@@ -1459,6 +1479,8 @@ export interface AutoStage {
   readonly files: readonly FieldsWritten[];
   readonly notes: readonly string[];
   readonly issues: readonly string[];
+  /** JSON 自動修復で救済された新規エントリ作成候補（人の確認後に作成。T6-04、D102）。 */
+  readonly pending_entries?: readonly EntryDraft[];
 }
 
 /** 自律の結果（`ai_auto`）。 */
@@ -1468,6 +1490,7 @@ export interface AutoResult {
     readonly file: string;
     readonly scenes: readonly AutoScene[];
     readonly tokens: number;
+    readonly cached_tokens?: number;
     readonly budget: number | null;
     readonly stopped: string | null;
     /** 企画と設定の段の結果（行った順。T4-6）。 */

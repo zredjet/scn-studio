@@ -42,13 +42,9 @@ export function viaCliName(via: AiVia): string | null {
   }
 }
 
-/** 構造化出力（JSON Schema）に対応している接続先か（T4-2、D094）。 */
+/** 構造化出力（JSON Schema）に対応している接続先か（T4-2・D094・D102：API は OpenAI 互換・Anthropic 両対応）。 */
 export function canStructureOutput(c: AiConnection): boolean {
-  return (
-    c.via === "codex" ||
-    c.via === "agy" ||
-    (c.via === "api" && c.provider === "openai-compatible")
-  );
+  return c.via === "api" || c.via === "codex" || c.via === "agy";
 }
 
 /** 「接続を試す」の様子。 */
@@ -218,11 +214,35 @@ export function structuredValue(choice: StructuredChoice): boolean | null {
   return choice === "project" ? null : choice === "on";
 }
 
-/** 試した結果の数（トークン数と時間）。 */
+/** 試した結果の数（トークン数・キャッシュヒット・時間。T6-02、D102）。 */
 export function usageText(result: AiTestResult): string {
-  const { input_tokens, output_tokens, estimated } = result.usage;
+  const {
+    input_tokens,
+    output_tokens,
+    cached_input_tokens = 0,
+    cache_creation_input_tokens = 0,
+    estimated,
+  } = result.usage;
   const seconds = (result.elapsed_ms / 1000).toFixed(1);
-  return `入力 ${input_tokens}・出力 ${output_tokens} トークン${estimated ? "（文字数からの見積もり）" : ""} · ${seconds}秒`;
+  let cacheNote = "";
+  if (input_tokens > 0) {
+    if (cached_input_tokens > 0 && cache_creation_input_tokens > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((cached_input_tokens / input_tokens) * 100),
+      );
+      cacheNote = `（キャッシュ ${cached_input_tokens} / ${pct}%・作成 ${cache_creation_input_tokens}）`;
+    } else if (cached_input_tokens > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((cached_input_tokens / input_tokens) * 100),
+      );
+      cacheNote = `（キャッシュ ${cached_input_tokens} / ${pct}%）`;
+    } else if (cache_creation_input_tokens > 0) {
+      cacheNote = `（キャッシュ作成 ${cache_creation_input_tokens}）`;
+    }
+  }
+  return `入力 ${input_tokens}${cacheNote}・出力 ${output_tokens} トークン${estimated ? "（文字数からの見積もり）" : ""} · ${seconds}秒`;
 }
 
 /**
