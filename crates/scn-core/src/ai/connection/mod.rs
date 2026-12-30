@@ -143,12 +143,11 @@ impl Via {
         }
     }
 
-    /// 構造化出力（JSON Schema の強制）に対応しているか。
-    pub fn supports_structured_output(self, provider: Provider) -> bool {
+    /// 構造化出力（JSON Schema の強制）に対応しているか（D094・D102：API は OpenAI 互換・Anthropic 両対応）。
+    pub fn supports_structured_output(self, _provider: Provider) -> bool {
         match self {
-            Self::Api => provider == Provider::OpenaiCompatible,
+            Self::Api | Self::Codex | Self::Agy => true,
             Self::ClaudeCode => false,
-            Self::Codex | Self::Agy => true,
         }
     }
 }

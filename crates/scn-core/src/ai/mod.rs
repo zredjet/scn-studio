@@ -29,7 +29,9 @@ mod impact;
 mod keys;
 mod plot;
 mod proposal;
+mod repair;
 mod run;
+mod schema;
 mod task;
 
 pub use agy::{
@@ -57,7 +59,9 @@ pub use impact::*;
 pub use keys::*;
 pub use plot::*;
 pub use proposal::*;
+pub use repair::*;
 pub use run::*;
+pub use schema::*;
 pub use task::*;
 
 /// 呼び方に応じた外部 CLI の場所を探す（D094）。`Via::Api` は常に `None`。

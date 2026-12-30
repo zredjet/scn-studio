@@ -10,14 +10,23 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::client::{AiError, ChatRequest, Completion, ensure_answer};
+use super::client::{AiError, ChatRequest, Completion, Usage, ensure_answer};
 use super::connection::Connection;
-use super::context::{ContextSources, TokenBudget, assemble, preamble};
-use super::fielddraft::{ConceptDraft, EntriesDraft, parse_concept_draft, parse_entries_draft};
+use super::context::{
+    AssembleOptions, ContextSources, PrefixMode, assemble_with_options, can_use_fixed_prefix,
+};
+use super::fielddraft::{
+    ConceptDraft, EntriesDraft, EntryDraft, parse_concept_draft_report, parse_entries_draft_report,
+    plan_concept_proposals,
+};
 use super::generate::{
     draft_into_scene, generated_body, scene_range, stubs_in, with_line_ids, without_temp_ids,
 };
-use super::run::{chat_request, parse_findings, resolve_findings};
+use super::repair::{
+    build_repair_request, is_repair_blocked_completion, is_truncated_stop_reason,
+    refusal_or_filter_reason,
+};
+use super::run::{chat_request, parse_findings_report, resolve_findings};
 use super::task::{AiTask, ContextItem, TaskLevel, TaskOutput};
 use crate::index::build_index;
 use crate::ir::Ir;
@@ -42,8 +51,8 @@ pub enum AutoEvent {
     },
     /// シーンが終わった。
     SceneDone { scene: AutoScene },
-    /// 使ったトークン数。
-    Tokens { used: u64 },
+    /// 使ったトークン数（総数とキャッシュ読取内数。T6-02、D102）。
+    Tokens { used: u64, cached: u64 },
     /// 企画と設定の段を始めた（`concept`・`entries`・`entries_after`。T4-6）。
     Stage { stage: &'static str },
     /// 企画と設定の段が終わった（T4-6）。
@@ -84,6 +93,9 @@ pub struct AutoStage {
     pub notes: Vec<String>,
     /// 段の後の検証の結果（企画書：W701・W702、設定：W805・W806・W202）。
     pub issues: Vec<String>,
+    /// JSON 自動修復で救済された新規エントリ作成候補（無人自動作成せず人の確認へ回す。T6-04、D102）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_entries: Vec<EntryDraft>,
 }
 
 /// シーンの結果。
@@ -110,8 +122,10 @@ pub struct AutoOutcome {
     pub task: String,
     pub file: String,
     pub scenes: Vec<AutoScene>,
-    /// 使ったトークン数と上限。
+    /// 使ったトークン数（総数・キャッシュ読取内数）と上限（上限判定はキャッシュ読取を除いた実質消費。T6-02、D102）。
     pub tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub budget: Option<u64>,
     /// 途中で止めたわけ（上限、取り消し、呼び出しの失敗）。
     pub stopped: Option<String>,
@@ -132,6 +146,16 @@ pub trait AutoHost {
         key: Option<&str>,
         request: &ChatRequest,
     ) -> Result<Completion, AiError>;
+    /// ストリーム途中で失敗した場合でも受信済みの `Usage` を返す呼び出し（既定実装は [`Self::complete`] へ委譲）。
+    fn complete_observing_usage(
+        &mut self,
+        conn: &Connection,
+        key: Option<&str>,
+        request: &ChatRequest,
+        _observed_usage: &mut Option<Usage>,
+    ) -> Result<Completion, AiError> {
+        self.complete(conn, key, request)
+    }
     /// スタブに書き込む（書き込んだ行の行ID。書き込まなかったらわけ）。
     fn write(&mut self, file: &str, scene: &str, body: &[String]) -> Result<Vec<String>, String>;
     /// 企画書の下書きを書く（T4-6。`Workspace::write_concept_draft`）。
@@ -148,14 +172,35 @@ pub trait AutoHost {
         task: &str,
         model: &str,
     ) -> Result<EntriesWritten, String>;
+    /// JSON 自動修復で救済された企画書下書きを書き込まずに案へ変換する（T6-04、D102）。
+    fn preview_concept(&mut self, draft: &ConceptDraft) -> Result<FieldsWritten, String> {
+        let sources = self.sources();
+        let plan = plan_concept_proposals("concept.md", sources.concept.as_deref(), draft)?;
+        Ok(FieldsWritten {
+            file: "concept.md".to_owned(),
+            text: sources.concept.unwrap_or_default(),
+            written: Vec::new(),
+            proposals: plan.proposals,
+            notes: plan.notes,
+            provenance_problem: None,
+        })
+    }
+    /// JSON 自動修復で救済された設定下書きを書き込まずに既存エントリ案＋新規作成候補へ変換する（T6-04、D102）。
+    fn preview_entries(
+        &mut self,
+        draft: &EntriesDraft,
+    ) -> Result<(EntriesWritten, Vec<EntryDraft>), String> {
+        Ok((EntriesWritten::default(), draft.entries.clone()))
+    }
     fn event(&mut self, event: AutoEvent);
     fn cancelled(&self) -> bool;
 }
 
 /// 自律の中で使う、1つのシーンに書くタスク（自律のタスクの文脈に、前のシーンまでの要約と今のシーンを足す）。
+/// `TaskLevel::Auto` を維持することで、`beats`・`draft`・`fix` が段階中立の共通システム指示でキャッシュを共有する（T6-01）。
 fn scene_task(task: &AiTask, prompt: String) -> AiTask {
     let mut t = task.clone();
-    t.level = TaskLevel::Generate;
+    t.level = TaskLevel::Auto;
     t.output = TaskOutput::Draft;
     for item in [ContextItem::PreviousSummaries, ContextItem::Scene] {
         if !t.context.contains(&item) {
@@ -230,7 +275,12 @@ impl Halt {
 /// 呼び出しを数え、上限と取り消しを見る。
 struct Meter<'a> {
     host: &'a mut dyn AutoHost,
+    /// 総トークン数（`input_tokens + output_tokens`。表示用）。
     used: u64,
+    /// キャッシュ読取トークン数（`used` の内数。表示用。T6-02）。
+    cached: u64,
+    /// キャッシュ読取を除いた実質消費トークン数（`budget.tokens` 上限判定用。T6-02、D102）。
+    billable: u64,
     budget: Option<u64>,
     /// 章の点検で数えない診断（章の後に設定を作る段があれば、未登録の話者 W202 はその段で拾う。T4-6）。
     skip_codes: &'static [&'static str],
@@ -242,12 +292,26 @@ impl Meter<'_> {
             return Some(Halt::Cancelled);
         }
         match self.budget {
-            Some(budget) if self.used >= budget => Some(Halt::Budget(format!(
+            Some(budget) if self.billable >= budget => Some(Halt::Budget(format!(
                 "トークン数の上限（{budget}）に達しました（使った {}）",
-                self.used
+                self.billable
             ))),
             _ => None,
         }
+    }
+
+    fn record_usage(&mut self, usage: Usage) {
+        let clamped_cached = usage.cached_input_tokens.min(usage.input_tokens);
+        self.used = self
+            .used
+            .saturating_add(usage.input_tokens)
+            .saturating_add(usage.output_tokens);
+        self.cached = self.cached.saturating_add(clamped_cached);
+        self.billable = self.billable.saturating_add(usage.billable_tokens());
+        self.host.event(AutoEvent::Tokens {
+            used: self.used,
+            cached: self.cached,
+        });
     }
 
     /// 上限と取り消しを見てから呼ぶ。
@@ -266,27 +330,73 @@ impl Meter<'_> {
                     Halt::Error(e.to_string())
                 }
             })?;
-        self.used = self
-            .used
-            .saturating_add(done.usage.input_tokens)
-            .saturating_add(done.usage.output_tokens);
-        self.host.event(AutoEvent::Tokens { used: self.used });
+        self.record_usage(done.usage);
         // 考えるだけで上限に達し、答えが無ければ、呼び出しの失敗として止める（T4-2）。
         ensure_answer(&done, request.max_tokens).map_err(|e| Halt::Error(e.to_string()))?;
         Ok(done)
     }
 
-    /// タスクの接続先の文脈の長さと返す分の上限（T4-10）。
-    fn budget(&mut self, task: &AiTask) -> Result<TokenBudget, Halt> {
+    /// 修復専用の呼び出し（T6-04、D102）：取り消しのみ `Err(Halt::Cancelled)` で伝播し、
+    /// 上限到達・通信失敗・`ThinkingOnly` では全体を止めず `Ok(None)` を返して初回結果へ戻す。
+    /// 応答が届いた分のトークンは成否にかかわらず必ず計上する。
+    fn call_repair(
+        &mut self,
+        task: &AiTask,
+        request: &ChatRequest,
+    ) -> Result<Option<Completion>, Halt> {
+        if self.host.cancelled() {
+            return Err(Halt::Cancelled);
+        }
+        if self.over().is_some() {
+            return Ok(None);
+        }
+        let Ok((conn, key)) = self.host.connection(task) else {
+            return Ok(None);
+        };
+        let mut observed = None;
+        match self
+            .host
+            .complete_observing_usage(&conn, key.as_deref(), request, &mut observed)
+        {
+            Ok(done) => {
+                self.record_usage(done.usage);
+                if ensure_answer(&done, request.max_tokens).is_err()
+                    || is_repair_blocked_completion(&done)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(done))
+            }
+            Err(AiError::Cancelled) => {
+                if let Some(u) = observed {
+                    self.record_usage(u);
+                }
+                Err(Halt::Cancelled)
+            }
+            Err(_) => {
+                if let Some(u) = observed {
+                    self.record_usage(u);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// タスクの接続先を解決する（予算と構造化出力オプションの導出に使用）。
+    fn conn(&mut self, task: &AiTask) -> Result<Connection, Halt> {
         self.host
             .connection(task)
-            .map(|(c, _)| c.budget())
+            .map(|(c, _)| c)
             .map_err(Halt::Error)
     }
 }
 
 /// 下書きの点検：`check`（構文・意味・検証の段階1と、段階2の表記の検査（I204〜I206）のうち、下書きの行の範囲の
 /// もの）と、`checks` の指摘のタスク（下書きの行への指摘だけ）。
+///
+/// 戻り値は `(actionable_issues, check_warnings)`：
+/// - `actionable_issues`：本文の直し（`fix` ループ）へ渡す実在の指摘
+/// - `check_warnings`：点検不能（読めない応答・拒否・途中切れ等）の知らせ（表示用 `issues` には残すが `fix` ループは回さない）
 #[allow(clippy::too_many_arguments)]
 fn inspect(
     meter: &mut Meter<'_>,
@@ -296,11 +406,12 @@ fn inspect(
     candidate: &Candidate,
     file: &str,
     scene: &str,
-) -> Result<Vec<String>, Halt> {
+) -> Result<(Vec<String>, Vec<String>), Halt> {
     let project = &candidate.project;
     let ir = crate::analyze(project);
     let (start, end) = candidate.range;
-    let mut issues = Vec::new();
+    let mut actionable = Vec::new();
+    let mut warnings = Vec::new();
     if task.checks.iter().any(|c| c == "check") {
         let index = build_index(project, &ir);
         let mut diags = ir.diagnostics.clone();
@@ -314,33 +425,92 @@ fn inspect(
             let counted = matches!(d.code.chars().next(), Some('E' | 'W'))
                 || matches!(d.code, "I204" | "I205" | "I206");
             if inside && counted {
-                issues.push(format!("{} {}", d.code, d.message));
+                actionable.push(format!("{} {}", d.code, d.message));
             }
         }
     }
     for name in task.checks.iter().filter(|c| c.as_str() != "check") {
         let Some(check) = all.iter().find(|t| &t.id == name) else {
-            issues.push(format!("（点検のタスク {name} がありません）"));
+            warnings.push(format!("（点検のタスク {name} がありません）"));
             continue;
         };
         if check.level != TaskLevel::Review || check.output != TaskOutput::Findings {
             continue;
         }
-        let ctx = meter.budget(check)?;
-        let assembled = assemble(project, &ir, sources, check, Some(scene), ctx);
+        let conn = meter.conn(check)?;
+        let prefix_mode = if can_use_fixed_prefix(project, &ir, sources, check, conn.budget()) {
+            PrefixMode::FixedPrefix
+        } else {
+            PrefixMode::Compact
+        };
+        let opts = AssembleOptions::for_connection_batch(&conn, check, prefix_mode);
+        let assembled = assemble_with_options(
+            project,
+            &ir,
+            sources,
+            check,
+            Some(scene),
+            conn.budget(),
+            opts,
+        );
         if let Some(problem) = assembled.problem {
-            issues.push(format!("（{} を実行できません：{problem}）", check.name));
+            warnings.push(format!("（{} を実行できません：{problem}）", check.name));
             continue;
         }
         let done = meter.call(check, &chat_request(check, &assembled))?;
-        let (raw, _) = parse_findings(&done.text);
-        for f in resolve_findings(project, &ir, raw, Some(scene)) {
-            if let Some(line) = f.line.as_ref().filter(|l| candidate.temp_ids.contains(l)) {
-                issues.push(format!("^{line} {}（{}）", f.message, check.name));
+        if let Some(reason) = refusal_or_filter_reason(&done) {
+            warnings.push(format!("（{}：{reason}）", check.name));
+            continue;
+        }
+        let (raw, _, kind) = parse_findings_report(&done.text);
+        if is_truncated_stop_reason(done.stop_reason.as_deref()) && raw.is_empty() {
+            warnings.push(format!(
+                "（{} の応答が出力上限で途中で切れたため読めませんでした）",
+                check.name
+            ));
+            continue;
+        }
+        if assembled.structured && done.text.trim().is_empty() {
+            warnings.push(format!("（{} の応答が空でした）", check.name));
+            continue;
+        }
+        let resolve_actionable = |items: Vec<super::run::RawFinding>| -> Vec<String> {
+            resolve_findings(project, &ir, items, Some(scene))
+                .into_iter()
+                .filter_map(|f| {
+                    f.line
+                        .filter(|l| candidate.temp_ids.contains(l))
+                        .map(|line| format!("^{line} {}（{}）", f.message, check.name))
+                })
+                .collect()
+        };
+        if let Some(reason) = kind.repair_reason() {
+            let mut adopted = Vec::new();
+            if !is_repair_blocked_completion(&done)
+                && let Some(repair_req) = build_repair_request(&conn, check, &done.text, reason)
+                && let Some(rep_done) = meter.call_repair(check, &repair_req)?
+            {
+                let (rep_raw, _, rep_kind) = parse_findings_report(&rep_done.text);
+                if rep_kind.is_adopted_repair() {
+                    let rep_actionable = resolve_actionable(rep_raw);
+                    if !rep_actionable.is_empty() {
+                        adopted = rep_actionable;
+                    }
+                }
             }
+            if adopted.is_empty() {
+                warnings.push(format!(
+                    "（{} の応答を JSON として読めませんでした）",
+                    check.name
+                ));
+            } else {
+                actionable.extend(adopted);
+            }
+        } else {
+            actionable.extend(resolve_actionable(raw));
         }
     }
-    Ok(issues)
+    Ok((actionable, warnings))
 }
 
 /// 点検の結果の仮の行IDを、書き込んだ行の行IDに付け替える（差し込んだ順で対応する）。
@@ -385,6 +555,7 @@ fn run_stage(
         files: Vec::new(),
         notes: Vec::new(),
         issues: Vec::new(),
+        pending_entries: Vec::new(),
     };
     meter.host.event(AutoEvent::Stage { stage });
     let concept = stage == "concept";
@@ -417,11 +588,11 @@ fn run_stage(
     };
     let ir = crate::analyze(&project);
     let sources = meter.host.sources();
-    let (ctx, model) = match meter.host.connection(task) {
+    let (conn, model) = match meter.host.connection(task) {
         Ok((c, _)) => {
             let label = c.model_label().to_owned();
             result.model = label.clone();
-            (c.budget(), label)
+            (c, label)
         }
         Err(e) => {
             result.status = "failed";
@@ -429,7 +600,8 @@ fn run_stage(
             return (result, Some(Halt::Error(e)));
         }
     };
-    let assembled = assemble(&project, &ir, &sources, task, None, ctx);
+    let opts = AssembleOptions::for_connection_batch(&conn, task, PrefixMode::Compact);
+    let assembled = assemble_with_options(&project, &ir, &sources, task, None, conn.budget(), opts);
     if let Some(problem) = assembled.problem {
         result.status = "failed";
         result.message = Some(problem);
@@ -449,26 +621,133 @@ fn run_stage(
         result.message = Some("取り消したので書き込みませんでした".to_owned());
         return (result, Some(Halt::Cancelled));
     }
+    if let Some(reason) = refusal_or_filter_reason(&done) {
+        result.status = "failed";
+        result.message = Some(reason);
+        return (result, None);
+    }
+    if is_truncated_stop_reason(done.stop_reason.as_deref()) {
+        result.status = "failed";
+        result.message = Some("応答が出力上限で途中で切れたため、書き込みませんでした".to_owned());
+        return (result, None);
+    }
+    let mut repaired_stage = false;
     let written = if concept {
-        let (draft, unread) = parse_concept_draft(&done.text);
+        let (mut draft, mut unread, kind) = parse_concept_draft_report(&done.text);
+        if !is_repair_blocked_completion(&done)
+            && let Some(reason) = kind.repair_reason()
+            && let Some(repair_req) = build_repair_request(&conn, task, &done.text, reason)
+        {
+            match meter.call_repair(task, &repair_req) {
+                Ok(Some(rep_done)) => {
+                    let (rep_draft, rep_unread, rep_kind) =
+                        parse_concept_draft_report(&rep_done.text);
+                    if rep_kind.is_adopted_repair()
+                        && rep_draft
+                            .as_ref()
+                            .is_some_and(|c| !c.values.is_empty() || c.body.is_some())
+                    {
+                        draft = rep_draft;
+                        unread = rep_unread;
+                        repaired_stage = true;
+                    }
+                }
+                Err(Halt::Cancelled) => {
+                    result.message = Some("取り消したので書き込みませんでした".to_owned());
+                    return (result, Some(Halt::Cancelled));
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
         result.notes = unread;
-        match draft {
-            None => Err("応答から企画書の下書きを読めませんでした".to_owned()),
-            Some(draft) => meter.host.write_concept(&draft, &task.id, &model).map(|w| {
-                let notes = provenance_note(w.provenance_problem.as_deref());
-                (Vec::new(), vec![w], notes)
-            }),
+        if meter.host.cancelled() {
+            result.message = Some("取り消したので書き込みませんでした".to_owned());
+            return (result, Some(Halt::Cancelled));
+        }
+        if repaired_stage {
+            result.status = "skipped";
+            if let Some(ref d) = draft {
+                match meter.host.preview_concept(d) {
+                    Ok(preview) => result.files = vec![preview],
+                    Err(e) => result.notes.push(e),
+                }
+            }
+            result.message = Some(
+                "応答の JSON を自動修復したため、安全のため自動書き込みは行わず、下の案として表示しています"
+                    .to_owned(),
+            );
+            return (result, None);
+        }
+        if kind.repair_reason().is_some() {
+            Err("応答から企画書の下書きを読めませんでした".to_owned())
+        } else {
+            match draft {
+                None => Err("応答から企画書の下書きを読めませんでした".to_owned()),
+                Some(draft) => meter.host.write_concept(&draft, &task.id, &model).map(|w| {
+                    let notes = provenance_note(w.provenance_problem.as_deref());
+                    (Vec::new(), vec![w], notes)
+                }),
+            }
         }
     } else {
-        let (draft, unread) = parse_entries_draft(&done.text, &project);
+        let (mut draft, mut unread, kind) = parse_entries_draft_report(&done.text, &project);
+        if !is_repair_blocked_completion(&done)
+            && let Some(reason) = kind.repair_reason()
+            && let Some(repair_req) = build_repair_request(&conn, task, &done.text, reason)
+        {
+            match meter.call_repair(task, &repair_req) {
+                Ok(Some(rep_done)) => {
+                    let (rep_draft, rep_unread, rep_kind) =
+                        parse_entries_draft_report(&rep_done.text, &project);
+                    if rep_kind.is_adopted_repair()
+                        && rep_draft.as_ref().is_some_and(|e| !e.entries.is_empty())
+                    {
+                        draft = rep_draft;
+                        unread = rep_unread;
+                        repaired_stage = true;
+                    }
+                }
+                Err(Halt::Cancelled) => {
+                    result.message = Some("取り消したので書き込みませんでした".to_owned());
+                    return (result, Some(Halt::Cancelled));
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
         result.notes = unread;
-        match draft {
-            None => Err("応答から設定の下書きを読めませんでした".to_owned()),
-            Some(draft) => meter.host.write_entries(&draft, &task.id, &model).map(|w| {
-                let mut notes = w.notes;
-                notes.extend(provenance_note(w.provenance_problem.as_deref()));
-                (w.created, w.files, notes)
-            }),
+        if meter.host.cancelled() {
+            result.message = Some("取り消したので書き込みませんでした".to_owned());
+            return (result, Some(Halt::Cancelled));
+        }
+        if repaired_stage {
+            result.status = "skipped";
+            if let Some(ref d) = draft {
+                match meter.host.preview_entries(d) {
+                    Ok((preview, pending_new)) => {
+                        result.files = preview.files;
+                        result.notes.extend(preview.notes);
+                        result.pending_entries = pending_new;
+                    }
+                    Err(e) => result.notes.push(e),
+                }
+            }
+            result.message = Some(
+                "応答の JSON を自動修復したため、安全のため自動書き込みは行わず、下の案として表示しています"
+                    .to_owned(),
+            );
+            return (result, None);
+        }
+        if kind.repair_reason().is_some() {
+            Err("応答から設定の下書きを読めませんでした".to_owned())
+        } else {
+            match draft {
+                None => Err("応答から設定の下書きを読めませんでした".to_owned()),
+                Some(draft) => meter.host.write_entries(&draft, &task.id, &model).map(|w| {
+                    let mut notes = w.notes;
+                    notes.extend(provenance_note(w.provenance_problem.as_deref()));
+                    (w.created, w.files, notes)
+                }),
+            }
         }
     };
     match written {
@@ -518,6 +797,7 @@ pub fn run_auto(
         file: file.to_owned(),
         scenes: Vec::new(),
         tokens: 0,
+        cached_tokens: 0,
         budget: task.budget_tokens,
         stopped: None,
         stages: Vec::new(),
@@ -525,8 +805,15 @@ pub fn run_auto(
     let mut meter = Meter {
         host,
         used: 0,
+        cached: 0,
+        billable: 0,
         budget: task.budget_tokens,
         skip_codes: if stages.entries_after { &["W202"] } else { &[] },
+    };
+    let finalize = |mut outcome: AutoOutcome, meter: &Meter<'_>| {
+        outcome.tokens = meter.used;
+        outcome.cached_tokens = meter.cached;
+        outcome
     };
     // 前段（T4-6）：企画書の空欄 → 足りない設定。上から下へ降りる。
     let before = [
@@ -542,25 +829,32 @@ pub fn run_auto(
         outcome.stages.push(result);
         if let Some(halt) = halt {
             outcome.stopped = Some(halt.message());
-            outcome.tokens = meter.used;
-            return outcome;
+            return finalize(outcome, &meter);
         }
     }
-    let host = &mut *meter.host;
-    let project = match host.project() {
+    let project = match meter.host.project() {
         Ok(p) => p,
         Err(e) => {
             outcome.stopped = Some(e);
-            outcome.tokens = meter.used;
-            return outcome;
+            return finalize(outcome, &meter);
         }
     };
     let ir = crate::analyze(&project);
     let scenes = stubs_in(&ir, file);
-    host.event(AutoEvent::Planned {
+    meter.host.event(AutoEvent::Planned {
         scenes: scenes.clone(),
     });
     let base_prompt = task.prompt.clone().unwrap_or_default();
+    // 章の開始時に 1 回だけ固定プレフィックス可否を判定し、シーン間でモードが揺れないようにする（T6-01、D102）。
+    let init_sources = meter.host.sources();
+    let probe_task = scene_task(task, base_prompt.clone());
+    let chapter_prefix_mode = if meter.conn(&probe_task).ok().is_some_and(|c| {
+        can_use_fixed_prefix(&project, &ir, &init_sources, &probe_task, c.budget())
+    }) {
+        PrefixMode::FixedPrefix
+    } else {
+        PrefixMode::Compact
+    };
     for scene in scenes {
         if let Some(halt) = meter.over() {
             outcome.stopped = Some(halt.message());
@@ -610,11 +904,18 @@ pub fn run_auto(
             &scene,
             &base_prompt,
             max_iterations,
+            chapter_prefix_mode,
             &mut result,
         );
-        // 書き込む（取り消したときは書かない。上限や誤りで止めたときは、できている下書きを書く）。
-        if halt == Some(Halt::Cancelled) {
+        // 書き込む（取り消したときは書かない。書き込み直前にもキャンセルを再確認する。上限や誤りで止めたときは、できている下書きを書く）。
+        if halt == Some(Halt::Cancelled) || meter.host.cancelled() {
             result.message = Some("取り消したので書き込みませんでした".to_owned());
+            meter.host.event(AutoEvent::SceneDone {
+                scene: result.clone(),
+            });
+            outcome.scenes.push(result);
+            outcome.stopped = Some(Halt::Cancelled.message());
+            break;
         } else if draft.is_empty() {
             if result.message.is_none() {
                 result.message = Some("書き込む本文の行がありません".to_owned());
@@ -628,6 +929,16 @@ pub fn run_auto(
                 step: "write",
                 iteration: result.iterations,
             });
+            // Step イベント通知中に取り消された場合も書き込みを止める（T6-04）。
+            if meter.host.cancelled() {
+                result.message = Some("取り消したので書き込みませんでした".to_owned());
+                meter.host.event(AutoEvent::SceneDone {
+                    scene: result.clone(),
+                });
+                outcome.scenes.push(result);
+                outcome.stopped = Some(Halt::Cancelled.message());
+                break;
+            }
             match meter.host.write(file, &scene, &draft.lines) {
                 Ok(ids) => {
                     result.status = "written";
@@ -667,8 +978,7 @@ pub fn run_auto(
     {
         outcome.stopped = Some(halt.message());
     }
-    outcome.tokens = meter.used;
-    outcome
+    finalize(outcome, &meter)
 }
 
 /// できた下書き（書き込む本文の行と、最後の点検で付けた仮の行ID）。
@@ -697,6 +1007,7 @@ fn draft_scene(
     scene: &str,
     base_prompt: &str,
     max_iterations: u32,
+    prefix_mode: PrefixMode,
     result: &mut AutoScene,
 ) -> (Draft, Option<Halt>) {
     let step = |meter: &mut Meter<'_>, step: &'static str, iteration: u32| {
@@ -706,31 +1017,26 @@ fn draft_scene(
             iteration,
         });
     };
-    let ask = |meter: &mut Meter<'_>,
-               on: &Project,
-               prompt: String,
-               beats: bool|
-     -> Result<String, Halt> {
+    let ask = |meter: &mut Meter<'_>, on: &Project, prompt: String| -> Result<String, Halt> {
         let t = scene_task(task, prompt);
-        let ctx = meter.budget(&t)?;
+        let conn = meter.conn(&t)?;
         let on_ir = crate::analyze(on);
-        let mut assembled = assemble(on, &on_ir, sources, &t, Some(scene), ctx);
+        let opts = AssembleOptions::for_connection_batch(&conn, &t, prefix_mode);
+        let mut assembled =
+            assemble_with_options(on, &on_ir, sources, &t, Some(scene), conn.budget(), opts);
         if let Some(problem) = assembled.problem.take() {
             return Err(Halt::Error(problem));
-        }
-        if beats {
-            assembled.system = format!(
-                "{}\n\n対象のシーンの展開メモ（出来事の流れ）だけを、5〜8行の箇条書きで返してください。本文はまだ書きません。",
-                preamble()
-            );
         }
         Ok(meter.call(&t, &chat_request(&t, &assembled))?.text)
     };
     let _ = ir;
     let mut draft = Draft::default();
-    // 1. 展開メモ。
+    // 1. 展開メモ（`system` を変えず `prompt` 側で指示し、同シーンの beats → draft → fix でプレフィックスキャッシュを共有する。T6-01）。
     step(meter, "beats", 0);
-    let beats = match ask(meter, project, base_prompt.to_owned(), true) {
+    let beats_prompt = format!(
+        "{base_prompt}\n\n【この段階の依頼】\n本文はまだ書かず、対象のシーンの展開メモ（出来事の流れ）だけを 5〜8 行の箇条書きで返してください。"
+    );
+    let beats = match ask(meter, project, beats_prompt) {
         Ok(text) => text,
         Err(halt) => {
             result.message = Some(halt.message());
@@ -746,7 +1052,6 @@ fn draft_scene(
             "{base_prompt}\n\n展開メモ：\n{}\n\n対象のシーンの本文を、展開メモに沿って書いてください。",
             beats.trim()
         ),
-        false,
     ) {
         Ok(text) => draft.lines = generated_body(&text),
         Err(halt) => {
@@ -779,32 +1084,36 @@ fn draft_scene(
         };
         draft.temp_ids = cand.temp_ids.clone();
         match inspect(meter, task, all, sources, &cand, file, scene) {
-            Ok(issues) => result.issues = issues,
-            Err(halt) => return (draft, unchecked(result, halt)),
-        }
-        if result.issues.is_empty() || result.iterations >= max_iterations {
-            return (draft, None);
-        }
-        result.iterations += 1;
-        step(meter, "fix", result.iterations);
-        let fixed = ask(
-            meter,
-            &cand.project,
-            format!(
-                "{base_prompt}\n\n対象のシーンの下書きについて、次の点を直した本文を、同じ形で返してください。\n{}",
-                result.issues.join("\n")
-            ),
-            false,
-        );
-        match fixed {
-            Ok(text) => {
-                // 点検のために付けた仮の行IDは、応答から除いて読む（行IDの付いた行は書かないため）。
-                let lines = generated_body(&without_temp_ids(&text, &cand.temp_ids));
-                if !lines.is_empty() {
-                    draft.lines = lines;
+            Ok((actionable, warnings)) => {
+                // 表示用には点検不能の知らせも含めて残すが、`fix` ループへ渡すのは実在の指摘のみ（T6-04）。
+                let mut combined = actionable.clone();
+                combined.extend(warnings);
+                result.issues = combined;
+                if actionable.is_empty() || result.iterations >= max_iterations {
+                    return (draft, None);
+                }
+                result.iterations += 1;
+                step(meter, "fix", result.iterations);
+                let fixed = ask(
+                    meter,
+                    &cand.project,
+                    format!(
+                        "{base_prompt}\n\n対象のシーンの下書きについて、次の点を直した本文を、同じ形で返してください。\n{}",
+                        actionable.join("\n")
+                    ),
+                );
+                match fixed {
+                    Ok(text) => {
+                        // 点検のために付けた仮の行IDは、応答から除いて読む（行IDの付いた行は書かないため）。
+                        let lines = generated_body(&without_temp_ids(&text, &cand.temp_ids));
+                        if !lines.is_empty() {
+                            draft.lines = lines;
+                        }
+                    }
+                    Err(halt) => return (draft, Some(halt)),
                 }
             }
-            Err(halt) => return (draft, Some(halt)),
+            Err(halt) => return (draft, unchecked(result, halt)),
         }
     }
 }

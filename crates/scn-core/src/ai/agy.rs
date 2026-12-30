@@ -443,27 +443,42 @@ impl Stream {
         {
             self.out.stop_reason = Some(reason.to_owned());
         }
-        if let Some(usage) = result.get("usage") {
-            let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-            // AGY の input_tokens には cache_read_tokens がすでに含まれる。
-            let input_tokens = n("input_tokens");
-            let output_tokens = n("output_tokens");
-            if input_tokens > 0 || output_tokens > 0 {
+        let mut has_usage = false;
+        if let Some(usage) = result.get("usage").filter(|u| u.is_object()) {
+            let input_opt = usage.get("input_tokens").and_then(Value::as_u64);
+            let output_opt = usage.get("output_tokens").and_then(Value::as_u64);
+            if input_opt.is_some() || output_opt.is_some() {
+                has_usage = true;
+                // AGY の input_tokens には cache_read_tokens がすでに含まれる（T6-02）。
+                let input_tokens = input_opt.unwrap_or(0);
+                let output_tokens = output_opt.unwrap_or(0);
+                let cached_input_tokens = usage
+                    .get("cache_read_tokens")
+                    .and_then(Value::as_u64)
+                    .or_else(|| usage.get("cached_input_tokens").and_then(Value::as_u64))
+                    .unwrap_or(0)
+                    .min(input_tokens);
                 self.out.usage = Usage {
                     input_tokens,
                     output_tokens,
+                    cached_input_tokens,
+                    cache_creation_input_tokens: 0,
                     estimated: false,
                 };
             }
         }
-        if self.out.usage == Usage::default() {
+        if !has_usage {
             self.out.usage = Usage {
                 input_tokens: estimate_tokens(prompt),
                 output_tokens: estimate_tokens(&self.out.text),
+                cached_input_tokens: 0,
+                cache_creation_input_tokens: 0,
                 estimated: true,
             };
         }
-        if !used_structured {
+        let skip_strip = used_structured
+            || (schema_sent && super::client::is_valid_json_or_fenced_json(&self.out.text));
+        if !skip_strip {
             let (text, thought) = strip_thinking(&self.out.text);
             self.out.text = text;
             self.out.thinking_chars = self.out.thinking_chars.saturating_add(thought);

@@ -11,10 +11,9 @@ use super::{
     OPENAI_COMPATIBLE, Provider, Via,
 };
 use crate::ai::cli_common::validate_cli_model;
-use crate::ai::codex::strict_schema as codex_strict_schema;
 use crate::ai::context::TokenBudget;
-use crate::ai::run::output_schema;
-use crate::ai::task::TaskOutput;
+use crate::ai::schema::{effective_output_schema, effective_output_schema_for_output};
+use crate::ai::task::{AiTask, TaskOutput};
 use crate::project::{AiConnectionDecl, Settings};
 
 /// 呼び出せる形にした接続先。
@@ -66,21 +65,14 @@ impl Connection {
         self.via.supports_structured_output(self.provider)
     }
 
-    /// 指定タスクの出力形式に対して、実際に構造化出力（JSON Schema）を付けて送るか（D094）。
-    /// Codex の `entries` のように strict JSON Schema へ変換できないタスクは `false` になる。
+    /// 指定タスクの出力形式に対して、実際に構造化出力（JSON Schema）を付けて送るか（D094・D102）。
     pub fn sends_structured_output(&self, output: TaskOutput) -> bool {
-        if !self.structured_output || !self.supports_structured_output() {
-            return false;
-        }
-        let Some(schema) = output_schema(output) else {
-            return false;
-        };
-        match self.via {
-            Via::Api => self.provider == Provider::OpenaiCompatible,
-            Via::ClaudeCode => false,
-            Via::Codex => codex_strict_schema(&schema.schema).is_some(),
-            Via::Agy => true,
-        }
+        effective_output_schema_for_output(self, output).is_some()
+    }
+
+    /// 指定タスク全体（`DiffScope` を含む）に対して、実際に構造化出力を付けて送るか（D102）。
+    pub fn sends_structured_output_for_task(&self, task: &AiTask) -> bool {
+        effective_output_schema(self, task).is_some()
     }
 
     /// 表示・出自記録用のモデル名（CLI でモデル名を省略したときは `codex（既定）` などを返す）。

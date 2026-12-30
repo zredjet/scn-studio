@@ -13,12 +13,12 @@
 //!   open object（`properties` の無い `object` や `additionalProperties: true`）を含むスキーマでは省略する。
 //! - 返す分の上限（`max_tokens`）と温度は CLI に渡せないため渡さない。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use super::cli_common::{
     LineAction, MAX_STDERR_BYTES, TempDir, WorkDir, combined_prompt, find_cli_named, preview_arg,
@@ -28,6 +28,7 @@ use super::client::{
     AiError, CallOptions, ChatRequest, Completion, Received, Usage, estimate_tokens, strip_thinking,
 };
 use super::connection::{Connection, Effort, Via};
+pub use super::schema::strict_schema;
 
 /// CLI の名前。
 pub const CLI_NAME: &str = "codex";
@@ -89,82 +90,6 @@ pub fn cli_logged_in(cli: &Path, timeout: Duration) -> Option<bool> {
         return Some(false);
     }
     None
-}
-
-fn has_schema_type(obj: &Map<String, Value>, target: &str) -> bool {
-    match obj.get("type") {
-        Some(Value::String(s)) => s == target,
-        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(target)),
-        _ => false,
-    }
-}
-
-/// `codex exec --output-schema` は OpenAI strict JSON Schema を要求する（すべての object に
-/// `additionalProperties: false` と全キーの `required` が必須）。`scn-core` のスキーマを strict 形式へ
-/// 変換する。open object（`properties` の無い `type: "object"` や `additionalProperties: true` 等）を含むときは
-/// 表せないため `None` を返す。
-pub fn strict_schema(schema: &Value) -> Option<Value> {
-    let Value::Object(obj) = schema else {
-        return Some(schema.clone());
-    };
-    let mut out = obj.clone();
-    if has_schema_type(obj, "object") {
-        if let Some(ap) = obj.get("additionalProperties")
-            && ap != &Value::Bool(false)
-        {
-            return None;
-        }
-        let props = obj.get("properties")?.as_object()?;
-        let required: BTreeSet<&str> = obj
-            .get("required")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let mut new_props = Map::new();
-        let mut new_required = Vec::with_capacity(props.len());
-        for (key, value) in props {
-            let mut child = strict_schema(value)?;
-            if !required.contains(key.as_str()) {
-                make_nullable(&mut child)?;
-            }
-            new_props.insert(key.clone(), child);
-            new_required.push(Value::String(key.clone()));
-        }
-        out.insert("properties".to_owned(), Value::Object(new_props));
-        out.insert("required".to_owned(), Value::Array(new_required));
-        out.insert("additionalProperties".to_owned(), Value::Bool(false));
-    } else if has_schema_type(obj, "array")
-        && let Some(items) = obj.get("items")
-    {
-        out.insert("items".to_owned(), strict_schema(items)?);
-    }
-    Some(Value::Object(out))
-}
-
-fn make_nullable(node: &mut Value) -> Option<()> {
-    let obj = node.as_object_mut()?;
-    match obj.get_mut("type") {
-        Some(Value::String(s)) => {
-            if s != "null" {
-                let orig = s.clone();
-                obj.insert("type".to_owned(), json!([orig, "null"]));
-            }
-        }
-        Some(Value::Array(arr)) => {
-            if !arr.iter().any(|v| v.as_str() == Some("null")) {
-                arr.push(Value::String("null".to_owned()));
-            }
-        }
-        _ => return None,
-    }
-    if let Some(Value::Array(variants)) = obj.get_mut("enum")
-        && !variants.iter().any(Value::is_null)
-    {
-        variants.push(Value::Null);
-    }
-    Some(())
 }
 
 /// CLI に渡す引数。`model` が空なら `--model` を省き CLI の既定モデルを使う。
@@ -326,6 +251,7 @@ struct Stream {
     final_answers: Vec<(String, String)>,
     /// ストリーム中に送った本文の直前項目 ID。
     last_stream_answer_id: Option<String>,
+    has_usage: bool,
     completed: bool,
     failed: Option<String>,
     last_error: Option<String>,
@@ -344,14 +270,26 @@ impl Stream {
             }
             Some("turn.completed") => {
                 self.completed = true;
-                if let Some(usage) = value.get("usage") {
-                    let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-                    // Codex の input_tokens には cached_input_tokens がすでに含まれる。
-                    self.out.usage = Usage {
-                        input_tokens: n("input_tokens"),
-                        output_tokens: n("output_tokens"),
-                        estimated: false,
-                    };
+                if let Some(usage) = value.get("usage").filter(|u| u.is_object()) {
+                    let input_opt = usage.get("input_tokens").and_then(Value::as_u64);
+                    let output_opt = usage.get("output_tokens").and_then(Value::as_u64);
+                    if input_opt.is_some() || output_opt.is_some() {
+                        self.has_usage = true;
+                        // Codex の input_tokens には cached_input_tokens がすでに含まれる（T6-02）。
+                        let input_tokens = input_opt.unwrap_or(0);
+                        let cached_input_tokens = usage
+                            .get("cached_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                            .min(input_tokens);
+                        self.out.usage = Usage {
+                            input_tokens,
+                            output_tokens: output_opt.unwrap_or(0),
+                            cached_input_tokens,
+                            cache_creation_input_tokens: 0,
+                            estimated: false,
+                        };
+                    }
                 }
                 return LineAction::Terminal;
             }
@@ -544,15 +482,17 @@ impl Stream {
             }
             self.out.text = combined;
         }
-        if self.out.usage == Usage::default() {
+        if !self.has_usage {
             self.out.usage = Usage {
                 input_tokens: estimate_tokens(prompt),
                 output_tokens: estimate_tokens(&self.out.text),
+                cached_input_tokens: 0,
+                cache_creation_input_tokens: 0,
                 estimated: true,
             };
         }
-        // 構造化出力で妥当な JSON が返っている場合は自由文用の `<think>` 除去を掛けない（文字列中の `</think>` 誤切断を防ぐ）。
-        let skip_strip = schema_sent && serde_json::from_str::<Value>(self.out.text.trim()).is_ok();
+        // 構造化出力で妥当な JSON（コードフェンス付き含む）が返っている場合は自由文用の `<think>` 除去を掛けない。
+        let skip_strip = schema_sent && super::client::is_valid_json_or_fenced_json(&self.out.text);
         if !skip_strip {
             let (text, thought) = strip_thinking(&self.out.text);
             self.out.text = text;

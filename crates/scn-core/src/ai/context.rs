@@ -257,6 +257,58 @@ pub struct Trimmed {
     pub how: &'static str,
 }
 
+/// 文脈プレフィックスの組み立て方針（Phase 6 Wave 0、T6-01、D102）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrefixMode {
+    /// 既定：シーン絞り込み（登場キャラ・言及用語・対象ルートあらすじのみ）。単発実行向け。
+    #[default]
+    Compact,
+    /// 連続・バッチ実行向け：全キャラ・全用語・全ルートあらすじを固定順で先頭展開し、キャッシュヒット率を最大化する。
+    /// 静的節のトリミングが発生する場合や上限を超える場合は自動で `Compact` へ安全フォールバックする。
+    FixedPrefix,
+}
+
+/// 文脈の組み立てオプション（Phase 6 Wave 0、T6-01・T6-03、D102）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AssembleOptions {
+    pub prefix_mode: PrefixMode,
+    /// 接続先がこのタスクへ実際に構造化出力（JSON Schema）を付けて送るか。
+    pub structured: bool,
+    /// 連続・バッチ実行など、Anthropic `cache_control` によるキャッシュ作成の再利用が見込めるか（T6-01、D102）。
+    /// 単発の `Compact` 実行では `false` とし、1.25 倍のキャッシュ書込割増の無駄払いを防ぐ。
+    pub cache_prefix: bool,
+}
+
+impl AssembleOptions {
+    /// 接続先とタスクから一貫した文脈組み立てオプションを導出する単一ソース（D102）。
+    pub fn for_connection(
+        conn: &super::connection::Connection,
+        task: &AiTask,
+        prefix_mode: PrefixMode,
+    ) -> Self {
+        Self {
+            prefix_mode,
+            structured: conn.sends_structured_output_for_task(task),
+            cache_prefix: prefix_mode == PrefixMode::FixedPrefix,
+        }
+    }
+
+    /// 連続・バッチ実行（自律・一括要約等）向けのオプションを導出する。
+    /// `Compact` へフォールバックした場合も静的節（企画書・文体等）は再利用されるため `cache_prefix: true` にする。
+    pub fn for_connection_batch(
+        conn: &super::connection::Connection,
+        task: &AiTask,
+        prefix_mode: PrefixMode,
+    ) -> Self {
+        Self {
+            prefix_mode,
+            structured: conn.sends_structured_output_for_task(task),
+            cache_prefix: true,
+        }
+    }
+}
+
 /// 組み立てた文脈。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Assembled {
@@ -276,6 +328,18 @@ pub struct Assembled {
     pub notes: Vec<String>,
     pub system: String,
     pub user: String,
+    /// `user` 先頭のうち静的プレフィックスの終端バイト位置（UTF-8 文字境界。静的節 0 件なら `None`。T6-01）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_prefix_bytes: Option<usize>,
+    /// 固定プレフィックス展開（全キャラ・全用語・全あらすじ）が実際に適用されたか（T6-01）。
+    #[serde(default)]
+    pub fixed_prefix: bool,
+    /// 実効的に構造化出力が有効として組み立てられたか（T6-03、確認ダイジェストに反映）。
+    #[serde(default)]
+    pub structured: bool,
+    /// 連続・バッチ実行等で Anthropic `cache_control` 付与対象とするか（T6-01）。
+    #[serde(skip)]
+    pub cache_eligible: bool,
     /// `system` と `user` の見積もったトークン数。
     pub tokens: u64,
     /// 実行できない理由。
@@ -349,22 +413,26 @@ pub const TRIM_ORDER: [&str; 20] = [
     "scene",
 ];
 
-/// 節を並べる順（上から下へ）。`target_entry` は `TRIM_ORDER` に入れず削らない（T4-39）。
+/// 節を並べる順（上から下へ。`concept → plot → style` の順を維持し、静的節を先頭・動的節を末尾へ分離。T6-01、D102）。
+/// `target_entry` は `TRIM_ORDER` に入れず削らない（T4-39）。
 const SECTION_ORDER: [&str; 20] = [
+    // 静的プレフィックス（対象エントリ非依存）
     "concept",
     "plot",
-    "plot_order",
-    "ideas",
     "style",
+    "types",
+    "ideas",
     "structure",
     "route_summaries",
     "chapter_summaries",
     "scene_summaries",
-    "previous_summaries",
+    // 静的プレフィックス（対象エントリ除外時はここから動的側へ移す）
     "characters",
     "terms",
-    "types",
+    // 動的サフィックス（常に末尾・`# 依頼` の直前）
+    "plot_order",
     "missing_entries",
+    "previous_summaries",
     "variables",
     "target_related",
     "impact_excerpts",
@@ -372,6 +440,28 @@ const SECTION_ORDER: [&str; 20] = [
     "target_entry",
     "scene",
 ];
+
+/// 節が静的プレフィックス（同一作品・同一タスクの異なるシーン間でバイト不変な領域）に属するか（T6-01、D102）。
+///
+/// - `Compact`（`fixed_prefix == false`）でシーン指定があるとき、`characters`・`terms` はシーンごとに変わり、
+///   `plot` も `target_route` 未指定ならシーンのルートごとに変わるため、静的プレフィックスには含めない。
+/// - `has_target_or_impact` が真のタスクでは対象エントリ除外により `characters`・`terms` が対象ごとに変わるため、
+///   同様に静的境界より後ろに置く。
+fn is_static_section(
+    item: &str,
+    fixed_prefix: bool,
+    has_scene: bool,
+    has_target_route: bool,
+    has_target_or_impact: bool,
+) -> bool {
+    match item {
+        "concept" | "style" | "types" | "ideas" | "structure" | "route_summaries"
+        | "chapter_summaries" | "scene_summaries" => true,
+        "plot" => fixed_prefix || !has_scene || has_target_route,
+        "characters" | "terms" => !has_target_or_impact && (fixed_prefix || !has_scene),
+        _ => false,
+    }
+}
 
 /// 本文を書くタスク（生成と自律で、出力が `draft`）か。文体（文体見本）を必ず入れ、削らない（T4-5：企画書と設定の
 /// 下書きは本文を書かないので、文体は書いたときだけ）。
@@ -387,11 +477,6 @@ const PREAMBLE: &str = "あなたは、分岐する物語（ADV・ビジュア�
 `話者「台詞」` が台詞、`@` で始まる行が演出や分岐の命令、`-> シーンID` がジャンプ、
 それ以外の行が地の文です。行末の `^xxxx` は行IDで、変えてはいけません。";
 
-/// 共作者としての決まりと `.scn` 形式のあらまし（指示の初めの部分。自律の展開メモでも使う）。
-pub(crate) fn preamble() -> &'static str {
-    PREAMBLE
-}
-
 /// ルートの骨格（生成の段階で、今のシーンを文脈に入れないタスク。T3-10）の出力の指示。
 const SKELETON_INSTRUCTION: &str = "足すスタブのシーンを .scn の形で返してください。シーンごとに `## 題名 #シーンID`（今あるシーンIDと重ならないID）と、メタ情報の summary と route、流れの行（`@選択`・選択肢・`@end`・`-> 行き先`・`@設定`・`@if`・`@エンディング`）だけを書き、本文（台詞・地の文）と演出は書かないでください。
 行き先は今あるシーンか、足すシーンにしてください。今あるシーンの行は書かないでください。";
@@ -399,6 +484,91 @@ const SKELETON_INSTRUCTION: &str = "足すスタブのシーンを .scn の形�
 /// 行IDの無い選択範囲言い換え（`output: diff` + `DiffScope::Selection`）の専用出力指示（T5-07）。
 const SELECTION_DIFF_INSTRUCTION: &str = "案は1つの JSON で返してください：{\"line\": \"selection\", \"before\": \"元の選択範囲\", \"after\": \"言い換え案（改行を含めてよい）\", \"reason\": \"理由\"}。
 `line` は必ず \"selection\" にし、元の選択範囲をそのまま置き換えられる案だけを返してください（見出し `##`・メタ情報 `---`・行ID `^xxxx` は含めず、段落頭の全角空白や字下げは保ってください）。";
+
+/// 行IDの無い選択範囲言い換えの構造化出力有効時専用指示（T6-03、D102）。
+const SELECTION_DIFF_INSTRUCTION_STRUCTURED: &str = "選択範囲の言い換え案を、指定の JSON スキーマ（トップレベル proposals 配列：各要素 line・before・after・reason）で 1 件返してください。
+`line` は必ず \"selection\"、`before` は元の選択範囲、`after` は言い換え案（改行可。見出し `##`・メタ情報 `---`・行ID `^xxxx` は含めず、段落頭の全角空白や字下げを保つ）にしてください。";
+
+/// 構造化出力（JSON Schema）が有効なときの簡潔な出力指示（T6-03、D102）。
+/// 冗長な JSON テンプレートや矛盾する NDJSON 指定を除き、最上位キーとドメイン規約・優先規則だけを指示する。
+fn output_instruction_structured(output: TaskOutput) -> &'static str {
+    match output {
+        TaskOutput::Findings => {
+            "指定の JSON スキーマ（トップレベル findings 配列：各要素 line・scene・severity・message）に従って返してください。タスク依頼文に個別の JSON 形式指定がある場合も、このスキーマ形式を優先します。
+行IDの `^` は除いて書き、行に結びつかない指摘は line を null にして scene にシーンIDを入れます（どちらも該当しない問い返し等では両方 null）。指摘が無ければ findings を空配列 [] にしてください。"
+        }
+        TaskOutput::Diff => {
+            "指定の JSON スキーマ（トップレベル proposals 配列：各要素 line・before・after・reason）に従って返してください。
+行IDのある行だけを対象にし（`^` は除く）、行IDは変えないでください。before と after は行頭の字下げと行末の ^行ID を除いた中身（段落頭の全角空白は含める）にし、行を分ける・消す・種類を変える案は出さないでください。案が無ければ proposals を空配列 [] にしてください。"
+        }
+        TaskOutput::Concept => {
+            "指定の JSON スキーマ（logline・theme・tone・volume・main_characters・endings・body）に従って返してください。
+決めていない項目は null または省略してください。main_characters は設定DBのキャラIDか新規の英数字・_ のIDにし、endings の id も英数字と _ にしてください。人が書いた項目は書き換えられず、案として見せます。"
+        }
+        TaskOutput::Entries => {
+            "指定の JSON スキーマ（トップレベル entries 配列：各要素 type・id・name・fields［{key, value} の配列］・body）に従って返してください。
+fields の key と value の型は「設定DBの型」に合わせ（参照は相手のID）、足りない設定のエントリや既存エントリの空いている項目だけを書きます。決めていない項目は含めず、該当が無ければ entries を空配列 [] にしてください。"
+        }
+        TaskOutput::IdeaCandidates => {
+            "指定の JSON スキーマ（トップレベル ideas 配列：各要素 title・body・tags）に従って返してください。
+頼まれた数だけ互いに違う方向の新しい候補にし（body は 2〜5 行）、タグは今あるメモのタグを優先してください。"
+        }
+        TaskOutput::PlotCandidates => {
+            "指定の JSON スキーマ（トップレベル candidates 配列：各要素 title・summary・reason）に従って返してください。
+頼まれた数だけ互いに違う筋にし、summary はメタ情報に書ける 1 行の筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。"
+        }
+        TaskOutput::Ideas => {
+            "指定の JSON スキーマ（トップレベル ideas 配列：各要素 file・status・tags・reason）に従って返してください。
+file は文脈の `ideas/…` と一致させ、status は未整理・採用・保留・没のどれかにします。案の無いメモは含めず、全体で案が無ければ ideas を空配列 [] にしてください。"
+        }
+        TaskOutput::FieldCandidates => {
+            "指定の JSON スキーマ（トップレベル candidates 配列：各要素 label・reason・fields［{key, value} の配列］）に従って返してください。
+key は対象エントリの「項目定義」にあるキー（本文は \"#body\"）だけを使い、list<...> は改行区切りで 1 行に 1 つ、select は選択肢のどれか、ref<...> は参照先IDを書いてください。"
+        }
+        TaskOutput::EntryQuestions => {
+            "指定の JSON スキーマ（トップレベル questions 配列：各要素 question・intent・keys）に従って返してください。
+答えを決めつけず作者が短く答えるだけで設定が深まる具体的な質問にし、keys には対象エントリの項目定義にあるキー（本文は \"#body\"）だけを書いてください。"
+        }
+        TaskOutput::ImpactFindings => {
+            "指定の JSON スキーマ（トップレベル findings 配列：各要素 target_kind・target・line・severity・message・suggestion）に従って返してください。
+文脈にある実在のシーン・行ID（`^` を除く。特定行が無ければ null）・あらすじ・エントリだけを対象にし、問題が無ければ findings を空配列 [] にしてください。"
+        }
+        TaskOutput::ContinuationCandidates => {
+            "指定の JSON スキーマ（トップレベル candidates 配列：各要素 label・reason・text）に従って返してください。
+text はそのまま挿入できる 3〜6 行の .scn 本文（見出し ##・メタ情報 ---・行ID ^xxxx は書かない）とし、登場キャラの一人称・口調と作品文体を守ってください。"
+        }
+        TaskOutput::Summary
+        | TaskOutput::Proposals
+        | TaskOutput::Draft
+        | TaskOutput::Plot
+        | TaskOutput::Dialogue => output_instruction(output),
+    }
+}
+
+/// 自律実行のシーン執筆（展開メモ → 本文 → 修正）共通の段階中立システム指示（T6-01）。
+/// 段階固有の形式指示を user 側へ置くことで、`beats` 段階の矛盾を無くしつつ同一シーン内でキャッシュを共有する。
+const AUTO_SCENE_INSTRUCTION: &str = "各段階の依頼に従って返してください。本文を書く段階では .scn の形で返し、今ある行（行IDのある行）は変えずにそのまま残し、新しい行には行IDを付けないでください。";
+
+/// タスクと構造化出力の有無に応じた出力形式指示を返す（T6-03、D102）。
+fn instruction_for(task: &AiTask, structured: bool) -> &'static str {
+    if super::run::is_skeleton(task) {
+        SKELETON_INSTRUCTION
+    } else if task.level == super::task::TaskLevel::Auto && task.output == TaskOutput::Draft {
+        AUTO_SCENE_INSTRUCTION
+    } else if task.output == TaskOutput::Diff
+        && matches!(task.diff_scope, Some(DiffScope::Selection))
+    {
+        if structured {
+            SELECTION_DIFF_INSTRUCTION_STRUCTURED
+        } else {
+            SELECTION_DIFF_INSTRUCTION
+        }
+    } else if structured {
+        output_instruction_structured(task.output)
+    } else {
+        output_instruction(task.output)
+    }
+}
 
 fn output_instruction(output: TaskOutput) -> &'static str {
     match output {
@@ -696,6 +866,8 @@ struct Builder<'a> {
     sources: &'a ContextSources,
     task: &'a AiTask,
     scene: Option<&'a str>,
+    /// 固定プレフィックス展開（全キャラ・全用語・全あらすじを固定順で並べる。T6-01）。
+    fixed_prefix: bool,
     /// `target_entry` と `target_related` の組み立て結果（1回だけ構築し、重複除外にも使う）。
     target_parts: Option<(String, Option<String>, BTreeSet<String>)>,
     /// `impact_scope`（段階短縮版）と `impact_excerpts`・重複除外パス（T4-41）。
@@ -718,13 +890,17 @@ impl Builder<'_> {
         let synopses = &self.sources.synopses;
         self.notes.extend(synopses.problems.iter().cloned());
         let target: Option<Option<String>> = self.task.target_route.clone().or_else(|| {
-            self.scene.map(|id| {
-                self.ir
-                    .scenes
-                    .iter()
-                    .find(|s| s.id == id)
-                    .and_then(|s| s.meta.route.clone())
-            })
+            if self.fixed_prefix {
+                None
+            } else {
+                self.scene.map(|id| {
+                    self.ir
+                        .scenes
+                        .iter()
+                        .find(|s| s.id == id)
+                        .and_then(|s| s.meta.route.clone())
+                })
+            }
         });
         let chosen: Vec<&crate::synopsis::Synopsis> = match &target {
             Some(route) => synopses.for_route(route.as_deref()).into_iter().collect(),
@@ -788,9 +964,18 @@ impl Builder<'_> {
             || (name == "style" && writes_body(self.task))
     }
 
-    /// 登場キャラ（シーンがあれば登場順、無ければ全員）。話者も `@立ち絵` も無いシーン（スタブなど）では、
-    /// シーンの本文（メタ情報の summary を含む）に名前か呼び名が出るキャラクターを、出た順に。
+    /// 登場キャラ（固定プレフィックス時は全員を ID 昇順固定、通常時はシーンの登場順／言及順、シーン無ければ全員）。
     fn character_entries(&self) -> Vec<&Entry> {
+        if self.fixed_prefix {
+            let mut all: Vec<&Entry> = self
+                .project
+                .characters
+                .iter()
+                .filter_map(|c| self.project.character_entry(&c.id))
+                .collect();
+            all.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+            return all;
+        }
         match self.scene {
             Some(scene) => {
                 let index = build_index(self.project, self.ir);
@@ -836,6 +1021,12 @@ impl Builder<'_> {
                 .impact_parts
                 .as_ref()
                 .is_some_and(|p| p.related_paths.contains(path))
+            || (self.impact_parts.is_some()
+                && self
+                    .task
+                    .target_entry
+                    .as_ref()
+                    .is_some_and(|t| t.path == path))
     }
 
     fn characters(&self, brief: bool) -> Option<Section> {
@@ -1026,10 +1217,13 @@ impl Builder<'_> {
             "characters" => self.characters(false),
             "terms" => {
                 let character_type = self.project.bible.character_type();
-                let source = self
-                    .scene
-                    .and_then(|s| scene_source(self.project, self.ir, s));
-                let blocks: Vec<String> = self
+                let source = if self.fixed_prefix {
+                    None
+                } else {
+                    self.scene
+                        .and_then(|s| scene_source(self.project, self.ir, s))
+                };
+                let mut entries: Vec<&Entry> = self
                     .project
                     .bible
                     .entries
@@ -1037,6 +1231,12 @@ impl Builder<'_> {
                     .filter(|e| e.type_id != character_type)
                     .filter(|e| !self.is_excluded_path(&e.path))
                     .filter(|e| source.is_none_or(|text| mentions(text, &entry_words(e))))
+                    .collect();
+                if self.fixed_prefix {
+                    entries.sort_by(|a, b| a.path.cmp(&b.path));
+                }
+                let blocks: Vec<String> = entries
+                    .into_iter()
                     .map(|e| {
                         let type_name = self
                             .project
@@ -1137,20 +1337,36 @@ fn section(item: &'static str, title: &str, text: String) -> Section {
 }
 
 fn user_text(sections: &[Section], prompt: &str, target: Option<&str>) -> String {
+    user_text_with_boundary(sections, 0, prompt, target).0
+}
+
+fn user_text_with_boundary(
+    sections: &[Section],
+    static_count: usize,
+    prompt: &str,
+    target: Option<&str>,
+) -> (String, Option<usize>) {
     let mut out = String::from("# 文脈\n\n");
-    let bodies: Vec<&str> = sections.iter().map(|s| s.text.as_str()).collect();
-    out.push_str(&bodies.join("\n\n"));
+    let mut stable_end: Option<usize> = None;
+    for (i, sec) in sections.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(&sec.text);
+        if static_count > 0 && i + 1 == static_count {
+            stable_end = Some(out.len());
+        }
+    }
     out.push_str("\n\n# 依頼\n\n");
     out.push_str(prompt.trim_end());
     if let Some(target) = target {
         out.push_str(&format!("\n\n対象：{target}"));
     }
-    out
+    (out, stable_end)
 }
 
-/// タスクの文脈を組み立てる。`scene` は今のシーン（`context` に `scene`・`previous_summaries` があるタスクで使う）。
-/// `budget` は接続先の文脈の長さと返す分の上限（[`Connection::budget`](super::Connection::budget)。文脈の長さだけ
-/// なら返す分は既定）。返す分の上限が文脈の長さ以上なら、実行できない理由にする（T4-10）。
+/// タスクの文脈を組み立てる（既定オプション：`PrefixMode::Compact`・非構造化指示）。
+/// 連続・バッチ実行や構造化出力時は [`assemble_with_options`] を使う。
 pub fn assemble(
     project: &Project,
     ir: &Ir,
@@ -1159,7 +1375,137 @@ pub fn assemble(
     scene: Option<&str>,
     budget: impl Into<TokenBudget>,
 ) -> Assembled {
+    assemble_with_options(
+        project,
+        ir,
+        sources,
+        task,
+        scene,
+        budget,
+        AssembleOptions::default(),
+    )
+}
+
+/// バッチ開始時に 1 回判定するためのヘルパー：固定プレフィックスの静的節単体が文脈上限の 60% 以内に収まるか（T6-01、D102）。
+/// 収まるバッチでは全シーンで一貫して [`PrefixMode::FixedPrefix`] を使い、シーンごとのモード揺れを防ぐ。
+pub fn can_use_fixed_prefix(
+    project: &Project,
+    ir: &Ir,
+    sources: &ContextSources,
+    task: &AiTask,
+    budget: impl Into<TokenBudget>,
+) -> bool {
     let budget = budget.into();
+    let output_tokens = budget.output();
+    if budget.output_tokens.is_some() && output_tokens >= budget.context_tokens {
+        return false;
+    }
+    let limit = budget.context_tokens.saturating_sub(output_tokens);
+    if limit == 0 {
+        return false;
+    }
+    let mut builder = Builder {
+        project,
+        ir,
+        sources,
+        task,
+        scene: None,
+        fixed_prefix: true,
+        target_parts: None,
+        impact_parts: None,
+        notes: Vec::new(),
+    };
+    let has_target_or_impact = task.context.contains(&ContextItem::TargetEntry)
+        || task.context.contains(&ContextItem::ImpactScope);
+    let mut static_tokens = 0u64;
+    let mut count = 0usize;
+    for name in SECTION_ORDER {
+        if is_static_section(name, true, false, false, has_target_or_impact)
+            && builder.has(name)
+            && let Some(sec) = builder.build(name)
+        {
+            static_tokens = static_tokens.saturating_add(sec.tokens);
+            count += 1;
+        }
+    }
+    count > 0 && static_tokens <= limit.saturating_mul(60) / 100
+}
+
+/// オプション（プレフィックス方針・構造化出力有無）を指定してタスクの文脈を組み立てる（T6-01・T6-03、D102）。
+/// `PrefixMode::FixedPrefix` で静的節のトリミングや上限超過、あるいは `Compact` より多くの節が削られる場合は
+/// 自動で `Compact` へ安全フォールバックする。
+pub fn assemble_with_options(
+    project: &Project,
+    ir: &Ir,
+    sources: &ContextSources,
+    task: &AiTask,
+    scene: Option<&str>,
+    budget: impl Into<TokenBudget>,
+    options: AssembleOptions,
+) -> Assembled {
+    let budget = budget.into();
+    if options.prefix_mode == PrefixMode::FixedPrefix {
+        let (candidate, static_trimmed) = assemble_inner(
+            project,
+            ir,
+            sources,
+            task,
+            scene,
+            budget,
+            true,
+            options.structured,
+            true,
+        );
+        if candidate.problem.is_none() && !static_trimmed {
+            if candidate.trimmed.is_empty() {
+                return candidate;
+            }
+            // `FixedPrefix` で動的節（`previous_summaries` 等）が削られた場合、`Compact` の方が
+            // 連続性を保てるなら `Compact` へフォールバックする。
+            let compact = assemble_inner(
+                project,
+                ir,
+                sources,
+                task,
+                scene,
+                budget,
+                false,
+                options.structured,
+                options.cache_prefix,
+            )
+            .0;
+            if compact.problem.is_some() || candidate.trimmed.len() <= compact.trimmed.len() {
+                return candidate;
+            }
+            return compact;
+        }
+    }
+    assemble_inner(
+        project,
+        ir,
+        sources,
+        task,
+        scene,
+        budget,
+        false,
+        options.structured,
+        options.cache_prefix,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_inner(
+    project: &Project,
+    ir: &Ir,
+    sources: &ContextSources,
+    task: &AiTask,
+    scene: Option<&str>,
+    budget: TokenBudget,
+    fixed_prefix: bool,
+    structured: bool,
+    cache_eligible: bool,
+) -> (Assembled, bool) {
     let context_tokens = budget.context_tokens;
     let output_tokens = budget.output();
     let limit = context_tokens.saturating_sub(output_tokens);
@@ -1174,18 +1520,22 @@ pub fn assemble(
         notes: sources.problems.clone(),
         system: String::new(),
         user: String::new(),
+        stable_prefix_bytes: None,
+        fixed_prefix,
+        structured,
+        cache_eligible,
         tokens: 0,
         problem: None,
     };
     let Some(prompt) = task.prompt.as_deref() else {
         out.problem = Some(format!("{} に prompt がありません", task.path));
-        return out;
+        return (out, false);
     };
     if budget.output_tokens.is_some() && output_tokens >= context_tokens {
         out.problem = Some(format!(
             "返す分の上限（{output_tokens}）が文脈の長さ（{context_tokens}）以上で、文脈に使える分が残りません。接続先の返す分の上限を減らすか、文脈の長さを増やします"
         ));
-        return out;
+        return (out, false);
     }
     let this = match scene {
         None => None,
@@ -1193,7 +1543,7 @@ pub fn assemble(
             Some(s) => Some(s),
             None => {
                 out.problem = Some(format!("シーン {id} がありません"));
-                return out;
+                return (out, false);
             }
         },
     };
@@ -1202,12 +1552,12 @@ pub fn assemble(
             "{} は今のシーンを文脈に入れるタスクです。シーンを選びます",
             task.name
         ));
-        return out;
+        return (out, false);
     }
     if let Some(req_scene) = task.target_scene.as_deref() {
         if !ir.scenes.iter().any(|s| s.id == req_scene) {
             out.problem = Some(format!("対象のシーン {req_scene} がありません"));
-            return out;
+            return (out, false);
         }
         if let Some(sc) = scene
             && sc != req_scene
@@ -1215,7 +1565,7 @@ pub fn assemble(
             out.problem = Some(format!(
                 "実行対象のシーン（{sc}）と依頼のシーン（{req_scene}）が一致しません"
             ));
-            return out;
+            return (out, false);
         }
         if let Some(req_line) = task.target_line.as_deref() {
             let index = build_index(project, ir);
@@ -1227,7 +1577,7 @@ pub fn assemble(
                 out.problem = Some(format!(
                     "指摘された行ID ^{req_line} がシーン {req_scene} に見つかりません"
                 ));
-                return out;
+                return (out, false);
             }
         }
     }
@@ -1244,7 +1594,7 @@ pub fn assemble(
                 out.problem = Some(format!(
                     "選択された行ID ^{lid} がシーン {sc} に見つかりません"
                 ));
-                return out;
+                return (out, false);
             }
         }
     }
@@ -1257,23 +1607,23 @@ pub fn assemble(
                     "{} は対象の設定DBエントリを文脈に入れるタスクです。設定DBの画面でエントリを選びます",
                     task.name
                 ));
-                return out;
+                return (out, false);
             }
             Some(target) => {
                 if !project.bible.entries.iter().any(|e| e.path == target.path) {
                     out.problem = Some(format!("設定DBのエントリ {} がありません", target.path));
-                    return out;
+                    return (out, false);
                 }
                 if let Some(partner) = target.partner.as_deref()
                     && !project.bible.entries.iter().any(|e| e.path == partner)
                 {
                     out.problem = Some(format!("相手エントリ {partner} がありません"));
-                    return out;
+                    return (out, false);
                 }
                 for (_, extra_path) in &target.extra {
                     if !project.bible.entries.iter().any(|e| e.path == *extra_path) {
                         out.problem = Some(format!("関連エントリ {extra_path} がありません"));
-                        return out;
+                        return (out, false);
                     }
                 }
             }
@@ -1309,12 +1659,16 @@ pub fn assemble(
     } else {
         None
     };
+    let has_target_or_impact = has_target_entry || has_impact;
+    let has_scene = this.is_some();
+    let has_target_route = task.target_route.is_some();
     let mut builder = Builder {
         project,
         ir,
         sources,
         task,
         scene,
+        fixed_prefix,
         target_parts,
         impact_parts,
         notes: Vec::new(),
@@ -1348,15 +1702,7 @@ pub fn assemble(
         ));
     }
     let target = this.map(|s| format!("シーン {}「{}」", s.id, s.title));
-    let instruction = if super::run::is_skeleton(task) {
-        SKELETON_INSTRUCTION
-    } else if task.output == TaskOutput::Diff
-        && matches!(task.diff_scope, Some(DiffScope::Selection))
-    {
-        SELECTION_DIFF_INSTRUCTION
-    } else {
-        output_instruction(task.output)
-    };
+    let instruction = instruction_for(task, structured);
     let system = format!("{PREAMBLE}\n\n{instruction}");
     let measure = |sections: &[Section]| {
         estimate_tokens(&system) + estimate_tokens(&user_text(sections, prompt, target.as_deref()))
@@ -1426,6 +1772,15 @@ pub fn assemble(
             how: "removed",
         });
     }
+    let static_trimmed = out.trimmed.iter().any(|t| {
+        is_static_section(
+            t.item,
+            fixed_prefix,
+            has_scene,
+            has_target_route,
+            has_target_or_impact,
+        )
+    });
     out.tokens = measure(&sections);
     if writes_body(task) && !sections.iter().any(|s| s.item == "style") {
         out.problem = Some(
@@ -1464,10 +1819,25 @@ pub fn assemble(
             )
         });
     }
-    out.user = user_text(&sections, prompt, target.as_deref());
+    let static_count = sections
+        .iter()
+        .take_while(|s| {
+            is_static_section(
+                s.item,
+                fixed_prefix,
+                has_scene,
+                has_target_route,
+                has_target_or_impact,
+            )
+        })
+        .count();
+    let (user, stable_prefix_bytes) =
+        user_text_with_boundary(&sections, static_count, prompt, target.as_deref());
+    out.user = user;
+    out.stable_prefix_bytes = stable_prefix_bytes;
     out.system = system;
     out.sections = sections;
-    out
+    (out, static_trimmed)
 }
 
 /// 設定DBのエントリが渡る部分（項目のラベルと字数）。

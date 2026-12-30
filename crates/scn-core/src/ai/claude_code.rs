@@ -325,22 +325,42 @@ impl Stream {
         if !self.deltas && self.out.text.is_empty() {
             self.out.text = text.to_owned();
         }
-        if let Some(usage) = result.get("usage") {
-            let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-            self.out.usage = Usage {
-                input_tokens: n("input_tokens")
-                    + n("cache_creation_input_tokens")
-                    + n("cache_read_input_tokens"),
-                output_tokens: n("output_tokens"),
-                estimated: false,
-            };
+        let mut has_usage = false;
+        if let Some(usage) = result.get("usage").filter(|u| u.is_object()) {
+            let input_opt = usage.get("input_tokens").and_then(Value::as_u64);
+            let output_opt = usage.get("output_tokens").and_then(Value::as_u64);
+            let cache_creation_opt = usage
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64);
+            let cache_read_opt = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
+            if input_opt.is_some()
+                || output_opt.is_some()
+                || cache_creation_opt.is_some()
+                || cache_read_opt.is_some()
+            {
+                has_usage = true;
+                let cache_creation = cache_creation_opt.unwrap_or(0);
+                let cache_read = cache_read_opt.unwrap_or(0);
+                self.out.usage = Usage {
+                    input_tokens: input_opt
+                        .unwrap_or(0)
+                        .saturating_add(cache_creation)
+                        .saturating_add(cache_read),
+                    output_tokens: output_opt.unwrap_or(0),
+                    cached_input_tokens: cache_read,
+                    cache_creation_input_tokens: cache_creation,
+                    estimated: false,
+                };
+            }
         }
-        if self.out.usage == Usage::default() {
+        if !has_usage {
             let mut sent = request.system.clone().unwrap_or_default();
             sent.push_str(&cli_prompt(request));
             self.out.usage = Usage {
                 input_tokens: estimate_tokens(&sent),
                 output_tokens: estimate_tokens(&self.out.text),
+                cached_input_tokens: 0,
+                cache_creation_input_tokens: 0,
                 estimated: true,
             };
         }

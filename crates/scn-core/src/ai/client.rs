@@ -6,14 +6,17 @@
 //! - 取り消しは、データの合間に確かめる。
 //! - トークン数は応答の `usage`。無ければ、送った文字と受け取った文字から見積もる（`estimated`）。
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use super::connection::{Connection, Provider, Via};
+use super::schema::{anthropic_schema, strict_schema};
 
 /// Messages API で `max_tokens` を書かないときの上限（Messages API では必須）。
 pub const ANTHROPIC_MAX_TOKENS: u32 = 4096;
@@ -49,8 +52,12 @@ pub struct ChatRequest {
     /// 返す長さの上限。Messages API では無ければ [`ANTHROPIC_MAX_TOKENS`]。
     pub max_tokens: Option<u32>,
     pub temperature: Option<f64>,
-    /// 返す形（構造化出力。接続先で有効にしたときだけ送る。T4-2）。
+    /// 返す形（構造化出力。接続先で有効にしたときだけ送る。T4-2・T6-03）。
     pub schema: Option<OutputSchema>,
+    /// 先頭の `User` メッセージ内の固定プレフィックス終端バイト位置（Anthropic `cache_control` 付与位置。T6-01）。
+    pub cache_breakpoint: Option<usize>,
+    /// OpenAI 公式 API 向けのキャッシュルーティングキー（`prompt_cache_key`。PII なしハッシュ。T6-01）。
+    pub prompt_cache_key: Option<String>,
 }
 
 /// 返す形の JSON Schema（OpenAI 互換の `response_format` の `json_schema`。T4-2）。
@@ -97,13 +104,53 @@ impl Default for CallOptions {
     }
 }
 
-/// トークン数。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+/// トークン数（全 5 系統で `input_tokens` はキャッシュ読取・書込を含む総入力トークン数に統一。T6-02、D102）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
+    /// 総入力トークン数（キャッシュ読取・書込を含む）。
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// キャッシュから読まれた入力トークン数（`input_tokens` の内数）。
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    /// キャッシュへ新規書き込みされた入力トークン数（`input_tokens` の内数）。
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
     /// 応答に数が無く、文字数から見積もった。
+    #[serde(default)]
     pub estimated: bool,
+}
+
+impl Usage {
+    /// 複数回の呼び出し（初回＋修復リトライ等）の使用量を安全に合算する。
+    pub fn accumulate(&mut self, other: Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_input_tokens = self
+            .cached_input_tokens
+            .saturating_add(other.cached_input_tokens)
+            .min(self.input_tokens);
+        self.cache_creation_input_tokens = self
+            .cache_creation_input_tokens
+            .saturating_add(other.cache_creation_input_tokens)
+            .min(self.input_tokens.saturating_sub(self.cached_input_tokens));
+        self.estimated |= other.estimated;
+    }
+
+    /// キャッシュ読取分を除いた実質消費トークン数（自律実行の `budget.tokens` 判定用。D102）。
+    pub fn billable_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_sub(self.cached_input_tokens)
+            .saturating_add(self.output_tokens)
+    }
+
+    /// トークン数が 1 つも記録されていないか（見積もりフォールバック判定用）。
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cached_input_tokens == 0
+            && self.cache_creation_input_tokens == 0
+    }
 }
 
 /// 応答。
@@ -115,6 +162,9 @@ pub struct Completion {
     pub stop_reason: Option<String>,
     /// 考えた中身の字数（本文から除いたもの。T4-2）。
     pub thinking_chars: u64,
+    /// モデルが回答を拒否したときの理由文（OpenAI `refusal` 等。T6-04）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 /// 呼び出しの誤り。文にキーを含めない。
@@ -181,13 +231,26 @@ pub fn strip_thinking(text: &str) -> (String, u64) {
     (text.to_owned(), 0)
 }
 
+/// 応答が `<think>` で始まっておらず、そのまままたはコードフェンス除去後に妥当な JSON として読めるか（T6-03）。
+/// 構造化出力の JSON 文字列値に含まれるリテラル `</think>` を誤切断しないために使う。
+pub(super) fn is_valid_json_or_fenced_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || THINK_TAGS.iter().any(|(open, _)| trimmed.starts_with(open)) {
+        return false;
+    }
+    if serde_json::from_str::<Value>(trimmed).is_ok() {
+        return true;
+    }
+    let unfenced = super::run::without_fences(trimmed);
+    let unfenced = unfenced.trim();
+    !unfenced.is_empty() && serde_json::from_str::<Value>(unfenced).is_ok()
+}
+
 /// 答えがあるか（T4-2）：考えた中身を除くと空で、長さの上限で終わったら、答えの無い誤り。タスクの実行で使う
 /// （「接続を試す」では誤りにしない）。`max_tokens` は送った返す分の上限（誤りの文に添える。T4-10）。
 pub fn ensure_answer(completion: &Completion, max_tokens: Option<u32>) -> Result<(), AiError> {
-    let ended_by_length = matches!(
-        completion.stop_reason.as_deref(),
-        Some("length" | "max_tokens")
-    );
+    let ended_by_length =
+        super::repair::is_truncated_stop_reason(completion.stop_reason.as_deref());
     if completion.text.trim().is_empty() && completion.thinking_chars > 0 && ended_by_length {
         return Err(AiError::ThinkingOnly {
             chars: completion.thinking_chars,
@@ -292,9 +355,104 @@ pub fn request_url(conn: &Connection) -> String {
     }
 }
 
-/// 送る本文（JSON）。送る前に画面で見せるのにも使う。構造化出力は OpenAI 互換で、接続先で有効にし、頼みに返す形
-/// があるときだけ付ける（T4-2）。
-pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
+/// `prompt_cache_key` を既定送信してよい HTTPS の OpenAI 公式ホストか（T6-01、D102）。
+/// ローカル／LAN（`!conn.cloud`）・非 HTTPS・userInfo 付き・非標準ポート・不正ドメイン・非 OpenAI 互換クラウドには送らない。
+pub fn supports_openai_prompt_cache_key(conn: &Connection) -> bool {
+    if conn.via != Via::Api || conn.provider != Provider::OpenaiCompatible || !conn.cloud {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(&conn.base_url) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port_or_known_default() != Some(443)
+    {
+        return false;
+    }
+    let Some(url::Host::Domain(domain)) = url.host() else {
+        return false;
+    };
+    let lower = domain.to_ascii_lowercase();
+    let host = lower.strip_suffix('.').unwrap_or(&lower);
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return false;
+    }
+    host == "openai.com" || host.ends_with(".openai.com") || host.ends_with(".openai.azure.com")
+}
+
+/// HTTP 400/422 降格状態（単調増加で機能を無効化。T6-01・T6-03、D102）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DowngradeFlags {
+    disable_prompt_cache_key: bool,
+    disable_cache_control: bool,
+    disable_strict_schema: bool,
+}
+
+impl DowngradeFlags {
+    fn any(self) -> bool {
+        self.disable_prompt_cache_key || self.disable_cache_control || self.disable_strict_schema
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.disable_prompt_cache_key |= other.disable_prompt_cache_key;
+        self.disable_cache_control |= other.disable_cache_control;
+        self.disable_strict_schema |= other.disable_strict_schema;
+    }
+}
+
+/// 同一プロセス内で `(endpoint, model)` ごとに降格結果を記憶し、バッチ実行での毎件 400 往復を防ぐ。
+fn compat_cache() -> &'static Mutex<HashMap<(String, String), DowngradeFlags>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), DowngradeFlags>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// テスト用：プロセス内の互換降格キャッシュを消去する。
+pub fn clear_compat_cache() {
+    if let Ok(mut guard) = compat_cache().lock() {
+        guard.clear();
+    }
+}
+
+fn load_compat_flags(conn: &Connection) -> DowngradeFlags {
+    compat_cache()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(&(conn.endpoint.clone(), conn.model.clone()))
+                .copied()
+        })
+        .unwrap_or_default()
+}
+
+fn save_compat_flags(conn: &Connection, flags: DowngradeFlags) {
+    if !flags.any() {
+        return;
+    }
+    if let Ok(mut map) = compat_cache().lock() {
+        map.entry((conn.endpoint.clone(), conn.model.clone()))
+            .or_default()
+            .merge(flags);
+    }
+}
+
+/// リクエスト構築時に実際に有効化した任意機能（400/422 降格判定に使う）。
+#[derive(Debug, Clone, Copy, Default)]
+struct SentFeatures {
+    prompt_cache_key: bool,
+    cache_control: bool,
+    strict_schema: bool,
+    schema: bool,
+}
+
+fn build_request_body(
+    conn: &Connection,
+    request: &ChatRequest,
+    flags: DowngradeFlags,
+    allow_prompt_cache_key: bool,
+) -> (Value, SentFeatures) {
+    let mut sent = SentFeatures::default();
     match conn.provider {
         Provider::OpenaiCompatible => {
             let mut messages = Vec::new();
@@ -321,25 +479,85 @@ pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
                 if let Some(effort) = conn.effort {
                     object.insert("reasoning_effort".to_owned(), json!(effort.name()));
                 }
+                if !flags.disable_prompt_cache_key
+                    && allow_prompt_cache_key
+                    && let Some(key) = request
+                        .prompt_cache_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                {
+                    object.insert("prompt_cache_key".to_owned(), json!(key));
+                    sent.prompt_cache_key = true;
+                }
                 if conn.structured_output
                     && let Some(schema) = &request.schema
                 {
-                    object.insert(
-                        "response_format".to_owned(),
-                        json!({
-                            "type": "json_schema",
-                            "json_schema": {"name": schema.name, "schema": schema.schema},
-                        }),
-                    );
+                    if !flags.disable_strict_schema
+                        && let Some(strict) = strict_schema(&schema.schema)
+                    {
+                        object.insert(
+                            "response_format".to_owned(),
+                            json!({
+                                "type": "json_schema",
+                                "json_schema": {
+                                    "name": schema.name,
+                                    "strict": true,
+                                    "schema": strict,
+                                },
+                            }),
+                        );
+                        sent.strict_schema = true;
+                        sent.schema = true;
+                    } else {
+                        object.insert(
+                            "response_format".to_owned(),
+                            json!({
+                                "type": "json_schema",
+                                "json_schema": {"name": schema.name, "schema": schema.schema},
+                            }),
+                        );
+                        sent.schema = true;
+                    }
                 }
             }
-            body
+            (body, sent)
         }
         Provider::Anthropic => {
+            let messages: Vec<Value> = request
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(idx, m)| {
+                    if idx == 0
+                        && m.role == Role::User
+                        && !flags.disable_cache_control
+                        && let Some(bp) = request.cache_breakpoint
+                        && bp > 0
+                        && bp <= m.content.len()
+                        && m.content.is_char_boundary(bp)
+                    {
+                        let (prefix, suffix) = m.content.split_at(bp);
+                        if !prefix.trim().is_empty() {
+                            sent.cache_control = true;
+                            let mut blocks = vec![json!({
+                                "type": "text",
+                                "text": prefix,
+                                "cache_control": {"type": "ephemeral"},
+                            })];
+                            if !suffix.is_empty() {
+                                blocks.push(json!({"type": "text", "text": suffix}));
+                            }
+                            return json!({"role": m.role, "content": blocks});
+                        }
+                    }
+                    json!({"role": m.role, "content": m.content})
+                })
+                .collect();
             let mut body = json!({
                 "model": conn.model,
                 "max_tokens": request.max_tokens.unwrap_or(ANTHROPIC_MAX_TOKENS),
-                "messages": request.messages,
+                "messages": messages,
                 "stream": true,
             });
             if let Some(object) = body.as_object_mut() {
@@ -349,16 +567,44 @@ pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
                 if let Some(t) = request.temperature {
                     object.insert("temperature".to_owned(), json!(t));
                 }
-                // 考える量（T4-28。`output_config.effort`。beta のヘッダーは要らない）。考える機能も入れる
-                // （4.6〜4.8 の系は、送らなければ考えない。5 の系は送らなくても考えるので同じ）。
+                // 考える量（T4-28）と構造化出力（T6-03）は同一の `output_config` へ統合する。
+                let mut output_config = Map::new();
                 if let Some(effort) = conn.effort {
-                    object.insert("output_config".to_owned(), json!({"effort": effort.name()}));
+                    output_config.insert("effort".to_owned(), json!(effort.name()));
                     object.insert("thinking".to_owned(), json!({"type": "adaptive"}));
                 }
+                if conn.structured_output
+                    && let Some(schema) = &request.schema
+                    && let Some(anth) = anthropic_schema(&schema.schema)
+                {
+                    output_config.insert(
+                        "format".to_owned(),
+                        json!({
+                            "type": "json_schema",
+                            "schema": anth,
+                        }),
+                    );
+                    sent.schema = true;
+                }
+                if !output_config.is_empty() {
+                    object.insert("output_config".to_owned(), Value::Object(output_config));
+                }
             }
-            body
+            (body, sent)
         }
     }
+}
+
+/// 送る本文（JSON）。送る前に画面で見せるのにも使う。構造化出力は OpenAI 互換 API・Anthropic API とも、
+/// 接続先で有効にし、頼みに返す形があるときだけ付ける（T4-2・T6-01・T6-03）。
+pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
+    build_request_body(
+        conn,
+        request,
+        load_compat_flags(conn),
+        supports_openai_prompt_cache_key(conn),
+    )
+    .0
 }
 
 /// 送る中身を人が読める形で（URL、キー以外のヘッダー、本文）。
@@ -392,6 +638,8 @@ pub fn test_request() -> ChatRequest {
         max_tokens: Some(TEST_MAX_TOKENS),
         temperature: None,
         schema: None,
+        cache_breakpoint: None,
+        prompt_cache_key: None,
     }
 }
 
@@ -427,21 +675,44 @@ pub fn complete(
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
 ) -> Result<Completion, AiError> {
+    let mut ignored = None;
+    complete_observing_usage(conn, key, request, options, cancel, on_text, &mut ignored)
+}
+
+/// [`complete`] と同じだが、ストリーム途中で失敗した場合でも既に受信済みの `Usage` を `observed_usage` へ返す（T6-02・T6-04）。
+pub fn complete_observing_usage(
+    conn: &Connection,
+    key: Option<&str>,
+    request: &ChatRequest,
+    options: &CallOptions,
+    cancel: &AtomicBool,
+    on_text: &mut dyn FnMut(Received<'_>),
+    observed_usage: &mut Option<Usage>,
+) -> Result<Completion, AiError> {
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     let redact = |text: String| match key {
         Some(key) => text.replace(key, "（キー）"),
         None => text,
     };
-    let result = call(conn, key, request, options, cancel, on_text);
+    let result = call(conn, key, request, options, cancel, on_text, observed_usage);
     let hint = |text: String| match missing_path_hint(conn) {
         Some(hint) => format!("{text}。{hint}"),
         None => text,
     };
-    // 構造化出力を付けて送り、断られたとき（T4-2）。
+    // 構造化出力を実際に付けて送り、断られたときだけヒントを添える（T4-2・T6-03）。
     let structured = conn.via == Via::Api
-        && conn.provider == Provider::OpenaiCompatible
         && conn.structured_output
-        && request.schema.is_some();
+        && request
+            .schema
+            .as_ref()
+            .is_some_and(|s| match conn.provider {
+                Provider::OpenaiCompatible => true,
+                Provider::Anthropic => anthropic_schema(&s.schema).is_some(),
+            });
+    let structured_field = match conn.provider {
+        Provider::OpenaiCompatible => "response_format",
+        Provider::Anthropic => "output_config.format",
+    };
     result.map_err(|e| match e {
         AiError::Connect(m) => AiError::Connect(redact(m)),
         AiError::Auth { status, message } => AiError::Auth {
@@ -456,7 +727,7 @@ pub fn complete(
             AiError::Http {
                 status,
                 message: format!(
-                    "{}。接続先が構造化出力（response_format）に対応していないかもしれません。環境設定で、この接続先の「構造化出力」を切ります{}",
+                    "{}。接続先が構造化出力（{structured_field}）に対応していないかもしれません。環境設定で、この接続先の「構造化出力」を切ります{}",
                     redact(message),
                     effort_hint(conn)
                 ),
@@ -665,6 +936,222 @@ fn fetch_models(
     Ok(names)
 }
 
+/// 400/422 応答から構造化エラー詳細（param・code・message）を読む。
+#[derive(Debug)]
+struct HttpErrorDetail {
+    param: Option<String>,
+    code: Option<String>,
+    message: String,
+}
+
+fn parse_http_error_detail(body: &str) -> HttpErrorDetail {
+    let mut param = None;
+    let mut code = None;
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        let error = value.get("error");
+        param = error
+            .and_then(|e| e.get("param"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        code = error
+            .and_then(|e| e.get("code").or_else(|| e.get("type")))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    HttpErrorDetail {
+        param,
+        code,
+        message: error_message(body),
+    }
+}
+
+/// ASCII 単語境界でキーワード `word` が含まれるか（`"restricted"` に `"strict"` が誤一致しないようにする）。
+fn has_ascii_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack.get(start..).and_then(|s| s.find(word)) {
+        let abs = start + pos;
+        let end = abs + word.len();
+        let before_ok = abs == 0
+            || bytes
+                .get(abs - 1)
+                .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_');
+        let after_ok = bytes
+            .get(end)
+            .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// 400/422 がキャッシュ／strict 降格で直らない無関係なエラーか判定する（T6-01・T6-03、D102）。
+fn is_unrelated_4xx(detail: &HttpErrorDetail) -> bool {
+    let param = detail.param.as_deref().unwrap_or("").to_ascii_lowercase();
+    let param_tail = param.rsplit('.').next().unwrap_or("");
+    let code = detail.code.as_deref().unwrap_or("").to_ascii_lowercase();
+    let msg = detail.message.to_ascii_lowercase();
+    if matches!(
+        param_tail,
+        "max_tokens"
+            | "max_completion_tokens"
+            | "model"
+            | "reasoning_effort"
+            | "effort"
+            | "thinking"
+            | "temperature"
+    ) || param.contains("thinking")
+        || param.contains("effort")
+    {
+        return true;
+    }
+    if code.contains("context_length")
+        || code.contains("model_not_found")
+        || code.contains("invalid_model")
+        || code.contains("invalid_prompt")
+        || code.contains("content_filter")
+        || code.contains("rate_limit")
+        || code.contains("insufficient_quota")
+        || code.contains("billing")
+        || code.contains("credit")
+        || code.contains("authentication")
+    {
+        return true;
+    }
+    msg.contains("context length")
+        || msg.contains("context_length")
+        || msg.contains("context window")
+        || msg.contains("context size")
+        || msg.contains("maximum context")
+        || msg.contains("too many tokens")
+        || msg.contains("token limit")
+        || msg.contains("prompt is too long")
+        || msg.contains("max_tokens")
+        || msg.contains("max_completion_tokens")
+        || msg.contains("reasoning_effort")
+        || msg.contains("output_config.effort")
+        || has_ascii_word(&msg, "effort")
+        || has_ascii_word(&msg, "thinking")
+        || has_ascii_word(&msg, "adaptive")
+        || msg.contains("model_not_found")
+        || msg.contains("invalid_model")
+        || msg.contains("invalid model")
+        || msg.contains("content_filter")
+        || msg.contains("content policy")
+        || msg.contains("credit balance")
+        || msg.contains("insufficient_quota")
+        || (msg.contains("model") && (msg.contains("does not exist") || msg.contains("not found")))
+}
+
+fn blames_schema_format(param: &str, msg: &str) -> bool {
+    param.contains("response_format")
+        || param.contains("output_config.format")
+        || (param == "output_config" && !has_ascii_word(msg, "effort"))
+        || param.contains("json_schema")
+        || msg.contains("response_format")
+        || msg.contains("output_config.format")
+        || msg.contains("json_schema")
+        || msg.contains("additionalproperties")
+        || msg.contains("anyof")
+        || has_ascii_word(msg, "schema")
+}
+
+fn looks_like_param_or_format_rejection(detail: &HttpErrorDetail) -> bool {
+    if detail.param.is_some() {
+        return true;
+    }
+    let msg = detail.message.to_ascii_lowercase();
+    msg.is_empty()
+        || msg.contains("unsupported")
+        || msg.contains("not supported")
+        || msg.contains("unknown")
+        || msg.contains("unrecognized")
+        || msg.contains("unexpected")
+        || msg.contains("extra_forbidden")
+        || msg.contains("extra inputs")
+        || msg.contains("additional")
+        || msg.contains("not allowed")
+        || msg.contains("must be")
+        || msg.contains("should be")
+        || msg.contains("invalid")
+        || msg.contains("parameter")
+        || msg.contains("field")
+}
+
+/// 400/422 に対して単調に次の降格フラグを選ぶ（該当しなければ `None`）。
+fn next_downgrade(
+    flags: DowngradeFlags,
+    sent: SentFeatures,
+    detail: &HttpErrorDetail,
+) -> Option<DowngradeFlags> {
+    let param = detail.param.as_deref().unwrap_or("").to_ascii_lowercase();
+    let msg = detail.message.to_ascii_lowercase();
+
+    // 1. エラーに降格対象パラメータが明示されているときは最優先でその機能だけを外す。
+    if sent.prompt_cache_key
+        && !flags.disable_prompt_cache_key
+        && (param == "prompt_cache_key" || msg.contains("prompt_cache_key"))
+    {
+        return Some(DowngradeFlags {
+            disable_prompt_cache_key: true,
+            ..flags
+        });
+    }
+    if sent.cache_control
+        && !flags.disable_cache_control
+        && (param.contains("cache_control")
+            || msg.contains("cache_control")
+            || (param.contains("messages") && param.contains("content"))
+            || msg.contains("messages.0.content"))
+    {
+        return Some(DowngradeFlags {
+            disable_cache_control: true,
+            ..flags
+        });
+    }
+    if sent.strict_schema
+        && !flags.disable_strict_schema
+        && (param.contains("strict")
+            || has_ascii_word(&msg, "strict")
+            || blames_schema_format(&param, &msg))
+    {
+        return Some(DowngradeFlags {
+            disable_strict_schema: true,
+            ..flags
+        });
+    }
+
+    // 2. 無関係な 400/422（モデル不正・文脈超過・effort・課金・安全フィルタ等）は絶対に再送しない。
+    if is_unrelated_4xx(detail) || !looks_like_param_or_format_rejection(detail) {
+        return None;
+    }
+
+    // 3. 原因が曖昧なパラメータ／形式拒否のときは、キャッシュ補助 → strict の順で単調降格する。
+    //    ただし明示的に schema/response_format/output_config.format を指している場合はキャッシュ補助を外さない。
+    let schema_blamed = blames_schema_format(&param, &msg);
+    if !schema_blamed && sent.prompt_cache_key && !flags.disable_prompt_cache_key {
+        return Some(DowngradeFlags {
+            disable_prompt_cache_key: true,
+            ..flags
+        });
+    }
+    if !schema_blamed && sent.cache_control && !flags.disable_cache_control {
+        return Some(DowngradeFlags {
+            disable_cache_control: true,
+            ..flags
+        });
+    }
+    if sent.strict_schema && !flags.disable_strict_schema {
+        return Some(DowngradeFlags {
+            disable_strict_schema: true,
+            ..flags
+        });
+    }
+    None
+}
+
 fn call(
     conn: &Connection,
     key: Option<&str>,
@@ -672,6 +1159,7 @@ fn call(
     options: &CallOptions,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
+    observed_usage: &mut Option<Usage>,
 ) -> Result<Completion, AiError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(AiError::Cancelled);
@@ -711,103 +1199,163 @@ fn call(
     let client = builder
         .build()
         .map_err(|e| AiError::Connect(error_text(&e)))?;
-    let body = serde_json::to_vec(&request_body(conn, request))
-        .map_err(|e| AiError::Protocol(e.to_string()))?;
-    let mut http = client
-        .post(url)
-        .header("content-type", "application/json")
-        .header("accept", "text/event-stream, application/json")
-        .body(body);
-    match conn.provider {
-        Provider::OpenaiCompatible => {
-            if let Some(key) = key {
-                http = http.bearer_auth(key);
+
+    let allow_cache_key = supports_openai_prompt_cache_key(conn);
+    let mut flags = load_compat_flags(conn);
+    let mut first_http_error: Option<AiError> = None;
+    let mut downgraded = false;
+
+    // 統一された有限 400/422 降格ループ（初回＋最大 2 回。T6-01・T6-03、D102）。
+    let (response, sent) = 'attempt: {
+        for attempt in 0..3u8 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AiError::Cancelled);
             }
-        }
-        Provider::Anthropic => {
-            http = http
-                .header("x-api-key", key.unwrap_or_default())
-                .header("anthropic-version", ANTHROPIC_VERSION);
-        }
-    }
-    let response = http.send().map_err(|e| {
-        if e.is_timeout() {
-            AiError::Timeout
-        } else {
-            AiError::Connect(error_text(&e))
-        }
-    })?;
-    let status = response.status();
-    if status.is_redirection() {
-        let to = response
-            .headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("（なし）")
-            .to_owned();
-        return Err(AiError::Http {
-            status: status.as_u16(),
-            message: format!(
-                "別の URL（{to}）へ移るよう返されました。移り先へは送りません。base_url を確かめます"
-            ),
-        });
-    }
-    if !status.is_success() {
-        let mut text = String::new();
-        let _ = response.take(MAX_ERROR_BYTES).read_to_string(&mut text);
-        let message = error_message(&text);
-        let code = status.as_u16();
-        return Err(if code == 401 || code == 403 {
-            AiError::Auth {
+            let (body_val, sent) = build_request_body(conn, request, flags, allow_cache_key);
+            let body =
+                serde_json::to_vec(&body_val).map_err(|e| AiError::Protocol(e.to_string()))?;
+            let mut http = client
+                .post(url.clone())
+                .header("content-type", "application/json")
+                .header("accept", "text/event-stream, application/json")
+                .body(body);
+            match conn.provider {
+                Provider::OpenaiCompatible => {
+                    if let Some(key) = key {
+                        http = http.bearer_auth(key);
+                    }
+                }
+                Provider::Anthropic => {
+                    http = http
+                        .header("x-api-key", key.unwrap_or_default())
+                        .header("anthropic-version", ANTHROPIC_VERSION);
+                }
+            }
+            let response = match http.send() {
+                Ok(r) => r,
+                Err(e) => {
+                    if let Some(orig) = first_http_error {
+                        return Err(orig);
+                    }
+                    return Err(if e.is_timeout() {
+                        AiError::Timeout
+                    } else {
+                        AiError::Connect(error_text(&e))
+                    });
+                }
+            };
+            let status = response.status();
+            if status.is_redirection() {
+                let to = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("（なし）")
+                    .to_owned();
+                return Err(AiError::Http {
+                    status: status.as_u16(),
+                    message: format!(
+                        "別の URL（{to}）へ移るよう返されました。移り先へは送りません。base_url を確かめます"
+                    ),
+                });
+            }
+            if status.is_success() {
+                break 'attempt (response, sent);
+            }
+            let mut text = String::new();
+            let _ = response.take(MAX_ERROR_BYTES).read_to_string(&mut text);
+            let detail = parse_http_error_detail(&text);
+            let code = status.as_u16();
+            if code == 401 || code == 403 {
+                return Err(AiError::Auth {
+                    status: code,
+                    message: detail.message,
+                });
+            }
+            let err = AiError::Http {
                 status: code,
-                message,
+                message: detail.message.clone(),
+            };
+            if attempt < 2
+                && (code == 400 || code == 422)
+                && let Some(next) = next_downgrade(flags, sent, &detail)
+            {
+                first_http_error.get_or_insert(err);
+                flags = next;
+                downgraded = true;
+                continue;
             }
-        } else {
-            AiError::Http {
-                status: code,
-                message,
-            }
-        });
-    }
+            return Err(err);
+        }
+        return Err(first_http_error
+            .unwrap_or_else(|| AiError::Protocol("降格リトライが上限に達しました".to_owned())));
+    };
+
     let streaming = response
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
-    let mut completion = if streaming {
+    let decoded = if streaming {
         let mut reader = SseReader::new(BufReader::new(response));
         match conn.provider {
-            Provider::OpenaiCompatible => openai_stream(&mut reader, cancel, on_text)?,
-            Provider::Anthropic => anthropic_stream(&mut reader, cancel, on_text)?,
+            Provider::OpenaiCompatible => {
+                openai_stream(&mut reader, cancel, on_text, observed_usage)
+            }
+            Provider::Anthropic => anthropic_stream(&mut reader, cancel, on_text, observed_usage),
         }
     } else {
         let mut text = String::new();
-        response
+        match response
             .take(MAX_RESPONSE_BYTES as u64)
             .read_to_string(&mut text)
-            .map_err(|e| io_error(&e))?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|e| AiError::Protocol(format!("JSON ではありません（{e}）")))?;
-        match conn.provider {
-            Provider::OpenaiCompatible => openai_whole(&value)?,
-            Provider::Anthropic => anthropic_whole(&value)?,
+        {
+            Ok(_) => match serde_json::from_str::<Value>(&text) {
+                Ok(value) => match conn.provider {
+                    Provider::OpenaiCompatible => openai_whole(&value),
+                    Provider::Anthropic => anthropic_whole(&value),
+                },
+                Err(e) => Err(AiError::Protocol(format!("JSON ではありません（{e}）"))),
+            },
+            Err(e) => Err(io_error(&e)),
         }
     };
-    if completion.usage == Usage::default() {
-        let mut sent = request.system.clone().unwrap_or_default();
+    let (mut completion, has_usage) = match decoded {
+        Ok(pair) => pair,
+        Err(AiError::Cancelled) => return Err(AiError::Cancelled),
+        Err(err @ (AiError::Connect(_) | AiError::Timeout)) => {
+            if let Some(orig) = first_http_error {
+                return Err(orig);
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    // 応答のデコードまで正常完了した後にのみ降格結果をプロセス内記憶する（HTTP 200 内エラーでのキャッシュ汚染を防ぐ）。
+    if downgraded {
+        save_compat_flags(conn, flags);
+    }
+    if !has_usage {
+        let mut sent_text = request.system.clone().unwrap_or_default();
         for m in &request.messages {
-            sent.push_str(&m.content);
+            sent_text.push_str(&m.content);
         }
         completion.usage = Usage {
-            input_tokens: estimate_tokens(&sent),
+            input_tokens: estimate_tokens(&sent_text),
             output_tokens: estimate_tokens(&completion.text),
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
             estimated: true,
         };
     }
-    // 考えた中身を除く（T4-2）。
-    let (text, thought) = strip_thinking(&completion.text);
-    completion.text = text;
-    completion.thinking_chars = completion.thinking_chars.saturating_add(thought);
+    *observed_usage = Some(completion.usage);
+    // 構造化出力で妥当な JSON（コードフェンス付き含む）が返っている場合は自由文用の `<think>` 除去を掛けない（T6-03）。
+    let skip_strip = sent.schema && is_valid_json_or_fenced_json(&completion.text);
+    if !skip_strip {
+        let (text, thought) = strip_thinking(&completion.text);
+        completion.text = text;
+        completion.thinking_chars = completion.thinking_chars.saturating_add(thought);
+    }
     if !streaming && !completion.text.is_empty() {
         on_text(Received::Text(&completion.text));
     }
@@ -948,13 +1496,81 @@ fn u64_at(value: &Value, path: &[&str]) -> Option<u64> {
     v.as_u64()
 }
 
-fn openai_usage(value: &Value) -> Option<Usage> {
-    let usage = value.get("usage").filter(|u| u.is_object())?;
-    Some(Usage {
-        input_tokens: u64_at(usage, &["prompt_tokens"]).unwrap_or(0),
-        output_tokens: u64_at(usage, &["completion_tokens"]).unwrap_or(0),
-        estimated: false,
-    })
+/// OpenAI 互換 API の生トークンカウンタをチャンク単位で個別保持し、完了時に 1 回だけ正規化する（T6-02、D102）。
+/// 分割チャンクや末尾の空／0 チャンクで直前の有効な `prompt_tokens` や `cached_tokens` が消えないようにする。
+#[derive(Default)]
+struct OpenaiUsageAcc {
+    prompt: Option<u64>,
+    completion: Option<u64>,
+    cached: Option<u64>,
+    cache_creation: Option<u64>,
+}
+
+impl OpenaiUsageAcc {
+    fn merge(&mut self, value: &Value) -> bool {
+        let Some(usage) = value.get("usage").filter(|u| u.is_object()) else {
+            return false;
+        };
+        let prompt = u64_at(usage, &["prompt_tokens"]);
+        let completion = u64_at(usage, &["completion_tokens"]);
+        let cached = u64_at(usage, &["prompt_tokens_details", "cached_tokens"])
+            .or_else(|| u64_at(usage, &["prompt_cache_hit_tokens"]))
+            .or_else(|| u64_at(usage, &["cached_tokens"]));
+        let cache_creation = u64_at(usage, &["prompt_tokens_details", "cache_write_tokens"]);
+        if prompt.is_none() && completion.is_none() && cached.is_none() && cache_creation.is_none()
+        {
+            return false;
+        }
+        // すでに正のカウンタを受信済みの場合は、末尾の全 0 プレースホルダチャンクで上書きしない。
+        let incoming_all_zero = prompt.unwrap_or(0) == 0
+            && completion.unwrap_or(0) == 0
+            && cached.unwrap_or(0) == 0
+            && cache_creation.unwrap_or(0) == 0;
+        let has_nonzero = self.prompt.unwrap_or(0) > 0
+            || self.completion.unwrap_or(0) > 0
+            || self.cached.unwrap_or(0) > 0
+            || self.cache_creation.unwrap_or(0) > 0;
+        if incoming_all_zero && has_nonzero {
+            return false;
+        }
+        if let Some(v) = prompt {
+            self.prompt = Some(v);
+        }
+        if let Some(v) = completion {
+            self.completion = Some(v);
+        }
+        if let Some(v) = cached {
+            self.cached = Some(v);
+        }
+        if let Some(v) = cache_creation {
+            self.cache_creation = Some(v);
+        }
+        true
+    }
+
+    fn has_any(&self) -> bool {
+        self.prompt.is_some() || self.completion.is_some()
+    }
+
+    fn finish(&self) -> Usage {
+        if !self.has_any() {
+            return Usage::default();
+        }
+        let input_tokens = self.prompt.unwrap_or(0);
+        let output_tokens = self.completion.unwrap_or(0);
+        let cached = self.cached.unwrap_or(0).min(input_tokens);
+        let cache_creation = self
+            .cache_creation
+            .unwrap_or(0)
+            .min(input_tokens.saturating_sub(cached));
+        Usage {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens: cached,
+            cache_creation_input_tokens: cache_creation,
+            estimated: false,
+        }
+    }
 }
 
 fn openai_error(value: &Value) -> Option<String> {
@@ -973,8 +1589,10 @@ fn openai_stream<R: BufRead>(
     reader: &mut SseReader<R>,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
-) -> Result<Completion, AiError> {
+    observed_usage: &mut Option<Usage>,
+) -> Result<(Completion, bool), AiError> {
     let mut out = Completion::default();
+    let mut usage_acc = OpenaiUsageAcc::default();
     let mut done = false;
     let mut tracker = ThinkTracker::default();
     while let Some(event) = reader.next(cancel)? {
@@ -987,11 +1605,11 @@ fn openai_stream<R: BufRead>(
             continue;
         }
         let value = json_data(data)?;
+        if usage_acc.merge(&value) && usage_acc.has_any() {
+            *observed_usage = Some(usage_acc.finish());
+        }
         if let Some(message) = openai_error(&value) {
             return Err(AiError::Server(message));
-        }
-        if let Some(usage) = openai_usage(&value) {
-            out.usage = usage;
         }
         if let Some(choice) = value
             .get("choices")
@@ -1017,6 +1635,13 @@ fn openai_stream<R: BufRead>(
                     Received::Text(text)
                 });
             }
+            if let Some(refusal) = delta.and_then(|d| d.get("refusal")).and_then(Value::as_str)
+                && !refusal.is_empty()
+            {
+                out.refusal
+                    .get_or_insert_with(String::new)
+                    .push_str(refusal);
+            }
             if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
                 out.stop_reason = Some(reason.to_owned());
             }
@@ -1025,10 +1650,12 @@ fn openai_stream<R: BufRead>(
     if !done && out.stop_reason.is_none() {
         return Err(AiError::Protocol("応答が途中で切れました".to_owned()));
     }
-    Ok(out)
+    let has_usage = usage_acc.has_any();
+    out.usage = usage_acc.finish();
+    Ok((out, has_usage))
 }
 
-fn openai_whole(value: &Value) -> Result<Completion, AiError> {
+fn openai_whole(value: &Value) -> Result<(Completion, bool), AiError> {
     if let Some(message) = openai_error(value) {
         return Err(AiError::Server(message));
     }
@@ -1039,19 +1666,32 @@ fn openai_whole(value: &Value) -> Result<Completion, AiError> {
         .ok_or_else(|| AiError::Protocol("choices がありません".to_owned()))?;
     let message = choice.get("message");
     let thinking_chars = reasoning_of(message).map_or(0, chars_of);
-    Ok(Completion {
-        text: message
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        usage: openai_usage(value).unwrap_or_default(),
-        stop_reason: choice
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        thinking_chars,
-    })
+    let refusal = message
+        .and_then(|m| m.get("refusal"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut usage_acc = OpenaiUsageAcc::default();
+    usage_acc.merge(value);
+    let has_usage = usage_acc.has_any();
+    Ok((
+        Completion {
+            text: message
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            usage: usage_acc.finish(),
+            stop_reason: choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            thinking_chars,
+            refusal,
+        },
+        has_usage,
+    ))
 }
 
 fn anthropic_error(value: &Value) -> Option<String> {
@@ -1068,12 +1708,65 @@ fn anthropic_error(value: &Value) -> Option<String> {
     )
 }
 
+/// Anthropic Messages API の生トークンカウンタを個別に保持し、完了時に 1 回だけ正規化する（T6-02、D102）。
+#[derive(Default)]
+struct AnthropicUsageAcc {
+    input: Option<u64>,
+    cache_creation: Option<u64>,
+    cache_read: Option<u64>,
+    output: Option<u64>,
+}
+
+impl AnthropicUsageAcc {
+    fn merge(&mut self, usage: &Value) {
+        if let Some(v) = u64_at(usage, &["input_tokens"]) {
+            self.input = Some(v);
+        }
+        if let Some(v) = u64_at(usage, &["cache_creation_input_tokens"]) {
+            self.cache_creation = Some(v);
+        }
+        if let Some(v) = u64_at(usage, &["cache_read_input_tokens"]) {
+            self.cache_read = Some(v);
+        }
+        if let Some(v) = u64_at(usage, &["output_tokens"]) {
+            self.output = Some(v);
+        }
+    }
+
+    fn has_any(&self) -> bool {
+        self.input.is_some()
+            || self.cache_creation.is_some()
+            || self.cache_read.is_some()
+            || self.output.is_some()
+    }
+
+    fn finish(&self) -> Usage {
+        if !self.has_any() {
+            return Usage::default();
+        }
+        let raw_input = self.input.unwrap_or(0);
+        let cache_creation = self.cache_creation.unwrap_or(0);
+        let cache_read = self.cache_read.unwrap_or(0);
+        Usage {
+            input_tokens: raw_input
+                .saturating_add(cache_creation)
+                .saturating_add(cache_read),
+            output_tokens: self.output.unwrap_or(0),
+            cached_input_tokens: cache_read,
+            cache_creation_input_tokens: cache_creation,
+            estimated: false,
+        }
+    }
+}
+
 fn anthropic_stream<R: BufRead>(
     reader: &mut SseReader<R>,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(Received<'_>),
-) -> Result<Completion, AiError> {
+    observed_usage: &mut Option<Usage>,
+) -> Result<(Completion, bool), AiError> {
     let mut out = Completion::default();
+    let mut usage_acc = AnthropicUsageAcc::default();
     let mut done = false;
     while let Some(event) = reader.next(cancel)? {
         let data = event.data.trim();
@@ -1087,8 +1780,10 @@ fn anthropic_stream<R: BufRead>(
         match value.get("type").and_then(Value::as_str) {
             Some("message_start") => {
                 if let Some(usage) = value.get("message").and_then(|m| m.get("usage")) {
-                    out.usage.input_tokens = u64_at(usage, &["input_tokens"]).unwrap_or(0);
-                    out.usage.output_tokens = u64_at(usage, &["output_tokens"]).unwrap_or(0);
+                    usage_acc.merge(usage);
+                    if usage_acc.has_any() {
+                        *observed_usage = Some(usage_acc.finish());
+                    }
                 }
             }
             Some("content_block_delta") => {
@@ -1126,11 +1821,11 @@ fn anthropic_stream<R: BufRead>(
                 {
                     out.stop_reason = Some(reason.to_owned());
                 }
-                if let Some(tokens) = value
-                    .get("usage")
-                    .and_then(|u| u64_at(u, &["output_tokens"]))
-                {
-                    out.usage.output_tokens = tokens;
+                if let Some(usage) = value.get("usage") {
+                    usage_acc.merge(usage);
+                    if usage_acc.has_any() {
+                        *observed_usage = Some(usage_acc.finish());
+                    }
                 }
             }
             Some("message_stop") => {
@@ -1143,10 +1838,12 @@ fn anthropic_stream<R: BufRead>(
     if !done && out.stop_reason.is_none() {
         return Err(AiError::Protocol("応答が途中で切れました".to_owned()));
     }
-    Ok(out)
+    let has_usage = usage_acc.has_any();
+    out.usage = usage_acc.finish();
+    Ok((out, has_usage))
 }
 
-fn anthropic_whole(value: &Value) -> Result<Completion, AiError> {
+fn anthropic_whole(value: &Value) -> Result<(Completion, bool), AiError> {
     if let Some(message) = anthropic_error(value) {
         return Err(AiError::Server(message));
     }
@@ -1159,20 +1856,24 @@ fn anthropic_whole(value: &Value) -> Result<Completion, AiError> {
         .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|b| b.get("text").and_then(Value::as_str))
         .collect();
-    let usage = value.get("usage").map_or(Usage::default(), |u| Usage {
-        input_tokens: u64_at(u, &["input_tokens"]).unwrap_or(0),
-        output_tokens: u64_at(u, &["output_tokens"]).unwrap_or(0),
-        estimated: false,
-    });
-    Ok(Completion {
-        text,
-        usage,
-        stop_reason: value
-            .get("stop_reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        thinking_chars: 0,
-    })
+    let mut usage_acc = AnthropicUsageAcc::default();
+    if let Some(usage) = value.get("usage") {
+        usage_acc.merge(usage);
+    }
+    let has_usage = usage_acc.has_any();
+    Ok((
+        Completion {
+            text,
+            usage: usage_acc.finish(),
+            stop_reason: value
+                .get("stop_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            thinking_chars: 0,
+            refusal: None,
+        },
+        has_usage,
+    ))
 }
 
 #[cfg(test)]
@@ -1278,5 +1979,123 @@ mod tests {
         assert!(!make(true, "https://[::]/v1"));
         assert!(!make(true, "https://[::ffff:8.8.8.8]/v1"));
         assert!(!make(true, "https://api.anthropic.com/v1"));
+    }
+
+    #[test]
+    fn downgrade_state_machine_handles_combined_cache_key_strict_and_unrelated_errors() {
+        let both = SentFeatures {
+            prompt_cache_key: true,
+            cache_control: false,
+            strict_schema: true,
+            schema: true,
+        };
+        // 1. 原因が曖昧なパラメータ拒否で prompt_cache_key + strict が同時有効なときは
+        //    prompt_cache_key -> strict の順に 2 段階で単調降格する。
+        let ambig = HttpErrorDetail {
+            param: None,
+            code: None,
+            message: "Unsupported parameter in request".to_owned(),
+        };
+        let step1 = next_downgrade(DowngradeFlags::default(), both, &ambig).unwrap();
+        assert!(step1.disable_prompt_cache_key && !step1.disable_strict_schema);
+        let sent_after_1 = SentFeatures {
+            prompt_cache_key: false,
+            ..both
+        };
+        let step2 = next_downgrade(step1, sent_after_1, &ambig).unwrap();
+        assert!(step2.disable_prompt_cache_key && step2.disable_strict_schema);
+        let sent_after_2 = SentFeatures {
+            strict_schema: false,
+            ..sent_after_1
+        };
+        assert!(next_downgrade(step2, sent_after_2, &ambig).is_none());
+
+        // 2. "does not exist" が明示的に prompt_cache_key を指すときは降格できる（モデル不在と混同しない）。
+        let cache_key_dne = HttpErrorDetail {
+            param: None,
+            code: None,
+            message: "Field 'prompt_cache_key' does not exist".to_owned(),
+        };
+        let d_ck = next_downgrade(DowngradeFlags::default(), both, &cache_key_dne).unwrap();
+        assert!(d_ck.disable_prompt_cache_key && !d_ck.disable_strict_schema);
+
+        // 3. Anthropic で schema=true かつ cache_control=true のとき messages.0.content 形式拒否は
+        //    cache_control を外して降格できる。
+        let anth_both = SentFeatures {
+            prompt_cache_key: false,
+            cache_control: true,
+            strict_schema: false,
+            schema: true,
+        };
+        let msg_content_err = HttpErrorDetail {
+            param: None,
+            code: None,
+            message: "messages.0.content: Input should be a valid string".to_owned(),
+        };
+        let d_cc = next_downgrade(DowngradeFlags::default(), anth_both, &msg_content_err).unwrap();
+        assert!(d_cc.disable_cache_control);
+
+        // 4. 明示的に response_format を責める 400 で strict が既にオフなら prompt_cache_key を無駄に外さない。
+        let rf_only = SentFeatures {
+            prompt_cache_key: true,
+            cache_control: false,
+            strict_schema: false,
+            schema: true,
+        };
+        let rf_err = HttpErrorDetail {
+            param: Some("response_format".to_owned()),
+            code: None,
+            message: "response_format is not supported".to_owned(),
+        };
+        assert!(next_downgrade(DowngradeFlags::default(), rf_only, &rf_err).is_none());
+
+        // 5. 無関係な 400（invalid_model / effort / thinking / content_filter / billing / "restricted"）は
+        //    一切降格・再送しない。
+        for detail in [
+            HttpErrorDetail {
+                param: None,
+                code: Some("invalid_model".to_owned()),
+                message: "Invalid model".to_owned(),
+            },
+            HttpErrorDetail {
+                param: Some("output_config.effort".to_owned()),
+                code: None,
+                message: "effort is not supported".to_owned(),
+            },
+            HttpErrorDetail {
+                param: None,
+                code: None,
+                message: "This model does not support the effort parameter".to_owned(),
+            },
+            HttpErrorDetail {
+                param: None,
+                code: None,
+                message: "thinking.type: adaptive is not supported".to_owned(),
+            },
+            HttpErrorDetail {
+                param: None,
+                code: Some("content_filter".to_owned()),
+                message: "The prompt was restricted by policy".to_owned(),
+            },
+            HttpErrorDetail {
+                param: None,
+                code: None,
+                message: "Your credit balance is too low".to_owned(),
+            },
+            HttpErrorDetail {
+                param: None,
+                code: None,
+                message: "model 'foo' not found".to_owned(),
+            },
+        ] {
+            assert!(
+                next_downgrade(DowngradeFlags::default(), both, &detail).is_none(),
+                "must not downgrade for {detail:?}"
+            );
+            assert!(
+                next_downgrade(DowngradeFlags::default(), anth_both, &detail).is_none(),
+                "must not downgrade anthropic for {detail:?}"
+            );
+        }
     }
 }
