@@ -1739,6 +1739,106 @@ impl Workspace {
         self.field_provenance_problem = result.err().map(|e| e.to_string());
     }
 
+    /// 企画書の下書きを書き込まず、全項目を人が確認・採用する案（`proposals`）として組み立てる（T6-04、D102）。
+    pub fn preview_concept_draft(
+        &self,
+        draft: &crate::ai::ConceptDraft,
+    ) -> Result<FieldsWritten, ProjectError> {
+        let path = self.root.join(CONCEPT_FILE);
+        let current = match read_disk(&path) {
+            Disk::Text(text) => Some(text),
+            Disk::Missing => None,
+            Disk::Unreadable => {
+                return Err(error(
+                    &path,
+                    io::ErrorKind::InvalidData,
+                    "企画書をUTF-8で読めません",
+                ));
+            }
+        };
+        let plan = crate::ai::plan_concept_proposals(CONCEPT_FILE, current.as_deref(), draft)
+            .map_err(|message| error(&path, io::ErrorKind::InvalidData, &message))?;
+        Ok(FieldsWritten {
+            file: CONCEPT_FILE.to_owned(),
+            text: current.unwrap_or_default(),
+            written: Vec::new(),
+            proposals: plan.proposals,
+            notes: plan.notes,
+            provenance_problem: None,
+        })
+    }
+
+    /// 設定の下書きを書き込まず、既存エントリは全項目を案（`proposals`）に、新規エントリは作成候補リストとして返す（T6-04、D102）。
+    pub fn preview_entries_draft(
+        &self,
+        draft: &crate::ai::EntriesDraft,
+        only: Option<&str>,
+    ) -> Result<(EntriesWritten, Vec<crate::ai::EntryDraft>), ProjectError> {
+        let mut out = EntriesWritten::default();
+        let mut pending_new = Vec::new();
+        for entry in &draft.entries {
+            let label = format!("{}（{}）", entry.id, entry.type_id);
+            let existing = self
+                .project
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.type_id == entry.type_id && e.id == entry.id)
+                .map(|e| e.path.clone());
+            let target = existing
+                .clone()
+                .unwrap_or_else(|| format!("bible/entries/{}/{}.md", entry.type_id, entry.id));
+            if only.is_some_and(|only| only != target) {
+                out.notes.push(format!(
+                    "{label} は対象のエントリではないので、案に含めませんでした"
+                ));
+                continue;
+            }
+            if let Some(path) = existing {
+                let current = match self
+                    .entry_path(&path)
+                    .and_then(|abs| self.read_settings_file(&abs))
+                {
+                    Ok(text) => text,
+                    Err(e) => {
+                        out.notes.push(format!("{label} を読めません：{e}"));
+                        continue;
+                    }
+                };
+                let plan =
+                    match crate::ai::plan_entry_proposals(&self.project, &path, &current, entry) {
+                        Ok(plan) => plan,
+                        Err(message) => {
+                            out.notes.push(message);
+                            continue;
+                        }
+                    };
+                out.files.push(FieldsWritten {
+                    file: path,
+                    text: current,
+                    written: Vec::new(),
+                    proposals: plan.proposals,
+                    notes: plan.notes,
+                    provenance_problem: None,
+                });
+                continue;
+            }
+            if let Some(name) = crate::ai::character_overlap(&self.project, entry) {
+                out.notes.push(format!(
+                    "{label}「{}」は、今あるキャラクターと「{name}」が重なるので作成候補から省きました",
+                    entry.name
+                ));
+                continue;
+            }
+            if let Err(e) = self.check_new_entry(&entry.type_id, &entry.id, &entry.name, false) {
+                out.notes.push(format!("{label} を作れません：{e}"));
+                continue;
+            }
+            pending_new.push(entry.clone());
+        }
+        Ok((out, pending_new))
+    }
+
     /// 企画書の下書き（T4-4）を書く：空いている項目と、ひな形のままの本文にだけ書き、値のある項目は提案にする
     /// （[`crate::ai::plan_concept_write`]）。企画書が無ければ、ひな形で作ってから書く。書いた項目の出自を `ai` と
     /// 記録する。読めない企画書（フロントマターが YAML として読めない）には書かない。
@@ -1931,9 +2031,21 @@ impl Workspace {
             ));
         }
         let path = self.entry_path(file)?;
-        let current = self.read_settings_file(&path)?;
+        let mut created_concept = false;
+        let current = match self.read_settings_file(&path) {
+            Ok(text) => text,
+            Err(ProjectError::Io { source, .. })
+                if file == CONCEPT_FILE
+                    && source.kind() == io::ErrorKind::NotFound
+                    && seen.is_empty() =>
+            {
+                created_concept = true;
+                crate::scaffold::CONCEPT_TEMPLATE.to_owned()
+            }
+            Err(e) => return Err(e),
+        };
         let body = key == crate::provenance::BODY_KEY;
-        if current != seen {
+        if !created_concept && current != seen {
             let changed = if body {
                 body_of(&current) != body_of(seen)
             } else {
@@ -1964,6 +2076,9 @@ impl Workspace {
             }
         };
         self.write_settings_file(file, &text)?;
+        if created_concept {
+            self.reset_stale_fields(CONCEPT_FILE);
+        }
         self.field_provenance_problem = self
             .record_ai_fields(file, &[key.to_owned()], task, model)
             .err();

@@ -11,7 +11,8 @@ use serde_json::{Number, Value, json};
 
 use super::client::OutputSchema;
 use super::fielddraft::is_empty_value;
-use super::run::parse_json_items;
+use super::repair::ParseKind;
+use super::run::parse_json_items_report;
 use super::task::AiTask;
 use crate::bible::{FORESHADOW_PAYOFF, FORESHADOW_TYPE, FieldType, check_value};
 use crate::ir::Ir;
@@ -1288,9 +1289,15 @@ fn normalize_field_value(
 }
 
 fn is_candidate_object(v: &Value) -> bool {
-    v.as_object().is_some_and(|m| {
-        m.get("fields")
-            .is_some_and(|f| f.is_array() || f.is_object())
+    v.as_object().is_some_and(|m| match m.get("fields") {
+        Some(Value::Array(arr)) => arr.iter().any(|f| {
+            f.get("key")
+                .and_then(Value::as_str)
+                .is_some_and(|k| !k.trim().is_empty())
+                && f.get("value").is_some()
+        }),
+        Some(Value::Object(map)) => !map.is_empty(),
+        _ => false,
     })
 }
 
@@ -1311,13 +1318,26 @@ pub fn parse_field_candidates(
     entry_path: Option<&str>,
     allowed_keys: Option<&[String]>,
 ) -> (Vec<FieldCandidate>, Vec<String>) {
+    let (candidates, notes, _) =
+        parse_field_candidates_report(text, project, ir, entry_path, allowed_keys);
+    (candidates, notes)
+}
+
+/// 項目候補のパースと、型・対象キーフィルタ前の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_field_candidates_report(
+    text: &str,
+    project: &Project,
+    ir: Option<&Ir>,
+    entry_path: Option<&str>,
+    allowed_keys: Option<&[String]>,
+) -> (Vec<FieldCandidate>, Vec<String>, ParseKind) {
     let entry = entry_path.and_then(|p| project.bible.entries.iter().find(|e| e.path == p));
     let type_id = entry.map_or("", |e| e.type_id.as_str());
     let defs: Vec<&FieldDef> = entry
         .map(|e| editable_fields(project, &e.type_id))
         .unwrap_or_default();
-    let (raw_items, mut notes) =
-        parse_json_items(text, "candidates", &unwrap_single_candidate_wrapper);
+    let (raw_items, mut notes, kind) =
+        parse_json_items_report(text, "candidates", &unwrap_single_candidate_wrapper);
     let mut candidates = Vec::new();
     for (idx, item) in raw_items.iter().enumerate() {
         let label = item
@@ -1398,7 +1418,7 @@ pub fn parse_field_candidates(
             fields,
         });
     }
-    (candidates, notes)
+    (candidates, notes, kind)
 }
 
 /// 応答から問い返しの質問（[`EntryQuestion`]）を読む。
@@ -1407,11 +1427,21 @@ pub fn parse_entry_questions(
     project: &Project,
     entry_path: Option<&str>,
 ) -> (Vec<EntryQuestion>, Vec<String>) {
+    let (questions, unread, _) = parse_entry_questions_report(text, project, entry_path);
+    (questions, unread)
+}
+
+/// 問い返し質問のパースと [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_entry_questions_report(
+    text: &str,
+    project: &Project,
+    entry_path: Option<&str>,
+) -> (Vec<EntryQuestion>, Vec<String>, ParseKind) {
     let entry = entry_path.and_then(|p| project.bible.entries.iter().find(|e| e.path == p));
     let defs: Vec<&FieldDef> = entry
         .map(|e| editable_fields(project, &e.type_id))
         .unwrap_or_default();
-    parse_json_items(text, "questions", &|v: &Value| {
+    parse_json_items_report(text, "questions", &|v: &Value| {
         let question = v
             .get("question")
             .or_else(|| v.get("message"))

@@ -81,15 +81,23 @@ pub(crate) fn after_settings_write(
 }
 
 /// 企画書の下書き（T4-4）を書く：空いている項目にだけ書き、値のある項目は提案にして返す（書くのはコア）。
+/// `propose_only` が真のとき（JSON 自動修復の救済結果など。T6-04）は書き込まず、全項目を案として返す。
 #[tauri::command]
 pub(crate) fn write_concept_draft(
     draft: ai::ConceptDraft,
     task: String,
     model: String,
+    propose_only: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
+    if propose_only == Some(true) {
+        let preview = workspace
+            .preview_concept_draft(&draft)
+            .map_err(|e| e.to_string())?;
+        return json_response(&json!({ "written": to_json(&preview, "案の結果")? }));
+    }
     refuse_settings_during_auto(&state, workspace.root(), None)?;
     let written = workspace
         .write_concept_draft(&draft, &task, &model)
@@ -99,16 +107,27 @@ pub(crate) fn write_concept_draft(
 
 /// 設定の下書き（T4-5）を書く：足りないエントリを作り、今あるエントリの空いている項目に書き、値のある項目は
 /// 案にして返す（書くのはコア）。`only` があれば、そのエントリにだけ書く。
+/// `propose_only` が真のとき（JSON 自動修復の救済結果など。T6-04）は書き込まず、既存エントリの案と新規作成候補を返す。
 #[tauri::command]
 pub(crate) fn write_entries_draft(
     draft: ai::EntriesDraft,
     task: String,
     model: String,
     only: Option<String>,
+    propose_only: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
+    if propose_only == Some(true) {
+        let (preview, pending_entries) = workspace
+            .preview_entries_draft(&draft, only.as_deref())
+            .map_err(|e| e.to_string())?;
+        return json_response(&json!({
+            "written": to_json(&preview, "案の結果")?,
+            "pending_entries": to_json(&pending_entries, "新規作成候補")?,
+        }));
+    }
     refuse_settings_during_auto(&state, workspace.root(), None)?;
     let written = workspace
         .write_entries_draft(&draft, &task, &model, only.as_deref())

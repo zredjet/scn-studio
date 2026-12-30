@@ -118,8 +118,29 @@ impl ai::AutoHost for AppAutoHost<'_> {
         )
     }
 
+    fn complete_observing_usage(
+        &mut self,
+        conn: &ai::Connection,
+        key: Option<&str>,
+        request: &ai::ChatRequest,
+        observed_usage: &mut Option<ai::Usage>,
+    ) -> Result<ai::Completion, ai::AiError> {
+        ai::complete_observing_usage(
+            conn,
+            key,
+            request,
+            &ai::CallOptions::default(),
+            &self.cancel,
+            &mut |_| {},
+            observed_usage,
+        )
+    }
+
     fn write(&mut self, file: &str, scene: &str, body: &[String]) -> Result<Vec<String>, String> {
         let mut guard = locked(&self.state.workspace)?;
+        if self.cancelled() {
+            return Err("取り消したので書き込みませんでした".to_owned());
+        }
         let workspace = self.workspace(&mut guard)?;
         if self.branch && workspace.is_dirty(file) {
             return Err(format!(
@@ -189,6 +210,9 @@ impl ai::AutoHost for AppAutoHost<'_> {
         model: &str,
     ) -> Result<scn_core::workspace::FieldsWritten, String> {
         let mut guard = locked(&self.state.workspace)?;
+        if self.cancelled() {
+            return Err("取り消したので書き込みませんでした".to_owned());
+        }
         let workspace = self.workspace(&mut guard)?;
         let written = workspace
             .write_concept_draft(draft, task, model)
@@ -204,12 +228,37 @@ impl ai::AutoHost for AppAutoHost<'_> {
         model: &str,
     ) -> Result<scn_core::workspace::EntriesWritten, String> {
         let mut guard = locked(&self.state.workspace)?;
+        if self.cancelled() {
+            return Err("取り消したので書き込みませんでした".to_owned());
+        }
         let workspace = self.workspace(&mut guard)?;
         let written = workspace
             .write_entries_draft(draft, task, model, None)
             .map_err(|e| e.to_string())?;
         self.written.extend(written.written_paths());
         Ok(written)
+    }
+
+    fn preview_concept(
+        &mut self,
+        draft: &ai::ConceptDraft,
+    ) -> Result<scn_core::workspace::FieldsWritten, String> {
+        let mut guard = locked(&self.state.workspace)?;
+        let workspace = self.workspace(&mut guard)?;
+        workspace
+            .preview_concept_draft(draft)
+            .map_err(|e| e.to_string())
+    }
+
+    fn preview_entries(
+        &mut self,
+        draft: &ai::EntriesDraft,
+    ) -> Result<(scn_core::workspace::EntriesWritten, Vec<ai::EntryDraft>), String> {
+        let mut guard = locked(&self.state.workspace)?;
+        let workspace = self.workspace(&mut guard)?;
+        workspace
+            .preview_entries_draft(draft, None)
+            .map_err(|e| e.to_string())
     }
 
     fn event(&mut self, event: ai::AutoEvent) {

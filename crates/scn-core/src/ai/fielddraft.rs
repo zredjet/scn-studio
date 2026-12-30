@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::client::OutputSchema;
+use super::repair::{ParseKind, json_syntax_diagnostic};
 use super::run::parse_json_items;
 use super::task::AiTask;
 use crate::bible::{
@@ -85,6 +86,14 @@ fn positive(value: &Value) -> Option<u64> {
 /// 応答の文から企画書の下書きを読む（T4-4）。形の合わない値と知らないキーは読まずに、知らせる文を返す。
 /// 対応表として読めなければ `None` と、応答の文（読めなかった行として見せる）。
 pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
+    let (draft, notes, _) = parse_concept_draft_report(text);
+    (draft, notes)
+}
+
+/// 企画書下書きのパースと、自動修復判定用の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_concept_draft_report(
+    text: &str,
+) -> (Option<ConceptDraft>, Vec<String>, ParseKind) {
     let Some(map) = object_of(text) else {
         let trimmed = text.trim();
         let unread = if trimmed.is_empty() {
@@ -92,7 +101,14 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
         } else {
             vec![trimmed.to_owned()]
         };
-        return (None, unread);
+        let kind = if trimmed.is_empty() {
+            ParseKind::ExplicitEmpty
+        } else {
+            ParseKind::Unrecognized {
+                reason: json_syntax_diagnostic(text),
+            }
+        };
+        return (None, unread, kind);
     };
     let mut draft = ConceptDraft::default();
     let mut notes = Vec::new();
@@ -138,9 +154,13 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
                         },
                     }
                 }
-                if volume.is_empty() {
+                let explicit_null_only = !obj.is_empty()
+                    && obj
+                        .iter()
+                        .all(|(k, v)| matches!(k.as_str(), "chars" | "routes") && v.is_null());
+                if volume.is_empty() && !explicit_null_only {
                     skip(&mut notes, "読める値（chars・routes）が無い");
-                } else {
+                } else if !volume.is_empty() {
                     draft.values.insert(key.clone(), Value::Object(volume));
                 }
             }
@@ -219,7 +239,22 @@ pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
             )),
         }
     }
-    (Some(draft), notes)
+    let has_content = !draft.values.is_empty() || draft.body.is_some();
+    let kind = if has_content {
+        ParseKind::ValidItems
+    } else if !notes.is_empty() {
+        ParseKind::MalformedItems {
+            reason: notes
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" / "),
+        }
+    } else {
+        ParseKind::ExplicitEmpty
+    };
+    (Some(draft), notes, kind)
 }
 
 /// 企画書の下書きの返す形（構造化出力。T4-4）。
@@ -294,11 +329,30 @@ pub fn plan_concept_write(
         &draft.values,
         draft.body.as_deref(),
         template_body,
+        false,
+    )
+}
+
+/// 企画書の下書きを自動書き込みせず、全項目を人が確認・採用する案（`proposals`）へ変換する（T6-04、D102）。
+pub fn plan_concept_proposals(
+    file: &str,
+    current: Option<&str>,
+    draft: &ConceptDraft,
+) -> Result<FieldsPlan, String> {
+    plan_fields(
+        file,
+        current.unwrap_or(CONCEPT_TEMPLATE),
+        &CONCEPT_KEYS.map(str::to_owned),
+        &draft.values,
+        draft.body.as_deref(),
+        template_body,
+        true,
     )
 }
 
 /// 文書（企画書かエントリ）に、項目（`keys` の順）と本文の下書きを書いた中身：空いている項目と、書いてよい本文
-/// （`body_writable`）にだけ書き、値のある項目は値が違えば案にする。読めない文書なら `Err`。
+/// （`body_writable`）にだけ書き、値のある項目は値が違えば案にする。`propose_all` が真のときは空いている項目も含め
+/// すべて案にし、本文を書き換えない。読めない文書なら `Err`。
 fn plan_fields(
     file: &str,
     text: &str,
@@ -306,6 +360,7 @@ fn plan_fields(
     values: &BTreeMap<String, Value>,
     body: Option<&str>,
     body_writable: fn(&str) -> bool,
+    propose_all: bool,
 ) -> Result<FieldsPlan, String> {
     let mut text = text.to_owned();
     let fields =
@@ -321,7 +376,7 @@ fn plan_fields(
             continue;
         };
         let now = fields.get(key);
-        if is_empty_value(now) {
+        if !propose_all && is_empty_value(now) {
             match set_field(&text, key, value) {
                 Ok(next) => {
                     text = next;
@@ -340,7 +395,7 @@ fn plan_fields(
     }
     if let Some(body) = body {
         let now = body_of(&text);
-        if body_writable(now) {
+        if !propose_all && body_writable(now) {
             text = set_body(&text, body);
             plan.written.push(BODY_KEY.to_owned());
         } else if now.trim() != body.trim() {
@@ -650,6 +705,15 @@ fn entry_items(text: &str) -> Option<Vec<Value>> {
 /// 応答の文から設定の下書きを読む（T4-5）。読まないもの（型の無い型、IDの形、名前、同じ型とIDの2つ目、型に無い
 /// 項目、`id`・`name`・`status` の項目、型に合わない値、空の値）は知らせる。
 pub fn parse_entries_draft(text: &str, project: &Project) -> (Option<EntriesDraft>, Vec<String>) {
+    let (draft, notes, _) = parse_entries_draft_report(text, project);
+    (draft, notes)
+}
+
+/// 設定下書きのパースと、プロジェクト型フィルタ前の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_entries_draft_report(
+    text: &str,
+    project: &Project,
+) -> (Option<EntriesDraft>, Vec<String>, ParseKind) {
     let Some(items) = entry_items(text) else {
         let trimmed = text.trim();
         let unread = if trimmed.is_empty() {
@@ -657,7 +721,36 @@ pub fn parse_entries_draft(text: &str, project: &Project) -> (Option<EntriesDraf
         } else {
             vec![trimmed.to_owned()]
         };
-        return (None, unread);
+        let kind = if trimmed.is_empty() {
+            ParseKind::ExplicitEmpty
+        } else {
+            ParseKind::Unrecognized {
+                reason: json_syntax_diagnostic(text),
+            }
+        };
+        return (None, unread, kind);
+    };
+    // ドメイン（プロジェクトの型定義）で弾く前に、スキーマ必須キー（type・id・name）を満たす項目が 1 件以上あるか判定する。
+    let schema_valid_count = items
+        .iter()
+        .filter(|item| {
+            let has_str = |k: &str| {
+                item.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+            };
+            has_str("type") && has_str("id") && has_str("name")
+        })
+        .count();
+    let kind = if items.is_empty() {
+        ParseKind::ExplicitEmpty
+    } else if schema_valid_count > 0 {
+        ParseKind::ValidItems
+    } else {
+        ParseKind::MalformedItems {
+            reason: "entries の各要素に必須キー（type・id・name）がありません".to_owned(),
+        }
     };
     let character = project.bible.character_type();
     let mut draft = EntriesDraft::default();
@@ -700,42 +793,91 @@ pub fn parse_entries_draft(text: &str, project: &Project) -> (Option<EntriesDraf
         }
         let defs = type_fields(project, type_id);
         let mut fields = BTreeMap::new();
-        if let Some(map) = item.get("fields").and_then(Value::as_object) {
-            for (key, value) in map {
-                let Some(def) = defs.iter().find(|f| &f.key == key) else {
-                    notes.push(format!(
-                        "{label} の {key} は型の項目ではないので、読みませんでした"
-                    ));
-                    continue;
-                };
-                if is_empty_value(Some(value)) {
-                    continue;
-                }
-                // 伏線の回収は W703 で調べる（シーンIDのリストも受け付ける。W805 では調べない）。
-                let payoff = type_id == FORESHADOW_TYPE && key == FORESHADOW_PAYOFF;
-                if payoff {
-                    let ids = match value {
-                        Value::String(s) => vec![s.as_str()],
-                        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-                        _ => Vec::new(),
-                    };
-                    if ids.is_empty() || ids.iter().any(|id| !is_id(id)) {
+        // `fields` は strict 構造化出力の配列形式 `[{"key": "...", "value": ...}]` と、
+        // 従来のオブジェクト形式 `{"key": ...}`（非構造化・ローカルモデル向け）の両方を受け入れる（T6-03、D102）。
+        let raw_pairs: Vec<(String, Value)> = match item.get("fields") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Some(Value::Array(arr)) => {
+                let mut pairs = Vec::with_capacity(arr.len());
+                for elem in arr {
+                    let Some(obj) = elem.as_object() else {
                         notes.push(format!(
-                            "{label} の {key} はシーンIDかそのリストでないので、読みませんでした"
+                            "{label} の fields に不正な要素があるため、読みませんでした"
                         ));
-                    } else {
-                        fields.insert(key.clone(), value.clone());
-                    }
-                    continue;
+                        continue;
+                    };
+                    let Some(k) = obj
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        notes.push(format!(
+                            "{label} の fields に key の無い要素があるため、読みませんでした"
+                        ));
+                        continue;
+                    };
+                    let Some(v) = obj.get("value") else {
+                        notes.push(format!(
+                            "{label} の {k} に value が無いため、読みませんでした"
+                        ));
+                        continue;
+                    };
+                    pairs.push((k.to_owned(), v.clone()));
                 }
-                if let Some(problem) = check_value(&def.kind, &def.options, value) {
-                    notes.push(format!(
-                        "{label} の {key} は{problem}ので、読みませんでした"
-                    ));
-                    continue;
-                }
-                fields.insert(key.clone(), value.clone());
+                pairs
             }
+            Some(_) => {
+                notes.push(format!(
+                    "{label} の fields はリストまたは対応表でないため、読みませんでした"
+                ));
+                Vec::new()
+            }
+        };
+        let mut seen_keys = std::collections::BTreeSet::new();
+        for (key, value) in &raw_pairs {
+            let Some(def) = defs.iter().find(|f| &f.key == key) else {
+                notes.push(format!(
+                    "{label} の {key} は型の項目ではないので、読みませんでした"
+                ));
+                continue;
+            };
+            if !seen_keys.insert(key.clone()) {
+                notes.push(format!(
+                    "{label} の {key} が重なるので、2つ目を読みませんでした"
+                ));
+                continue;
+            }
+            if is_empty_value(Some(value)) {
+                continue;
+            }
+            // 伏線の回収は W703 で調べる（シーンIDのリストも受け付ける。W805 では調べない）。
+            let payoff = type_id == FORESHADOW_TYPE && key == FORESHADOW_PAYOFF;
+            if payoff {
+                let valid = match value {
+                    Value::String(s) => is_id(s),
+                    Value::Array(items) if !items.is_empty() => {
+                        items.iter().all(|v| v.as_str().is_some_and(is_id))
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    notes.push(format!(
+                        "{label} の {key} はシーンIDかそのリストでないので、読みませんでした"
+                    ));
+                } else {
+                    fields.insert(key.clone(), value.clone());
+                }
+                continue;
+            }
+            if let Some(problem) = check_value(&def.kind, &def.options, value) {
+                notes.push(format!(
+                    "{label} の {key} は{problem}ので、読みませんでした"
+                ));
+                continue;
+            }
+            fields.insert(key.clone(), value.clone());
         }
         let body = item
             .get("body")
@@ -751,12 +893,22 @@ pub fn parse_entries_draft(text: &str, project: &Project) -> (Option<EntriesDraf
             body,
         });
     }
-    (Some(draft), notes)
+    (Some(draft), notes, kind)
 }
 
-/// 設定の下書きの返す形（構造化出力。T4-5）。
+/// 設定の下書きの返す形（構造化出力。T4-5、T6-03、D102）。
+/// `fields` を閉じた配列形式にすることで OpenAI / Codex strict・Anthropic・AGY のすべてでそのまま通る。
 pub fn entries_schema() -> OutputSchema {
     let text = || json!({"type": "string"});
+    let scalar_union = || {
+        json!({
+            "anyOf": [
+                {"type": "string"},
+                {"type": "number"},
+                {"type": "boolean"}
+            ]
+        })
+    };
     OutputSchema {
         name: "entries".to_owned(),
         schema: json!({
@@ -770,7 +922,24 @@ pub fn entries_schema() -> OutputSchema {
                             "type": text(),
                             "id": text(),
                             "name": text(),
-                            "fields": {"type": "object"},
+                            "fields": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": text(),
+                                        "value": {
+                                            "anyOf": [
+                                                {"type": "string"},
+                                                {"type": "number"},
+                                                {"type": "boolean"},
+                                                {"type": "array", "items": scalar_union()}
+                                            ]
+                                        },
+                                    },
+                                    "required": ["key", "value"],
+                                },
+                            },
                             "body": text(),
                         },
                         "required": ["type", "id", "name"],
@@ -815,9 +984,41 @@ pub fn plan_entry_write(
     );
     let mut values = draft.fields.clone();
     values.insert("name".to_owned(), Value::String(draft.name.clone()));
-    plan_fields(file, text, &keys, &values, draft.body.as_deref(), |body| {
-        body.trim().is_empty()
-    })
+    plan_fields(
+        file,
+        text,
+        &keys,
+        &values,
+        draft.body.as_deref(),
+        |body| body.trim().is_empty(),
+        false,
+    )
+}
+
+/// 今あるエントリの下書きを自動書き込みせず、全項目を人が確認・採用する案（`proposals`）へ変換する（T6-04、D102）。
+pub fn plan_entry_proposals(
+    project: &Project,
+    file: &str,
+    text: &str,
+    draft: &EntryDraft,
+) -> Result<FieldsPlan, String> {
+    let mut keys = vec!["name".to_owned()];
+    keys.extend(
+        type_fields(project, &draft.type_id)
+            .into_iter()
+            .map(|f| f.key.clone()),
+    );
+    let mut values = draft.fields.clone();
+    values.insert("name".to_owned(), Value::String(draft.name.clone()));
+    plan_fields(
+        file,
+        text,
+        &keys,
+        &values,
+        draft.body.as_deref(),
+        |body| body.trim().is_empty(),
+        true,
+    )
 }
 
 /// 新しいエントリの中身（T4-5）：`id`・`name`・`status: ai-draft`・項目（型の定義の順）・本文。書いた項目

@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use super::context::{SummaryCache, scene_source, source_hash};
 use super::proposal::{DiffPart, char_diff};
-use super::run::parse_json_items;
+use super::repair::ParseKind;
+use super::run::parse_json_items_report;
 use super::task::AiTask;
 use crate::ideas::STATUSES;
 use crate::ir::{Ir, IrOption, Op};
@@ -629,7 +630,15 @@ fn plot_candidate_of(value: &Value) -> Option<PlotCandidate> {
 
 /// 箱の案の応答を読む（`{"candidates": [...]}`、配列、1行に1つの JSON のどれでも）。読めなかった行も返す。
 pub fn parse_plot_candidates(text: &str) -> (Vec<PlotCandidate>, Vec<String>) {
-    parse_json_items(text, "candidates", &plot_candidate_of)
+    let (found, unread, _) = parse_plot_candidates_report(text);
+    (found, unread)
+}
+
+/// 箱の案のパースと [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_plot_candidates_report(
+    text: &str,
+) -> (Vec<PlotCandidate>, Vec<String>, ParseKind) {
+    parse_json_items_report(text, "candidates", &plot_candidate_of)
 }
 
 /// プロット表示の列の名前（`route` の値。無ければ、開始シーンの列なら「共通」、ほかは「ルート未設定」）。
@@ -1324,9 +1333,6 @@ fn suggestion_of(value: &Value) -> Option<IdeaSuggestion> {
                 .collect()
         })
         .unwrap_or_default();
-    if status.is_none() && tags.is_empty() {
-        return None;
-    }
     Some(IdeaSuggestion {
         file,
         status,
@@ -1340,14 +1346,26 @@ pub fn parse_idea_suggestions(
     text: &str,
     ideas: &[IdeaNote],
 ) -> (Vec<IdeaSuggestion>, Vec<String>) {
-    let (found, mut unread) = parse_json_items(text, "ideas", &suggestion_of);
+    let (out, unread, _) = parse_idea_suggestions_report(text, ideas);
+    (out, unread)
+}
+
+/// メモ分類案のパースと、メモ存在・変更有無フィルタ前の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_idea_suggestions_report(
+    text: &str,
+    ideas: &[IdeaNote],
+) -> (Vec<IdeaSuggestion>, Vec<String>, ParseKind) {
+    let (found, mut unread, kind) = parse_json_items_report(text, "ideas", &suggestion_of);
     let mut out = Vec::new();
     for s in found {
+        if s.status.is_none() && s.tags.is_empty() {
+            continue;
+        }
         if ideas.iter().any(|i| i.file == s.file) {
             out.push(s);
         } else {
             unread.push(format!("無いメモへの案：{}", s.file));
         }
     }
-    (out, unread)
+    (out, unread, kind)
 }

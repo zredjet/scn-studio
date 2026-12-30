@@ -484,10 +484,24 @@ pub(crate) async fn ai_summarize(
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn(move || {
                 let ir = analyze(&project);
-                let sources = ai::read_sources(&root);
+                let mut sources = ai::read_sources(&root);
                 let targets =
                     ai::summaries_to_refresh(&project, &ir, &sources.summaries, Some(&file));
                 let total = targets.len();
+                // バッチ開始時に 1 回だけ固定プレフィックス可否を判定し、毎シーンの再計算とモード揺れを防ぐ（T6-01、D102）。
+                let prefix_mode = if ai::can_use_fixed_prefix(
+                    &project,
+                    &ir,
+                    &sources,
+                    &definition,
+                    conn.budget(),
+                ) {
+                    ai::PrefixMode::FixedPrefix
+                } else {
+                    ai::PrefixMode::Compact
+                };
+                let refresh_dynamic_summaries =
+                    !definition.context.contains(&ai::ContextItem::SceneSummaries);
                 let mut done = Vec::new();
                 let mut problems = Vec::new();
                 let mut stopped = None;
@@ -539,17 +553,20 @@ pub(crate) async fn ai_summarize(
                         "ai-summarize-progress",
                         json!({ "run": run, "scene": scene, "done": i, "total": total }),
                     );
-                    // クラウドでは、人が確かめた（まとめて送る）ので、組み立てた中身の要約値を添える。
-                    let assembled = ai::assemble(
+                    // バッチ要約では `ai::run_task_with_options` と同じオプションでダイジェストを算出する（T6-01、D102）。
+                    let assemble_opts =
+                        ai::AssembleOptions::for_connection(&conn, &definition, prefix_mode);
+                    let assembled = ai::assemble_with_options(
                         &project,
                         &ir,
                         &sources,
                         &definition,
                         Some(scene),
                         conn.budget(),
+                        assemble_opts,
                     );
                     let digest = ai::content_digest(&conn, &assembled);
-                    match ai::run_task(
+                    match ai::run_task_with_options(
                         &project,
                         &ir,
                         &sources,
@@ -559,6 +576,10 @@ pub(crate) async fn ai_summarize(
                         key.as_deref(),
                         Some(&digest),
                         &ai::CallOptions::default(),
+                        ai::RunOptions {
+                            prefix_mode,
+                            repair: ai::RepairPolicy::Once,
+                        },
                         &cancel,
                         &mut |_| {},
                     ) {
@@ -574,7 +595,12 @@ pub(crate) async fn ai_summarize(
                                     match ai::store_summary(
                                         &root, &mut fresh, scene, source, &summary,
                                     ) {
-                                        Ok(()) => done.push(scene.clone()),
+                                        Ok(()) => {
+                                            if refresh_dynamic_summaries {
+                                                sources.summaries = fresh;
+                                            }
+                                            done.push(scene.clone());
+                                        }
                                         Err(e) => problems.push(format!("{scene}：{e}")),
                                     }
                                 }

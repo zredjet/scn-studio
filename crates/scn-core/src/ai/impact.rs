@@ -19,7 +19,8 @@ use super::develop::{
     render_value, type_context_note,
 };
 use super::fielddraft::is_empty_value;
-use super::run::{FindingSeverity, parse_json_items_strict};
+use super::repair::ParseKind;
+use super::run::{FindingSeverity, parse_json_items_report};
 use super::task::AiTask;
 use crate::Span;
 use crate::bible::{
@@ -2298,16 +2299,35 @@ pub fn parse_and_resolve_impact_findings(
     ir: &Ir,
     sources: &ContextSources,
 ) -> (Vec<ImpactFinding>, Vec<String>) {
-    let (raw_items, mut unread, recognized) =
-        parse_json_items_strict(text, "findings", &raw_impact_finding);
-    if !recognized && raw_items.is_empty() && unread.is_empty() {
+    let (findings, unread, _) =
+        parse_and_resolve_impact_findings_report(text, project, ir, sources);
+    (findings, unread)
+}
+
+/// 影響範囲スキャンのパースと、解決前の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_and_resolve_impact_findings_report(
+    text: &str,
+    project: &Project,
+    ir: &Ir,
+    sources: &ContextSources,
+) -> (Vec<ImpactFinding>, Vec<String>, ParseKind) {
+    let (raw_items, mut unread, kind) =
+        parse_json_items_report(text, "findings", &raw_impact_finding);
+    if !matches!(kind, ParseKind::ValidItems | ParseKind::ExplicitEmpty)
+        && raw_items.is_empty()
+        && unread.is_empty()
+    {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             unread.push("応答が空のため影響範囲スキャンの結果を読めませんでした".to_owned());
         } else {
             unread.push(trimmed.to_owned());
         }
-        return (Vec::new(), unread);
+        return (Vec::new(), unread, kind);
+    }
+    if text.trim().is_empty() && raw_items.is_empty() && unread.is_empty() {
+        unread.push("応答が空のため影響範囲スキャンの結果を読めませんでした".to_owned());
+        return (Vec::new(), unread, ParseKind::ExplicitEmpty);
     }
 
     let index = build_index(project, ir);
@@ -2473,5 +2493,5 @@ pub fn parse_and_resolve_impact_findings(
             }
         }
     }
-    (findings, unread)
+    (findings, unread, kind)
 }

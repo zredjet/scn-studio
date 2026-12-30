@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::client::OutputSchema;
 use super::develop::append_prompt;
-use super::run::parse_json_items_strict;
+use super::repair::ParseKind;
+use super::run::parse_json_items_report;
 use super::task::{AiTask, DiffScope};
 
 /// 続き提案の既定数と上限。
@@ -279,55 +280,63 @@ pub(super) fn strip_trailing_line_id(line: &str) -> &str {
 
 /// 応答からカーソル位置の続き候補（[`ContinuationCandidate`]）を読む。
 pub fn parse_continuation_candidates(text: &str) -> (Vec<ContinuationCandidate>, Vec<String>) {
+    let (items, unread, _) = parse_continuation_candidates_report(text);
+    (items, unread)
+}
+
+/// 続き候補のパースと、構造行サニタイズ前の [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_continuation_candidates_report(
+    text: &str,
+) -> (Vec<ContinuationCandidate>, Vec<String>, ParseKind) {
     if text.trim().is_empty() {
         return (
             Vec::new(),
             vec!["応答が空のため続きの案を読めませんでした".to_owned()],
+            ParseKind::ExplicitEmpty,
         );
     }
     enum ParsedCand {
         Ok(ContinuationCandidate),
         Rejected(String),
     }
-    let (parsed, mut unread, recognized) =
-        parse_json_items_strict(text, "candidates", &|v: &Value| {
-            let label = v
-                .get("label")
-                .or_else(|| v.get("direction"))
-                .or_else(|| v.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)?;
-            let reason = v
-                .get("reason")
-                .or_else(|| v.get("note"))
-                .or_else(|| v.get("intent"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let raw_text = v
-                .get("text")
-                .or_else(|| v.get("body"))
-                .or_else(|| v.get("lines"))
-                .and_then(|val| match val {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Array(arr) => {
-                        let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-                        (!parts.is_empty()).then(|| parts.join("\n"))
-                    }
-                    _ => None,
-                })?;
-            match sanitize_continuation_text(&raw_text) {
-                Ok(cleaned) => Some(ParsedCand::Ok(ContinuationCandidate {
-                    label,
-                    reason,
-                    text: cleaned,
-                })),
-                Err(why) => Some(ParsedCand::Rejected(format!("「{label}」は{why}"))),
-            }
-        });
+    let (parsed, mut unread, kind) = parse_json_items_report(text, "candidates", &|v: &Value| {
+        let label = v
+            .get("label")
+            .or_else(|| v.get("direction"))
+            .or_else(|| v.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)?;
+        let reason = v
+            .get("reason")
+            .or_else(|| v.get("note"))
+            .or_else(|| v.get("intent"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let raw_text = v
+            .get("text")
+            .or_else(|| v.get("body"))
+            .or_else(|| v.get("lines"))
+            .and_then(|val| match val {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(arr) => {
+                    let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                    (!parts.is_empty()).then(|| parts.join("\n"))
+                }
+                _ => None,
+            })?;
+        match sanitize_continuation_text(&raw_text) {
+            Ok(cleaned) => Some(ParsedCand::Ok(ContinuationCandidate {
+                label,
+                reason,
+                text: cleaned,
+            })),
+            Err(why) => Some(ParsedCand::Rejected(format!("「{label}」は{why}"))),
+        }
+    });
     let mut items = Vec::new();
     for entry in parsed {
         match entry {
@@ -336,11 +345,11 @@ pub fn parse_continuation_candidates(text: &str) -> (Vec<ContinuationCandidate>,
         }
     }
     if items.is_empty() && unread.is_empty() {
-        if recognized {
+        if matches!(kind, ParseKind::ExplicitEmpty | ParseKind::ValidItems) {
             unread.push("続きの案が見つかりませんでした".to_owned());
         } else {
             unread.push(text.trim().to_owned());
         }
     }
-    (items, unread)
+    (items, unread, kind)
 }

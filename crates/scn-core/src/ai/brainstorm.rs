@@ -5,7 +5,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::run::parse_json_items;
+use super::repair::ParseKind;
+use super::run::parse_json_items_report;
 use super::task::AiTask;
 
 /// 1回に頼める候補の数の上限。
@@ -126,5 +127,13 @@ fn candidate_of(value: &Value) -> Option<IdeaCandidate> {
 
 /// 応答から候補を読む（`{"ideas": [...]}`、配列、1行に1つの JSON のどれでも）。読めなかった行も返す。
 pub fn parse_idea_candidates(text: &str) -> (Vec<IdeaCandidate>, Vec<String>) {
-    parse_json_items(text, "ideas", &candidate_of)
+    let (found, unread, _) = parse_idea_candidates_report(text);
+    (found, unread)
+}
+
+/// アイデア候補のパースと [`ParseKind`] を返す（T6-04、D102）。
+pub(super) fn parse_idea_candidates_report(
+    text: &str,
+) -> (Vec<IdeaCandidate>, Vec<String>, ParseKind) {
+    parse_json_items_report(text, "ideas", &candidate_of)
 }

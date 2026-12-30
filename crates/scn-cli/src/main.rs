@@ -1714,14 +1714,12 @@ fn run_ai_context(
     let name = task.model.clone().or_else(|| {
         ai::effective_default_connection(&project.settings.ai, &decls, &machine).map(str::to_owned)
     });
-    let resolved = name.as_deref().and_then(|name| {
-        decls
-            .iter()
-            .find(|d| d.name == name)
-            .map(|d| ai::resolve_for_models(d, &machine))
-    });
-    let connection = match resolved {
-        Some(Ok(conn)) => Some(conn.budget()),
+    let selected_decl = name
+        .as_deref()
+        .and_then(|name| decls.iter().find(|d| d.name == name));
+    let resolved = selected_decl.map(|d| ai::resolve_for_models(d, &machine));
+    let resolved_conn = match resolved {
+        Some(Ok(conn)) => Some(conn),
         Some(Err(problem)) => {
             if tokens.is_none() {
                 eprintln!(
@@ -1742,6 +1740,7 @@ fn run_ai_context(
             None
         }
     };
+    let connection = resolved_conn.as_ref().map(ai::Connection::budget);
     let budget = ai::TokenBudget {
         context_tokens: tokens
             .or(connection.map(|c| c.context_tokens))
@@ -1879,7 +1878,27 @@ fn run_ai_context(
             None => task.clone(),
         }
     };
-    let assembled = ai::assemble(&project, &ir, &sources, task, scene, budget);
+    let structured = match resolved_conn.as_ref() {
+        Some(c) => c.sends_structured_output_for_task(task),
+        // `base_url` が端末側 `ai.toml` にあるなどで完全解決できない場合も、`project.toml` 側の
+        // `structured_output = true` 指定を尊重して下見の指示形式を揃える（T6-03）。
+        None => selected_decl.is_some_and(|d| {
+            d.structured_output == Some(true) && ai::output_schema_for_task(task).is_some()
+        }),
+    };
+    let assembled = ai::assemble_with_options(
+        &project,
+        &ir,
+        &sources,
+        task,
+        scene,
+        budget,
+        ai::AssembleOptions {
+            prefix_mode: ai::PrefixMode::Compact,
+            structured,
+            cache_prefix: false,
+        },
+    );
     let code = if assembled.problem.is_some() {
         HAS_ERRORS
     } else {

@@ -311,13 +311,16 @@ pub(crate) fn ai_prepare(
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
                 let ir = analyze(&project);
-                ai::assemble(
+                let opts =
+                    ai::AssembleOptions::for_connection(&conn, definition, ai::PrefixMode::Compact);
+                ai::assemble_with_options(
                     &project,
                     &ir,
                     &sources,
                     definition,
                     scene.as_deref(),
                     conn.budget(),
+                    opts,
                 )
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
@@ -334,8 +337,8 @@ pub(crate) fn ai_prepare(
             "cloud": conn.cloud,
             "allowed": conn.allowed,
             "confirm_before_send": conn.confirm_before_send,
-            // 構造化出力（返す形）を実際に付けて送るか（Codex の entries など省略時は false。T4-2、D094）。
-            "structured": conn.sends_structured_output(definition.output),
+            // 構造化出力（返す形）を実際に付けて送るか（タスク単位で統一解決。T4-2・D094・D102）。
+            "structured": conn.sends_structured_output_for_task(definition),
             // 考える量（T4-28。この端末の上書き。無ければ null）。
             "effort": conn.effort,
         },
