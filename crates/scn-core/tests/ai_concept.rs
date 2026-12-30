@@ -392,8 +392,10 @@ fn run_concept_task() {
     assert_eq!(draft.values["theme"], json!("言わないことは優しさか"));
     let sent: Value = serde_json::from_str(&received.lock().unwrap()).unwrap();
     assert_eq!(sent["response_format"]["json_schema"]["name"], "concept");
+    assert_eq!(sent["response_format"]["json_schema"]["strict"], true);
     let system = sent["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("\"logline\""), "{system}");
+    assert!(system.contains("logline"), "{system}");
+    assert!(!system.contains("\"作品を一文で\""), "{system}");
     let user = sent["messages"][1]["content"].as_str().unwrap();
     assert!(user.contains("企画書"), "{user}");
 }

@@ -1353,10 +1353,13 @@ fn structured_output_request() {
     );
     shown.structured_output = true;
     assert!(ai::request_preview(&shown, &schema_request()).contains("response_format"));
-    // Messages API には付けない。
+    // Messages API は response_format ではなく output_config.format で構造化出力を送る（T6-03、D102）。
     let mut anthropic = local(Provider::Anthropic, "http://localhost:1/v1".to_owned());
     anthropic.structured_output = true;
-    assert!(!ai::request_preview(&anthropic, &schema_request()).contains("response_format"));
+    let preview = ai::request_preview(&anthropic, &schema_request());
+    assert!(!preview.contains("response_format"), "{preview}");
+    assert!(preview.contains("output_config"), "{preview}");
+    assert!(preview.contains("json_schema"), "{preview}");
     // 返す形：指摘・提案・メモの分類案だけ。
     for output in [
         ai::TaskOutput::Findings,
@@ -1392,7 +1395,7 @@ fn structured_output_refused() {
     assert!(!error.to_string().contains("構造化出力"), "{error}");
 }
 
-/// 構造化出力の決め方（T4-2）：端末の上書き、`project.toml`、使わない（既定）の順。`anthropic` ではいつも使わない。
+/// 構造化出力の決め方（T4-2・T6-03）：端末の上書き、`project.toml`、使わない（既定）の順。Anthropic API でも有効になる。
 #[test]
 fn structured_output_resolution() {
     let mut machine = MachineSettings::default();
@@ -1410,7 +1413,7 @@ fn structured_output_resolution() {
     assert!(!ai::resolve(&local, &machine).unwrap().structured_output);
     let mut cloud = decl("cloud", Some("anthropic"), None, Some("c"));
     cloud.structured_output = Some(true);
-    assert!(!ai::resolve(&cloud, &machine).unwrap().structured_output);
+    assert!(ai::resolve(&cloud, &machine).unwrap().structured_output);
 
     let keys = MemoryKeys::default();
     let (statuses, _) = ai::connection_statuses(&[local, cloud], &machine, &keys);
@@ -1424,7 +1427,7 @@ fn structured_output_resolution() {
         (Some(false), Some(true), Some(false))
     );
     let cloud = statuses.iter().find(|s| s.name == "cloud").unwrap();
-    assert_eq!(cloud.structured_output, Some(false));
+    assert_eq!(cloud.structured_output, Some(true));
 
     // 端末の設定のファイルに書いて読み直す（偽の上書きも残る）。
     let dir = temp_dir("structured-machine");

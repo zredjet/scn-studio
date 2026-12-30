@@ -160,6 +160,11 @@ fn fake(dir: &Path) {
                 r#"{"type":"result","subtype":"success","is_error":false,"result":"はい","usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}"#,
             );
         }
+        "cache_create" => {
+            line(
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"はい","usage":{"input_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":5,"output_tokens":3}}"#,
+            );
+        }
         "whole" => {
             line(
                 r#"{"type":"assistant","message":{"content":[{"type":"text","text":"<think>こっそり</think>まとめて"}]}}"#,
@@ -225,6 +230,8 @@ fn request() -> ChatRequest {
         max_tokens: Some(1024),
         temperature: None,
         schema: None,
+        cache_breakpoint: None,
+        prompt_cache_key: None,
     }
 }
 
@@ -268,6 +275,8 @@ fn streams_text_and_thinking(cli: &Path) {
     assert_eq!(done.thinking_chars, 3);
     assert_eq!(done.stop_reason.as_deref(), Some("end_turn"));
     assert_eq!((done.usage.input_tokens, done.usage.output_tokens), (15, 3));
+    assert_eq!(done.usage.cached_input_tokens, 5);
+    assert_eq!(done.usage.cache_creation_input_tokens, 0);
     assert!(!done.usage.estimated);
     // 届いた順に渡す（まとまった返事の文字は重ねない）。
     assert_eq!(
@@ -314,6 +323,14 @@ fn streams_text_and_thinking(cli: &Path) {
     let path = fs::read_to_string(dir.join("path.txt")).unwrap();
     let first = std::env::split_paths(&path).next().unwrap();
     assert_eq!(first, cli.parent().unwrap());
+
+    // キャッシュ作成＋読取が混在するときの総入力トークンと内数（T6-02、D102）。
+    mode(cli, "cache_create");
+    let done = call(&connection(cli)).0.unwrap();
+    assert_eq!(done.usage.input_tokens, 45);
+    assert_eq!(done.usage.cached_input_tokens, 5);
+    assert_eq!(done.usage.cache_creation_input_tokens, 30);
+    assert_eq!(done.usage.output_tokens, 3);
 }
 
 fn whole_reply_without_deltas(cli: &Path) {

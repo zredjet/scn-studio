@@ -645,7 +645,7 @@ test("複数 CLI（Codex・AGY・Claude Code）の構造化出力・試す対象
   );
   assert.equal(
     canStructureOutput(connection({ via: "api", provider: "anthropic" })),
-    false,
+    true,
   );
   assert.equal(canStructureOutput(connection({ via: "claude-code" })), false);
   assert.equal(
@@ -839,5 +839,49 @@ test("接続の種類の上書き（D093）：provider の変換・保存・試�
       output: "10000",
     }),
     { kind: "invalid" },
+  );
+});
+
+test("キャッシュヒット数・キャッシュ作成数の表示（T6-02、D102）", () => {
+  const testResult = (
+    input_tokens: number,
+    output_tokens: number,
+    cached_input_tokens = 0,
+    cache_creation_input_tokens = 0,
+  ) => ({
+    text: "はい",
+    thinking_chars: 0,
+    stop_reason: "stop",
+    usage: {
+      input_tokens,
+      output_tokens,
+      cached_input_tokens,
+      cache_creation_input_tokens,
+      estimated: false,
+    },
+    elapsed_ms: 1200,
+  });
+  assert.equal(
+    usageText(testResult(12400, 420, 9800, 0)),
+    "入力 12400（キャッシュ 9800 / 79%）・出力 420 トークン · 1.2秒",
+  );
+  assert.equal(
+    usageText(testResult(10000, 200, 0, 9800)),
+    "入力 10000（キャッシュ作成 9800）・出力 200 トークン · 1.2秒",
+  );
+  // 読取と作成が同居するときは両方を併記する。
+  assert.equal(
+    usageText(testResult(1600, 40, 1000, 500)),
+    "入力 1600（キャッシュ 1000 / 63%・作成 500）・出力 40 トークン · 1.2秒",
+  );
+  // input_tokens === 0 のときは 0 除算（NaN%）や作成表示を出さない。
+  assert.equal(
+    usageText(testResult(0, 10, 5, 100)),
+    "入力 0・出力 10 トークン · 1.2秒",
+  );
+  // キャッシュが無いときは既存書式そのまま。
+  assert.equal(
+    usageText(testResult(120, 30, 0, 0)),
+    "入力 120・出力 30 トークン · 1.2秒",
   );
 });

@@ -12,10 +12,12 @@ import {
   resultShown,
 } from "../src/ai/fields.ts";
 import {
+  AUTO_REPAIR_CONFIRM_NOTE,
   type AutoRun,
   adoptableIndexes,
   applyAutoEvent,
   autoBranchText,
+  autoBudgetProgress,
   autoCloudConfirmEntries,
   autoSceneText,
   autoStageText,
@@ -56,6 +58,8 @@ import {
   proposalsByFile,
   proposalsKey,
   resultKey,
+  shouldDeferRepairedAutoWrite,
+  supportsJsonRepair,
   taskBlocker,
   tokensText,
 } from "../src/ai/model.ts";
@@ -1169,4 +1173,173 @@ test("箱の案の履歴の文（T4-38）", () => {
     }) as const;
   assert.equal(historyStatus(ok(2), 0, "plot_candidates"), "箱の案 2件");
   assert.equal(historyStatus(ok(0), 0, "plot_candidates"), "箱の案なし");
+});
+
+test("キャッシュ内数表示・自律イベントの cachedTokens・修復注記（T6-02・T6-04、D102）", () => {
+  assert.equal(
+    tokensText({
+      input_tokens: 12400,
+      output_tokens: 420,
+      cached_input_tokens: 9800,
+      cache_creation_input_tokens: 0,
+      estimated: false,
+    }),
+    "入力 12,400（キャッシュ 9,800 / 79%）・出力 420 トークン",
+  );
+  assert.equal(
+    tokensText({
+      input_tokens: 10000,
+      output_tokens: 200,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 9800,
+      estimated: false,
+    }),
+    "入力 10,000（キャッシュ作成 9,800）・出力 200 トークン",
+  );
+  // 読取と作成の両方があるときは両方を表示する。
+  assert.equal(
+    tokensText({
+      input_tokens: 1600,
+      output_tokens: 40,
+      cached_input_tokens: 1000,
+      cache_creation_input_tokens: 500,
+      estimated: false,
+    }),
+    "入力 1,600（キャッシュ 1,000 / 63%・作成 500）・出力 40 トークン",
+  );
+  // input_tokens === 0 で NaN% や作成表示を出さない。
+  assert.equal(
+    tokensText({
+      input_tokens: 0,
+      output_tokens: 5,
+      cached_input_tokens: 3,
+      cache_creation_input_tokens: 100,
+      estimated: false,
+    }),
+    "入力 0・出力 5 トークン",
+  );
+  assert.equal(
+    tokensText({
+      input_tokens: 500,
+      output_tokens: 50,
+      estimated: false,
+    }),
+    "入力 500・出力 50 トークン",
+  );
+  // autoBudgetProgress: 上限超過クランプと budget <= 0 防御。
+  assert.deepEqual(autoBudgetProgress(2100, 1800, 200), {
+    billable: 300,
+    valueNow: 200,
+    percent: 100,
+  });
+  assert.equal(autoBudgetProgress(100, 0, 0), null);
+  assert.equal(autoBudgetProgress(100, 0, null), null);
+
+  // supportsJsonRepair / shouldDeferRepairedAutoWrite。
+  assert.equal(supportsJsonRepair("findings"), true);
+  assert.equal(supportsJsonRepair("concept"), true);
+  assert.equal(supportsJsonRepair("entries"), true);
+  assert.equal(supportsJsonRepair("summary"), false);
+  assert.equal(supportsJsonRepair("draft"), false);
+  assert.equal(supportsJsonRepair("plot"), false);
+  assert.equal(supportsJsonRepair("dialogue"), false);
+  assert.equal(shouldDeferRepairedAutoWrite("concept", true), true);
+  assert.equal(shouldDeferRepairedAutoWrite("entries", true), true);
+  assert.equal(shouldDeferRepairedAutoWrite("concept", false), false);
+  assert.equal(shouldDeferRepairedAutoWrite("findings", true), false);
+
+  // 読めなかった findings の履歴は「指摘なし」ではなく「指摘を読めません」になる。
+  const baseOk = {
+    kind: "ok" as const,
+    run: 2,
+    scene: "s001",
+    summary: null,
+    summaryProblem: null,
+    proposals: [],
+    model: "m",
+    written: null,
+    wroteOk: false,
+    skeleton: [],
+    branches: [],
+    ideas: [],
+    ideaCandidates: [],
+    fields: [],
+    created: [],
+    notes: [],
+    unread: ["壊れた応答"],
+    tokens: "",
+  };
+  assert.equal(historyStatus(baseOk, 0, "findings"), "指摘を読めません");
+  assert.equal(
+    historyStatus({ ...baseOk, unread: [] }, 0, "findings"),
+    "指摘なし",
+  );
+  // 自動修復で救済された concept / entries は確認待ち件数を示す。
+  assert.equal(
+    historyStatus(
+      {
+        ...baseOk,
+        repaired: true,
+        unread: [],
+        pendingEntries: [
+          { type: "character", id: "sora", name: "空", fields: {}, body: null },
+        ],
+      },
+      0,
+      "entries",
+    ),
+    "自動修復案（確認待ち 1件）",
+  );
+
+  // 自律実行で点検の途中で止まった written シーンを「点検 問題なし」と誤表示しない。
+  const interruptedRun: AutoRun = {
+    run: 1,
+    task: "draft_chapter",
+    file: "story/chapter02.scn",
+    stage: null,
+    stagesDone: [],
+    planned: ["s901"],
+    current: null,
+    done: [
+      {
+        scene: "s901",
+        title: "仮1",
+        status: "written",
+        chars: 20,
+        iterations: 0,
+        issues: [],
+        message: "点検の途中で止めました",
+        ids: ["a1"],
+      },
+    ],
+    tokens: 2100,
+    cachedTokens: 1800,
+    budget: 200,
+  };
+  assert.equal(
+    autoSceneText(interruptedRun, "s901"),
+    "書き込みました（点検の途中で止めました）",
+  );
+
+  const baseRun: AutoRun = {
+    run: 1,
+    task: "draft_chapter",
+    file: "story/chapter02.scn",
+    stage: null,
+    stagesDone: [],
+    planned: [],
+    current: null,
+    done: [],
+    tokens: 0,
+    cachedTokens: 0,
+    budget: 20000,
+  };
+  const updated = applyAutoEvent(baseRun, {
+    kind: "tokens",
+    used: 5000,
+    cached: 3500,
+  });
+  assert.equal(updated.tokens, 5000);
+  assert.equal(updated.cachedTokens, 3500);
+  assert.match(AUTO_REPAIR_CONFIRM_NOTE, /1\s*回/);
 });

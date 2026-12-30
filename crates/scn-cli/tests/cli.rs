@@ -1768,7 +1768,19 @@ fn ai_context() {
     assert_eq!(out.code, SUCCESS, "{}", out.stderr);
     let value: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(value["task"], "setting_check");
-    assert_eq!(value["sections"][0]["item"], "previous_summaries");
+    // D102：静的節（characters）が先頭、動的サフィックス（previous_summaries・variables・scene）が末尾に並ぶ。
+    let items: Vec<&str> = value["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["item"].as_str())
+        .collect();
+    assert_eq!(items[0], "characters", "{items:?}");
+    assert!(
+        items.iter().position(|i| *i == "previous_summaries")
+            > items.iter().position(|i| *i == "characters"),
+        "{items:?}"
+    );
 
     let out = scn(&["ai", "context", "nothing", "."], &dir);
     assert_eq!(out.code, FAILURE);

@@ -325,6 +325,8 @@ fn request() -> ChatRequest {
         max_tokens: Some(1024),
         temperature: None,
         schema: None,
+        cache_breakpoint: None,
+        prompt_cache_key: None,
     }
 }
 
@@ -396,6 +398,8 @@ fn streams_text_and_thinking(cli: &Path) {
         (done.usage.input_tokens, done.usage.output_tokens),
         (120, 4)
     );
+    assert_eq!(done.usage.cached_input_tokens, 80);
+    assert_eq!(done.usage.cache_creation_input_tokens, 0);
     assert!(!done.usage.estimated);
     assert_eq!(fs::read_to_string(dir.join("leaked_env.txt")).unwrap(), "");
     assert_eq!(
@@ -717,6 +721,10 @@ fn preview_and_machine_settings(cli: &Path) {
         notes: Vec::new(),
         system: "s".to_owned(),
         user: "u".to_owned(),
+        stable_prefix_bytes: None,
+        fixed_prefix: false,
+        structured: false,
+        cache_eligible: false,
         tokens: 10,
         problem: None,
     };

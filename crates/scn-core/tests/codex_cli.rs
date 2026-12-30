@@ -376,6 +376,8 @@ fn request() -> ChatRequest {
         max_tokens: Some(1024),
         temperature: None,
         schema: None,
+        cache_breakpoint: None,
+        prompt_cache_key: None,
     }
 }
 
@@ -443,6 +445,8 @@ fn streams_text_and_thinking(cli: &Path) {
         (done.usage.input_tokens, done.usage.output_tokens),
         (100, 5)
     );
+    assert_eq!(done.usage.cached_input_tokens, 60);
+    assert_eq!(done.usage.cache_creation_input_tokens, 0);
     assert!(!done.usage.estimated);
     assert_eq!(
         received,
@@ -533,7 +537,8 @@ fn structured_output_strict_schema(cli: &Path) {
     let mut conn = connection(cli);
     conn.structured_output = true;
     assert!(conn.sends_structured_output(TaskOutput::Findings));
-    assert!(!conn.sends_structured_output(TaskOutput::Entries));
+    // T6-03（D102）：Entries も閉じた配列スキーマになったため Codex でも構造化出力が通る。
+    assert!(conn.sends_structured_output(TaskOutput::Entries));
 
     let req = ChatRequest {
         schema: ai::output_schema(TaskOutput::Findings),
@@ -615,16 +620,31 @@ fn structured_output_strict_schema(cli: &Path) {
     assert!(concept.is_some());
     assert!(notes.is_empty(), "{notes:?}");
 
-    // Entries（open object の fields）は strict 化できないため --output-schema を省略して続行する。
-    assert!(
-        ai::codex_strict_schema(&ai::output_schema(TaskOutput::Entries).unwrap().schema).is_none()
-    );
+    // Entries（T6-03、D102）も閉じた配列スキーマになったため strict 化でき、--output-schema が付く。
+    let strict_entries =
+        ai::codex_strict_schema(&ai::output_schema(TaskOutput::Entries).unwrap().schema).unwrap();
+    assert_eq!(strict_entries["additionalProperties"], json!(false));
     let dir = mode(cli, "stream");
     let entries_req = ChatRequest {
         schema: ai::output_schema(TaskOutput::Entries),
         ..request()
     };
     call(&conn, &entries_req).0.unwrap();
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert!(args.contains("--output-schema"), "{args}");
+
+    // 一方で明示的な open object は引き続き strict 化不可として --output-schema を省略する。
+    let open_schema = ai::OutputSchema {
+        name: "open".to_owned(),
+        schema: json!({"type": "object", "properties": {"x": {"type": "object"}}}),
+    };
+    assert!(ai::codex_strict_schema(&open_schema.schema).is_none());
+    let dir = mode(cli, "stream");
+    let open_req = ChatRequest {
+        schema: Some(open_schema),
+        ..request()
+    };
+    call(&conn, &open_req).0.unwrap();
     let args = fs::read_to_string(dir.join("args.txt")).unwrap();
     assert!(!args.contains("--output-schema"), "{args}");
 }
@@ -849,6 +869,10 @@ fn model_validation_and_digest_drift(cli: &Path) {
         notes: Vec::new(),
         system: "s".to_owned(),
         user: "u".to_owned(),
+        stable_prefix_bytes: None,
+        fixed_prefix: false,
+        structured: false,
+        cache_eligible: false,
         tokens: 10,
         problem: None,
     };
