@@ -2,7 +2,7 @@
 
 フェーズ6では、フェーズ5（Wave 0〜4）で整えた AI ワークベンチ・実制作基盤・別ウィンドウの上で、AI 機能の **実行基盤（キャッシュ・構造化出力・自動修復）**（Wave 0）、**共作ループと修正動線（軽量リファイン・ストリーミング表示・全指摘／診断からの 1 クリック修正）**（Wave 1）、**運用とスケール（役割別モデルプロファイル・履歴永続化・並列比較・一括バッチ点検）**（Wave 2）、**実制作 AI 拡張（多言語翻訳・収録演技メモ）**（Wave 3）の 6 テーマを段階的に計画・実装する。
 
-状態：Wave 0 完了（D102、2026-12-30）。Wave 1 完了（D103、2026-12-30）。次は Wave 2（T6-07〜T6-10）の詳細仕様策定・設計判断合意へ進む。
+状態：Wave 0 完了（D102、2026-12-30）。Wave 1 完了（D103、2026-12-30）。Wave 2 完了（D104、2026-12-30）。次は Wave 3（T6-11〜T6-12）の詳細仕様・設計判断を確認のうえ着手予定。
 
 ---
 
@@ -484,24 +484,274 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
 
 ---
 
-## Wave 2〜3 概要仕様（各 Wave 着手前に詳細仕様と設計判断を別途確定）
+## Wave 2 詳細仕様（役割別モデル運用・履歴永続化・並列比較 ＋ 一括バッチ点検：T6-07〜T6-10）
 
-### Wave 2（役割別モデル運用・履歴永続化・並列比較 ＋ 一括バッチ点検）
+Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構造化出力・自動修復、および Wave 1 のストリーミング・軽量リファイン・1 クリック修正ドロワーの上で、長編制作の実運用と品質・コスト最適化を大きく引き上げる 4 機能（`T6-07` 役割別モデルプロファイル、`T6-08` 実行履歴の永続化と再採用、`T6-09` 複数モデル並列比較、`T6-10` 一括バッチ AI 点検）を実装する。
 
-- **T6-07 役割別モデルプロファイル（高速／執筆／精密）と自動振り分け**
-  - 環境設定（`ai.toml`）に用途別の役割プロファイル（`fast`［高速］／`writing`［執筆］／`precise`［精密］）を設け、任意の接続先・モデル・考える量（`effort`）を **不変の実行時オーバーレイ** として割り当てられるようにする（同一接続先を共有する別役割でもモデル・`effort` を干渉させない）。
-  - 優先順位は「個別タスク上書き → 一括固定 → 役割プロファイル → タスク定義 → 既定 → 自動フォールバック」とし、送信無効クラウド・破損宣言・キーチェーンエラー時の fail-closed 規則と `Connection::destination()`・`content_digest()` への反映を維持する。
-- **T6-08 AI 実行履歴の永続化（`.cache/ai-history.json`）と再確認・再採用**
-  - 実行ごとのメタ情報（日時・タスク・対象・接続先・モデル・役割・トークン・キャッシュヒット／作成数・自動修復有無）と採用可能な構造化結果を `.cache/ai-history.json` へ保存する（作品ルート境界検証・マルチウィンドウ排他ロック付き原子的 read-modify-write・上限件数ローテーション・思考文や未採用ブレスト候補等の除外ポリシーを明確化。合わせて `store_summary` にもルート境界検証と原子的書き込みを適用する）。
-  - 履歴タブから過去の提案を再表示・再採用（現在の本文・設定との最新照合付き）でき、モデル別のキャッシュ効率や消費トークンを振り返れるようにする。
-- **T6-09 複数モデル並列比較（広幅 AI パネル／AI ワークベンチ）**
-  - 実行モードを「通常実行」と「**副作用なしの比較実行（企画書・設定・下書き・あらすじ・要約キャッシュを自動書き込みせず、比較結果のみ保持）**」に明確分離する。
-  - 広幅 AI パネル・AI ワークベンチ・別ウィンドウ上で、同一タスクを 2〜3 の接続先／プロファイルで並列実行し（実行 ID・モデル単位で独立キャンセル・独立状態管理）、生成案・指摘・トークン・キャッシュ・所要時間を横並び比較して、採用ボタンを押した 1 案だけを最新原稿へ安全に反映する。
-- **T6-10 章・ルート・作品全体の一括バッチ AI 点検**
-  - 複数シーン（章単位／ルート単位／作品全体）に対して `tone_check`・`setting_check`・`wording_check`・`scene_summary` などを一括実行できるバッチランナーを追加する（バッチ開始時の `ContextSources` を凍結＋Wave 0 の `FixedPrefix`＋Prompt Caching でヒット率を最大化。途中での接続先変更検知・クラウド送り先確認は自律実行と同じ安全境界を採用）。
-  - 進捗表示・任意キャンセル・完了済み分の保持と「本文ハッシュ／タスク／実効モデル一致を検証したうえでの途中再開」に対応し、集約された指摘一覧から Wave 1 の 1 クリック修正案生成へ進める動線を備える。
+> **共通基盤の設計原則（3 者並列 `/tri-review` 反映済み）**：
+> - **原則順守**：テキストが正・重い独自チャット DB は持たない・AI は共作者（比較実行やバッチ点検中に本文／設定を黙って書き換えない）・定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要・全 5 系統（OpenAI 互換・Anthropic・Claude Code CLI・Codex CLI・AGY CLI）対応・ネイティブ `Provider::Gemini` は引き続き見送り・`samples/` および既存 19 サンプル一致テンプレートは無変更。
+> - **原子的セッション管理とマルチウィンドウ保護**：`open_project` / `create_project` で `state.workspace` ロック保持中に `workspace_session` を更新して `(workspace, session_id)` を原子的に差し替え、`"main"` と `AI_WINDOW` の両方の実行をキャンセルする。Wave 2 の準備・実行・読込・採用の全コマンド（既存 `write_ai_draft`・`set_scene_summary`・`write_ai_skeleton`・`write_plot_draft`・`add_ai_ideas` を含む）へ `expected_session_id` を導入し、さらに `AI_WINDOW` からの本文採用では `set_buffer` の **手前** でバックエンドの未保存状態（`workspace.is_dirty(file)`）とディスク一致を検証して `"main"` の未保存編集上書きを構造的に防ぐ。
+> - **実行フィンガープリント（`Connection::execution_signature()`）の統一**：既存の `Connection::destination()`（キーチェーン・クラウドブロック・既存 CLI テスト互換）は保ったまま、`destination`・接続先名・`effort`・`context_tokens`・`output_tokens`・`structured_output` を含む非可逆／構造化フィンガープリント `execution_signature()` を新設し、クラウド確認・実行中設定変化検知・再開照合を統一する（生 URL のクエリ／認証情報や CLI 絶対パスを作品フォルダの `.cache/*.json` へ書かない）。
+> - **`.cache/` 専用トランザクション永続化（`crates/scn-core/src/ai/cache.rs` 新設）**：`.cache/summaries.json`・`.cache/ai-history.json`・`.cache/ai-batch-state.json` のすべてで、① `ensure_inside_root` に加えて **作品内シンボリックリンク別名を含む一切のシンボリックリンク／リパースポイントを拒否**（`symlink_metadata` 検証、対象への `canonicalize` 追跡禁止）、② プロセス内 `Mutex`＋オーナートークン検証付きロックファイル（`Drop` 時に他プロセスのロックを誤削除しない）、③ **ロック取得後にディスクを再読込して単一更新をマージ**するトランザクション（`upsert_summary` を新設し `store_summary` の更新ロストを根絶）、④ `create_new(true)` 一時ファイル＋必須 `sync_all`（エラー握り潰し禁止）＋Windows 共有競合リトライ付き原子的リネームを統一適用する。
 
-### Wave 3（実制作 AI 拡張：多言語翻訳＆収録演技メモ）
+---
+
+### T6-07 役割別モデルプロファイル（高速／執筆／精密）と自動振り分け
+
+**目的**：環境設定で用途別の 3 役割（`fast`［高速］／`writing`［執筆］／`precise`［精密］）に任意の接続先・モデル・考える量（`effort`）を割り当て、タスク種別ごとに最適モデルへ自動振り分けしつつ、一括固定やタスク個別上書きも破綻なく共存させる。
+
+**設計**
+1. **データモデルと `ai.toml` 拡張（`crates/scn-core/src/ai/connection/`）**
+   - `ModelRole` 列挙型（`Fast` / `Writing` / `Precise`、`#[serde(rename_all = "snake_case")]`）、3 状態の `EffortOverride`（非推論モデル向けに親接続先の `effort` を明示無効化できるようにする）、および `RoleProfile` を追加する：
+     ```rust
+     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+     #[serde(rename_all = "snake_case")]
+     pub enum ModelRole {
+         Fast,
+         Writing,
+         Precise,
+     }
+
+     /// 役割・比較スロットにおける考える量の上書き（親接続先の `effort` を明示的にオフにできる）。
+     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+     #[serde(rename_all = "lowercase")]
+     pub enum EffortOverride {
+         /// 接続先の設定をそのまま引き継ぐ。
+         #[default]
+         Inherit,
+         /// 接続先に `effort` があっても送らない（非推論・高速モデル向け）。
+         Off,
+         Low,
+         Medium,
+         High,
+     }
+
+     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+     pub struct RoleProfile {
+         /// 使う接続先の名前（`local` / `cloud` / 作品固有 `[ai.<名前>]`）。空・None なら未割当。
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub connection: Option<String>,
+         /// 役割専用のモデル名オーバーレイ（空・None なら接続先のモデルをそのまま使用）。
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub model: Option<String>,
+         /// `model` を保存した時点の接続先の呼び方／種類（D094 隔離：接続先が API⇔CLI で切り替わったときの誤送信を fail-closed 検知）。
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub expected_via: Option<Via>,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub expected_provider: Option<Provider>,
+         /// 役割専用の考える量（Inherit / Off / Low / Medium / High）。
+         #[serde(default, skip_serializing_if = "EffortOverride::is_inherit")]
+         pub effort: EffortOverride,
+         /// 任意：モデル差し替え時に接続先と異なる文脈長・出力上限が必要な場合の上書き。
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub context_tokens: Option<u64>,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub output_tokens: Option<u64>,
+     }
+     ```
+   - `MachineSettings` に `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub roles: BTreeMap<ModelRole, RoleProfile>` を追加（完全後方互換：未知の役割キーがあっても `ai.toml` 全体を壊さず警告または安全に扱う）。
+   - `TaskOverride` に `#[serde(default, skip_serializing_if = "Option::is_none")] pub role: Option<ModelRole>` を追加する。セッターで `model`（接続先個別指定）と `role`（役割個別指定）を排他管理し、さらに **読み込み／検証時に両方が同時に非空なら fail-closed エラー** にする。`task_override_count()` は `model` と `role` の **両方** を集計する。
+   - `TaskConnectionSource` に `Role`（`"role"`）を追加し、`task_connection_name()` も `Role` と `TaskOverride.role` に対応する。
+2. **タスク種別 → 既定役割の自動マッピング（`default_role_for_task(task: &AiTask) -> ModelRole`）**
+   - **高速（`Fast`）**：軽量要約・表記・分類・言い換え・問い返し
+     - `scene_summary`（`Summary`）・`wording_check`・`idea_sort`（`Ideas`）・`rephrase`・`concept_questions`・`character_questions`（`EntryQuestions`）
+   - **執筆（`Writing`）**：本文下書き・続き・掛け合い・あらすじ・ネタ出し・案出し・箱の案・分岐案
+     - `draft_stub`・`draft_chapter`・`continue_scene`（`ContinuationCandidates`）・`draft_plot`・`plot_sync`・`plot_alternatives`（`PlotCandidates`）・`route_skeleton`・`branch_ideas`（`Proposals`）・`idea_brainstorm`（`IdeaCandidates`）・`character_dialogue`（`Dialogue`）・`character_candidates`・`character_from_answers`・`character_dialogue_reflect`・`draft_concept`（`Concept`）・`draft_entries`（`Entries`）
+   - **精密（`Precise`）**：口調・設定矛盾・構造点検・影響スキャン・一括見直し・指摘／診断修正
+     - `tone_check`・`setting_check`・`thin_branches`・`plot_review`・`character_impact_scan`（`ImpactFindings`）・`character_overhaul`・`impact_fix_scene`・`finding_fix_scene`
+   - **ユーザー独自タスク（または `ai/*.yaml` で `output` を変更したタスク）**：組み込み ID 一致時でも `output` が期待と大きく異なる場合は `(task.level, task.output)` に従って決定的に分類（`Summary | Ideas | EntryQuestions` → `Fast`、`Findings | ImpactFindings` → `Precise`、その他 → `Writing`）。
+3. **不変オーバーレイ合成・安全フォールバック修正・ルーティング優先順位（`connection/{resolve,routing,status}.rs`）**
+   - `resolve_with_role_overlay(decl, machine, profile) -> Result<Connection, String>`：
+     - `resolve_for_models(decl, machine)` で接続先ベースを解決し、`profile.model` が非空なら **`expected_via` / `expected_provider` が現在の接続先と一致することを検証**（不一致時は「接続先の呼び方／種類が変わったため役割のモデルを選び直してください」と fail-closed）したうえで、返却 `Connection` へ `model`・`effort`（`Off` は `None`）・任意の `context_tokens`/`output_tokens` を **不変オーバーレイ** として適用する（`machine.connections` は一切変更しない）。
+     - 合成後に `!via.is_cli() && model.is_empty()`・`validate_cli_model`・`reject_placeholder_model` を厳格検証する。
+     - `content_digest` と新設の `Connection::execution_signature()` がオーバーレイ後の `model`・`effort`・予算を確実に反映する（`Connection::destination()` の既存書式は維持）。
+   - **既存の送信無効クラウド・フォールバック穴の同時修正（`routing.rs`）**：
+     - `resolve_task_connection` で `!conn.allowed` を `is_placeholder_model` やモデル未設定より **先** に評価し、送信無効クラウドが仮モデル／未設定と重なっても絶対に別のクラウドへ自動フォールバックしないようにする。
+   - **一覧と実行の単一解決関数統一**：
+     - `ai_tasks` 一覧表示と実行時で同一の役割対応解決結果を使い、キー不足・キーチェーンエラー・送信無効・モデル不正・破損宣言を区別する（ベース接続先の `ready` と実効役割の `ready` を混同しない）。
+   - **解決優先順位**：
+     1. タスク個別上書き（`MachineSettings::tasks[task.id]`：`model` または `role`）→ `TaskConnectionSource::Machine`（fail-closed）
+     2. 全タスク一括接続先（`MachineSettings::active_connection`）→ `TaskConnectionSource::Global`（タイトルバーやサイドバーから一時的に「すべて local 固定」にする既存導線を維持；役割プロファイルが有効なときは「既定（役割／定義どおり）」と明記）
+     3. 役割プロファイル（`MachineSettings::roles[default_role_for_task(task)]` に `connection` が設定されている場合）→ `TaskConnectionSource::Role`（fail-closed：破損接続先・不在接続先・送信無効クラウド・`via` 不一致・仮モデル・キーチェーンエラーで黙って別クラウドへ逃げない）
+     4. タスク定義の `model` → `TaskConnectionSource::Task`
+     5. 既定の接続先 → `TaskConnectionSource::Default`
+     6. 自動フォールバック → `TaskConnectionSource::Fallback`
+   - **自律実行（`draft_chapter`）および CLI（`scn ai context`）の契約明記**：
+     - `draft_chapter` の `beats`/`draft`/`fix` は `draft_chapter` 自身の解決先を継承し、`checks`（`tone_check` 等）と任意段（`draft_concept`・`draft_entries`）は各自のタスク／役割で独立解決する。`AutoPanel` には参加する全タスクの実効モデル・役割を表示し、クラウド確認トークンおよび途中変更検知に `task\t<execution_signature>` を用いる。
+     - `scn ai context` は従来どおり作品フォルダの `project.toml` のみを参照する仕様を明記する（端末 GUI の `ai.toml` には依存しない）。
+4. **Tauri IPC と全 UI 反映（`PreferencesScreen`・`TitleBar`・`AiScreen`・`QuickRun`）**
+   - `ai_connections` に `roles`（各役割の設定・実効解決結果・エラー・適用対象タスク一覧）を含め、`set_ai_role_profile`・`set_ai_task_connection`（接続先／役割両対応）を整備する。`ai_tasks` には `default_role`・`effective_role`・`role_override` および `connection.effort`・`connection.execution_signature` を返す。
+   - **環境設定 → 「AIの接続」頁**（`RoleProfilesSection.tsx` 新設）：3 役割（高速／執筆／精密）の設定フォーム（接続先［他作品固有の接続先名も保持して選び直せる］・モデル名［取得済みモデル候補補助付き］・考える量［接続先のまま／オフ／低／中／高］・任意の文脈長/出力上限・解除）。クラウド接続先を役割へ割り当てる際は、元の定義が `local` のタスク（`rephrase`・`scene_summary`・`tone_check` 等）もそのクラウドへ切り替わる旨と対象タスク一覧を明示する。
+   - **`TitleBar`・`AiScreen`・`AiWindow`・`QuickRun`**：すべてで `role_override`・`source === "role"`・`effort` 変化による `preparedFor` 無効化・`task_override_count`（役割上書き含む）を一貫対応する。
+
+**完了条件**
+- [x] `ModelRole`・`EffortOverride`（`Inherit`/`Off`/`Low`/`Medium`/`High`）・`RoleProfile`・`TaskOverride.role`（同時指定 fail-closed・`task_override_count` 両集計）の `ai.toml` 往復テストと 29 組み込み＋カスタムタスクの役割分類テストがある
+- [x] 共有接続先での非干渉・`expected_via`/`expected_provider` 不一致検知・送信無効クラウド×仮モデル複合ケースの非フォールバック・優先順位・`execution_signature()` と `content_digest()` 反映の Rust テストがある
+- [x] `PreferencesScreen`・`TitleBar`・`AiScreen`・`QuickRun` の役割表示／上書き／`preparedFor` 無効化（`effort` 変更含む）のフロントテストが通る
+
+---
+
+### T6-08 AI 実行履歴の永続化（`.cache/ai-history.json`）と再確認・再採用
+
+**目的**：AI の実行結果・モデル・トークン・キャッシュ効率を作品フォルダの `.cache/ai-history.json`（`.gitignore` 対象）に安全に永続化し、アプリ再起動や画面切替の後でも過去の提案を再確認・再採用し、コストとキャッシュヒット率を振り返れるようにする。
+
+**設計**
+1. **`.cache/` トランザクション永続化と `upsert_summary`（`crates/scn-core/src/ai/cache.rs` 新設・`context.rs`）**
+   - `cache.rs` に `read_json_safe`・`update_json_locked`・`remove_file_safe` を実装し、`.cache` ディレクトリおよび配下の対象／ロック／一時ファイルで **一切のシンボリックリンク（作品内別名含む）を拒否**、プロセス内 `Mutex`＋オーナートークン付きロックファイル＋ロック内再読込＋`create_new` 一時ファイル＋必須 `sync_all`＋Windows リトライ付き原子的置換を行う。
+   - 既存の `store_summary` をロック内再読込マージの **`upsert_summary(root, scene, source, summary)`** へ刷新し（既存の呼び出し箇所 `tasks.rs`・`adopt.rs` を移行）、複数ウィンドウやバッチ間の要約更新ロストを防ぐ。
+   - **破損 JSON 時のファイル別ルール**：
+     - `.cache/summaries.json`：読取エラーを通知し、次回の正常生成時に安全に再構築可能。
+     - `.cache/ai-history.json`：破損ファイルまたは未知の将来の `schema_version > 1` を検出したら **無断上書きせず保護**し、`history_problem` として非致命通知（AI 実行自体は失敗させない）。`ai_history_clear` のみ破損ファイルを安全に削除できる。
+     - `.cache/ai-batch-state.json`：破損ファイルは再開を拒否し、明示クリアまたは新規バッチ開始でのみ置換する。
+   - **Git 保護チェック**：Git リポジトリ内で `.cache/` が `.gitignore` に含まれていない（または追跡されている）場合は履歴画面に注意を表示する（作品ファイルやサンプルの `.gitignore` は自動改変しない）。
+2. **厳格型付き履歴スキーマとプライバシー・容量境界（`crates/scn-core/src/ai/history.rs` 新設）**
+   - `HISTORY_FILE = ".cache/ai-history.json"`、`HISTORY_SCHEMA_VERSION = 1`。`TaskLevel`・`TaskOutput`・`Finding` にも `Deserialize`（または専用の versioned DTO）を整備する。
+   - **上限と切り詰め禁止ルール**：最大 **100 件**・全体 **4 MiB** を上限とし超過時は古い順からローテーションする。単一レコードのペイロードが **256 KiB** を超える場合は **途中切り詰めを絶対に行わず**、`payload: None, payload_omitted: true`（メタ情報のみ・再採用不可）として保存する。
+   - **ホワイトリスト投影による厳格プライバシー境界**：
+     - 生の `route` 文字列（選択本文・カーソル前後文・影響差分本文等を含みうる）・`RefineRequest`・`FindingFixHint`・`<think>` 思考文・生プロンプト・API キー・生の `unread` 文字列・キャンセル済み途中出力・生 URL（認証情報／クエリ付き）や CLI 絶対パスは **一切保存しない**。
+     - 検証済み `AiTask` から抽出した厳格な型付き **`HistoryTarget`**（`Scene { scene, file }` / `Plot { route, at }` / `Entry { path, keep_keys, allowed_keys }` / `Skeleton { route }` / `Project`）のみを保持する。
+   - **保存項目（`AiHistoryRecord`）**：
+     - `id`・`at`（ISO-8601 UTC）・`group_id: Option<String>`（`T6-09` 並列比較スロット群のグルーピング用）
+     - `task_id`・`task_name`・`task_level`・`task_output`・`target: HistoryTarget`・`target_label: Option<String>`
+     - `connection`・`model`・`role: Option<ModelRole>`・`via: Option<Via>`・`effort: Option<Effort>`
+     - `kind`（`normal` / `refine` / `finding_fix` / `compare` / `batch` / `auto`）・`status`（実行生成結果の要約文）・`usage: Usage`・`elapsed_ms: u64`・`repaired: bool`・`error: Option<String>`・`payload_omitted: bool`
+     - **`HistoryPayload`（全構造化出力を網羅、自由 `Text` フォールバックは設けない）**：
+       - `Diff { scope, target_scene, target_file, proposals }`
+       - `Findings { findings }`（行 ID・シーン・重さ・メッセージ・対象行抜粋を保持し、読込時に現行本文へ位置再解決）
+       - `Summary { summary }` / `Draft { lines }` / `Plot { text, route }` / `PlotCandidates { candidates, route, at }` / `Branches { proposals }` / `ContinuationCandidates { candidates }` / `Dialogue { text }` / `FieldCandidates { entry_path, candidates, keep_keys, allowed_keys }` / `IdeaCandidates { candidates, route }` / `EntryQuestions { questions }` / `ImpactFindings { findings }` / `Skeleton { scenes, route }` / `Ideas { suggestions }` / `Concept { draft }` / `Entries { draft, only_entry }`
+   - **単一課金オーナー原則（二重計上防止）**：
+     - `T6-09` 比較はスロットごとに 1 レコード（共通 `group_id`、合算レコードは作らない）。
+     - `T6-10` バッチは 1 回の実行呼び出しにつきタスク単位で **その呼び出しで新たに発生した `Usage` のみ** を 1 レコード記録（再開前の累計を二重計上しない）。
+     - `ai_auto` も完了時に `kind: "auto"` として 1 レコード記録する。
+3. **オンデマンド IPC とマルチウィンドウ同期**
+   - **`ai_history_list(expected_session_id)`**：軽量メタ情報一覧（`payload` を含めない）＋集計統計（総入力・キャッシュ読取/作成・ヒット率・総出力）＋`problem`＋`gitignore_warning` を返す（毎回の `ai-history-changed` ブロードキャストで 4 MiB を転送しない）。
+   - **`ai_history_get(id, expected_session_id)`**：ユーザーが履歴項目を開いたときだけ該当 1 件の `payload` を読み込む。
+   - **`ai_history_delete(id, expected_session_id)`**・**`ai_history_clear(expected_session_id)`**。
+   - `ai_run` / `ai_auto` / `ai_batch_run` 完了時は開始時に捕捉した `(started_session, root)` に対してセッション一致を確認してから記録し、`history_problem` は非致命フィールドとして返す。イベント `ai-history-changed` には `{ session_id }` を含める。
+4. **履歴ビューと安全な再確認・再採用 UI（`app/src/ai/HistoryView.tsx` 新設・`AiScreen.tsx`）**
+   - 出力種別ごとの安全な再採用ルール：
+     - `Diff`：`DiffScope::Selection`（`line == "selection"`）はコピー専用；行 ID 差分は `view_proposals` で現行本文・対象ファイル／シーン一致を再検証したうえ `adopt_proposals`（`blockDirty: true`・`expected_session_id`・1 手 Undo）を通す。
+     - `Concept` / `Entries`：`preview_concept_draft` / `preview_entries_draft`（`propose_only`）で現行ファイルに対する提案へ再構成し、明示的な項目採用または衝突拒否付き `create_ai_entry_only` のみ許可（自動書込ゼロ）。
+     - `Plot` / `FieldCandidates`：採用前に現行ディスクの `readSynopses` / `readBible` から最新の `seen` を再取得し、明示的 `mode`・`keep_keys` を守って `adopt_plot_draft` / `adopt_field_proposals`（＋1 手 Undo）を通す。
+     - `Draft`：対象シーンが現在も **未執筆のスタブであるときだけ** `write_ai_draft`（`expected_session_id`＋Undo 返却付き）を許可し、すでに書かれている場合はコピー専用にする。
+     - `Findings`：現行本文へ位置再解決し、変更・移動済みの行は陳腐化バッジを付けたうえでジャンプおよび `FindingFixDrawer` へ接続する。
+     - `ContinuationCandidates` / `Dialogue` / 対象不完全レコード：安全なプレビュー＆コピー専用。
+
+**完了条件**
+- [x] `cache.rs` の作品内シンボリックリンク拒否・オーナートークン付きロック・`sync_all` 必須・`upsert_summary` 並列ロストゼロの Rust テストがある
+- [x] `ai-history.json` の 100 件／4 MiB ローテーション・256 KiB 超 `payload_omitted` 非切り詰め・生 `route`/思考文/`unread` 非保存・全 `HistoryPayload` 往復・破損保護＆クリア・二重計上ゼロの Rust テストがある
+- [x] `HistoryView` の軽量一覧＋オンデマンド取得・集計統計（0 除算防御）・`"selection"` コピー専用・`blockDirty`・`Concept`/`Entries` 非自動書込再採用のフロントテストが通る
+
+---
+
+### T6-09 複数モデル並列比較（広幅 AI パネル／AI ワークベンチ）
+
+**目的**：広幅 AI パネル／AI ワークベンチ（`AiScreen`・`AI_WINDOW`）上で、同一タスクを 2〜3 の接続先／役割プロファイルで並列実行し、生成案・指摘・トークン・キャッシュ効率・所要時間を横並び比較して、気に入った 1 案だけを安全に採用できるようにする。
+
+**設計**
+1. **独立コントローラ・対象タスク分離・不変比較スナップショット（`crates/scn-core`・`app/src-tauri`・`app/src/ai/`）**
+   - **独立比較コントローラ（`useAiCompare`）**：既存の単一実行用 `useAiWorkflow`（単一 `taskRun`・`aiResults`・`aiFindings`・`stubSnapshots`）とは完全に分離し、ウィンドウ共有の単調増加 `aiRun` 採番器・`openSeq`/アンマウント時キャンセル・`TitleBar` の `aiActive` 件数だけ共通化する。バックエンド `register_ai_run` も同一ウィンドウ内での重複 `run` ID 登録を拒否する。
+   - **比較の 2 つの起動モード（型付き `CompareRequest`）**：
+     1. **ワークベンチ単体比較（`ComparePanel`）**：`(scene?, route?)` だけで完結するタスク（`draft_stub`・`draft_plot`・`plot_sync`・`draft_concept`・`draft_entries`・`rephrase`［シーン全体］・`tone_check`・`setting_check`・`wording_check`・`thin_branches`・`plot_review`・`scene_summary`・`branch_ideas`・`idea_brainstorm`・`idea_sort`・`concept_questions`・`route_skeleton` および条件を満たすカスタムタスク）を対象とする。構造化リクエスト必須の `finding_fix_scene`・`impact_fix_scene`・`continue_scene`・`TargetEntry`/`ImpactScope` 系は単体セレクタから除外する。
+     2. **文脈引き継ぎ比較**：`EditorAiPanel`・`CharacterWorkbench`・`PlotWorkbench`・`FindingFixDrawer` から現在の不変コンテキスト（`{ taskId, scene, route, fixHint, targetLabel }`）を凍結して起動する。`continue_scene` や選択範囲 `rephrase`（`line == "selection"`）は広幅の `EditorAiPanel` 内でライブ `onApplyInlineEdit` 付き比較するか、`AiScreen`/`AI_WINDOW` 側ではコピー専用として安全に扱う。
+   - **比較ターゲット指定（`RunTargetOverride`）**：
+     - `Role { role: ModelRole }`（未割当の役割はフォールバックせず明示エラー）
+     - `Connection { connection, model?, expected_via?, expected_provider?, effort: EffortOverride }`
+   - **単一スナップショット＋全スロット一括プリフライト（`ai_compare_prepare`）**：
+     - 1 回のワークスペースロックで `(session_id, root, project, sources, machine)` を 1 度だけ凍結し、**2〜3 スロットすべての準備・権限検証（`allowed`・API キー存在・モデル検証・`via` 一致）・`execution_signature`・`digest`（ローカルスロット含む）をネットワーク送信前に一括検証**する。1 スロットでも不備があれば送信前に明示し、他スロットの無駄なトークン消費を防ぐ。
+     - `confirm_before_send == true` のスロットが含まれる場合は、全スロットの送り先・モデル・考える量・見積もり・削られた節の差を一括確認してから同時実行する。
+     - **必須の副作用抑止**：比較スロット実行ではバックエンド側で **無条件に副作用ゼロ（`.cache/summaries.json` 非書込・自動ファイル書込ゼロ）** を強制する。各スロットは自身の予算に応じた `Compact` 組み立てを行い（同時並列実行では明示キャッシュを相互生成しないため、実測されたトークン・キャッシュ・予算差による削減節の違いをそのまま正確に表示する）。
+2. **並列実行・独立ストリーミング・独立キャンセル・採用マトリクス（`ComparePanel.tsx` 新設）**
+   - 各スロットは独立 `run: u64` を持ち、`ai-run-progress` をスロット ID へ振り分けて 2〜3 モデルの生成途中を同時表示し、スロット別「取り消す」および「すべて取り消す」を提供する。
+   - **全出力の採用・Undo・セッション保護マトリクス（既存 IPC の穴埋めを含む）**：
+     - `write_ai_draft`・`set_scene_summary`・`write_ai_skeleton`・`write_plot_draft`・`add_ai_ideas` へ `expected_session_id` を追加し、`write_ai_draft` と `set_scene_summary` は `changes`＋`prior_provenance`（1 手 Undo 用）を返すよう拡張する。
+     - **`set_scene_summary` キャッシュ不整合の修正**：比較や履歴から選んだ要約を採択する際、古いキャッシュ要約ではなく **採択した要約本文そのもの** を現行シーンハッシュに対して `.cache/summaries.json` へトランザクション保存（`upsert_summary`）し、Undo 時もキャッシュを巻き戻せるようにする。
+     - **`draft_stub` の採用**：対象シーンが現在も未執筆のスタブであるときだけ `write_ai_draft` で採用＋1 手 Undo 可能とする（比較中は初回書込していないため `replace_ai_draft` は使わない；すでに書かれていればコピー専用）。
+     - **`draft_concept` / `draft_entries`**：`preview_concept_draft` / `preview_entries_draft`（`propose_only`）経由で項目比較・明示採用または `create_ai_entry_only` のみ許可。
+     - **`diff` / `plot` / `proposals` / `field_candidates`**：それぞれ `adopt_proposals`（`blockDirty: true`）・`adopt_plot_draft`・`adopt_branch_proposal`・`adopt_field_proposals` を `expected_session_id`＋`AI_WINDOW` バックエンド未保存検証＋1 手 Undo 付きで実行。
+     - **`findings`**：カード内から直接 `FindingFixDrawer` 起動可能。「この指摘をエディタへ反映」は新設のセッション付き `AiWindowMutation { kind: "findings" }` で `AI_WINDOW` からも `"main"` エディタへ冪等に同期する。
+     - **`add_ai_ideas` / 新規章作成を伴う `write_ai_skeleton`**：1 手 Undo 非対応である旨を明示表示（採用状態は共通ステートマシンで排他管理し、Undo 成功時のみ採用済みロックを解除）。
+
+**完了条件**
+- [x] `ai_compare_prepare` 単一スナップショット＋全スロット一括プリフライト（未割当役割エラー・送信無効／キー不足事前拒否・ローカル含むダイジェスト検証・無条件副作用ゼロ）と `set_scene_summary` 採択要約キャッシュ一致＋Undo・`expected_session_id`・`AI_WINDOW` 未保存拒否の Rust テストがある
+- [x] `useAiCompare` の 2〜3 スロット独立ストリーミング・個別／一括キャンセル・重複 `run` ID 拒否・採用排他ステートマシン・`AiWindowMutation { kind: "findings" }` 同期のフロントテストが通る
+
+---
+
+### T6-10 章・ルート・作品全体の一括バッチ AI 点検
+
+**目的**：複数シーン（章単位／ルート単位／作品全体）に対して口調チェック・設定矛盾チェック・表記ゆれ・シーン要約更新などを一括実行し、Wave 0 の `FixedPrefix`＋Prompt Caching を最大限に効かせたうえで、集約された指摘一覧から Wave 1 の 1 クリック修正案生成へシームレスに接続する。
+
+**設計**
+1. **ジョブモデル・対象範囲・キャッシュ最適化順（`crates/scn-core/src/ai/batch.rs` 新設）**
+   - **`SceneJob` と `ProjectJob` の明確分離**：
+     - **シーン単位バッチ対象（`SceneJob`）**：`runnable` かつ `needs_scene`（`ContextItem::Scene` または `PreviousSummaries`）かつ `output ∈ {Findings, Summary}` のタスク（組み込みの `tone_check`・`setting_check`・`wording_check`・`scene_summary`、および条件を満たすカスタムタスク）。
+     - **作品全体 1 回点検（`ProjectJob`）**：`thin_branches`（`context` に `scene` も `previous_summaries` も持たない）はシーンごとに繰り返さず、`BatchScope::Project` のときだけ選べる **1 回実行（`scene: None`）** の独立ジョブとして扱う（既存テンプレートは無変更）。
+   - **対象範囲（`BatchScope`）**：
+     - `Chapter { file: String }`：指定章内の全シーン（本文順）
+     - `Route { route: Option<String>, include_common: bool }`：IR 順の `scene.meta.route` 厳密一致（`plot.rs` の `start_route` 規則と統一し、共通／未設定ルート単独指定にも対応・存在しないルート名は拒否）
+     - `Project`：作品内の全シーン（章・本文順）
+     - 計画時に **重複シーン ID・重複タスク ID を拒否** する。
+   - **未保存入力の安全方針**：
+     - 計画時に対象章に未保存編集または未解決コンフリクトがある場合は、保存してから実行するよう明示して拒否する（`ai_auto` と整合し、書きかけバッファの送信や `.cache/summaries.json` への未保存ハッシュ記録を防ぐ）。実行開始後の通常編集はロックせず、後から編集されたシーンの結果は画面上で陳腐化バッジ表示する。
+   - **実行順とキャッシュ最大化（`Summary` 先行・タスク外側 × シーン内側）**：
+     - 複数タスク選択時は **`TaskOutput::Summary` を最優先に並べ**、続いて各 `Findings` タスクを **タスク外側 × シーン内側**、最後に任意の `ProjectJob` を実行する。
+     - 各シーンの要約は完了ごとに **`upsert_summary`** で必ず `.cache/summaries.json` へ永続化する。メモリ上の `sources.summaries` は、そのタスクが `{SceneSummaries, ChapterSummaries, RouteSummaries}` のいずれかを使う間は凍結してプレフィックスを保ち、**タスク境界で必ず最新へ再読込**する（後続の `setting_check` が直前に生成した最新要約を参照できる）。
+     - `RunOptions` に `pub cache_prefix: bool`（既定 `false`、`ai_batch_run`・`ai_summarize` で `true`）を追加し、`Compact` フォールバック時でも `AssembleOptions::for_connection_batch` により Anthropic `cache_control` を効かせる。各ジョブの実効 `fixed_prefix` と実測キャッシュ使用量を記録し、長大シーンの個別 `Compact` 降格も透過表示する。
+2. **プラン固定確認・チェックポイント・厳格な途中再開（`.cache/ai-batch-state.json`）**
+   - **`ai_batch_plan` による不変プラン登録**：
+     - `(session_id, scope, task_ids, options, resume)` を検証し、確定した順序付きジョブ列・各タスクの `execution_signature`・各ジョブの **`input_digest`（組み立て済み文脈＋タスク定義＋`execution_signature`＋行 ID 集合ハッシュ）**・再利用スキップ件数を算出し、一意の `plan_id` を発行してバックエンドへ保持する。
+     - `ai_batch_run` は `plan_id` と `confirmed_cloud`（`task_id\t<execution_signature>` 形式）を受け取り、プラン発行時からの作品／設定の乖離があれば送信前に拒否する。
+   - **チェックポイント永続化（`BatchCheckpoint`、`cache.rs` 経由）**：
+     - 生の `unread` 文字列や生 URL／CLI 絶対パスは保存しない。各項目は `task_id`・`scene_id`・`file`・`scene_title`・`scene_hash`・`input_digest`・`execution_signature`・`model`・`role`・`status`（`Done` / `Skipped` / `Failed { code, message }`）・`findings`（行 ID・シーン・重さ・メッセージ・対象行抜粋、上限付き）・`summary_updated`・`usage`・`repaired` を保持する。
+   - **厳格な再開検証と読取不能 fail-closed**：
+     - 再開時はチェックポイントに保存された `(scope, task_ids, options)` を復元する（設定を変えた場合は新規バッチとして実行）。
+     - 既存アイテムがスキップされるのは **`status == Done` かつ 現在の `input_digest` が完全一致（かつ `Summary` タスクは `.cache/summaries.json` に一致する最新要約が実在）** するときだけ。キャラ口調設定・用語・プロンプト・行 ID・モデル／`effort` のいずれかが変わったジョブは自動再実行する。
+     - 読取不能な指摘応答（`findings.is_empty() && !unread.is_empty()`・拒否・途中切れ・修復失敗）や欠落要約は絶対に `Done` にせず `Failed` として記録し、再開時に必ず再実行する。
+3. **プロセス全体排他・エラー停止規則・差分進捗イベント（`app/src-tauri/src/ai_batch.rs` 新設）**
+   - **プロセス全体の排他制御と `ai_auto` との相互排他**：
+     - `AppState` にプロセス全体で 1 つの `batch: Mutex<Option<BatchRunning>>`（`root`・`batch_id`・`owner`・`run`、RAII ドロップガード付き）を設け、`"main"` と `AI_WINDOW` の同時バッチ起動を完全に禁止する。
+     - 固定ロック順（`auto` → `batch`）で **相互排他**：バッチは同一 `root` のあらゆる `ai_auto`（通常／ブランチとも）実行中を拒否し、`ai_auto` も同一 `root` のバッチ実行中を拒否する。毎チェックポイント書込前に `batch_id` 一致を検証する。
+   - **エラー継続／停止ポリシー**：
+     - 致命／設定／認証エラー（`Auth`・`NoKey`・`CloudNotAllowed`・`Insecure`・`Connect`・`Cancelled`・途中での設定／`execution_signature` 変化）は **即座にバッチ停止**（完了済み分を保持）。
+     - 単一シーン固有の失敗（`Context` 予算超過・`ThinkingOnly`・読取不能・単発 `Http`/`Timeout`）は該当ジョブを `Failed` 記録して次シーンへ継続し、**連続 3 回の `Http`/`Timeout` でサーキットブレーカー停止**する。
+   - **軽量差分進捗イベント（`ai-batch-progress`）**：
+     - `{ session_id, batch_id, run, seq, completed, total, active_job, totals, latest_item_summary }` の差分のみを送信し、完全な指摘一覧は `ai_batch_load(expected_session_id)`（ページング／フィルタ対応）で安全に取得する。
+4. **一括バッチ点検 UI と Wave 1 修正動線接続（`app/src/ai/BatchInspectPanel.tsx` 新設・`AiScreen.tsx`）**
+   - 進捗バー・リアルタイム キャッシュヒット率・キャンセル・「前回の設定で再開」／「やり直す」を提供。
+   - 集約指摘一覧は現行本文に対して毎回位置再解決（変更・移動・削除された行は陳腐化バッジ表示）し、重さ・タスク・章／シーンで絞り込み、各カードにジャンプ・閉じる・**Wave 1 の `<FindingFixDrawer />`（1 クリック修正案生成 → 比較 → 採用 → 1 手 Undo）** を直結する。
+   - 「エディタの表示へ反映」は `AiWindowMutation { kind: "findings" }` 経由で `AI_WINDOW` からも `"main"` エディタへ同期し、問題 0 件で再点検完了したシーンの古い指摘も確実にクリアする。
+
+**完了条件**
+- [x] `SceneJob` vs `ProjectJob`（`thin_branches` 1 回実行）・`BatchScope`（章／ルート［`None` 含む・未知拒否］／全体・重複 ID 拒否・未保存章拒否）・`Summary` 先行＋タスク境界要約再読込＋`RunOptions.cache_prefix` による `Compact` 時キャッシュ維持の Rust テストがある
+- [x] `plan_id` 拘束確認・`input_digest` 再開照合（設定DB／行ID／モデル変更時の再実行）・読取不能応答の `Failed` 記録・致命エラー即停止／連続 3 回サーキットブレーカー・プロセス全体排他＆`ai_auto` 相互排他の Rust 結合テストがある
+- [x] 差分進捗・リアルタイム キャッシュ率・陳腐化再解決・`FindingFixDrawer` 接続・`AI_WINDOW` からの冪等指摘同期（0 件シーンの古い指摘クリア含む）のフロントテストが通る
+
+---
+
+## Wave 2 設計判断（着工前確認項目 → 合意後に D104 へ記録）
+
+3 者並列 `/tri-review`（Gemini・Codex・Claude）の指摘を反映したうえで、Wave 2 着工前に以下の **5 点** を確認したい（すべて推奨案で進めてよいか）：
+
+1. **役割別プロファイル（`T6-07`）の構成・優先順位・安全ガード**
+   - **推奨案**：`ai.toml` に 3 役割（`fast`［高速］／`writing`［執筆］／`precise`［精密］）の不変オーバーレイ（`connection`・任意 `model`［`expected_via`/`expected_provider` 紐づけで API⇔CLI 切替時の誤送信を fail-closed 検知］・3 状態 `effort`［`inherit`/`off`/`low`/`medium`/`high`］・任意トークン上限）を追加する。優先順位は **「タスク個別上書き（接続先または役割・両指定は fail-closed） → 全タスク一括固定（`active_connection`） → 役割プロファイル（設定済み時） → タスク定義 → 既定 → 自動フォールバック」** とし、送信無効クラウドのフォールバック保護も複合ケース含め強化する。クラウドを役割へ割り当てる際は切り替わる `local` タスク一覧を環境設定へ明示する。
+   - **代替案**：役割プロファイルを全タスク一括固定（`active_connection`）より優先する。
+2. **実行履歴永続化（`.cache/ai-history.json`、`T6-08`）の上限・プライバシー境界・再採用方式**
+   - **推奨案**：専用の安全永続化層（`cache.rs`：作品内含む一切のシンボリックリンク拒否・オーナートークン付きロック・ロック内再読込・必須 `sync_all`；既存 `store_summary` も `upsert_summary` へ刷新）で **最大 100 件かつ全体 4 MiB**（単一ペイロード 256 KiB 超は途中切り詰めせず `payload_omitted` のメタ専用）を保持する。生 `route` 文字列・思考文 `<think>`・生 `unread`・認証情報付き URL／CLI 絶対パスは一切保存せず、検証済み `HistoryTarget` と全構造化 `HistoryPayload`（`Concept`/`Entries`/`PlotAt` 含む）をオンデマンド読込（`ai_history_list`＋`ai_history_get`）する。破損 JSON は無断上書きせず非致命通知＋明示消去で保護する。
+   - **代替案**：メタ情報（モデル・トークン・件数）のみ永続化し、過去提案の再採用は持たない。
+3. **複数モデル並列比較（`T6-09`）の対象範囲・スナップショット固定・採用整合**
+   - **推奨案**：独立コントローラ `useAiCompare` で **2〜3 スロット**を並列実行（ワークベンチ単体比較は `(scene?, route?)` で完結するタスク、文脈必須タスクは `EditorAiPanel`/`CharacterWorkbench`/`PlotWorkbench`/`FindingFixDrawer` から凍結コンテキスト引き継ぎで起動）。単一バックエンドスナップショットから全スロットの権限・キー・ダイジェストを送信前に一括検証し、実行中は **無条件に副作用ゼロ** を強制する。合わせて既存採用コマンド（`write_ai_draft`・`set_scene_summary`［採択要約でキャッシュを正しく同期］・`write_ai_skeleton`・`write_plot_draft`・`add_ai_ideas`）へ `expected_session_id`・Undo 返却・`AI_WINDOW` バックエンド未保存検証を整備する。
+   - **代替案**：並列比較を 2 スロット固定・テキスト提案系（言い換え・続き・下書き）のみに限定する。
+4. **一括バッチ点検（`T6-10`）のジョブ分離・キャッシュ順・再開条件・エラー規則**
+   - **推奨案**：シーン単位の `SceneJob`（`tone_check`・`setting_check`・`wording_check`・`scene_summary`・カスタム）と作品全体 1 回実行の `ProjectJob`（`thin_branches`、`Project` 範囲のみ）を明確分離し、**`Summary` 先行 → `Findings`（タスク外側×シーン内側）→ `ProjectJob`** の順＋`RunOptions.cache_prefix` でキャッシュヒット率を最大化する。`ai_batch_plan` の不変 `plan_id`＋`task\t<execution_signature>` で確認し、`.cache/ai-batch-state.json` にはジョブごとの `input_digest`（本文・設定DB・行ID・プロンプト・モデル／`effort` を含む）を記録して未変更かつ正常 `Done` のみ再開スキップ（読取不能応答は `Failed` 扱い）。致命／認証エラーは即停止、単一シーン失敗は記録継続（連続 3 回通信失敗で自動停止）。集約指摘は `AI_WINDOW` からも `"main"` エディタへ同期し、その場で Wave 1 の `FindingFixDrawer` へ接続する。
+   - **代替案**：チェックポイントをメモリ内のみに持ち、アプリ再起動後の途中再開は行わない。
+5. **バッチ点検の入力条件と同時実行排他（`T6-10`）**
+   - **推奨案**：バッチ計画時に対象章へ未保存編集がある場合は保存を促して拒否（書きかけバッファの送信や未保存ハッシュの要約キャッシュ汚染を防止；開始後の通常編集はロックせず編集されたシーンの結果へ陳腐化バッジを表示）。バッチ実行は **プロセス全体（`"main"`＋`AI_WINDOW` 共通）で 1 本に排他** し、`ai_auto`（通常・ブランチ双方）とも相互排他する。
+   - **代替案**：未保存バッファのままバッチ点検を実行し、実行中はエディタ保存も全面ロックする。
+
+---
+
+## Wave 3 概要仕様（Wave 2 完了後に詳細仕様と設計判断を別途確定）
 
 - **T6-11 キャラ設定・用語集つきの AI 多言語翻訳**
   - 前提基盤として `crates/scn-core/src/i18n.rs` を拡張し、① 台詞・地の文・選択肢問いかけ・選択肢表示文の正規化原文ハッシュ関数、② `{ text, source_hash }` の構造化読み書き API（手動編集時にも `source_hash` を正しく更新し、既存プレーン訳を「未計測ベースライン」として区別）、③ 言語別の翻訳出自記録を整備する。

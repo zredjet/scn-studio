@@ -7,11 +7,13 @@ use serde::Serialize;
 
 use super::{
     ANTHROPIC, ANTHROPIC_BASE_URL, ANTHROPIC_CONTEXT_TOKENS, CLI_CONTEXT_TOKENS, CLOUD_CONNECTION,
-    DEFAULT_CONNECTION, DEFAULT_CONTEXT_TOKENS, DEFAULT_LOCAL_BASE_URL, Effort, MachineSettings,
-    OPENAI_COMPATIBLE, Provider, Via,
+    DEFAULT_CONNECTION, DEFAULT_CONTEXT_TOKENS, DEFAULT_LOCAL_BASE_URL, Effort, EffortOverride,
+    MachineSettings, ModelRole, OPENAI_COMPATIBLE, Provider, RoleProfile, RunTargetOverride, Via,
+    broken_connection_error, non_empty_str,
 };
 use crate::ai::cli_common::validate_cli_model;
 use crate::ai::context::TokenBudget;
+use crate::ai::keys::KeyStore;
 use crate::ai::schema::{effective_output_schema, effective_output_schema_for_output};
 use crate::ai::task::{AiTask, TaskOutput};
 use crate::project::{AiConnectionDecl, Settings};
@@ -96,6 +98,36 @@ impl Connection {
                 cli_via.name()
             ),
         }
+    }
+
+    /// 実行条件の非可逆フィンガープリント（行き先・接続先名・モデル・考える量・トークン上限・構造化出力を含む。T6-07〜T6-10、D104）。
+    /// 生 URL のクエリ／認証情報や CLI 絶対パスを `.cache/` に書かずに設定変化を厳密検知する。
+    pub fn execution_signature(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let dest = self.destination();
+        let effort = self.effort.map_or("", Effort::name);
+        let ctx = self.context_tokens.to_string();
+        let out = self.budget().output().to_string();
+        let structured = if self.structured_output { "1" } else { "0" };
+        let cloud = if self.cloud { "1" } else { "0" };
+        for part in [
+            self.name.as_str(),
+            self.provider.name(),
+            self.via.name(),
+            self.base_url.as_str(),
+            dest.as_str(),
+            cloud,
+            effort,
+            ctx.as_str(),
+            out.as_str(),
+            structured,
+        ] {
+            for b in part.bytes().chain(std::iter::once(0x1f)) {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("sig-{hash:016x}")
     }
 }
 
@@ -399,4 +431,169 @@ pub fn reject_placeholder_model(conn: Connection) -> Result<Connection, String> 
         ));
     }
     Ok(conn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_overlay(
+    mut base: Connection,
+    model_override: Option<&str>,
+    expected_via: Option<Via>,
+    expected_provider: Option<Provider>,
+    effort_override: EffortOverride,
+    context_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    owner_label: &str,
+) -> Result<Connection, String> {
+    if let Some(model) = non_empty_str(model_override) {
+        let Some(via) = expected_via else {
+            return Err(format!(
+                "{owner_label} のモデル「{model}」に呼び方（expected_via）の記録がありません（環境設定でモデルを選び直します）"
+            ));
+        };
+        if via != base.via {
+            return Err(format!(
+                "{owner_label} のモデル「{model}」は呼び方 {} 向けに設定されていますが、接続先「{}」は現在 {} です（環境設定でモデルを選び直します）",
+                via.name(),
+                base.name,
+                base.via.name()
+            ));
+        }
+        if base.via == Via::Api {
+            let Some(provider) = expected_provider else {
+                return Err(format!(
+                    "{owner_label} のモデル「{model}」に種類（expected_provider）の記録がありません（環境設定でモデルを選び直します）"
+                ));
+            };
+            if provider != base.provider {
+                return Err(format!(
+                    "{owner_label} のモデル「{model}」は種類 {} 向けに設定されていますが、接続先「{}」は現在 {} です（環境設定でモデルを選び直します）",
+                    provider.name(),
+                    base.name,
+                    base.provider.name()
+                ));
+            }
+        }
+        base.model = model.to_owned();
+    }
+    if base.model.is_empty() && !base.via.is_cli() {
+        return Err(format!(
+            "{owner_label}（接続先「{}」）に model がありません（環境設定の「AIの接続」で設定します）",
+            base.name
+        ));
+    }
+    if base.via.is_cli() {
+        validate_cli_model(&base.model).map_err(|e| format!("{owner_label}：{e}"))?;
+    }
+    base = reject_placeholder_model(base)?;
+    base.effort = effort_override.apply(base.effort);
+    if let Some(ctx) = context_tokens.filter(|&n| n > 0) {
+        base.context_tokens = ctx;
+    }
+    if let Some(out) = output_tokens.filter(|&n| n > 0) {
+        base.output_tokens = Some(out);
+    }
+    Ok(base)
+}
+
+/// 接続先宣言に役割プロファイルの不変オーバーレイを重ねて解決する（`machine.connections` は一切変更しない。T6-07、D104）。
+pub fn resolve_with_role_overlay(
+    decl: &AiConnectionDecl,
+    machine: &MachineSettings,
+    role: ModelRole,
+    profile: &RoleProfile,
+) -> Result<Connection, String> {
+    let base = resolve_for_models(decl, machine)?;
+    let owner_label = format!("役割「{}」", role.label());
+    apply_overlay(
+        base,
+        profile.model_override(),
+        profile.expected_via,
+        profile.expected_provider,
+        profile.effort,
+        profile.context_tokens,
+        profile.output_tokens,
+        &owner_label,
+    )
+}
+
+/// 並列比較などの明示ターゲット指定（役割または接続先＋モデル／考える量）を fail-closed で解決する（T6-09、D104）。
+pub fn resolve_target_override(
+    settings: &Settings,
+    machine: &MachineSettings,
+    keys: Option<&dyn KeyStore>,
+    target: &RunTargetOverride,
+) -> Result<(Connection, Option<ModelRole>), String> {
+    let decls = effective_decls_for(settings);
+    let (conn, role) = match target {
+        RunTargetOverride::Role { role } => {
+            let Some(profile) = machine.role_profile(*role) else {
+                return Err(format!(
+                    "役割「{}」に接続先が割り当てられていません（環境設定の「AIの接続」で設定します）",
+                    role.label()
+                ));
+            };
+            let Some(name) = profile.connection_name() else {
+                return Err(format!("役割「{}」に接続先がありません", role.label()));
+            };
+            if settings.broken_ai.iter().any(|b| b == name) {
+                return Err(broken_connection_error(name));
+            }
+            let decl = decls.iter().find(|d| d.name == name).ok_or_else(|| {
+                format!(
+                    "役割「{}」に選んだ接続先「{name}」がこの作品にありません（環境設定で選び直します）",
+                    role.label()
+                )
+            })?;
+            (
+                resolve_with_role_overlay(decl, machine, *role, profile)?,
+                Some(*role),
+            )
+        }
+        RunTargetOverride::Connection {
+            connection,
+            model,
+            expected_via,
+            expected_provider,
+            effort,
+            context_tokens,
+            output_tokens,
+        } => {
+            let name = connection.trim();
+            if name.is_empty() {
+                return Err("比較する接続先を選んでください".to_owned());
+            }
+            if settings.broken_ai.iter().any(|b| b == name) {
+                return Err(broken_connection_error(name));
+            }
+            let decl = decls
+                .iter()
+                .find(|d| d.name == name)
+                .ok_or_else(|| format!("接続先「{name}」がこの作品にありません"))?;
+            let base = resolve_for_models(decl, machine)?;
+            let conn = apply_overlay(
+                base,
+                model.as_deref(),
+                *expected_via,
+                *expected_provider,
+                *effort,
+                *context_tokens,
+                *output_tokens,
+                &format!("接続先「{name}」"),
+            )?;
+            (conn, None)
+        }
+    };
+    if conn.cloud && !conn.allowed {
+        return Err(crate::ai::client::AiError::CloudNotAllowed(conn.name).to_string());
+    }
+    if conn.needs_key()
+        && let Some(store) = keys
+    {
+        match store.get(&conn.endpoint) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(crate::ai::client::AiError::NoKey(conn.name).to_string()),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok((conn, role))
 }

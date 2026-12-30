@@ -5,14 +5,73 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Effort, MACHINE_SETTINGS_FILE, Provider, Via, non_empty, non_empty_str};
+use super::{
+    Effort, EffortOverride, MACHINE_SETTINGS_FILE, ModelRole, Provider, Via, non_empty,
+    non_empty_str,
+};
+
+fn deserialize_roles<'de, D>(deserializer: D) -> Result<BTreeMap<ModelRole, RoleProfile>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // 未知の役割キー（将来版の未知フィールドや未知列挙値を含む）があっても ai.toml 全体の読み込みを壊さない（前方互換。T6-07、D104）。
+    let raw = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        if let Some(role) = ModelRole::parse(&k) {
+            let profile: RoleProfile = v.try_into().map_err(serde::de::Error::custom)?;
+            out.insert(role, profile);
+        }
+    }
+    Ok(out)
+}
+
+/// 役割別モデルプロファイル（不変の実行時オーバーレイ。T6-07、D104）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleProfile {
+    /// 使う接続先の名前（`local` / `cloud` / 作品固有 `[ai.<名前>]`）。空・None なら未割当。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// 役割専用のモデル名オーバーレイ（空・None なら接続先のモデルをそのまま使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `model` を保存した時点の接続先の呼び方（API⇔CLI 切替時のモデル誤送信を fail-closed 検知）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_via: Option<Via>,
+    /// `model` を保存した時点の接続先の種類（OpenAI 互換⇔Anthropic 切替時の誤送信を検知）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_provider: Option<Provider>,
+    /// 役割専用の考える量（Inherit / Off / Low / Medium / High）。
+    #[serde(default, skip_serializing_if = "EffortOverride::is_inherit")]
+    pub effort: EffortOverride,
+    /// 任意：モデル差し替え時に接続先と異なる文脈長が必要な場合の上書き。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// 任意：モデル差し替え時に接続先と異なる返す分の上限が必要な場合の上書き。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+}
+
+impl RoleProfile {
+    pub fn connection_name(&self) -> Option<&str> {
+        non_empty_str(self.connection.as_deref())
+    }
+
+    pub fn model_override(&self) -> Option<&str> {
+        non_empty_str(self.model.as_deref())
+    }
+
+    pub fn is_assigned(&self) -> bool {
+        self.connection_name().is_some()
+    }
+}
 
 /// 端末の設定（アプリの設定のフォルダの `ai.toml`）。チームで共有しないものだけを持つ。キーは持たない。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSettings {
-    /// この端末で、すべてのタスクに一括で使う接続先の名前（無ければタスク定義どおり。D093）。
+    /// この端末で、すべてのタスクに一括で使う接続先の名前（無ければ役割またはタスク定義どおり。D093・D104）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_connection: Option<String>,
     /// 接続先の名前ごとの上書き（すべての作品フォルダに効く）。
@@ -20,7 +79,14 @@ pub struct MachineSettings {
     pub connections: BTreeMap<String, Override>,
     #[serde(default)]
     pub cloud: CloudSettings,
-    /// タスクの名前ごとの接続先の上書き（すべての作品フォルダに効く。T4-1）。
+    /// 用途別の役割モデルプロファイル（高速／執筆／精密。T6-07、D104）。
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_roles"
+    )]
+    pub roles: BTreeMap<ModelRole, RoleProfile>,
+    /// タスクの名前ごとの接続先または役割の上書き（すべての作品フォルダに効く。T4-1・T6-07）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tasks: BTreeMap<String, TaskOverride>,
 }
@@ -138,22 +204,35 @@ impl Override {
     }
 }
 
-/// この端末での、タスクの接続先の上書き（T4-1）。
+/// この端末での、タスクの接続先または役割の上書き（T4-1・T6-07、D104）。
+/// `model` と `role` は排他であり、同時指定は読み込み・解決時に fail-closed エラーとする。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskOverride {
     /// 接続先の名前（`[ai.<名前>]`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// 役割プロファイル（`fast` / `writing` / `precise`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ModelRole>,
 }
 
-/// タスクの接続先をどこで決めたか（T4-1、D093）。
+/// 正規化されたタスク個別上書き（接続先または役割）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskTargetOverride<'a> {
+    Connection(&'a str),
+    Role(ModelRole),
+}
+
+/// タスクの接続先をどこで決めたか（T4-1、D093、T6-07、D104）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskConnectionSource {
-    /// この端末のタスク個別の上書き（`[tasks.<id>]`）。
+    /// この端末のタスク個別の上書き（`[tasks.<id>]`：接続先または役割）。
     Machine,
     /// この端末の全タスク一括の接続先（`active_connection`）。
     Global,
+    /// この端末の役割別プロファイル（`[roles.<role>]`。T6-07、D104）。
+    Role,
     /// タスク定義の接続先が未設定だったため、設定済みの接続先へ自動で切り替えた。
     Fallback,
     /// タスクの定義の `model`。
@@ -259,30 +338,110 @@ impl MachineSettings {
             .and_then(|t| non_empty_str(t.model.as_deref()))
     }
 
-    /// 有効なタスク個別の上書き件数（空文字のエントリは数えない）。
+    /// 正規化したタスク個別の役割上書き（T6-07、D104）。
+    pub fn task_role_override(&self, task: &str) -> Option<ModelRole> {
+        self.tasks.get(task).and_then(|t| t.role)
+    }
+
+    /// タスク個別の上書きを排他チェック付きで返す（接続先と役割の同時指定は fail-closed エラー）。
+    pub fn task_override(&self, task: &str) -> Result<Option<TaskTargetOverride<'_>>, String> {
+        let Some(over) = self.tasks.get(task) else {
+            return Ok(None);
+        };
+        let model = non_empty_str(over.model.as_deref());
+        match (model, over.role) {
+            (Some(_), Some(_)) => Err(format!(
+                "AIの端末設定 [tasks.{task}] に接続先（model）と役割（role）が同時に指定されています（どちらか一方にします）"
+            )),
+            (Some(conn), None) => Ok(Some(TaskTargetOverride::Connection(conn))),
+            (None, Some(role)) => Ok(Some(TaskTargetOverride::Role(role))),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// 有効なタスク個別の上書き件数（接続先上書きと役割上書きの双方を数える。T6-07、D104）。
     pub fn task_override_count(&self) -> usize {
         self.tasks
             .values()
-            .filter(|t| non_empty_str(t.model.as_deref()).is_some())
+            .filter(|t| non_empty_str(t.model.as_deref()).is_some() || t.role.is_some())
             .count()
     }
 
-    /// タスク個別の接続先の上書きをすべて解除する（D093）。
+    /// タスク個別の接続先・役割の上書きをすべて解除する（D093・D104）。
     pub fn clear_task_connections(&mut self) {
         self.tasks.clear();
     }
 
-    /// タスクの接続先の上書きを置き換える。空なら上書きをやめる（T4-1）。
+    /// タスクの接続先の上書きを置き換える。空なら上書きをやめる（役割上書きは排他解除。T4-1・T6-07）。
     pub fn set_task_connection(&mut self, task: &str, connection: Option<&str>) {
         match non_empty(connection) {
             Some(model) => {
-                self.tasks
-                    .insert(task.to_owned(), TaskOverride { model: Some(model) });
+                self.tasks.insert(
+                    task.to_owned(),
+                    TaskOverride {
+                        model: Some(model),
+                        role: None,
+                    },
+                );
             }
             None => {
                 self.tasks.remove(task);
             }
         }
+    }
+
+    /// タスクの役割の上書きを置き換える。None なら上書きをやめる（接続先上書きは排他解除。T6-07、D104）。
+    pub fn set_task_role(&mut self, task: &str, role: Option<ModelRole>) {
+        match role {
+            Some(role) => {
+                self.tasks.insert(
+                    task.to_owned(),
+                    TaskOverride {
+                        model: None,
+                        role: Some(role),
+                    },
+                );
+            }
+            None => {
+                self.tasks.remove(task);
+            }
+        }
+    }
+
+    /// 指定した役割に割り当てられた有効なプロファイルを返す（接続先が空なら未割当とみなす）。
+    pub fn role_profile(&self, role: ModelRole) -> Option<&RoleProfile> {
+        self.roles.get(&role).filter(|p| p.is_assigned())
+    }
+
+    /// 1 つ以上の役割プロファイルが有効に割り当てられているか。
+    pub fn has_active_roles(&self) -> bool {
+        self.roles.values().any(RoleProfile::is_assigned)
+    }
+
+    /// 役割プロファイルを設定・解除する。`connection` が空なら役割の割当を解除する（T6-07、D104）。
+    pub fn set_role_profile(&mut self, role: ModelRole, profile: RoleProfile) {
+        let Some(connection) = non_empty(profile.connection.as_deref()) else {
+            self.roles.remove(&role);
+            return;
+        };
+        let model = non_empty(profile.model.as_deref());
+        let (expected_via, expected_provider) = if model.is_some() {
+            (profile.expected_via, profile.expected_provider)
+        } else {
+            (None, None)
+        };
+        self.roles.insert(
+            role,
+            RoleProfile {
+                connection: Some(connection),
+                model,
+                expected_via,
+                expected_provider,
+                effort: profile.effort,
+                context_tokens: profile.context_tokens.filter(|&n| n > 0),
+                output_tokens: profile.output_tokens.filter(|&n| n > 0),
+            },
+        );
     }
 
     /// クラウドへの送信を許可する・やめる（D093、D094：既定は許可。`allowed = false` で `blocked` に入れる）。
@@ -340,6 +499,18 @@ pub fn read_machine_settings(path: &Path) -> (MachineSettings, Option<String>) {
                     if !migrated.is_empty() {
                         item.via_overrides.insert(Via::ClaudeCode, migrated);
                     }
+                }
+            }
+            // 同一タスクに model と role の両方が書かれた不整合は読み込み時に fail-closed 検知する（T6-07、D104）。
+            for (task_id, over) in &settings.tasks {
+                if non_empty_str(over.model.as_deref()).is_some() && over.role.is_some() {
+                    return (
+                        MachineSettings::default(),
+                        Some(format!(
+                            "AIの端末の設定（{}）の [tasks.{task_id}] に model と role が同時に書かれています（どちらか一方にします）",
+                            path.display()
+                        )),
+                    );
                 }
             }
             (settings, None)

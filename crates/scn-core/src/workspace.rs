@@ -702,6 +702,11 @@ impl Workspace {
         }
     }
 
+    /// まだ取り込みを決めていない外部変更（衝突）が残っているか。
+    pub fn has_pending_conflict(&self, file: &str) -> bool {
+        self.pending.contains_key(file)
+    }
+
     /// 本文のファイルを保存する。行IDの無い行に行IDを付けてから書く（D045）。本文の読み方に関わる設定を
     /// 読めないとき（[`Project::has_reading_errors`]）は付けない。足した ` ^ID` のほかは、今の中身のまま書く。
     ///

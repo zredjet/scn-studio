@@ -21,6 +21,8 @@ use crate::index::build_index;
 use crate::ir::Ir;
 use crate::project::{Entry, Project, VarType};
 
+/// シーンの要約のキャッシュファイル名（`.cache/` 内）。
+pub const SUMMARY_CACHE_FILE_NAME: &str = "summaries.json";
 /// シーンの要約のキャッシュ（作品フォルダの中。`.gitignore` で除く）。
 pub const SUMMARY_CACHE_FILE: &str = ".cache/summaries.json";
 
@@ -86,15 +88,15 @@ pub fn read_sources(root: &Path) -> ContextSources {
     let mut problems = Vec::new();
     let concept = read_optional(root, "concept.md", &mut problems);
     let style = read_optional(root, "style.md", &mut problems);
-    let summaries = match read_optional(root, SUMMARY_CACHE_FILE, &mut problems) {
-        None => SummaryCache::default(),
-        Some(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            problems.push(format!(
-                "{SUMMARY_CACHE_FILE} を読めません（{e}）。要約のキャッシュを使いません"
-            ));
-            SummaryCache::default()
-        }),
-    };
+    let summaries =
+        match super::cache::read_cache_json::<SummaryCache>(root, SUMMARY_CACHE_FILE_NAME) {
+            super::cache::CacheRead::Missing => SummaryCache::default(),
+            super::cache::CacheRead::Ok(cache) => cache,
+            super::cache::CacheRead::Corrupt(e) | super::cache::CacheRead::Error(e) => {
+                problems.push(format!("{e}。要約のキャッシュを使いません"));
+                SummaryCache::default()
+            }
+        };
     ContextSources {
         concept,
         style,
@@ -152,7 +154,97 @@ pub fn scene_source<'a>(project: &'a Project, ir: &Ir, scene: &str) -> Option<&'
     file.text.get(this.span.start..end)
 }
 
-/// 要約をキャッシュに入れて書く（シーン要約のタスクが使う）。
+/// 要約をロック保持下でトランザクション更新し、更新後の最新キャッシュ・更新前のエントリ・書き込んだエントリを返す（T6-08・T6-09、D104）。
+pub fn upsert_summary_with_prior(
+    root: &Path,
+    scene: &str,
+    source: &str,
+    summary: &str,
+) -> Result<(SummaryCache, Option<CachedSummary>, CachedSummary), String> {
+    let written = CachedSummary {
+        hash: source_hash(source),
+        summary: summary.trim().to_owned(),
+    };
+    super::cache::update_cache_json::<
+        SummaryCache,
+        (SummaryCache, Option<CachedSummary>, CachedSummary),
+    >(
+        root,
+        SUMMARY_CACHE_FILE_NAME,
+        super::cache::CorruptPolicy::RebuildDefault,
+        |disk_cache| {
+            let prior = disk_cache.scenes.insert(scene.to_owned(), written.clone());
+            Ok((true, (disk_cache.clone(), prior, written)))
+        },
+    )
+}
+
+/// 要約をロック保持下でトランザクション更新する（ロック内で再読込して単一シーンだけマージし原子的置換。T6-08、D104）。
+/// 更新後の最新キャッシュを返す。
+pub fn upsert_summary(
+    root: &Path,
+    scene: &str,
+    source: &str,
+    summary: &str,
+) -> Result<SummaryCache, String> {
+    upsert_summary_with_prior(root, scene, source, summary).map(|(cache, _, _)| cache)
+}
+
+/// 指定シーンの要約キャッシュ項目を、現在値が `expected_current` と一致する場合のみ復元または削除する（要約採用の安全な 1 手 Undo 用。T6-09、D104）。
+/// 一致して復元した場合は `Ok((true, updated))`、既に別処理で上書きされていた場合は変更せず `Ok((false, current))` を返す。
+pub fn restore_summary_entry_if_matches(
+    root: &Path,
+    scene: &str,
+    expected_current: &CachedSummary,
+    prior: Option<CachedSummary>,
+) -> Result<(bool, SummaryCache), String> {
+    super::cache::update_cache_json::<SummaryCache, (bool, SummaryCache)>(
+        root,
+        SUMMARY_CACHE_FILE_NAME,
+        super::cache::CorruptPolicy::RebuildDefault,
+        |disk_cache| {
+            if disk_cache.scenes.get(scene) != Some(expected_current) {
+                return Ok((false, (false, disk_cache.clone())));
+            }
+            match prior {
+                Some(entry) => {
+                    disk_cache.scenes.insert(scene.to_owned(), entry);
+                }
+                None => {
+                    disk_cache.scenes.remove(scene);
+                }
+            }
+            Ok((true, (true, disk_cache.clone())))
+        },
+    )
+}
+
+/// 指定シーンの要約キャッシュ項目を復元または削除する（要約採用の 1 手 Undo 用。T6-09、D104）。
+pub fn restore_summary_entry(
+    root: &Path,
+    scene: &str,
+    prior: Option<CachedSummary>,
+) -> Result<SummaryCache, String> {
+    super::cache::update_cache_json::<SummaryCache, SummaryCache>(
+        root,
+        SUMMARY_CACHE_FILE_NAME,
+        super::cache::CorruptPolicy::RebuildDefault,
+        |disk_cache| {
+            match prior {
+                Some(entry) => {
+                    disk_cache.scenes.insert(scene.to_owned(), entry);
+                }
+                None => {
+                    disk_cache.scenes.remove(scene);
+                }
+            }
+            Ok((true, disk_cache.clone()))
+        },
+    )
+}
+
+/// 要約をキャッシュに入れて書く（互換ラッパー：ロック内再読込マージの [`upsert_summary`] へ委譲し、
+/// 呼び出し元の `cache` もコミット済み内容へ同期する）。
 pub fn store_summary(
     root: &Path,
     cache: &mut SummaryCache,
@@ -160,19 +252,9 @@ pub fn store_summary(
     source: &str,
     summary: &str,
 ) -> Result<(), String> {
-    cache.scenes.insert(
-        scene.to_owned(),
-        CachedSummary {
-            hash: source_hash(source),
-            summary: summary.trim().to_owned(),
-        },
-    );
-    let text = serde_json::to_string_pretty(cache).map_err(|e| e.to_string())?;
-    let path = root.join(SUMMARY_CACHE_FILE);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}：{e}", dir.display()))?;
-    }
-    std::fs::write(&path, format!("{text}\n")).map_err(|e| format!("{}：{e}", path.display()))
+    let committed = upsert_summary(root, scene, source, summary)?;
+    *cache = committed;
+    Ok(())
 }
 
 /// 要約の出どころ。

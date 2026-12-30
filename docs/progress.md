@@ -44,6 +44,29 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ6 Wave 2：役割別モデルプロファイル・実行履歴永続化・複数モデル並列比較・一括バッチ AI 点検（T6-07〜T6-10、D104、人の頼み）
+
+- フェーズ6の Wave 2（T6-07〜T6-10：`docs/plan/phase6.md`）を完了した
+- 主な変更：
+  - **T6-07（役割別モデルプロファイルと自動振り分け）**：
+    - `crates/scn-core/src/ai/connection/{machine,resolve,routing,status}.rs` に `ModelRole`（`fast` / `writing` / `precise`）・3 状態 `EffortOverride`（`inherit` / `off` / `low` / `medium` / `high`）・`RoleProfile`（`expected_via`/`expected_provider` 紐づけによる API⇔CLI 切替時の誤送信 fail-closed 検知）・`TaskOverride.role`（`model` との同時指定 fail-closed）・`default_role_for_task`（全 29 組み込み＋カスタムタスク分類）・不変オーバーレイ合成・`Connection::execution_signature()` を実装。送信無効クラウド×仮モデル複合ケースの非フォールバック保護も強化
+    - `app/src-tauri/src/ai/connections.rs` に `set_ai_role_profile`・`set_ai_task_connection`（接続先／役割両対応）・`ai_connections` / `ai_tasks` への役割状態返却を実装し、フロント `RoleProfilesSection.tsx`・`PreferencesScreen.tsx`・`TitleBar.tsx`・`AiScreen.tsx`・`QuickRun.tsx`・`AutoPanel.tsx` で 3 役割設定・クラウド切替警告・タスク別役割上書き・`execution_signature` による下見無効化を統合
+  - **T6-08（AI 実行履歴の永続化 `.cache/ai-history.json` と安全再採用）**：
+    - `crates/scn-core/src/ai/cache.rs` を新設し、OS ファイルロック（`File::try_lock`）＋シンボリックリンク／非通常ファイル拒否＋16 MiB 防御上限＋`sync_all` 必須＋Windows リトライ付き原子的置換を実装。既存の `store_summary` もロック内再読込マージの `upsert_summary` / `upsert_summary_with_prior` / `restore_summary_entry_if_matches`（CAS 復元）へ刷新
+    - `crates/scn-core/src/ai/history.rs` を新設し、最大 100 件・全体 4 MiB（整形後サイズ実測）・256 KiB 超非切り詰め（`payload_omitted`）・ホワイトリスト投影 `HistoryTarget`＋全 17 種構造化 `HistoryPayload`・破損保護・`<think>`/URL 資格情報/絶対パス除去サニタイザ・現行本文への指摘位置再解決（`line_hash`＋`scene_hash` 照合・`re_resolve_impact_findings`）を実装
+    - `app/src-tauri/src/ai/history.rs`（`ai_history_list` / `ai_history_get` / `ai_history_delete` / `ai_history_clear`＋`ai-history-changed` 通知）とフロント `useAiHistory.ts`・`HistoryView.tsx` でオンデマンド詳細・トークン／キャッシュ統計・出力種別ごとの安全再採用（`blockDirty`・1 手 Undo・`Concept`/`Entries` 非自動書込・`"selection"` コピー専用）を提供
+  - **T6-09（複数モデル並列比較）**：
+    - `app/src-tauri/src/ai/compare.rs`（`ai_compare_prepare`・`ai_compare_run_slot`）を新設し、単一スナップショット凍結＋全スロット一括プリフライト（1 スロット不備で比較開始抑止・`compare_id: null`）＋無条件副作用ゼロ＋実行時ライブ設定／権限再検証を実装。既存採用コマンド（`write_ai_draft`・`set_scene_summary`［採択要約キャッシュ一致＋CAS Undo］・`write_ai_skeleton`・`write_plot_draft`・`add_ai_ideas`）へ `expected_session_id`・Undo 情報返却・`AI_WINDOW` 未保存／競合拒否を整備
+    - フロント `compare.ts`・`useAiCompare.ts`・`ComparePanel.tsx`・`AiScreen.tsx`・`EditorAiPanel.tsx` で 2〜3 スロット独立ストリーミング・個別／一括キャンセル・CSS Container Queries 横並び・排他採用状態マシン（同一スロット内複数項目連続採用＋他スロットロック・1 手 Undo 解除）・`AiWindowMutation { kind: "findings" }` による別窓→メインエディタ同期を実装
+  - **T6-10（章・ルート・作品全体の一括バッチ AI 点検）**：
+    - `crates/scn-core/src/ai/batch.rs` を新設し、`SceneJob`（`tone_check`/`setting_check`/`wording_check`/`scene_summary`/カスタム）と `ProjectJob`（`thin_branches` 作品全体のみ 1 回）の分離、`Summary` 先行 → `Findings`（タスク外側×シーン内側）→ `ProjectJob` 順＋`RunOptions.cache_prefix` による `FixedPrefix`/Anthropic キャッシュ最大化、`input_digest`＋単調 `revision` 付きチェックポイント（`.cache/ai-batch-state.json`）厳格再開、読取不能／拒否／途中切れ／空応答の `Failed` 記録、致命エラー即停止＋連続 3 回一過性エラーでのサーキットブレーカーを実装
+    - `app/src-tauri/src/ai_batch.rs`（`ai_batch_plan`・`ai_batch_run`・`ai_batch_load`・`ai_batch_clear`＋`ai-batch-progress`/`ai-batch-changed`）と `AppState.batch`（プロセス全体 1 本排他・固定ロック順 `auto` → `batch` による `ai_auto` 相互排他・凍結スナップショット検証）およびフロント `batch.ts`・`useAiBatch.ts`・`BatchInspectPanel.tsx` で進捗・リアルタイム キャッシュ効率・途中再開・集約指摘フィルタ・Wave 1 `<FindingFixDrawer />` 直結・問題解消シーンの古い指摘クリアを実装
+  - 品質レビュー（`/tri-review`：Rust コア／Tauri とフロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust コア**：`cache.rs` の OS `File::try_lock` 化・非通常ファイル／16 MiB 上限・Windows `ResourceBusy` リトライ、`context.rs` の `upsert_summary_with_prior`/`restore_summary_entry_if_matches` CAS、`machine.rs` の未知 `[roles]` 耐性、`resolve.rs`/`status.rs` の `execution_signature` 網羅・非空 `model_override` の `expected_via`/`expected_provider` 必須化・`base_machine` 基準 `local_task_names`、`run.rs` の `content_digest` 拡充（非 JSON タスクの `structured_output` 不変条件維持）・`enforce_digest` 強制・致命修復エラー伝播、`auto.rs` の完全 `Usage` 蓄積、`history.rs` の `<think>`/URL/パス除去サニタイザ・`line_hash`/`scene_hash`・`re_resolve_impact_findings`・`schema_version == 1` 厳格化・整形後 4 MiB 実測、`batch.rs` の `concept_questions`/`plot_review` 除外・`thin_branches` 厳格化・`revision` CAS・`Summary` 先行時の下流再利用延期・全ジョブ `pre_send_digest`・拒否/途中切れ/空応答 `Failed` 化・非一過性 `Server` と連続カウンタリセット
+    - **Tauri バックエンド**：`state.rs` の最古 eviction・`compute_project_fingerprint`/`compute_non_summary_sources_fingerprint`・`refuse_stale_ai_window_story_write` 強化、`connections.rs` の `confirm_model` と設定変更時キャッシュ消去、`compare.rs` の全スロット ready 強制・単回消費・ライブ再検証・キャンセル／`pending_reset`、`ai_batch.rs` の検証後プラン消費・`BatchBroadcastGuard`・`summaries.json` のみ再読込・ライブ結果再解決・クリア時プラン退避、`adopt.rs`/`history.rs`/`tasks.rs`/`ai_auto.rs`/`settings.rs` の失敗時バッファ復元・`verify_workspace_session_required` 統一・`ai_tasks` への `via`/`provider` 返却・不正 JSON 非フォールバック・`execution_signature` トークン統一
+    - **フロント UI**：`useAiCompare.ts` の `prepareGenRef`/`runGenRef` 分離と全スロット準備検証、`useAiBatch.ts` の同期ロック・`onAiBatchChanged` 購読・完了済み含む進捗初期化・保存／設定変更時プラン無効化、`ComparePanel.tsx`/`HistoryView.tsx`/`BranchProposals.tsx`/`BatchInspectPanel.tsx`/`RoleProfilesSection.tsx` の手動シーン選択維持・凍結出力描画・ルート選択・設定変更時確認破棄・同期二重採用ガード・選択範囲差分／読取不能指摘ガード・`entries` `only_entry` 正規パス解決・全 ID 名前空間分離・同一スロット連続採用＋他スロット `readOnly`・`resetField`/`resetBranchKey`/要約 Undo 部分失敗再試行・`textVersion` 未保存編集追従・`@container` クエリ化
+  - 確かめたこと：`scripts/check-all` 成功（39 秒、Rust 628 件・app 389 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ6 Wave 1：軽量 1 往復リファイン・リアルタイムストリーミング表示・全指摘＆検証診断からの 1 クリック修正案生成（T6-05〜T6-06、D103、人の頼み）
 
 - フェーズ6の Wave 1（T6-05〜T6-06：`docs/plan/phase6.md`）を完了した

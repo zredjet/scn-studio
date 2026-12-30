@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    Connection, Effort, MachineSettings, OPENAI_COMPATIBLE, Override, Provider, Via,
-    broken_connection_error, effective_decls_excluding, effective_default_connection,
-    reject_placeholder_model, resolve, resolve_for_models,
+    Connection, Effort, EffortOverride, MachineSettings, ModelRole, OPENAI_COMPATIBLE, Override,
+    Provider, Via, broken_connection_error, default_role_for_task, effective_decls_excluding,
+    effective_default_connection, reject_placeholder_model, resolve, resolve_for_models,
+    resolve_with_role_overlay,
 };
 use crate::ai::client::{missing_path_hint, request_preview, test_request};
 use crate::ai::keys::KeyStore;
+use crate::ai::task::AiTask;
 use crate::project::{AiConnectionDecl, Settings};
 
 /// 環境設定の画面に出す接続先の様子。キーそのものは持たない（フロントに渡さない）。
@@ -301,6 +303,155 @@ pub fn connection_statuses_for(
     keys: &dyn KeyStore,
 ) -> (Vec<ConnectionStatus>, Option<String>) {
     connection_statuses_excluding(&settings.ai, &settings.broken_ai, machine, keys)
+}
+
+/// 環境設定の画面に出す役割別モデルプロファイルの様子（T6-07、D104）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleStatus {
+    pub role: ModelRole,
+    pub label: String,
+    pub connection: Option<String>,
+    pub model: Option<String>,
+    pub expected_via: Option<Via>,
+    pub expected_provider: Option<Provider>,
+    pub effort: EffortOverride,
+    pub context_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    /// 解決できた場合の実効値。
+    pub effective_model: Option<String>,
+    pub effective_effort: Option<Effort>,
+    pub effective_context_tokens: Option<u64>,
+    pub effective_output_tokens: Option<u64>,
+    pub cloud: Option<bool>,
+    pub allowed: bool,
+    pub via: Option<Via>,
+    pub destination: Option<String>,
+    pub execution_signature: Option<String>,
+    pub has_key: bool,
+    pub needs_key: bool,
+    pub problem: Option<String>,
+    /// この役割の既定対象タスク名一覧。
+    pub task_names: Vec<String>,
+    /// 元定義が `local` のためクラウド割当時に送信先がクラウドへ切り替わるタスク名一覧。
+    pub local_task_names: Vec<String>,
+}
+
+/// 3 役割（高速／執筆／精密）の解決済み状態一覧を返す（T6-07、D104）。
+pub fn role_statuses_for(
+    settings: &Settings,
+    machine: &MachineSettings,
+    keys: &dyn KeyStore,
+    tasks: &[AiTask],
+) -> (Vec<RoleStatus>, Option<String>) {
+    let decls = effective_decls_excluding(&settings.ai, &settings.broken_ai);
+    // 役割未割当時（端末の役割・一括・個別上書きを除いた既定解決）にローカル接続へ解決されるタスクを正確に集計する。
+    let mut base_machine = machine.clone();
+    base_machine.roles.clear();
+    base_machine.active_connection = None;
+    base_machine.tasks.clear();
+    let default_decl_name =
+        super::effective_default_connection(&settings.ai, &decls, &base_machine);
+    let mut key_problem = None;
+    let statuses = ModelRole::ALL
+        .into_iter()
+        .map(|role| {
+            let task_names: Vec<String> = tasks
+                .iter()
+                .filter(|t| default_role_for_task(t) == role)
+                .map(|t| t.name.clone())
+                .collect();
+            let local_task_names: Vec<String> = tasks
+                .iter()
+                .filter(|t| {
+                    if default_role_for_task(t) != role {
+                        return false;
+                    }
+                    let target_name = t.model.as_deref().or(default_decl_name);
+                    target_name
+                        .and_then(|n| decls.iter().find(|d| d.name == n))
+                        .and_then(|d| super::resolve_for_models(d, &base_machine).ok())
+                        .is_some_and(|c| !c.cloud)
+                })
+                .map(|t| t.name.clone())
+                .collect();
+            let Some(profile) = machine.role_profile(role) else {
+                return RoleStatus {
+                    role,
+                    label: role.label().to_owned(),
+                    connection: None,
+                    model: None,
+                    expected_via: None,
+                    expected_provider: None,
+                    effort: EffortOverride::Inherit,
+                    context_tokens: None,
+                    output_tokens: None,
+                    effective_model: None,
+                    effective_effort: None,
+                    effective_context_tokens: None,
+                    effective_output_tokens: None,
+                    cloud: None,
+                    allowed: true,
+                    via: None,
+                    destination: None,
+                    execution_signature: None,
+                    has_key: false,
+                    needs_key: false,
+                    problem: None,
+                    task_names,
+                    local_task_names,
+                };
+            };
+            let conn_name = profile.connection_name().map(str::to_owned);
+            let resolved = match conn_name.as_deref() {
+                Some(name) if settings.broken_ai.iter().any(|b| b == name) => {
+                    Err(broken_connection_error(name))
+                }
+                Some(name) => match decls.iter().find(|d| d.name == name) {
+                    Some(decl) => resolve_with_role_overlay(decl, machine, role, profile),
+                    None => Err(format!(
+                        "接続先「{name}」がこの作品にありません（選び直すか解除します）"
+                    )),
+                },
+                None => Err("接続先が未指定です".to_owned()),
+            };
+            let (has_key, needs_key) = match &resolved {
+                Ok(c) if c.needs_key() => match keys.get(&c.endpoint) {
+                    Ok(k) => (k.is_some(), true),
+                    Err(e) => {
+                        key_problem.get_or_insert_with(|| e.to_string());
+                        (false, true)
+                    }
+                },
+                _ => (false, false),
+            };
+            RoleStatus {
+                role,
+                label: role.label().to_owned(),
+                connection: conn_name,
+                model: profile.model_override().map(str::to_owned),
+                expected_via: profile.expected_via,
+                expected_provider: profile.expected_provider,
+                effort: profile.effort,
+                context_tokens: profile.context_tokens,
+                output_tokens: profile.output_tokens,
+                effective_model: resolved.as_ref().ok().map(|c| c.model_label().to_owned()),
+                effective_effort: resolved.as_ref().ok().and_then(|c| c.effort),
+                effective_context_tokens: resolved.as_ref().ok().map(|c| c.context_tokens),
+                effective_output_tokens: resolved.as_ref().ok().map(|c| c.budget().output()),
+                cloud: resolved.as_ref().ok().map(|c| c.cloud),
+                allowed: resolved.as_ref().is_ok_and(|c| c.allowed),
+                via: resolved.as_ref().ok().map(|c| c.via),
+                destination: resolved.as_ref().ok().map(Connection::destination),
+                execution_signature: resolved.as_ref().ok().map(Connection::execution_signature),
+                has_key,
+                needs_key,
+                problem: resolved.err(),
+                task_names,
+                local_task_names,
+            }
+        })
+        .collect();
+    (statuses, key_problem)
 }
 
 /// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ（組み込みの `local`・`cloud` も常に含む。D093）。

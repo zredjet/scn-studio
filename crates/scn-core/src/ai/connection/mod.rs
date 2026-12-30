@@ -9,21 +9,25 @@ mod status;
 use serde::{Deserialize, Serialize};
 
 pub use machine::{
-    CliOverride, CloudSettings, MachineSettings, Override, TaskConnectionSource, TaskOverride,
-    read_machine_settings, write_machine_settings,
+    CliOverride, CloudSettings, MachineSettings, Override, RoleProfile, TaskConnectionSource,
+    TaskOverride, TaskTargetOverride, read_machine_settings, write_machine_settings,
 };
 pub use resolve::{
     Connection, builtin_connection_decls, claude_code_capable, effective_decls,
     effective_decls_excluding, effective_decls_for, is_local_host, is_loopback_host,
     is_placeholder_model, reject_placeholder_model, resolve, resolve_for_models,
+    resolve_target_override, resolve_with_role_overlay,
 };
 pub use routing::{
-    default_connection, effective_default_connection, ready_connections,
-    ready_connections_excluding, task_connection, task_connection_for, task_connection_name,
-    task_connection_resolved, task_connection_resolved_for, task_connection_with_keys,
+    ResolvedTaskConnection, default_connection, default_role_for_task,
+    effective_default_connection, ready_connections, ready_connections_excluding, task_connection,
+    task_connection_detailed_for, task_connection_detailed_with_keys, task_connection_for,
+    task_connection_name, task_connection_resolved, task_connection_resolved_for,
+    task_connection_with_keys,
 };
 pub use status::{
-    ConnectionStatus, connection_statuses, connection_statuses_excluding, connection_statuses_for,
+    ConnectionStatus, RoleStatus, connection_statuses, connection_statuses_excluding,
+    connection_statuses_for, role_statuses_for,
 };
 
 /// OpenAI 互換の API（チャットの補完）。Ollama、LM Studio、llama.cpp のサーバー、互換のクラウドをまとめて扱う。
@@ -90,6 +94,102 @@ impl Effort {
             Self::High => "high",
         }
     }
+}
+
+/// 用途別の役割プロファイル（Phase 6 Wave 2、T6-07、D104）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    /// 高速（要約・表記・分類・言い換え・問い返し）。
+    Fast,
+    /// 執筆（下書き・続き・掛け合い・あらすじ・ネタ出し・案出し）。
+    Writing,
+    /// 精密（口調・設定矛盾・構造点検・影響スキャン・一括見直し・指摘修正）。
+    Precise,
+}
+
+impl ModelRole {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Writing, Self::Precise];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "fast" => Some(Self::Fast),
+            "writing" => Some(Self::Writing),
+            "precise" => Some(Self::Precise),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Writing => "writing",
+            Self::Precise => "precise",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "高速",
+            Self::Writing => "執筆",
+            Self::Precise => "精密",
+        }
+    }
+}
+
+/// 役割・比較スロットにおける考える量の上書き（非推論モデル向けに親接続先の `effort` を明示無効化できる。T6-07・T6-09、D104）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortOverride {
+    /// 接続先の設定をそのまま引き継ぐ。
+    #[default]
+    Inherit,
+    /// 接続先に `effort` があっても送らない。
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl EffortOverride {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+
+    pub fn apply(self, base: Option<Effort>) -> Option<Effort> {
+        match self {
+            Self::Inherit => base,
+            Self::Off => None,
+            Self::Low => Some(Effort::Low),
+            Self::Medium => Some(Effort::Medium),
+            Self::High => Some(Effort::High),
+        }
+    }
+}
+
+/// 並列比較などで特定の役割または接続先＋モデルを直接指定するターゲット（T6-09、D104）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunTargetOverride {
+    Role {
+        role: ModelRole,
+    },
+    Connection {
+        connection: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_via: Option<Via>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_provider: Option<Provider>,
+        #[serde(default, skip_serializing_if = "EffortOverride::is_inherit")]
+        effort: EffortOverride,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
 }
 
 /// この端末での呼び方（T4-26、N3、D094）。接続先の種類によらず、API キーかログイン済みの CLI を選べる。
