@@ -10,6 +10,8 @@ import type {
   AiConnectionChoice,
   AiConnections,
   AiEffort,
+  AiEffortOverride,
+  AiModelRole,
   AiProvider,
   AiVia,
   ProjectSettings,
@@ -19,6 +21,7 @@ import type {
 } from "../core/types.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { currentTest, readiness, type TestRecord } from "./connection.ts";
+import { RoleProfilesSection } from "./RoleProfilesSection.tsx";
 import {
   DisplayPage,
   KeysPage,
@@ -40,7 +43,17 @@ interface Props {
     structuredOutput: boolean | null,
     effort: AiEffort | null,
   ) => Promise<void>;
-  /** すべてのタスクで一括に使う接続先を変える（null ならタスク定義どおり。D093）。 */
+  /** 役割別モデルプロファイルを設定・解除する（T6-07、D104）。 */
+  readonly onRoleProfile?: (
+    role: AiModelRole,
+    connection: string | null,
+    model: string | null,
+    effort: AiEffortOverride,
+    contextTokens: number | null,
+    outputTokens: number | null,
+    confirmModel?: boolean | null,
+  ) => Promise<void>;
+  /** すべてのタスクで一括に使う接続先を変える（null なら役割またはタスク定義どおり。D093・D104）。 */
   readonly onActiveConnection: (connection: string | null) => Promise<void>;
   /** タスク個別の接続先の上書きをすべて解除する（D093）。 */
   readonly onClearTaskConnections: () => Promise<void>;
@@ -95,6 +108,7 @@ export function PreferencesScreen({
   error,
   tests,
   onOverride,
+  onRoleProfile,
   onActiveConnection,
   onClearTaskConnections,
   onCloudConfirm,
@@ -254,7 +268,9 @@ export function PreferencesScreen({
                       .then(() =>
                         setGlobalMessage(
                           value === ""
-                            ? "タスク定義どおり（未設定は自動切替）にしました"
+                            ? data.has_active_roles === true
+                              ? "役割プロファイル・タスク定義どおり（未設定は自動切替）にしました"
+                              : "タスク定義どおり（未設定は自動切替）にしました"
                             : `すべてのタスクの既定を ${value} にしました`,
                         ),
                       )
@@ -265,6 +281,7 @@ export function PreferencesScreen({
                   {globalConnectionOptions(
                     connectionChoices,
                     data.active_connection,
+                    data.has_active_roles === true,
                   ).map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}
@@ -328,6 +345,14 @@ export function PreferencesScreen({
                 <p className="notice">{globalMessage}</p>
               )}
             </section>
+          )}
+          {data !== null && onRoleProfile !== undefined && (
+            <RoleProfilesSection
+              roles={data.roles ?? []}
+              connections={data.connections}
+              activeConnection={data.active_connection}
+              onSave={onRoleProfile}
+            />
           )}
           {data?.connections.map((c) => (
             <ConnectionCard

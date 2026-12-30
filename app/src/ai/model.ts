@@ -4,11 +4,14 @@ import type {
   AiAssembled,
   AiConnectionChoice,
   AiEffort,
+  AiEffortOverride,
   AiFinding,
+  AiModelRole,
   AiPrepared,
   AiProposal,
   AiProposalFile,
   AiProposalView,
+  AiRoleStatus,
   AiStreamPhase,
   AiTask,
   AiTaskInfo,
@@ -24,6 +27,7 @@ import type {
   FieldCandidate,
   FieldsWritten,
   FindingFixHint,
+  FindingRecord,
   IdeaCandidate,
   IdeaSuggestion,
   ImpactFinding,
@@ -37,6 +41,9 @@ import type {
   SummarizeResult,
   SummaryDrift,
 } from "../core/types.ts";
+
+export type { FindingRecord } from "../core/types.ts";
+
 import { locateLine } from "../preview/locate.ts";
 import { entriesWrittenText, fieldsWrittenText } from "./fields.ts";
 
@@ -111,26 +118,80 @@ export function needsCloudConfirm(info: AiTaskInfo): boolean {
   );
 }
 
-/** タスクの一覧に見せる行き先（T4-1、D093：個別・一括・自動フォールバックを添える）。 */
+/** 役割プロファイルの名前（T6-07、D104）。 */
+export const ROLE_LABEL: Readonly<Record<AiModelRole, string>> = {
+  fast: "高速",
+  writing: "執筆",
+  precise: "精密",
+};
+
+/** 役割・比較スロットにおける考える量の上書きラベル（T6-07・T6-09、D104）。 */
+export const EFFORT_OVERRIDE_LABEL: Readonly<Record<AiEffortOverride, string>> =
+  {
+    inherit: "接続先のまま",
+    off: "オフ（送らない）",
+    low: "低",
+    medium: "中",
+    high: "高",
+  };
+
+/** タスク個別の選択値（接続先または `role:<役割>`）を分解する（T6-07）。 */
+export function parseTaskTargetValue(value: string): {
+  readonly connection: string | null;
+  readonly role: AiModelRole | null;
+} {
+  if (value === "") return { connection: null, role: null };
+  if (value === "role:fast") return { connection: null, role: "fast" };
+  if (value === "role:writing") return { connection: null, role: "writing" };
+  if (value === "role:precise") return { connection: null, role: "precise" };
+  return { connection: value, role: null };
+}
+
+/** タスク個別の現在の選択値（`QuickRun`・`AiScreen` 共通。T6-07）。 */
+export function formatTaskTargetValue(info: AiTaskInfo): string {
+  if (info.role_override !== undefined && info.role_override !== null) {
+    return `role:${info.role_override}`;
+  }
+  return info.override ?? "";
+}
+
+/** タスクの一覧に見せる行き先（T4-1、D093、T6-07：役割・個別・一括・自動フォールバックを添える）。 */
 export function placeText(info: AiTaskInfo): string {
   if (info.connection === null) return "未設定";
   const place = info.connection.cloud ? "クラウド" : "ローカル";
-  if (info.source === "machine") return `${place} · 個別`;
+  if (info.source === "role") {
+    const role = info.effective_role ?? info.role_override ?? info.default_role;
+    const tag = role !== undefined && role !== null ? ROLE_LABEL[role] : "役割";
+    return info.role_override != null
+      ? `${place} · 個別(${tag})`
+      : `${place} · ${tag}`;
+  }
+  if (info.source === "machine") {
+    if (info.role_override != null) {
+      return `${place} · 個別(${ROLE_LABEL[info.role_override]})`;
+    }
+    return `${place} · 個別`;
+  }
   if (info.source === "global") return `${place} · 一括`;
   if (info.source === "fallback") return `${place} · 自動`;
   return place;
 }
 
 /**
- * クラウドへ送るタスクの送り先（行き先とモデル。重ねずに並べる）。人が確かめた送り先として、同期の実行に
- * 渡す（コアが、実行のときの接続先の送り先と照らす。T4-1）。
+ * クラウドへ送るタスクの実行条件トークン（`execution_signature` 優先。重ねずに並べる）。
+ * 人が確かめた条件として同期の実行に渡す（コアが実行時の `execution_signature` と照らす。T4-1・D104）。
  */
 export function cloudDestinations(infos: readonly AiTaskInfo[]): string[] {
   return [
     ...new Set(
       infos
         .filter((t) => t.connection?.cloud === true)
-        .map((t) => t.connection?.destination ?? ""),
+        .map(
+          (t) =>
+            t.connection?.execution_signature ??
+            t.connection?.destination ??
+            "",
+        ),
     ),
   ].sort();
 }
@@ -146,7 +207,10 @@ export function autoCloudConfirmEntries(
     ...new Set(
       infos
         .filter(needsCloudConfirm)
-        .map((t) => `${t.task.id}\t${t.connection?.destination ?? ""}`),
+        .map(
+          (t) =>
+            `${t.task.id}\t${t.connection?.execution_signature ?? t.connection?.destination ?? ""}`,
+        ),
     ),
   ].sort();
 }
@@ -164,15 +228,18 @@ function connectionChoiceLabel(c: AiConnectionChoice): string {
   return `${c.name}（${place}${ready}）`;
 }
 
-/** 全タスク一括の接続先の選択肢（D093）。`value` が "" ならタスク定義どおり（未設定は自動切替）。 */
+/** 全タスク一括の接続先の選択肢（D093・T6-07）。`value` が "" なら役割・タスク定義どおり（未設定は自動切替）。 */
 export function globalConnectionOptions(
   connections: readonly AiConnectionChoice[],
   activeConnection: string | null,
+  hasActiveRoles = false,
 ): ConnectionOption[] {
   const options: ConnectionOption[] = [
     {
       value: "",
-      label: "タスク定義どおり（未設定は自動切替）",
+      label: hasActiveRoles
+        ? "役割プロファイル・タスク定義どおり（未設定は自動切替）"
+        : "タスク定義どおり（未設定は自動切替）",
     },
     ...connections.map((c) => ({
       value: c.name,
@@ -191,26 +258,55 @@ export function globalConnectionOptions(
   return options;
 }
 
-/** 「一括／定義のまま」と接続先一覧。この端末で選んだ接続先が作品に無ければ、それも並べる（選び直せるように）。 */
+/** 「一括／役割／定義のまま」、役割プロファイル一覧、接続先一覧。 */
 export function connectionOptions(
   info: AiTaskInfo,
   connections: readonly AiConnectionChoice[],
   activeConnection: string | null = null,
+  roles: readonly AiRoleStatus[] = [],
 ): ConnectionOption[] {
+  const assignedRoles = roles.filter((r) => r.connection !== null);
+  const defaultRoleStatus =
+    info.default_role !== undefined
+      ? assignedRoles.find((r) => r.role === info.default_role)
+      : undefined;
   const defaultLabel =
     activeConnection !== null
       ? `一括設定のまま（${activeConnection}）`
-      : `定義のまま（${info.task.model ?? "既定の接続先"}）`;
+      : defaultRoleStatus !== undefined
+        ? `役割のまま（${ROLE_LABEL[defaultRoleStatus.role]}：${defaultRoleStatus.connection}）`
+        : `定義のまま（${info.task.model ?? "既定の接続先"}）`;
   const options: ConnectionOption[] = [
     {
       value: "",
       label: defaultLabel,
     },
-    ...connections.map((c) => ({
+  ];
+  for (const r of assignedRoles) {
+    const modelNote =
+      r.effective_model !== null ? ` · ${r.effective_model}` : "";
+    const prob = r.problem !== null ? "・要確認" : "";
+    options.push({
+      value: `role:${r.role}`,
+      label: `役割：${ROLE_LABEL[r.role]}（${r.connection}${modelNote}${prob}）`,
+    });
+  }
+  if (
+    info.role_override !== undefined &&
+    info.role_override !== null &&
+    !assignedRoles.some((r) => r.role === info.role_override)
+  ) {
+    options.push({
+      value: `role:${info.role_override}`,
+      label: `役割：${ROLE_LABEL[info.role_override]}（未割当）`,
+    });
+  }
+  for (const c of connections) {
+    options.push({
       value: c.name,
       label: connectionChoiceLabel(c),
-    })),
-  ];
+    });
+  }
   if (
     info.override !== null &&
     !connections.some((c) => c.name === info.override)
@@ -223,19 +319,6 @@ export function connectionOptions(
   return options;
 }
 
-/** 画面が持つ指摘（実行ごと）。 */
-export interface FindingRecord {
-  readonly id: string;
-  readonly run: number;
-  readonly task: string;
-  readonly taskName: string;
-  /** 実行の対象のシーン（同じタスクを同じシーンでやり直したら、前の指摘を置き換える）。 */
-  readonly target: string | null;
-  /** 接続先の名前とモデル（`local · qwen3`）。 */
-  readonly source: string;
-  readonly finding: AiFinding;
-}
-
 /** 新しい実行の指摘を足す。同じタスクと同じ対象の前の指摘は置き換える。 */
 export function mergeFindings(
   old: readonly FindingRecord[],
@@ -245,6 +328,27 @@ export function mergeFindings(
 ): FindingRecord[] {
   return [
     ...old.filter((r) => !(r.task === task && r.target === target)),
+    ...fresh,
+  ];
+}
+
+/** 複数タスク・シーンの指摘を一括反映する（対象キーに一致する古い指摘は 0 件でも消去する。T6-10）。 */
+export function mergeManyFindings(
+  old: readonly FindingRecord[],
+  fresh: readonly FindingRecord[],
+  replaceKeys: readonly {
+    readonly task: string;
+    readonly target: string | null;
+  }[],
+): FindingRecord[] {
+  const keySet = new Set(
+    replaceKeys.map((k) => `${k.task}\0${k.target ?? ""}`),
+  );
+  for (const f of fresh) {
+    keySet.add(`${f.task}\0${f.target ?? ""}`);
+  }
+  return [
+    ...old.filter((r) => !keySet.has(`${r.task}\0${r.target ?? ""}`)),
     ...fresh,
   ];
 }
@@ -662,12 +766,13 @@ export function findingOffset(text: string, finding: AiFinding): number | null {
   );
 }
 
-/** 見た送る中身が、今のタスク・対象のシーン・接続先のものか（違えば古いので使わない）。 */
+/** 見た送る中身が、今のタスク・対象のシーン・接続先・実行条件（考える量等）のものか（違えば古いので使わない）。 */
 export function preparedFor(
   prepared: AiPrepared | null,
   task: string,
   scene: string | null,
   destination?: string | null,
+  executionSignature?: string | null,
 ): prepared is AiPrepared {
   if (
     prepared === null ||
@@ -677,8 +782,20 @@ export function preparedFor(
     return false;
   }
   if (destination !== undefined) {
+    if (
+      destination === null ||
+      prepared.connection.destination !== destination
+    ) {
+      return false;
+    }
+  }
+  if (
+    executionSignature !== undefined &&
+    prepared.connection.execution_signature !== undefined
+  ) {
     return (
-      destination !== null && prepared.connection.destination === destination
+      executionSignature !== null &&
+      prepared.connection.execution_signature === executionSignature
     );
   }
   return true;
@@ -909,12 +1026,14 @@ export interface TaskRunner {
     extra?: TaskRunExtra,
   ) => void;
   readonly onCancel: () => void;
-  /** この場でタスクの接続先を切り替えられるようにする材料（D093）。 */
+  /** この場でタスクの接続先・役割を切り替えられるようにする材料（D093・T6-07）。 */
   readonly connections?: readonly AiConnectionChoice[];
+  readonly roles?: readonly AiRoleStatus[];
   readonly activeConnection?: string | null;
   readonly onChooseConnection?: (
     task: string,
     connection: string | null,
+    role?: AiModelRole | null,
   ) => Promise<void>;
 }
 
@@ -941,8 +1060,8 @@ export function findTask(
   );
 }
 
-/** 提案ノードと分類案の見分け（回と順番）。 */
-export function resultKey(run: number, index: number): string {
+/** 提案ノードと分類案の見分け（回または名前空間と順番）。 */
+export function resultKey(run: number | string, index: number): string {
   return `${run}-${index}`;
 }
 

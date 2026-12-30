@@ -15,12 +15,16 @@ import {
   onAiConnectionsChanged,
   setAiActiveConnection,
   setAiCloudConfirm,
+  setAiRoleProfile,
   setAiTaskConnection,
   testAiConnection,
 } from "../core/api.ts";
 import type {
   AiConnectionChoice,
   AiConnections,
+  AiEffortOverride,
+  AiModelRole,
+  AiRoleStatus,
   AiTaskInfo,
 } from "../core/types.ts";
 import {
@@ -71,6 +75,10 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
   const [aiTaskConnections, setAiTaskConnections] = useState<
     readonly AiConnectionChoice[]
   >([]);
+  /** 役割別モデルプロファイルの状態（T6-07、D104）。 */
+  const [aiRoles, setAiRoles] = useState<readonly AiRoleStatus[]>([]);
+  /** 有効な役割プロファイルが 1 件以上設定されているか（T6-07）。 */
+  const [aiHasActiveRoles, setAiHasActiveRoles] = useState(false);
   /** この端末で全タスク一括に選んでいる接続先（null ならタスク定義どおり。D093）。 */
   const [aiActiveConnection, setAiActiveConnectionState] = useState<
     string | null
@@ -124,6 +132,8 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
       setAiError(null);
       setAiTasks(null);
       setAiTaskConnections([]);
+      setAiRoles([]);
+      setAiHasActiveRoles(false);
       setAiActiveConnectionState(null);
       setAiTaskOverrideCount(0);
       setAiTasksSettingsProblem(null);
@@ -151,6 +161,8 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     if (tasksResult.status === "fulfilled") {
       setAiTasks(tasksResult.value.tasks);
       setAiTaskConnections(tasksResult.value.connections);
+      setAiRoles(tasksResult.value.roles ?? []);
+      setAiHasActiveRoles(tasksResult.value.has_active_roles === true);
       setAiActiveConnectionState(tasksResult.value.active_connection);
       setAiTaskOverrideCount(tasksResult.value.task_override_count);
       setAiTasksSettingsProblem(tasksResult.value.settings_problem);
@@ -158,6 +170,8 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     } else {
       setAiTasks(null);
       setAiTaskConnections([]);
+      setAiRoles([]);
+      setAiHasActiveRoles(false);
       setAiActiveConnectionState(null);
       setAiTaskOverrideCount(0);
       setAiTasksSettingsProblem(null);
@@ -263,10 +277,39 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
       .filter((c) => c.endpoint === endpoint)
       .map((c) => c.name);
 
-  /** タスク個別の接続先を変える（D093：最新状態の反映まで待ってから戻る）。 */
+  /** タスク個別の接続先または役割を変える（D093・T6-07：最新状態の反映まで待ってから戻る）。 */
   const chooseTaskConnection = useCallback(
-    async (task: string, connection: string | null) => {
-      await setAiTaskConnection(task, connection);
+    async (
+      task: string,
+      connection: string | null,
+      role: AiModelRole | null = null,
+    ) => {
+      await setAiTaskConnection(task, connection, role);
+      await refreshAi();
+    },
+    [refreshAi],
+  );
+
+  /** 役割別モデルプロファイルを設定・解除する（T6-07、D104）。 */
+  const saveRoleProfile = useCallback(
+    async (
+      role: AiModelRole,
+      connection: string | null,
+      model: string | null,
+      effort: AiEffortOverride = "inherit",
+      contextTokens: number | null = null,
+      outputTokens: number | null = null,
+      confirmModel: boolean | null = null,
+    ) => {
+      await setAiRoleProfile(
+        role,
+        connection,
+        model,
+        effort,
+        contextTokens,
+        outputTokens,
+        confirmModel,
+      );
       await refreshAi();
     },
     [refreshAi],
@@ -305,6 +348,8 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     aiTests,
     aiTasks,
     aiTaskConnections,
+    aiRoles,
+    aiHasActiveRoles,
     aiActiveConnection,
     aiTaskOverrideCount,
     aiTasksSettingsProblem,
@@ -316,6 +361,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     aiChanged,
     namesOfEndpoint,
     chooseTaskConnection,
+    saveRoleProfile,
     chooseActiveConnection,
     clearTaskConnections,
     changeCloudConfirm,

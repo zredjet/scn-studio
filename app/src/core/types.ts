@@ -751,6 +751,68 @@ export interface Coverage {
 /** 考える量（コアの `ai::Effort`。T4-28）。 */
 export type AiEffort = "low" | "medium" | "high";
 
+/** 用途別の役割プロファイル（コアの `ai::ModelRole`。T6-07、D104）。 */
+export type AiModelRole = "fast" | "writing" | "precise";
+
+/** 役割・比較スロットにおける考える量の上書き（コアの `ai::EffortOverride`。T6-07・T6-09、D104）。 */
+export type AiEffortOverride = "inherit" | "off" | "low" | "medium" | "high";
+
+/** AI 呼び出しのトークン使用量（コアの `ai::Usage`。T6-02・T6-08）。 */
+export interface AiUsage {
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cached_input_tokens?: number;
+  readonly cache_creation_input_tokens?: number;
+  readonly estimated: boolean;
+}
+
+/** シーン要約キャッシュの 1 件（コアの `ai::CachedSummary`。T6-09 Undo 復元用）。 */
+export interface CachedSummary {
+  readonly hash: string;
+  readonly summary: string;
+}
+
+/** 役割別モデルプロファイルの状態（コアの `ai::RoleStatus`。T6-07、D104）。 */
+export interface AiRoleStatus {
+  readonly role: AiModelRole;
+  readonly label: string;
+  readonly connection: string | null;
+  readonly model: string | null;
+  readonly expected_via: AiVia | null;
+  readonly expected_provider: AiProvider | null;
+  readonly effort: AiEffortOverride;
+  readonly context_tokens: number | null;
+  readonly output_tokens: number | null;
+  readonly effective_model: string | null;
+  readonly effective_effort: AiEffort | null;
+  readonly effective_context_tokens: number | null;
+  readonly effective_output_tokens: number | null;
+  readonly cloud: boolean | null;
+  readonly allowed: boolean;
+  readonly via: AiVia | null;
+  readonly destination: string | null;
+  readonly execution_signature: string | null;
+  readonly has_key: boolean;
+  readonly needs_key: boolean;
+  readonly problem: string | null;
+  readonly task_names: readonly string[];
+  readonly local_task_names: readonly string[];
+}
+
+/** 並列比較・直接実行向けのターゲット指定（コアの `ai::RunTargetOverride`。T6-09、D104）。 */
+export type AiRunTargetOverride =
+  | { readonly kind: "role"; readonly role: AiModelRole }
+  | {
+      readonly kind: "connection";
+      readonly connection: string;
+      readonly model?: string | null;
+      readonly expected_via?: AiVia | null;
+      readonly expected_provider?: AiProvider | null;
+      readonly effort?: AiEffortOverride;
+      readonly context_tokens?: number | null;
+      readonly output_tokens?: number | null;
+    };
+
 /** この端末での呼び方（コアの `ai::Via`。T4-26、D094）。 */
 export type AiVia = "api" | "claude-code" | "codex" | "agy";
 
@@ -873,11 +935,15 @@ export interface AiConnection {
 
 export interface AiConnections {
   readonly connections: readonly AiConnection[];
-  /** この端末で全タスク一括に選んだ接続先（null ならタスク定義どおり。D093）。 */
+  /** 用途別の役割モデルプロファイル（高速／執筆／精密。T6-07、D104）。 */
+  readonly roles?: readonly AiRoleStatus[];
+  /** 有効な役割プロファイルが 1 件以上設定されているか（T6-07）。 */
+  readonly has_active_roles?: boolean;
+  /** この端末で全タスク一括に選んだ接続先（null なら役割またはタスク定義どおり。D093・D104）。 */
   readonly active_connection: string | null;
   /** クラウドへ送る前に毎回送る中身を確認するか（D093。既定は偽）。 */
   readonly cloud_confirm: boolean;
-  /** タスク個別の接続先の上書きの件数（D093）。 */
+  /** タスク個別の接続先・役割の上書きの件数（D093・D104）。 */
   readonly task_override_count: number;
   /** 端末の設定を読めなかった。 */
   readonly settings_problem: string | null;
@@ -949,6 +1015,10 @@ export interface AiTaskInfo {
     readonly model: string;
     /** 送り先（行き先とモデル）。人がクラウドへ送ることを確かめる単位（T4-1）。 */
     readonly destination: string;
+    /** 実行条件フィンガープリント（モデル・考える量・文脈長・構造化出力を含む。T6-07、D104）。 */
+    readonly execution_signature?: string;
+    /** 解決済みの考える量（役割オーバーレイ適用後。T6-07）。 */
+    readonly effort?: AiEffort | null;
     readonly cloud: boolean;
     readonly allowed: boolean;
     readonly confirm_before_send: boolean;
@@ -956,14 +1026,21 @@ export interface AiTaskInfo {
     readonly output_tokens?: number | null;
   } | null;
   readonly connection_problem: string | null;
-  /** 接続先をどこで決めたか（個別・一括・自動・定義・既定。T4-1、D093）。接続先が無ければ null。 */
+  /** 接続先をどこで決めたか（個別・一括・役割・自動・定義・既定。T4-1、D093、T6-07、D104）。接続先が無ければ null。 */
   readonly source:
     | "machine"
     | "global"
+    | "role"
     | "fallback"
     | "task"
     | "default"
     | null;
+  /** タスク種別に対する既定の役割（T6-07）。 */
+  readonly default_role?: AiModelRole;
+  /** 実際に適用された役割プロファイル（無ければ null。T6-07）。 */
+  readonly effective_role?: AiModelRole | null;
+  /** この端末でタスク個別に選んだ役割の上書き（無ければ null。T6-07）。 */
+  readonly role_override?: AiModelRole | null;
   /** この端末で選んだ接続先の名前（選んでいなければ null。作品に無い名前のこともある）。 */
   readonly override: string | null;
   /** まだ実行できない段階の理由（提案・生成・自律）。 */
@@ -975,6 +1052,8 @@ export interface AiConnectionChoice {
   readonly name: string;
   readonly cloud: boolean | null;
   readonly ready?: boolean;
+  readonly via?: AiVia;
+  readonly provider?: AiProvider | null;
 }
 
 /** 組み立てた文脈（コアの `ai::Assembled`）。 */
@@ -1012,17 +1091,21 @@ export interface AiPrepared {
   /** 送る中身の要約値。クラウドへは、これを添えて頼んだときだけ送る（コアが組み立て直して照らす）。 */
   readonly digest: string;
   readonly assembled: AiAssembled;
+  /** 適用された役割プロファイル（無ければ null。T6-07）。 */
+  readonly role?: AiModelRole | null;
   readonly connection: {
     readonly name: string;
     readonly model: string;
     /** 送り先（行き先・モデル・呼び方）。接続先が変わった古い下見を見分ける（D093）。 */
     readonly destination: string;
+    /** 実行条件フィンガープリント（考える量・予算変化も検知。T6-07、D104）。 */
+    readonly execution_signature?: string;
     readonly cloud: boolean;
     readonly allowed: boolean;
     readonly confirm_before_send?: boolean;
     /** 構造化出力（返す形の JSON Schema）を付けて送る（T4-2）。 */
     readonly structured: boolean;
-    /** 考える量（T4-28。無ければ送らない）。 */
+    /** 考える量（T4-28・T6-07。無ければ送らない）。 */
     readonly effort: AiEffort | null;
   };
 }
@@ -1092,6 +1175,16 @@ export interface AiRunOutcome {
   readonly repaired?: boolean;
   /** JSON 自動修復リトライを試行したか（T6-04、D102）。 */
   readonly repair_attempted?: boolean;
+  /** 固定プレフィックスで送信したか（T6-10）。 */
+  readonly fixed_prefix?: boolean;
+  /** 入力文脈のダイジェスト（T6-10）。 */
+  readonly input_digest?: string | null;
+  /** 実行所要時間（ミリ秒。T6-08・T6-09）。 */
+  readonly elapsed_ms?: number;
+  /** 適用された役割プロファイル（T6-07・T6-08）。 */
+  readonly role?: AiModelRole | null;
+  /** 実行履歴の保存に失敗した理由（非致命。T6-08）。 */
+  readonly history_problem?: string | null;
   /** シーンの要約をキャッシュに書けなかった理由。 */
   readonly summary_problem: string | null;
 }
@@ -1485,11 +1578,14 @@ export type PlotDraft =
       readonly seen: string | null;
     };
 
-/** summary を書いた結果（T3-10）。 */
+/** summary を書いた結果（T3-10・T6-09）。 */
 export type SummaryWriteResult =
   | {
       readonly kind: "saved";
       readonly text: string;
+      readonly changes?: readonly FileChange[];
+      readonly prior_summary_cache?: CachedSummary | null;
+      readonly written_summary_cache?: CachedSummary | null;
       readonly summary: Summary;
       readonly checks: readonly IrDiagnostic[];
       readonly cache_problem: string | null;
@@ -1574,12 +1670,14 @@ export type AdoptResult =
       }[];
     };
 
-/** 生成の下書きを書き込んだ結果（`write_ai_draft`、T3-9）。 */
+/** 生成の下書きを書き込んだ結果（`write_ai_draft`、T3-9・T6-09）。 */
 export type DraftWriteResult =
   | {
       readonly kind: "saved";
       readonly text: string;
       readonly ids: readonly string[];
+      readonly changes?: readonly FileChange[];
+      readonly prior_provenance?: readonly PriorLineProvenance[];
       readonly provenance_problem: string | null;
       readonly summary: Summary;
       readonly checks: readonly IrDiagnostic[];
@@ -1672,6 +1770,8 @@ export interface AutoResult {
     readonly kept: boolean;
     readonly problem: string | null;
   } | null;
+  /** 実行履歴の保存に失敗した理由（非致命。T6-08）。 */
+  readonly history_problem?: string | null;
 }
 
 /** AI のブランチ（`ai_branches`）。 */
@@ -2691,7 +2791,20 @@ export interface AiWindowContext {
   readonly plotVersion: number;
 }
 
-/** AI 別ウィンドウでの書き込みをメインウィンドウへ知らせる通知（T5-17）。 */
+/** 画面が持つ指摘（実行ごと。T3-7・T6-10）。 */
+export interface FindingRecord {
+  readonly id: string;
+  readonly run: number;
+  readonly task: string;
+  readonly taskName: string;
+  /** 実行の対象のシーン（同じタスクを同じシーンでやり直したら、前の指摘を置き換える）。 */
+  readonly target: string | null;
+  /** 接続先の名前とモデル（`local · qwen3`）。 */
+  readonly source: string;
+  readonly finding: AiFinding;
+}
+
+/** AI 別ウィンドウでの書き込みをメインウィンドウへ知らせる通知（T5-17・T6-09・T6-10）。 */
 export type AiWindowMutation =
   | { readonly kind: "settings" }
   | { readonly kind: "ideas" }
@@ -2701,7 +2814,444 @@ export type AiWindowMutation =
       readonly kind: "story";
       readonly file?: string;
       readonly text?: string;
+    }
+  | {
+      readonly kind: "findings";
+      readonly session_id: number;
+      readonly records: readonly FindingRecord[];
+      readonly replace_keys?: readonly {
+        readonly task: string;
+        readonly target: string | null;
+      }[];
     };
+
+// ---- Phase 6 Wave 2：実行履歴・並列比較・一括バッチ点検（T6-08〜T6-10、D104） ----
+
+/** 実行履歴の種別（コアの `ai::HistoryRecordKind`）。 */
+export type AiHistoryRecordKind =
+  | "normal"
+  | "refine"
+  | "finding_fix"
+  | "compare"
+  | "batch"
+  | "auto";
+
+/** 実行履歴の対象情報（コアの `ai::HistoryTarget`）。 */
+export type AiHistoryTarget =
+  | {
+      readonly kind: "scene";
+      readonly scene: string;
+      readonly file?: string | null;
+    }
+  | {
+      readonly kind: "plot";
+      readonly route?: string | null;
+      readonly at?: PlotAt | null;
+    }
+  | {
+      readonly kind: "entry";
+      readonly path: string;
+      readonly allowed_keys?: readonly string[] | null;
+    }
+  | {
+      readonly kind: "skeleton";
+      readonly route?: string | null;
+    }
+  | { readonly kind: "project" };
+
+/** 永続化用の指摘（コアの `ai::StoredFinding`）。 */
+export interface StoredFinding {
+  readonly line?: string | null;
+  readonly scene?: string | null;
+  readonly severity: "error" | "warning" | "info";
+  readonly message: string;
+  readonly excerpt?: string | null;
+  readonly line_hash?: string | null;
+  readonly scene_hash?: string | null;
+  readonly unresolved?: boolean;
+}
+
+/** 現行本文へ位置再解決済みの指摘（コアの `ai::ResolvedStoredFinding`）。 */
+export interface ResolvedStoredFinding {
+  readonly finding: AiFinding;
+  readonly stale: boolean;
+  readonly stale_reason: string | null;
+}
+
+/** `output: diff` の対象スコープ（コアの `ai::DiffScope`）。 */
+export type AiDiffScope =
+  | { readonly kind: "line_ids" }
+  | { readonly kind: "selection" };
+
+/** 実行履歴の構造化ペイロード（コアの `ai::HistoryPayload`）。 */
+export type AiHistoryPayload =
+  | {
+      readonly kind: "diff";
+      readonly scope?: AiDiffScope | null;
+      readonly target_scene?: string | null;
+      readonly target_file?: string | null;
+      readonly proposals: readonly AiProposal[];
+    }
+  | {
+      readonly kind: "findings";
+      readonly findings: readonly StoredFinding[];
+    }
+  | { readonly kind: "summary"; readonly summary: string }
+  | { readonly kind: "draft"; readonly lines: readonly string[] }
+  | {
+      readonly kind: "plot";
+      readonly text: string;
+      readonly route?: string | null;
+    }
+  | {
+      readonly kind: "plot_candidates";
+      readonly candidates: readonly PlotCandidate[];
+      readonly route?: string | null;
+      readonly at?: PlotAt | null;
+    }
+  | {
+      readonly kind: "branches";
+      readonly proposals: readonly BranchProposal[];
+    }
+  | {
+      readonly kind: "continuation_candidates";
+      readonly candidates: readonly ContinuationCandidate[];
+    }
+  | { readonly kind: "dialogue"; readonly text: string }
+  | {
+      readonly kind: "field_candidates";
+      readonly entry_path?: string | null;
+      readonly candidates: readonly FieldCandidate[];
+      readonly allowed_keys?: readonly string[] | null;
+    }
+  | {
+      readonly kind: "idea_candidates";
+      readonly candidates: readonly IdeaCandidate[];
+      readonly route?: string | null;
+    }
+  | {
+      readonly kind: "entry_questions";
+      readonly questions: readonly EntryQuestion[];
+    }
+  | {
+      readonly kind: "impact_findings";
+      readonly findings: readonly ImpactFinding[];
+    }
+  | {
+      readonly kind: "skeleton";
+      readonly scenes: readonly SkeletonScene[];
+      readonly route?: string | null;
+    }
+  | {
+      readonly kind: "ideas";
+      readonly suggestions: readonly IdeaSuggestion[];
+    }
+  | { readonly kind: "concept"; readonly draft: ConceptDraft }
+  | {
+      readonly kind: "entries";
+      readonly draft: EntriesDraft;
+      readonly only_entry?: readonly [string, string] | null;
+    };
+
+/** 実行履歴の軽量一覧項目（コアの `ai::AiHistorySummary`）。 */
+export interface AiHistorySummary {
+  readonly id: string;
+  readonly at: string;
+  readonly group_id: string | null;
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly task_level: AiTask["level"];
+  readonly task_output: AiTask["output"];
+  readonly target: AiHistoryTarget;
+  readonly target_label: string | null;
+  readonly connection: string;
+  readonly model: string;
+  readonly role: AiModelRole | null;
+  readonly via: AiVia | null;
+  readonly effort: AiEffort | null;
+  readonly kind: AiHistoryRecordKind;
+  readonly status: string;
+  readonly usage: AiUsage;
+  readonly elapsed_ms: number;
+  readonly repaired: boolean;
+  readonly error: string | null;
+  readonly has_payload: boolean;
+  readonly payload_omitted: boolean;
+}
+
+/** 実行履歴の詳細レコード（コアの `ai::AiHistoryRecord`）。 */
+export interface AiHistoryRecord extends Omit<AiHistorySummary, "has_payload"> {
+  readonly payload?: AiHistoryPayload | null;
+}
+
+/** 履歴全体の集計統計（コアの `ai::AiHistoryStats`）。 */
+export interface AiHistoryStats {
+  readonly total_runs: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cached_input_tokens: number;
+  readonly cache_creation_input_tokens: number;
+}
+
+/** `ai_history_list` の返却形。 */
+export interface AiHistoryList {
+  readonly entries: readonly AiHistorySummary[];
+  readonly stats: AiHistoryStats;
+  readonly problem: string | null;
+  readonly gitignore_warning: string | null;
+}
+
+/** `ai_history_get` の返却形。 */
+export interface AiHistoryDetail {
+  readonly record: AiHistoryRecord | null;
+  readonly resolved_findings: readonly ResolvedStoredFinding[] | null;
+}
+
+/** `ai_compare_prepare` のスロット別接続先情報。 */
+export interface AiCompareSlotConnection {
+  readonly name: string;
+  readonly model: string;
+  readonly destination: string;
+  readonly execution_signature: string;
+  readonly cloud: boolean;
+  readonly allowed: boolean;
+  readonly confirm_before_send: boolean;
+  readonly structured: boolean;
+  readonly effort: AiEffort | null;
+  readonly context_tokens: number;
+  readonly output_tokens: number;
+}
+
+/** `ai_compare_prepare` のスロット 1 件。 */
+export interface AiCompareSlotPrepared {
+  readonly slot_index: number;
+  readonly target: AiRunTargetOverride;
+  readonly ready: boolean;
+  readonly error: string | null;
+  readonly digest: string | null;
+  readonly assembled: AiAssembled | null;
+  readonly role: AiModelRole | null;
+  readonly connection: AiCompareSlotConnection | null;
+}
+
+/** `ai_compare_prepare` の返却形。 */
+export interface AiComparePrepared {
+  readonly compare_id: string | null;
+  readonly all_ready?: boolean;
+  readonly session_id: number;
+  readonly slots: readonly AiCompareSlotPrepared[];
+}
+
+/** バッチ点検の対象範囲（コアの `ai::BatchScope`）。 */
+export type AiBatchScope =
+  | { readonly kind: "chapter"; readonly file: string }
+  | {
+      readonly kind: "route";
+      readonly route?: string | null;
+      readonly include_common?: boolean;
+    }
+  | { readonly kind: "project" };
+
+/** バッチ点検の実行オプション（コアの `ai::BatchOptions`）。 */
+export interface AiBatchOptions {
+  readonly skip_stubs: boolean;
+  readonly skip_fresh_summaries: boolean;
+}
+
+/** タスクのバッチ適合区分（コアの `ai::BatchTaskEligibility`）。 */
+export type AiBatchTaskEligibility =
+  | "scene_batch"
+  | "project_batch"
+  | "not_eligible";
+
+/** 個別バッチジョブの種別（コアの `ai::BatchJobKind`）。 */
+export type AiBatchJobKind =
+  | {
+      readonly kind: "scene";
+      readonly scene_id: string;
+      readonly file: string;
+      readonly scene_title: string;
+    }
+  | { readonly kind: "project" };
+
+/** バッチジョブ 1 件の完了状態（コアの `ai::BatchItemStatus`）。 */
+export type AiBatchItemStatus =
+  | { readonly kind: "done" }
+  | { readonly kind: "skipped" }
+  | {
+      readonly kind: "failed";
+      readonly code: string;
+      readonly message: string;
+    };
+
+/** チェックポイントのジョブ 1 件（コアの `ai::BatchItemRecord`）。 */
+export interface AiBatchItemRecord {
+  readonly key: string;
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly task_output: AiTask["output"];
+  readonly scene_id?: string | null;
+  readonly file?: string | null;
+  readonly scene_title?: string | null;
+  readonly scene_hash?: string | null;
+  readonly input_digest: string;
+  readonly execution_signature: string;
+  readonly connection: string;
+  readonly model: string;
+  readonly role?: AiModelRole | null;
+  readonly effort?: AiEffort | null;
+  readonly fixed_prefix: boolean;
+  readonly status: AiBatchItemStatus;
+  readonly findings?: readonly StoredFinding[];
+  readonly summary_updated: boolean;
+  readonly usage: AiUsage;
+  readonly repaired: boolean;
+}
+
+/** バッチチェックポイント（コアの `ai::BatchCheckpoint`）。 */
+export interface AiBatchCheckpoint {
+  readonly schema_version: number;
+  readonly batch_id: string;
+  readonly revision?: number;
+  readonly started_at: string;
+  readonly updated_at: string;
+  readonly scope: AiBatchScope;
+  readonly task_ids: readonly string[];
+  readonly options: AiBatchOptions;
+  readonly items: Readonly<Record<string, AiBatchItemRecord>>;
+  readonly totals: AiUsage;
+  readonly stopped?: string | null;
+}
+
+/** 事前計画におけるタスク別情報（コアの `ai::BatchTaskPlanInfo`）。 */
+export interface AiBatchTaskPlanInfo {
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly task_output: AiTask["output"];
+  readonly is_project_job: boolean;
+  readonly connection_name: string;
+  readonly model: string;
+  readonly role: AiModelRole | null;
+  readonly effort: AiEffort | null;
+  readonly cloud: boolean;
+  readonly allowed: boolean;
+  readonly confirm_before_send: boolean;
+  readonly destination: string;
+  readonly execution_signature: string;
+  readonly fixed_prefix_eligible: boolean;
+  readonly job_count: number;
+  readonly run_count: number;
+  readonly skip_count: number;
+}
+
+/** 事前計画における個別ジョブ（コアの `ai::PlannedBatchJob`）。 */
+export interface AiBatchPlannedJob {
+  readonly key: string;
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly task_output: AiTask["output"];
+  readonly job_kind: AiBatchJobKind;
+  readonly scene_hash: string | null;
+  readonly input_digest: string;
+  readonly execution_signature: string;
+  readonly will_run: boolean;
+  readonly skip_reason: string | null;
+}
+
+/** `ai_batch_plan` の返却形（コアの `ai::BatchPlan`）。 */
+export interface AiBatchPlan {
+  readonly plan_id: string;
+  readonly batch_id?: string;
+  readonly scope: AiBatchScope;
+  readonly task_ids: readonly string[];
+  readonly options: AiBatchOptions;
+  readonly resuming_batch_id: string | null;
+  readonly expected_checkpoint_revision?: number | null;
+  readonly tasks: readonly AiBatchTaskPlanInfo[];
+  readonly jobs: readonly AiBatchPlannedJob[];
+  readonly total_jobs: number;
+  readonly run_jobs: number;
+  readonly reused_jobs: number;
+  readonly skipped_fresh_jobs: number;
+  readonly cloud_confirm_tokens: readonly string[];
+}
+
+/** 差分進捗イベントの最新完了項目（コアの `ai::BatchProgressItem`）。 */
+export interface AiBatchProgressItem {
+  readonly key: string;
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly scene_id: string | null;
+  readonly scene_title: string | null;
+  readonly status: AiBatchItemStatus;
+  readonly finding_count: number;
+  readonly summary_updated: boolean;
+  readonly fixed_prefix: boolean;
+  readonly repaired: boolean;
+}
+
+/** バッチ実行の進捗イベント本体（コアの `ai::BatchProgressEvent`）。 */
+export interface AiBatchProgressEvent {
+  readonly batch_id: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly active_task_id: string | null;
+  readonly active_scene_id: string | null;
+  readonly totals: AiUsage;
+  readonly latest: AiBatchProgressItem | null;
+}
+
+/** Tauri `ai-batch-progress` イベントのペイロード。 */
+export interface AiBatchProgressPayload {
+  readonly session_id: number;
+  readonly run: number;
+  readonly seq: number;
+  readonly event: AiBatchProgressEvent;
+}
+
+/** 現行本文へ再解決済みの集約指摘（コアの `ai::ResolvedBatchFinding`）。 */
+export interface AiResolvedBatchFinding {
+  readonly key: string;
+  readonly task_id: string;
+  readonly task_name: string;
+  readonly scene_id: string | null;
+  readonly scene_title: string | null;
+  readonly model: string;
+  readonly connection: string;
+  readonly resolved: ResolvedStoredFinding;
+}
+
+/** 実行中バッチの占有情報。 */
+export interface AiBatchActiveRun {
+  readonly batch_id: string;
+  readonly owner: string;
+  readonly run: number;
+}
+
+/** `ai_batch_load` の返却形。 */
+export interface AiBatchLoadResult {
+  readonly checkpoint: AiBatchCheckpoint | null;
+  readonly findings: readonly AiResolvedBatchFinding[];
+  readonly problem: string | null;
+  readonly gitignore_warning: string | null;
+  readonly active: boolean;
+  readonly active_run?: AiBatchActiveRun | null;
+}
+
+/** Tauri `ai-batch-changed` イベントのペイロード（ウィンドウ間バッチ状態同期）。 */
+export interface AiBatchChangedPayload {
+  readonly session_id: number;
+  readonly active: boolean;
+  readonly active_run: AiBatchActiveRun | null;
+}
+
+/** `ai_batch_run` の返却形。 */
+export interface AiBatchRunResult {
+  readonly checkpoint: AiBatchCheckpoint;
+  readonly findings: readonly AiResolvedBatchFinding[];
+  readonly stopped: string | null;
+  readonly history_problem: string | null;
+}
 
 /** AI 別ウィンドウからメインウィンドウの指定先へ移動する要求（T5-17）。 */
 export type AiWindowNavigate =

@@ -10,21 +10,36 @@ import type { PreviewData } from "./ir.ts";
 import type {
   AddedChapter,
   AdoptResult,
+  AiBatchChangedPayload,
+  AiBatchLoadResult,
+  AiBatchOptions,
+  AiBatchPlan,
+  AiBatchProgressPayload,
+  AiBatchRunResult,
+  AiBatchScope,
   AiBranches,
   AiCliCheck,
+  AiComparePrepared,
   AiConnectionChoice,
   AiConnections,
   AiEffort,
+  AiEffortOverride,
+  AiHistoryDetail,
+  AiHistoryList,
+  AiHistoryRecordKind,
   AiIdeasAdded,
   AiLines,
+  AiModelRole,
   AiModels,
   AiPrepared,
   AiProposal,
   AiProposalFile,
   AiProposalView,
   AiProvider,
+  AiRoleStatus,
   AiRunOutcome,
   AiRunProgress,
+  AiRunTargetOverride,
   AiTaskInfo,
   AiTestResult,
   AiVia,
@@ -41,6 +56,7 @@ import type {
   BibleRestored,
   BibleWritten,
   BranchProposal,
+  CachedSummary,
   CatalogWritten,
   CommentsData,
   ConceptData,
@@ -823,7 +839,28 @@ export function setAiOverride(
   });
 }
 
-/** この端末で、すべてのタスクに一括で使う接続先を選ぶ（null ならタスク定義どおり。D093）。 */
+/** 役割別モデルプロファイル（高速／執筆／精密）を設定・解除する（T6-07、D104）。 */
+export function setAiRoleProfile(
+  role: AiModelRole,
+  connection: string | null,
+  model: string | null,
+  effort: AiEffortOverride = "inherit",
+  contextTokens: number | null = null,
+  outputTokens: number | null = null,
+  confirmModel: boolean | null = null,
+): Promise<void> {
+  return invoke<void>("set_ai_role_profile", {
+    role,
+    connection,
+    model,
+    effort,
+    contextTokens,
+    outputTokens,
+    confirmModel,
+  });
+}
+
+/** この端末で、すべてのタスクに一括で使う接続先を選ぶ（null なら役割またはタスク定義どおり。D093・D104）。 */
 export function setAiActiveConnection(
   connection: string | null,
 ): Promise<void> {
@@ -845,12 +882,14 @@ export function writeConceptDraft(
   draft: ConceptDraft,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<FieldsWrittenResult> {
   return invoke<FieldsWrittenResult>("write_concept_draft", {
     draft,
     task,
     model,
     proposeOnly: false,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -859,12 +898,14 @@ export function previewConceptDraft(
   draft: ConceptDraft,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<{ readonly written: FieldsWritten }> {
   return invoke<{ readonly written: FieldsWritten }>("write_concept_draft", {
     draft,
     task,
     model,
     proposeOnly: true,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -874,6 +915,7 @@ export function writeEntriesDraft(
   task: string,
   model: string,
   only: string | null,
+  expectedSessionId?: number | null,
 ): Promise<EntriesWrittenResult> {
   return invoke<EntriesWrittenResult>("write_entries_draft", {
     draft,
@@ -881,6 +923,7 @@ export function writeEntriesDraft(
     model,
     only,
     proposeOnly: false,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -890,6 +933,7 @@ export function previewEntriesDraft(
   task: string,
   model: string,
   only: string | null,
+  expectedSessionId?: number | null,
 ): Promise<{
   readonly written: EntriesWritten;
   readonly pending_entries: readonly EntriesDraft["entries"][number][];
@@ -903,6 +947,7 @@ export function previewEntriesDraft(
     model,
     only,
     proposeOnly: true,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1029,12 +1074,13 @@ export function entryImpactScope(
   });
 }
 
-/** この端末で、タスクに使う接続先を選ぶ（null なら定義のまま。T4-1）。 */
+/** この端末で、タスクに使う接続先または役割を選ぶ（どちらも null なら一括・役割・定義のまま。T4-1・T6-07）。 */
 export function setAiTaskConnection(
   task: string,
   connection: string | null,
+  role: AiModelRole | null = null,
 ): Promise<void> {
-  return invoke<void>("set_ai_task_connection", { task, connection });
+  return invoke<void>("set_ai_task_connection", { task, connection, role });
 }
 
 /** この端末から、クラウドの行き先へ送ることを許可する・やめる。 */
@@ -1094,12 +1140,14 @@ export function addAiIdeas(
   task: string,
   model: string,
   adopted = false,
+  expectedSessionId?: number | null,
 ): Promise<AiIdeasAdded> {
   return invoke<AiIdeasAdded>("add_ai_ideas", {
     candidates,
     task,
     model,
     adopted,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1113,10 +1161,12 @@ export function cancelAi(run: number): Promise<void> {
   return invoke<void>("cancel_ai", { run });
 }
 
-/** AI実行の画面のタスクの一覧（T3-7）と、タスクに選べる接続先（T4-1）、全タスク一括の接続先（D093）。 */
+/** AI実行の画面のタスクの一覧（T3-7）と、接続先・役割プロファイル・全タスク一括設定（T4-1・D093・T6-07）。 */
 export function aiTaskList(): Promise<{
   readonly tasks: readonly AiTaskInfo[];
   readonly connections: readonly AiConnectionChoice[];
+  readonly roles?: readonly AiRoleStatus[];
+  readonly has_active_roles?: boolean;
   readonly active_connection: string | null;
   readonly task_override_count: number;
   readonly settings_problem: string | null;
@@ -1124,19 +1174,25 @@ export function aiTaskList(): Promise<{
   return invoke<{
     readonly tasks: readonly AiTaskInfo[];
     readonly connections: readonly AiConnectionChoice[];
+    readonly roles?: readonly AiRoleStatus[];
+    readonly has_active_roles?: boolean;
     readonly active_connection: string | null;
     readonly task_override_count: number;
     readonly settings_problem: string | null;
   }>("ai_tasks");
 }
 
-/** 実行する前に、組み立てた文脈（送る中身と見積もり）を見る（リファイン・指摘修正ヒント対応。T6-05・T6-06）。 */
+/** 実行する前に、組み立てた文脈（送る中身と見積もり）を見る（リファイン・指摘修正ヒント・ターゲット指定対応。T6-05〜T6-09）。 */
 export function prepareAiTask(
   task: string,
   scene: string | null,
   route: string | null = null,
   refine: RefineRequest | null = null,
   fixHint: FindingFixHint | null = null,
+  options?: {
+    readonly targetOverride?: AiRunTargetOverride | null;
+    readonly expectedSessionId?: number | null;
+  },
 ): Promise<AiPrepared> {
   return invoke<AiPrepared>("ai_prepare", {
     task,
@@ -1144,11 +1200,13 @@ export function prepareAiTask(
     route,
     refine,
     fixHint,
+    targetOverride: options?.targetOverride ?? null,
+    expectedSessionId: options?.expectedSessionId ?? null,
   });
 }
 
 /**
- * AIタスクを実行する（T3-7・T6-05・T6-06）。`run` は回の番号（取り消しに使う）。`digest` は人が確かめた送る中身の
+ * AIタスクを実行する（T3-7・T6-05〜T6-09）。`run` は回の番号（取り消しに使う）。`digest` は人が確かめた送る中身の
  * 要約値（クラウドの接続先では、これと同じ中身のときだけ送る）。
  */
 export function runAiTask(
@@ -1159,6 +1217,13 @@ export function runAiTask(
   route: string | null = null,
   refine: RefineRequest | null = null,
   fixHint: FindingFixHint | null = null,
+  options?: {
+    readonly targetOverride?: AiRunTargetOverride | null;
+    readonly noSideEffects?: boolean;
+    readonly historyKind?: AiHistoryRecordKind | null;
+    readonly groupId?: string | null;
+    readonly expectedSessionId?: number | null;
+  },
 ): Promise<AiRunOutcome> {
   return invoke<AiRunOutcome>("ai_run", {
     task,
@@ -1168,6 +1233,11 @@ export function runAiTask(
     digest,
     refine,
     fixHint,
+    targetOverride: options?.targetOverride ?? null,
+    noSideEffects: options?.noSideEffects ?? null,
+    historyKind: options?.historyKind ?? null,
+    groupId: options?.groupId ?? null,
+    expectedSessionId: options?.expectedSessionId ?? null,
   });
 }
 
@@ -1186,7 +1256,7 @@ export function adoptBranchProposal(
   });
 }
 
-/** ルートの骨格を章の末尾に書く（T3-10）。`newChapter` なら、その名前の章を作って書く。 */
+/** ルートの骨格を章の末尾に書く（T3-10・T6-09）。`newChapter` なら、その名前の章を作って書く。 */
 export function writeAiSkeleton(
   file: string | null,
   newChapter: string | null,
@@ -1195,6 +1265,7 @@ export function writeAiSkeleton(
   task: string,
   model: string,
   adopted = false,
+  expectedSessionId?: number | null,
 ): Promise<PlotWriteResult> {
   return invoke<PlotWriteResult>("write_ai_skeleton", {
     file,
@@ -1205,21 +1276,30 @@ export function writeAiSkeleton(
     model,
     // プロット表示で選んだ候補だけを書く（採用しなかった候補へのジャンプは除く。T4-37）。
     adopted,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
-/** あらすじの下書き（AI の応答）を書く：空いていれば書き（`proposeOnly` なら書かない）、あれば案（T4-37）。 */
+/** あらすじの下書き（AI の応答）を書く：空いていれば書き（`proposeOnly` なら書かない）、あれば案（T4-37・T6-09）。 */
 export function writePlotDraft(
   route: string | null,
   body: string,
   proposeOnly: boolean,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<{
   readonly draft: PlotDraft;
   readonly provenance_problem: string | null;
 }> {
-  return invoke("write_plot_draft", { route, body, proposeOnly, task, model });
+  return invoke("write_plot_draft", {
+    route,
+    body,
+    proposeOnly,
+    task,
+    model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** あらすじの案を採用する（人の操作。無ければ作る。T4-37・T6-06）。 */
@@ -1251,13 +1331,17 @@ export function summaryDrift(): Promise<{
   return invoke("summary_drift");
 }
 
-/** シーンのメタ情報の summary を書く（同期のずれの採用。T3-10）。 */
+/** シーンのメタ情報の summary を書く（同期のずれの採用・比較／履歴からの採用。T3-10・T6-09）。 */
 export function setSceneSummary(
   file: string,
   scene: string,
   summary: string,
   text: string,
   disk: string | null,
+  options?: {
+    readonly cacheAdoptedSummary?: boolean;
+    readonly expectedSessionId?: number | null;
+  },
 ): Promise<SummaryWriteResult> {
   return invoke<SummaryWriteResult>("set_scene_summary", {
     file,
@@ -1265,7 +1349,27 @@ export function setSceneSummary(
     summary,
     text,
     disk,
+    cacheAdoptedSummary: options?.cacheAdoptedSummary ?? null,
+    expectedSessionId: options?.expectedSessionId ?? null,
   });
+}
+
+/** シーン要約採用の Undo 時に `.cache/summaries.json` の 1 シーン分を復元する（T6-09、D104）。 */
+export function restoreSceneSummaryCache(
+  scene: string,
+  prior: CachedSummary | null,
+  expectedCurrent: CachedSummary | null = null,
+  expectedSessionId?: number | null,
+): Promise<{ readonly ok: boolean; readonly restored?: boolean }> {
+  return invoke<{ readonly ok: boolean; readonly restored?: boolean }>(
+    "restore_scene_summary_cache",
+    {
+      scene,
+      prior,
+      expectedCurrent,
+      expectedSessionId: expectedSessionId ?? null,
+    },
+  );
 }
 
 /** 章のシーンの要約をまとめて作り直す（T3-10）。`confirmedCloud` は人が確かめたクラウドの送り先（T4-1）。 */
@@ -1274,12 +1378,14 @@ export function runAiSummarize(
   file: string,
   run: number,
   confirmedCloud: readonly string[],
+  expectedSessionId?: number | null,
 ): Promise<SummarizeResult> {
   return invoke<SummarizeResult>("ai_summarize", {
     task,
     file,
     run,
     confirmedCloud,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1403,6 +1509,7 @@ export function writeAiDraft(
   model: string,
   text: string,
   disk: string | null,
+  expectedSessionId?: number | null,
 ): Promise<DraftWriteResult> {
   return invoke<DraftWriteResult>("write_ai_draft", {
     file,
@@ -1412,7 +1519,165 @@ export function writeAiDraft(
     model,
     text,
     disk,
+    expectedSessionId: expectedSessionId ?? null,
   });
+}
+
+// ---- Phase 6 Wave 2：実行履歴・並列比較・一括バッチ点検（T6-08〜T6-10、D104） ----
+
+/** 実行履歴の軽量一覧とトークン・キャッシュ統計を読む（`.cache/ai-history.json`）。 */
+export function aiHistoryList(
+  expectedSessionId?: number | null,
+): Promise<AiHistoryList> {
+  return invoke<AiHistoryList>("ai_history_list", {
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 実行履歴 1 件の詳細ペイロードと位置再解決済み指摘をオンデマンドで読む。 */
+export function aiHistoryGet(
+  id: string,
+  expectedSessionId?: number | null,
+): Promise<AiHistoryDetail> {
+  return invoke<AiHistoryDetail>("ai_history_get", {
+    id,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 実行履歴 1 件を削除する。 */
+export function aiHistoryDelete(
+  id: string,
+  expectedSessionId?: number | null,
+): Promise<{ readonly removed: boolean }> {
+  return invoke<{ readonly removed: boolean }>("ai_history_delete", {
+    id,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 実行履歴（破損ファイル含む）をすべて消去する。 */
+export function aiHistoryClear(
+  expectedSessionId?: number | null,
+): Promise<void> {
+  return invoke<void>("ai_history_clear", {
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 全ウィンドウ共通：実行履歴が更新された通知を受け取る（T6-08）。 */
+export function onAiHistoryChanged(
+  handler: (payload: { readonly session_id: number }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ session_id: number }>("ai-history-changed", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** 複数モデル並列比較のスナップショットを凍結し、2〜3 スロットを一括プリフライトする（T6-09）。 */
+export function aiComparePrepare(params: {
+  readonly task: string;
+  readonly scene: string | null;
+  readonly route?: string | null;
+  readonly refine?: RefineRequest | null;
+  readonly fixHint?: FindingFixHint | null;
+  readonly targets: readonly AiRunTargetOverride[];
+  readonly expectedSessionId?: number | null;
+}): Promise<AiComparePrepared> {
+  return invoke<AiComparePrepared>("ai_compare_prepare", {
+    task: params.task,
+    scene: params.scene,
+    route: params.route ?? null,
+    refine: params.refine ?? null,
+    fixHint: params.fixHint ?? null,
+    targets: params.targets,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 凍結済み比較スナップショットの 1 スロットを副作用ゼロで並列実行する（T6-09）。 */
+export function aiCompareRunSlot(params: {
+  readonly compareId: string;
+  readonly slotIndex: number;
+  readonly run: number;
+  readonly digest: string;
+  readonly groupId?: string | null;
+  readonly expectedSessionId?: number | null;
+}): Promise<AiRunOutcome> {
+  return invoke<AiRunOutcome>("ai_compare_run_slot", {
+    compareId: params.compareId,
+    slotIndex: params.slotIndex,
+    run: params.run,
+    digest: params.digest,
+    groupId: params.groupId ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 一括バッチ AI 点検の事前計画を作成し不変 `plan_id` を凍結する（T6-10）。 */
+export function aiBatchPlan(params: {
+  readonly scope: AiBatchScope;
+  readonly taskIds: readonly string[];
+  readonly options?: AiBatchOptions;
+  readonly resume?: boolean;
+  readonly expectedSessionId?: number | null;
+}): Promise<AiBatchPlan> {
+  return invoke<AiBatchPlan>("ai_batch_plan", {
+    scope: params.scope,
+    taskIds: params.taskIds,
+    options: params.options ?? null,
+    resume: params.resume ?? false,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 凍結済み `plan_id` で一括バッチ AI 点検を実行する（T6-10）。 */
+export function aiBatchRun(params: {
+  readonly planId: string;
+  readonly run: number;
+  readonly confirmedCloud: readonly string[];
+  readonly expectedSessionId?: number | null;
+}): Promise<AiBatchRunResult> {
+  return invoke<AiBatchRunResult>("ai_batch_run", {
+    planId: params.planId,
+    run: params.run,
+    confirmedCloud: params.confirmedCloud,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 保存済みバッチチェックポイントと現行本文へ位置再解決した集約指摘を読む（T6-10）。 */
+export function aiBatchLoad(
+  expectedSessionId?: number | null,
+): Promise<AiBatchLoadResult> {
+  return invoke<AiBatchLoadResult>("ai_batch_load", {
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 保存済みバッチチェックポイント（破損ファイル含む）を消去する（T6-10）。 */
+export function aiBatchClear(expectedSessionId?: number | null): Promise<void> {
+  return invoke<void>("ai_batch_clear", {
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 一括バッチ AI 点検の進捗イベントを受け取る（T6-10）。 */
+export function onAiBatchProgress(
+  handler: (payload: AiBatchProgressPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<AiBatchProgressPayload>("ai-batch-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** 全ウィンドウ共通：一括バッチ AI 点検の開始・終了・消去通知を受け取る（T6-10）。 */
+export function onAiBatchChanged(
+  handler: (payload: AiBatchChangedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<AiBatchChangedPayload>("ai-batch-changed", (event) =>
+    handler(event.payload),
+  );
 }
 
 /**
@@ -1426,6 +1691,7 @@ export function runAiAuto(
   branch: boolean,
   confirmedCloud: readonly string[],
   stages: AutoStages,
+  expectedSessionId?: number | null,
 ): Promise<AutoResult> {
   return invoke<AutoResult>("ai_auto", {
     task,
@@ -1434,6 +1700,7 @@ export function runAiAuto(
     branch,
     confirmedCloud,
     stages,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 

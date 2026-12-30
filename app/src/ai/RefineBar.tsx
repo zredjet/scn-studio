@@ -85,12 +85,13 @@ export function RefineBar({
 
   const selected = options.find((o) => o.id === optionId) ?? options[0] ?? null;
   const currentDestination = info?.connection?.destination ?? null;
+  const currentExecSig = info?.connection?.execution_signature ?? null;
   const mustConfirm = info !== null && needsCloudConfirm(info);
   const confirmKey = refineConfirmKey({
     baseRequestKey,
     instruction,
     targetLabel: selected?.targetLabel ?? null,
-    destination: currentDestination,
+    destination: currentExecSig ?? currentDestination,
     previous: selected?.previous ?? "",
     stubBaseSceneText,
     fixHint,
@@ -157,7 +158,13 @@ export function RefineBar({
   const shown =
     prepared !== null &&
     prepared.key === confirmKey &&
-    preparedFor(prepared.data, info.task.id, scene, currentDestination)
+    preparedFor(
+      prepared.data,
+      info.task.id,
+      scene,
+      currentDestination,
+      currentExecSig,
+    )
       ? prepared.data
       : null;
 

@@ -12,10 +12,13 @@ import {
   connectionOptions,
   effortNote,
   estimateText,
+  formatTaskTargetValue,
   isNormalRun,
   needsCloudConfirm,
+  parseTaskTargetValue,
   preparedFor,
   progressText,
+  ROLE_LABEL,
   type RunOrigin,
   STRUCTURED_NOTE,
   supportsJsonRepair,
@@ -78,12 +81,14 @@ export function QuickRun({
   const [choosing, setChoosing] = useState(false);
   const prepareSeq = useRef(0);
   const currentDestination = info?.connection?.destination ?? null;
+  const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // タスク・シーン・接続先・確認設定・依頼内容が変わったら、見た中身・進行中の下見・古い誤りを捨てる（D093・T4-39）。
+  // タスク・シーン・接続先・実行条件（考える量等）・確認設定・依頼内容が変わったら、見た中身・進行中の下見・古い誤りを捨てる（D093・T4-39・T6-07）。
   useEffect(() => {
     void info?.task.id;
     void scene;
     void currentDestination;
+    void currentExecSig;
     void currentMustConfirm;
     void requestKey;
     prepareSeq.current += 1;
@@ -94,6 +99,7 @@ export function QuickRun({
     info?.task.id,
     scene,
     currentDestination,
+    currentExecSig,
     currentMustConfirm,
     requestKey,
   ]);
@@ -117,11 +123,17 @@ export function QuickRun({
     runner.connections !== undefined &&
     runner.connections.length > 0 &&
     runner.onChooseConnection !== undefined;
-  // 対象・接続先・依頼内容が変わった後の見た中身は同期的に無効化する（1フレーム残り防止）。
+  // 対象・接続先・実行条件・依頼内容が変わった後の見た中身は同期的に無効化する（1フレーム残り防止）。
   const shown =
     prepared !== null &&
     prepared.requestKey === requestKey &&
-    preparedFor(prepared.data, info.task.id, scene, currentDestination)
+    preparedFor(
+      prepared.data,
+      info.task.id,
+      scene,
+      currentDestination,
+      currentExecSig,
+    )
       ? prepared.data
       : null;
   const start = () => {
@@ -185,21 +197,21 @@ export function QuickRun({
           <select
             className="select ai-quick-select"
             aria-label={`${info.task.name}の接続先`}
-            value={info.override ?? ""}
+            value={formatTaskTargetValue(info)}
             disabled={choosing || preparing || running !== null}
             title={
               info.connection === null
                 ? "接続先未設定"
-                : `使用中：${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}）`
+                : `使用中：${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.effective_role ? `・役割：${ROLE_LABEL[info.effective_role]}` : ""}）`
             }
             onChange={(e) => {
-              const value = e.target.value;
+              const target = parseTaskTargetValue(e.target.value);
               const choose = runner.onChooseConnection;
               if (choose === undefined) return;
               setChoosing(true);
               setPrepared(null);
               setError(null);
-              choose(info.task.id, value === "" ? null : value)
+              choose(info.task.id, target.connection, target.role)
                 .catch((err: unknown) => setError(String(err)))
                 .finally(() => setChoosing(false));
             }}
@@ -208,12 +220,14 @@ export function QuickRun({
               info,
               runner.connections ?? [],
               runner.activeConnection ?? null,
+              runner.roles ?? [],
             ).map((o) => (
               <option key={o.value} value={o.value}>
                 {o.value === "" &&
                 info.override === null &&
+                (info.role_override ?? null) === null &&
                 info.connection !== null
-                  ? `${info.connection.name}（${cloud ? "クラウド" : "ローカル"}${info.source === "fallback" ? "・自動" : info.source === "global" ? "・一括" : ""}）`
+                  ? `${info.connection.name}（${cloud ? "クラウド" : "ローカル"}${info.source === "role" && info.effective_role ? `・${ROLE_LABEL[info.effective_role]}` : info.source === "fallback" ? "・自動" : info.source === "global" ? "・一括" : ""}）`
                   : o.label}
               </option>
             ))}

@@ -481,6 +481,9 @@ export function AutoPanel({
               {autoBranchText(result.branch)}
             </p>
           )}
+          {result.history_problem != null && (
+            <p className="notice notice-warn">{result.history_problem}</p>
+          )}
         </div>
       )}
       <BranchList

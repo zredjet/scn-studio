@@ -388,7 +388,11 @@ function AiPopover({
                   .finally(() => setBusy(false));
               }}
             >
-              <option value="">タスク定義どおり（自動切替）</option>
+              <option value="">
+                {ai.hasActiveRoles === true
+                  ? "役割プロファイル・タスク定義どおり"
+                  : "タスク定義どおり（自動切替）"}
+              </option>
               {ai.connections.map((c) => (
                 <option key={c.name} value={c.name}>
                   すべて {c.name}（{c.place}

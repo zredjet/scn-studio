@@ -110,11 +110,13 @@ export interface ConnectionStatus {
 /** タイトルバーの AI の様子。 */
 export interface AiStatus {
   readonly connections: readonly ConnectionStatus[];
-  /** 全タスク一括で選んでいる接続先（null ならタスク定義どおり。D093）。 */
+  /** 全タスク一括で選んでいる接続先（null なら役割またはタスク定義どおり。D093・D104）。 */
   readonly activeConnection: string | null;
-  /** タスク個別の接続先上書きの件数（D093）。 */
+  /** 有効な役割プロファイルが 1 件以上設定されているか（T6-07）。 */
+  readonly hasActiveRoles?: boolean;
+  /** タスク個別の接続先・役割上書きの件数（D093・D104）。 */
   readonly taskOverrideCount: number;
-  /** 実行中の数（AI実行と自律）。 */
+  /** 実行中の数（AI実行・比較・一括点検・自律）。 */
   readonly running: number;
   /** ボタンのツールチップと読み上げ。 */
   readonly title: string;
@@ -165,6 +167,7 @@ export function aiStatus(
   running: number,
   activeConnection: string | null = null,
   taskOverrideCount = 0,
+  hasActiveRoles = false,
 ): AiStatus {
   const list = [
     ...connections.filter((c) => c.is_default),
@@ -174,11 +177,17 @@ export function aiStatus(
     list.length === 0
       ? ["接続先がありません"]
       : list.map((c) => `${c.name} ${c.state}`);
-  const mode = activeConnection === null ? "" : `（一括：${activeConnection}）`;
+  const mode =
+    activeConnection !== null
+      ? `（一括：${activeConnection}）`
+      : hasActiveRoles
+        ? "（役割プロファイル有効）"
+        : "";
   const title = `AIの接続${mode}：${parts.join("・")}${running > 0 ? `。実行中 ${running}` : ""}`;
   return {
     connections: list,
     activeConnection,
+    hasActiveRoles,
     taskOverrideCount,
     running,
     title,
