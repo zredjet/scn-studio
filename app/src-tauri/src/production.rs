@@ -3,14 +3,17 @@
 use std::sync::atomic::Ordering;
 
 use scn_core::assist::completion_data;
+use scn_core::workspace::{CommentAdoptItem, TranslationAdoptItem};
 use scn_core::{comments, i18n, voice};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::state::{compute_project_fingerprint, register_production_undo};
 use crate::{
     AI_WINDOW, Analyzed, AppState, analyze_summary, brackets, json_response, locked,
-    open_workspace, refuse_notes_during_branch_auto, title_of, to_json, with_ir,
+    open_workspace, refuse_notes_during_branch_auto, title_of, to_json, verify_workspace_session,
+    verify_workspace_session_required, with_ir,
 };
 
 // ---- 行コメント（notes/comments.yaml） ----
@@ -24,21 +27,89 @@ pub(crate) fn read_comments(state: State<'_, AppState>) -> Result<Response, Stri
     json_response(&to_json(&data, "行コメント")?)
 }
 
-/// 行コメントを追加・更新・削除する（`text` が空白のみなら削除）。
+/// 行コメントを追加・更新・削除する（`text` が空白のみなら削除。楽観的競合検知・セッション確認対応。T6-12、D105）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn set_comment(
     line_id: String,
     text: String,
     kind: Option<String>,
+    expected_session_id: Option<u64>,
+    check_expected: Option<bool>,
+    expected_current_text: Option<String>,
+    expected_current_kind: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_notes_during_branch_auto(&state, workspace.root())?;
+    let expected = if check_expected == Some(true) {
+        Some(
+            expected_current_text
+                .as_deref()
+                .map(|t| (t, expected_current_kind.as_deref())),
+        )
+    } else {
+        None
+    };
     let data = workspace
-        .set_comment(&line_id, &text, kind.as_deref())
+        .set_comment_checked(&line_id, &text, kind.as_deref(), expected)
         .map_err(|e| e.to_string())?;
     json_response(&to_json(&data, "行コメント")?)
+}
+
+/// AI 収録演技メモ案を `notes/comments.yaml` へ一括採用し、バックエンド発行の Undo トークンを返す（T6-12、D105）。
+#[tauri::command(async)]
+pub(crate) fn adopt_comments(
+    items: Vec<CommentAdoptItem>,
+    task: String,
+    model: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let (project, project_fp) = {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session_required(&state, expected_session_id)?;
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        let p = ws.project().clone();
+        let fp = compute_project_fingerprint(&p);
+        (p, fp)
+    };
+    let report = with_ir(&project, |ir| {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session_required(&state, expected_session_id)?;
+        let session_id = state.workspace_session.load(Ordering::Acquire);
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        if compute_project_fingerprint(ws.project()) != project_fp {
+            return Err(
+                "演技メモの採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                    .to_owned(),
+            );
+        }
+        let root = ws.root().to_owned();
+        let rep = ws
+            .adopt_comments(ir, &items, &task, &model)
+            .map_err(|e| e.to_string())?;
+        let undo_token = match &rep.change {
+            Some(change) => Some(register_production_undo(
+                &state,
+                session_id,
+                root,
+                change.clone(),
+                rep.prior_provenance.clone(),
+            )?),
+            None => None,
+        };
+        let mut val = to_json(&rep, "演技メモの採用結果")?;
+        if let Value::Object(map) = &mut val {
+            map.insert("undo_token".to_owned(), json!(undo_token));
+        }
+        Ok(val)
+    })?;
+    json_response(&report)
 }
 
 // ---- 多言語翻訳（i18n/<lang>.yaml） ----
@@ -68,9 +139,11 @@ pub(crate) fn read_translations(
 #[tauri::command]
 pub(crate) fn create_language(
     lang: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_notes_during_branch_auto(&state, workspace.root())?;
     let data = workspace
@@ -79,21 +152,143 @@ pub(crate) fn create_language(
     json_response(&to_json(&data, "翻訳データ")?)
 }
 
-/// 指定言語の行訳を追加・更新・削除する（`text` が空白のみなら削除）。
-#[tauri::command]
+/// 指定言語の行訳を追加・更新・削除する（`text` が空白のみなら削除。クリーン章では `source_hash` を記録、
+/// 楽観的競合検知・セッション確認対応。T6-11、D105）。
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn set_translation(
     lang: String,
     line_id: String,
     text: String,
+    expected_session_id: Option<u64>,
+    check_expected: Option<bool>,
+    expected_current_text: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
+    let (project, project_fp) = {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session(&state, expected_session_id)?;
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        let p = ws.project().clone();
+        let fp = compute_project_fingerprint(&p);
+        (p, fp)
+    };
+    let payload = with_ir(&project, |ir| {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session(&state, expected_session_id)?;
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        if compute_project_fingerprint(ws.project()) != project_fp {
+            return Err(
+                "訳文の保存中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                    .to_owned(),
+            );
+        }
+        let expected = if check_expected == Some(true) {
+            Some(expected_current_text.as_deref())
+        } else {
+            None
+        };
+        let outcome = ws
+            .set_translation_checked(&lang, &line_id, &text, Some(ir), expected)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "lang": outcome.file.lang,
+            "entries": outcome.file.entries,
+            "source_hashes": outcome.file.source_hashes,
+            "invalid_hash_ids": outcome.file.invalid_hash_ids,
+            "has_comments": outcome.file.has_comments,
+            "problem": outcome.file.problem,
+            "measured": outcome.measured,
+            "dirty_chapter": outcome.dirty_chapter,
+        }))
+    })?;
+    json_response(&payload)
+}
+
+/// AI 翻訳案を人間訳保護・楽観的競合検知付きで `i18n/<lang>.yaml` へ一括採用し、Undo トークンを返す（T6-11、D105）。
+#[tauri::command(async)]
+pub(crate) fn adopt_translations(
+    lang: String,
+    items: Vec<TranslationAdoptItem>,
+    task: String,
+    model: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let (project, project_fp) = {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session_required(&state, expected_session_id)?;
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        let p = ws.project().clone();
+        let fp = compute_project_fingerprint(&p);
+        (p, fp)
+    };
+    let report = with_ir(&project, |ir| {
+        let mut guard = locked(&state.workspace)?;
+        verify_workspace_session_required(&state, expected_session_id)?;
+        let session_id = state.workspace_session.load(Ordering::Acquire);
+        let ws = open_workspace(&mut guard)?;
+        refuse_notes_during_branch_auto(&state, ws.root())?;
+        if compute_project_fingerprint(ws.project()) != project_fp {
+            return Err(
+                "翻訳の採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                    .to_owned(),
+            );
+        }
+        let root = ws.root().to_owned();
+        let rep = ws
+            .adopt_translations(ir, &lang, &items, &task, &model)
+            .map_err(|e| e.to_string())?;
+        let undo_token = match &rep.change {
+            Some(change) => Some(register_production_undo(
+                &state,
+                session_id,
+                root,
+                change.clone(),
+                rep.prior_provenance.clone(),
+            )?),
+            None => None,
+        };
+        let mut val = to_json(&rep, "翻訳の採用結果")?;
+        if let Value::Object(map) = &mut val {
+            map.insert("undo_token".to_owned(), json!(undo_token));
+        }
+        Ok(val)
+    })?;
+    json_response(&report)
+}
+
+/// 実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）の AI 採用を、サーバー発行の単回 Undo トークンで 1 手戻す（T6-11・T6-12、D105）。
+#[tauri::command]
+pub(crate) fn restore_production_file(
+    undo_token: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_notes_during_branch_auto(&state, workspace.root())?;
-    let data = workspace
-        .set_translation(&lang, &line_id, &text)
+    verify_workspace_session_required(&state, expected_session_id)?;
+    let current_session = state.workspace_session.load(Ordering::Acquire);
+    let ws = open_workspace(&mut guard)?;
+    refuse_notes_during_branch_auto(&state, ws.root())?;
+    let stored = {
+        let store = locked(&state.production_undo_tokens)?;
+        let Some(entry) = store.get(&undo_token) else {
+            return Err("元に戻す履歴が見つからないか、すでに取り消し済みです".to_owned());
+        };
+        if entry.session_id != current_session || entry.root != ws.root() {
+            return Err("別の作品フォルダの取り消し履歴のため実行できません".to_owned());
+        }
+        entry.clone()
+    };
+    ws.restore_production_file(&stored.change, &stored.prior_provenance)
         .map_err(|e| e.to_string())?;
-    json_response(&to_json(&data, "翻訳データ")?)
+    if let Ok(mut store) = state.production_undo_tokens.lock() {
+        store.remove(&undo_token);
+    }
+    Ok(())
 }
 
 /// 指定言語の翻訳進捗（全体・シーン別の翻訳済み件数、孤立 ID）を返す。

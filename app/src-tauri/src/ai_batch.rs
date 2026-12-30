@@ -45,6 +45,7 @@ impl Drop for BatchBroadcastGuard {
                 "session_id": self.session_id,
                 "active": false,
                 "batch_id": self.batch_id,
+                "kind": { "kind": "inspect" },
             }),
         );
     }
@@ -385,6 +386,7 @@ pub(crate) async fn ai_batch_run(
     let _batch_guard = acquire_batch_guard(
         &state,
         BatchRunning {
+            kind: crate::state::BatchKind::Inspect,
             root: plan_root.clone(),
             batch_id: plan_batch_id.clone(),
             owner: owner.clone(),
@@ -413,6 +415,7 @@ pub(crate) async fn ai_batch_run(
             "session_id": prepared.session_id,
             "active": true,
             "batch_id": plan_batch_id,
+            "kind": { "kind": "inspect" },
         }),
     );
     let _broadcast_guard = BatchBroadcastGuard {
@@ -581,6 +584,7 @@ pub(crate) fn ai_batch_load(
                 "batch_id": b.batch_id,
                 "owner": b.owner,
                 "run": b.run,
+                "kind": b.kind,
             })
         });
     let active = active_run.is_some();

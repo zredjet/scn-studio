@@ -78,6 +78,7 @@ pub(crate) fn open_project(
     cancel_runs_for_window(&state, "main");
     cancel_runs_for_window(&state, AI_WINDOW);
     crate::state::clear_all_prepared(&state);
+    crate::state::clear_production_undo_tokens(&state);
     let opened = json!({
         "session_id": session_id,
         "root": root.display().to_string(),

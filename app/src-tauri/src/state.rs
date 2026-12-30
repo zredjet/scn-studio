@@ -45,13 +45,45 @@ pub(crate) struct AppState {
     pub(crate) batch: Mutex<Option<BatchRunning>>,
     /// `ai_batch_plan` で発行した不変プラン（`plan_id` → 凍結スナップショット。最大 8 件）。
     pub(crate) batch_plans: Mutex<HashMap<String, PreparedBatchPlan>>,
+    /// `ai_translate_batch_plan` で発行した不変プラン（`plan_id` → 凍結スナップショット。最大 8 件）。
+    pub(crate) translate_batch_plans: Mutex<HashMap<String, PreparedTranslateBatchPlan>>,
     /// `ai_compare_prepare` で凍結した並列比較スナップショット（`compare_id` → スナップショット。最大 8 件）。
     pub(crate) compare_snapshots: Mutex<HashMap<String, PreparedCompareSnapshot>>,
+    /// 実制作 AI 採用（翻訳・演技メモ）の 1 手 Undo トークン（フロント由来の任意差分を受け付けない。T6-11・T6-12、D105）。
+    pub(crate) production_undo_tokens: Mutex<HashMap<String, StoredProductionUndo>>,
 }
 
-/// 走っている一括バッチ点検の占有情報（T6-10、D104）。
+/// 実制作 AI 採用の 1 手 Undo 保管データ（セッション・作品フォルダ・元の出自をバックエンドで保持）。
+#[derive(Clone)]
+pub(crate) struct StoredProductionUndo {
+    pub(crate) created_seq: u64,
+    pub(crate) session_id: u64,
+    pub(crate) root: PathBuf,
+    pub(crate) change: scn_core::workspace::FileChange,
+    pub(crate) prior_provenance: Vec<scn_core::workspace::PriorFieldProvenance>,
+}
+
+/// 走っている一括バッチ処理の種別（点検／多言語翻訳。T6-11、D105）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum BatchKind {
+    Inspect,
+    Translate { lang: String },
+}
+
+impl BatchKind {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Inspect => "一括バッチ点検".to_owned(),
+            Self::Translate { lang } => format!("一括翻訳（{lang}）"),
+        }
+    }
+}
+
+/// 走っている一括バッチ処理の占有情報（T6-10・T6-11、D104・D105）。
 #[derive(Clone)]
 pub(crate) struct BatchRunning {
+    pub(crate) kind: BatchKind,
     pub(crate) root: PathBuf,
     pub(crate) batch_id: String,
     pub(crate) owner: String,
@@ -83,6 +115,26 @@ pub(crate) struct PreparedBatchPlan {
     pub(crate) non_summary_sources_fingerprint: String,
     pub(crate) plan: ai::BatchPlan,
     pub(crate) existing_checkpoint: Option<ai::BatchCheckpoint>,
+}
+
+/// `ai_translate_batch_plan` で凍結した一括翻訳計画（`ai_translate_batch_run` で 1 回消費する。T6-11、D105）。
+pub(crate) struct PreparedTranslateBatchPlan {
+    pub(crate) created_seq: u64,
+    pub(crate) session_id: u64,
+    pub(crate) root: PathBuf,
+    pub(crate) owner: String,
+    pub(crate) lang: String,
+    pub(crate) instructions: Option<String>,
+    pub(crate) project: Project,
+    pub(crate) sources: ai::ContextSources,
+    pub(crate) base_task: ai::AiTask,
+    pub(crate) conn: ai::Connection,
+    pub(crate) role: Option<ai::ModelRole>,
+    pub(crate) workspace_fingerprint: String,
+    pub(crate) non_summary_sources_fingerprint: String,
+    pub(crate) i18n_fingerprint: String,
+    pub(crate) plan: ai::TranslateBatchPlan,
+    pub(crate) existing_checkpoint: Option<ai::TranslateBatchCheckpoint>,
 }
 
 /// `ai_compare_prepare` で凍結した 1 スロット分の解決済みターゲット情報。
@@ -190,6 +242,52 @@ pub(crate) fn compute_non_summary_sources_fingerprint(sources: &ai::ContextSourc
     format!("src-{hash:016x}")
 }
 
+/// 単一ファイル（`i18n/<lang>.yaml` 等）の内容フィンガープリント（親フォルダ含むシンボリックリンク拒否・不在は `"missing"`）。
+pub(crate) fn compute_file_fingerprint(root: &Path, rel: &str) -> Result<String, String> {
+    let mut cur = root.to_path_buf();
+    let comps: Vec<_> = Path::new(rel).components().collect();
+    if comps.is_empty() {
+        return Err("相対パスが空のため確認できません".to_owned());
+    }
+    let last_idx = comps.len() - 1;
+    let mut missing = false;
+    for (idx, comp) in comps.into_iter().enumerate() {
+        let std::path::Component::Normal(seg) = comp else {
+            return Err(format!("安全でないパス {rel} のため確認できません"));
+        };
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "{rel}（または途中のフォルダ）がシンボリックリンクのため読めません"
+                    ));
+                }
+                if idx < last_idx && !meta.is_dir() {
+                    return Err(format!("{rel} の親パスがフォルダではありません"));
+                }
+                if idx == last_idx && !meta.file_type().is_file() {
+                    return Err(format!("{rel} が通常ファイルではありません"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing = true;
+                break;
+            }
+            Err(e) => return Err(format!("{rel} を確認できません：{e}")),
+        }
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    if missing {
+        fnv_feed(&mut hash, b"missing");
+    } else {
+        let bytes = std::fs::read(&cur).map_err(|e| format!("{rel} を読めません：{e}"))?;
+        fnv_feed(&mut hash, b"present");
+        fnv_feed(&mut hash, &bytes);
+    }
+    Ok(format!("file-{hash:016x}"))
+}
+
 /// 走っている自律の実行の書き込み先。
 #[derive(Clone)]
 pub(crate) struct AutoTarget {
@@ -285,21 +383,24 @@ pub(crate) fn acquire_batch_guard<'a>(
         return Err("自律の実行が走っています。終わってから一括点検を実行します".to_owned());
     }
     let mut batch = locked(&state.batch)?;
-    if batch.is_some() {
-        return Err(
-            "別の一括バッチ点検が実行中です（メイン窓・別窓を含め同時に 1 件のみ実行できます）"
-                .to_owned(),
-        );
+    if let Some(active) = batch.as_ref() {
+        return Err(format!(
+            "別の{}が実行中です（メイン窓・別窓を含め同時に 1 件のみ実行できます）",
+            active.kind.label()
+        ));
     }
     *batch = Some(running);
     Ok(BatchGuard { state })
 }
 
-/// 同一作品で一括バッチ点検が走っている間は、自律実行やチェックポイント消去を拒否する（ロック順：`auto` → `batch`）。
+/// 同一作品で一括バッチ処理（点検／翻訳）が走っている間は、自律実行やチェックポイント消去を拒否する（ロック順：`auto` → `batch`）。
 pub(crate) fn refuse_during_batch(state: &AppState, root: &Path) -> Result<(), String> {
     let batch = locked(&state.batch)?;
-    if batch.as_ref().is_some_and(|b| b.root == root) {
-        return Err("一括バッチ点検が実行中です。終わってから操作します".to_owned());
+    if let Some(active) = batch.as_ref().filter(|b| b.root == root) {
+        return Err(format!(
+            "{}が実行中です。終わってから操作します",
+            active.kind.label()
+        ));
     }
     Ok(())
 }
@@ -350,9 +451,19 @@ pub(crate) fn clear_batch_plans_for_root(state: &AppState, root: &Path) {
     }
 }
 
+/// 指定作品・指定言語の凍結翻訳バッチ計画のみ掃除する。
+pub(crate) fn clear_translate_batch_plans_for_root_lang(state: &AppState, root: &Path, lang: &str) {
+    if let Ok(mut plans) = state.translate_batch_plans.lock() {
+        plans.retain(|_, p| !(p.root == root && p.lang == lang));
+    }
+}
+
 /// 指定ウィンドウに紐づく凍結プラン・比較スナップショットを掃除する。
 pub(crate) fn clear_prepared_for_window(state: &AppState, owner: &str) {
     if let Ok(mut plans) = state.batch_plans.lock() {
+        plans.retain(|_, p| p.owner != owner);
+    }
+    if let Ok(mut plans) = state.translate_batch_plans.lock() {
         plans.retain(|_, p| p.owner != owner);
     }
     if let Ok(mut snaps) = state.compare_snapshots.lock() {
@@ -360,13 +471,59 @@ pub(crate) fn clear_prepared_for_window(state: &AppState, owner: &str) {
     }
 }
 
-/// 全ウィンドウの凍結プラン・比較スナップショットを掃除する（作品切替時）。
+/// 全ウィンドウの凍結プラン・比較スナップショットを掃除する（作品切替・AI 設定変更時）。
 pub(crate) fn clear_all_prepared(state: &AppState) {
     if let Ok(mut plans) = state.batch_plans.lock() {
         plans.clear();
     }
+    if let Ok(mut plans) = state.translate_batch_plans.lock() {
+        plans.clear();
+    }
     if let Ok(mut snaps) = state.compare_snapshots.lock() {
         snaps.clear();
+    }
+}
+
+/// 実制作 AI 採用の 1 手 Undo トークンを新規発行してバックエンドへ保管する（最大 16 件）。
+pub(crate) fn register_production_undo(
+    state: &AppState,
+    session_id: u64,
+    root: PathBuf,
+    change: scn_core::workspace::FileChange,
+    prior_provenance: Vec<scn_core::workspace::PriorFieldProvenance>,
+) -> Result<String, String> {
+    const MAX_UNDO_TOKENS: usize = 16;
+    let seq = next_prepared_seq();
+    let token = format!("undo-prod-{seq}");
+    let mut store = locked(&state.production_undo_tokens)?;
+    while store.len() >= MAX_UNDO_TOKENS {
+        if let Some(oldest) = store
+            .iter()
+            .min_by_key(|(_, entry)| entry.created_seq)
+            .map(|(k, _)| k.clone())
+        {
+            store.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+    store.insert(
+        token.clone(),
+        StoredProductionUndo {
+            created_seq: seq,
+            session_id,
+            root,
+            change,
+            prior_provenance,
+        },
+    );
+    Ok(token)
+}
+
+/// 作品切替時に旧セッションの実制作 Undo トークンをすべて破棄する。
+pub(crate) fn clear_production_undo_tokens(state: &AppState) {
+    if let Ok(mut store) = state.production_undo_tokens.lock() {
+        store.clear();
     }
 }
 
@@ -594,6 +751,45 @@ mod tests {
         src1.concept = Some("更新企画書\n".to_owned());
         // concept.md の変更は確実に検知する。
         assert_ne!(sfp1, compute_non_summary_sources_fingerprint(&src1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_all_prepared_and_production_undo_tokens_lifecycle() {
+        let state = AppState::default();
+        let dir = make_temp_project("undo-tokens");
+        let change = scn_core::workspace::FileChange {
+            path: "i18n/en.yaml".to_owned(),
+            before: None,
+            after: Some("aa01: Hello\n".to_owned()),
+        };
+        let token = register_production_undo(&state, 42, dir.clone(), change, Vec::new()).unwrap();
+        assert!(token.starts_with("undo-prod-"));
+        assert!(
+            state
+                .production_undo_tokens
+                .lock()
+                .unwrap()
+                .contains_key(&token)
+        );
+
+        // clear_all_prepared は計画キャッシュを消すが、同一セッション内の実制作 Undo トークンは壊さない。
+        clear_all_prepared(&state);
+        assert!(state.batch_plans.lock().unwrap().is_empty());
+        assert!(state.translate_batch_plans.lock().unwrap().is_empty());
+        assert!(state.compare_snapshots.lock().unwrap().is_empty());
+        assert!(
+            state
+                .production_undo_tokens
+                .lock()
+                .unwrap()
+                .contains_key(&token)
+        );
+
+        // 作品切替時の clear_production_undo_tokens で確実に破棄される。
+        clear_production_undo_tokens(&state);
+        assert!(state.production_undo_tokens.lock().unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

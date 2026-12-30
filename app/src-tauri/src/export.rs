@@ -76,54 +76,66 @@ fn with_retakes(root: &Path, sheet: &mut script::ScriptSheet) -> Option<String> 
 
 /// AI が書いた行（行IDから、今の出自 `ai`・`ai-edited`）と、数と、出自の記録の読めない行の数。
 /// エディタの印と、出力の画面の「AIの出自」に使う。保存していない本文も含む。
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn ai_lines(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let provenance =
-        scn_core::provenance::read_provenance(workspace.root()).map_err(|e| e.to_string())?;
-    let project = workspace.project();
-    let (rows, counts) =
-        scn_core::provenance::provenance_rows(project, &analyze(project), &provenance);
-    let lines: BTreeMap<&str, &str> = rows
-        .iter()
-        .map(|r| (r.id.as_str(), r.origin.as_str()))
-        .collect();
-    let (field_rows, field_counts) =
-        scn_core::provenance::provenance_field_rows(workspace.root(), project, &provenance);
-    let fields: Vec<Value> = field_rows
-        .iter()
-        .map(|r| json!({ "file": r.file, "key": r.key, "origin": r.origin }))
-        .collect();
-    json_response(&json!({
-        "lines": lines,
-        "counts": counts,
-        // 企画書と設定DBの AI の項目（T4-3）。
-        "fields": fields,
-        "field_counts": field_counts,
-        "problems": provenance.problems.len(),
-    }))
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let payload = with_ir(&project, |ir| {
+        let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
+        let (rows, counts) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
+        let lines: BTreeMap<&str, &str> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.origin.as_str()))
+            .collect();
+        let (field_rows, field_counts) =
+            scn_core::provenance::provenance_field_rows(&root, &project, &provenance);
+        let (prod_rows, production_counts) =
+            scn_core::provenance::provenance_production_rows(&root, &provenance);
+        let fields: Vec<Value> = field_rows
+            .iter()
+            .chain(prod_rows.iter())
+            .map(|r| json!({ "file": r.file, "key": r.key, "origin": r.origin }))
+            .collect();
+        Ok(json!({
+            "lines": lines,
+            "counts": counts,
+            // 企画書・設定DB・アイデア・あらすじおよび実制作（翻訳・行コメント）の AI 項目（T4-3・T6-11・T6-12）。
+            "fields": fields,
+            "field_counts": field_counts,
+            "production_counts": production_counts,
+            "problems": provenance.problems.len(),
+        }))
+    })?;
+    json_response(&payload)
 }
 
 /// AI が書いた行の一覧を、作品フォルダの `export/provenance.csv` に書き出す（`scn provenance -o` と同じ）。
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn export_provenance(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let provenance =
-        scn_core::provenance::read_provenance(workspace.root()).map_err(|e| e.to_string())?;
-    let project = workspace.project();
-    let (mut rows, _) =
-        scn_core::provenance::provenance_rows(project, &analyze(project), &provenance);
-    let (field_rows, _) =
-        scn_core::provenance::provenance_field_rows(workspace.root(), project, &provenance);
-    rows.extend(field_rows);
-    let path = scn_core::provenance::write_provenance_csv(workspace.root(), &rows)
-        .map_err(|e| e.to_string())?;
-    json_response(&json!({
-        "path": path.display().to_string(),
-        "rows": rows.len(),
-    }))
+    let (project, root) = {
+        let mut guard = locked(&state.workspace)?;
+        let workspace = open_workspace(&mut guard)?;
+        (workspace.project().clone(), workspace.root().to_owned())
+    };
+    let payload = with_ir(&project, |ir| {
+        let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
+        let (mut rows, _) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
+        let (field_rows, _) =
+            scn_core::provenance::provenance_field_rows(&root, &project, &provenance);
+        let (prod_rows, _) = scn_core::provenance::provenance_production_rows(&root, &provenance);
+        rows.extend(field_rows);
+        rows.extend(prod_rows);
+        let path =
+            scn_core::provenance::write_provenance_csv(&root, &rows).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "path": path.display().to_string(),
+            "rows": rows.len(),
+        }))
+    })?;
+    json_response(&payload)
 }
 
 // ---- 検証の段階2（T3-2、D063） ----

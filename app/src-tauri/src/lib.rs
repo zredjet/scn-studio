@@ -9,6 +9,7 @@
 mod ai;
 mod ai_auto;
 mod ai_batch;
+mod ai_production;
 mod analyze;
 mod export;
 mod prefs;
@@ -164,6 +165,11 @@ pub fn run() {
             ai_batch::ai_batch_run,
             ai_batch::ai_batch_load,
             ai_batch::ai_batch_clear,
+            ai_production::ai_translate_batch_load,
+            ai_production::ai_translate_batch_plan,
+            ai_production::ai_translate_batch_run,
+            ai_production::ai_translate_batch_clear,
+            ai_production::ai_translate_batch_mark,
             ai::adopt::proposal_files,
             ai::adopt::view_proposals,
             ai::adopt::adopt_proposals,
@@ -204,10 +210,13 @@ pub fn run() {
             export::take_preview_request,
             production::read_comments,
             production::set_comment,
+            production::adopt_comments,
             production::list_i18n_languages,
             production::read_translations,
             production::create_language,
             production::set_translation,
+            production::adopt_translations,
+            production::restore_production_file,
             production::translation_status,
             production::resolve_voice,
             production::current_project_snapshot,

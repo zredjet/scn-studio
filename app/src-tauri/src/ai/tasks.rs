@@ -373,6 +373,15 @@ pub(super) fn task_for_with_ir(
             return Err("シーン修正案の依頼を指定してください".to_owned());
         }
     }
+    // 実制作タスク（T6-11・T6-12、D105）：`route` 欠落・不正時に黙ってフォールバックせず必ず検証する。
+    if definition.output == ai::TaskOutput::Translations {
+        let _ = ai::parse_translate_request(route)?;
+        return Ok(definition.clone());
+    }
+    if definition.output == ai::TaskOutput::ActingNotes {
+        let _ = ai::parse_acting_notes_request(route)?;
+        return Ok(definition.clone());
+    }
     Ok(match route.map(str::trim).filter(|r| !r.is_empty()) {
         Some(route) if ai::is_skeleton(definition) => ai::with_route(definition, route),
         // 設定の下書きでは、対象のエントリのパス（T4-5）。
@@ -383,13 +392,78 @@ pub(super) fn task_for_with_ir(
     })
 }
 
-/// `ai_prepare` と `ai_run` で共通のタスク解決パイプライン（`task_for` → `apply_fix_hint` → `apply_refine`）。
-/// 常に同一順序・同一予算で組み立てることで `content_digest` を 100% 一致させる（T6-05・T6-06・T6-07、D103・D104）。
+/// ワークスペース内の未保存／競合中章ファイル一覧をロック保持中に収集する（T6-11・T6-12、D105）。
+pub(super) fn collect_dirty_or_conflicted_chapters(
+    workspace: &scn_core::workspace::Workspace,
+) -> Vec<String> {
+    workspace
+        .project()
+        .files
+        .iter()
+        .filter(|f| workspace.has_unsaved_or_conflicted_chapter(&f.path))
+        .map(|f| f.path.clone())
+        .collect()
+}
+
+/// 実制作タスク実行前に必要な翻訳・行コメントスナップショットを `ContextSources` へ凍結読込する。
+pub(super) fn attach_production_snapshot(
+    root: &std::path::Path,
+    project: &Project,
+    task_id: &str,
+    route: Option<&str>,
+    sources: &mut ai::ContextSources,
+) -> Result<(), String> {
+    let tasks = ai::effective_tasks_for(project);
+    let Some(def) = tasks.iter().find(|t| t.id == task_id) else {
+        return Ok(());
+    };
+    match def.output {
+        ai::TaskOutput::Translations => {
+            let req = ai::parse_translate_request(route)?;
+            sources.production = ai::ProductionSnapshot::load(root, Some(&req.lang), false);
+        }
+        ai::TaskOutput::ActingNotes => {
+            let _ = ai::parse_acting_notes_request(route)?;
+            sources.production = ai::ProductionSnapshot::load(root, None, true);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// 実制作タスク準備時の追加メタ情報（チャンク残数・次チャンク先頭群・YAML コメント警告・送信カテゴリ開示）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(super) struct ProductionPrepareMeta {
+    pub target_line_ids: Vec<String>,
+    pub total_eligible_lines: usize,
+    pub remaining_line_ids: Vec<String>,
+    pub next_chunk_line_ids: Vec<String>,
+    pub duplicate_ids_in_scene: Vec<String>,
+    pub has_yaml_comments: bool,
+    pub disclosure_categories: Vec<String>,
+}
+
+/// `resolve_prepared_task` の解決結果（対象 0 件時はモデル解決前に `NoTargets` で終了）。
+enum PreparedTaskResolution {
+    NoTargets { reason: String },
+    Ready(Box<ReadyPreparedTask>),
+}
+
+struct ReadyPreparedTask {
+    task: ai::AiTask,
+    conn: ai::Connection,
+    role: Option<ai::ModelRole>,
+    production_meta: Option<ProductionPrepareMeta>,
+}
+
+/// `ai_prepare` と `ai_run` で共通のタスク解決パイプライン（`task_for` → 実制作プランナ → `apply_fix_hint` → `apply_refine`）。
+/// 常に同一順序・同一予算で組み立てることで `content_digest` を 100% 一致させる（T6-05・T6-06・T6-07・T6-11・T6-12）。
 #[allow(clippy::too_many_arguments)]
 fn resolve_prepared_task(
     project: &Project,
     ir: &scn_core::Ir,
     sources: &ai::ContextSources,
+    dirty_chapters: &[String],
     task: &str,
     route: Option<&str>,
     scene: Option<&str>,
@@ -397,8 +471,53 @@ fn resolve_prepared_task(
     refine: Option<&ai::RefineRequest>,
     target_override: Option<&ai::RunTargetOverride>,
     machine: &ai::MachineSettings,
-) -> Result<(ai::AiTask, ai::Connection, Option<ai::ModelRole>), String> {
+) -> Result<PreparedTaskResolution, String> {
     let base = task_for_with_ir(project, Some(ir), task, route, scene)?;
+    let mut production_meta: Option<ProductionPrepareMeta> = None;
+
+    // 実制作タスク（翻訳・演技メモ）：未保存章チェック → 0 件ならモデル解決前に NoTargets で即終了。
+    if matches!(
+        base.output,
+        ai::TaskOutput::Translations | ai::TaskOutput::ActingNotes
+    ) {
+        let sc_id = scene
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{} は対象シーンを指定してください", base.name))?;
+        let sc = ir
+            .scenes
+            .iter()
+            .find(|s| s.id == sc_id)
+            .ok_or_else(|| format!("シーン {sc_id} が見つかりません"))?;
+        if dirty_chapters.iter().any(|f| f == &sc.file) {
+            return Err(format!(
+                "{} に未保存の編集または外部変更との競合があります。保存・解決してから実行してください",
+                sc.file
+            ));
+        }
+
+        // 先にモデル非依存の 0 件判定を行う（対象 0 件ならトークン・モデル解決不要）。
+        match base.output {
+            ai::TaskOutput::Translations => {
+                let req = ai::parse_translate_request(route)?;
+                if let ai::ProductionPlanOutcome::NoTargets { reason } =
+                    ai::plan_translation_task(project, ir, sources, &base, sc_id, &req, 4096)?
+                {
+                    return Ok(PreparedTaskResolution::NoTargets { reason });
+                }
+            }
+            ai::TaskOutput::ActingNotes => {
+                let req = ai::parse_acting_notes_request(route)?;
+                if let ai::ProductionPlanOutcome::NoTargets { reason } =
+                    ai::plan_acting_notes_task(project, ir, sources, &base, sc_id, &req, 4096)?
+                {
+                    return Ok(PreparedTaskResolution::NoTargets { reason });
+                }
+            }
+            _ => {}
+        }
+    }
+
     let (conn, role) = match target_override {
         Some(target) => {
             ai::resolve_target_override(&project.settings, machine, Some(&SystemKeys), target)?
@@ -406,15 +525,82 @@ fn resolve_prepared_task(
         None => task_connection_with_role(project, machine, &base)?,
     };
     let budget = conn.budget();
+    let output_budget = budget.output() as usize;
     let input_limit = budget.context_tokens.saturating_sub(budget.output()) as usize;
-    let mut prepared = base;
+
+    let mut prepared = match base.output {
+        ai::TaskOutput::Translations => {
+            let sc_id = scene.map(str::trim).unwrap_or_default();
+            let req = ai::parse_translate_request(route)?;
+            match ai::plan_translation_task(
+                project,
+                ir,
+                sources,
+                &base,
+                sc_id,
+                &req,
+                output_budget,
+            )? {
+                ai::ProductionPlanOutcome::NoTargets { reason } => {
+                    return Ok(PreparedTaskResolution::NoTargets { reason });
+                }
+                ai::ProductionPlanOutcome::Ready(planned) => {
+                    production_meta = Some(ProductionPrepareMeta {
+                        target_line_ids: planned.target_line_ids,
+                        total_eligible_lines: planned.total_eligible_lines,
+                        remaining_line_ids: planned.remaining_line_ids,
+                        next_chunk_line_ids: planned.next_chunk_line_ids,
+                        duplicate_ids_in_scene: planned.duplicate_ids_in_scene,
+                        has_yaml_comments: planned.has_yaml_comments,
+                        disclosure_categories: planned.disclosure_categories,
+                    });
+                    planned.task
+                }
+            }
+        }
+        ai::TaskOutput::ActingNotes => {
+            let sc_id = scene.map(str::trim).unwrap_or_default();
+            let req = ai::parse_acting_notes_request(route)?;
+            match ai::plan_acting_notes_task(
+                project,
+                ir,
+                sources,
+                &base,
+                sc_id,
+                &req,
+                output_budget,
+            )? {
+                ai::ProductionPlanOutcome::NoTargets { reason } => {
+                    return Ok(PreparedTaskResolution::NoTargets { reason });
+                }
+                ai::ProductionPlanOutcome::Ready(planned) => {
+                    production_meta = Some(ProductionPrepareMeta {
+                        target_line_ids: planned.target_line_ids,
+                        total_eligible_lines: planned.total_eligible_lines,
+                        remaining_line_ids: planned.remaining_line_ids,
+                        next_chunk_line_ids: planned.next_chunk_line_ids,
+                        duplicate_ids_in_scene: planned.duplicate_ids_in_scene,
+                        has_yaml_comments: planned.has_yaml_comments,
+                        disclosure_categories: planned.disclosure_categories,
+                    });
+                    planned.task
+                }
+            }
+        }
+        _ => base,
+    };
     if let Some(hint) = fix_hint {
         prepared = ai::apply_fix_hint(&prepared, project, ir, Some(sources), hint)?;
     }
     if let Some(ref_req) = refine {
         prepared = ai::apply_refine(&prepared, ref_req, input_limit)?;
     }
-    Ok((prepared, conn, role))
+    Ok(PreparedTaskResolution::Ready(Box::new(ReadyPreparedTask {
+        task: prepared,
+        conn,
+        role,
+        production_meta,
+    })))
 }
 
 /// 実行する前に、組み立てた文脈（送る中身と見積もり）を見る。保存していない本文も含む。
@@ -431,24 +617,30 @@ pub(crate) fn ai_prepare(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (project, root) = {
+    let (project, root, dirty_chapters) = {
         let mut guard = locked(&state.workspace)?;
         verify_workspace_session(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
+        (
+            workspace.project().clone(),
+            workspace.root().to_owned(),
+            collect_dirty_or_conflicted_chapters(workspace),
+        )
     };
     let machine = read_machine_settings_strict(&app)?;
-    let sources = ai::read_sources(&root);
-    let (definition, conn, role, assembled) = thread::scope(|scope| {
+    let mut sources = ai::read_sources(&root);
+    attach_production_snapshot(&root, &project, &task, route.as_deref(), &mut sources)?;
+    let resolved = thread::scope(|scope| {
         thread::Builder::new()
             .name("ai-context".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || -> Result<_, String> {
                 let ir = analyze(&project);
-                let (definition, conn, role) = resolve_prepared_task(
+                let res = resolve_prepared_task(
                     &project,
                     &ir,
                     &sources,
+                    &dirty_chapters,
                     &task,
                     route.as_deref(),
                     scene.as_deref(),
@@ -457,30 +649,58 @@ pub(crate) fn ai_prepare(
                     target_override.as_ref(),
                     &machine,
                 )?;
-                let opts = ai::AssembleOptions::for_connection(
-                    &conn,
-                    &definition,
-                    ai::PrefixMode::Compact,
-                );
-                let assembled = ai::assemble_with_options(
-                    &project,
-                    &ir,
-                    &sources,
-                    &definition,
-                    scene.as_deref(),
-                    conn.budget(),
-                    opts,
-                );
-                Ok((definition, conn, role, assembled))
+                match res {
+                    PreparedTaskResolution::NoTargets { reason } => Ok(Err(reason)),
+                    PreparedTaskResolution::Ready(ready) => {
+                        let ReadyPreparedTask {
+                            task: definition,
+                            conn,
+                            role,
+                            production_meta,
+                        } = *ready;
+                        let opts = ai::AssembleOptions::for_connection(
+                            &conn,
+                            &definition,
+                            ai::PrefixMode::Compact,
+                        );
+                        let assembled = ai::assemble_with_options(
+                            &project,
+                            &ir,
+                            &sources,
+                            &definition,
+                            scene.as_deref(),
+                            conn.budget(),
+                            opts,
+                        );
+                        Ok(Ok((definition, conn, role, assembled, production_meta)))
+                    }
+                }
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
             .join()
             .map_err(|_| "文脈の組み立てが途中で止まりました".to_owned())?
     })?;
+    let (definition, conn, role, assembled, production_meta) = match resolved {
+        Err(reason) => {
+            return json_response(&json!({
+                "nothing_to_do": true,
+                "nothing_to_do_reason": reason,
+                "digest": null,
+                "assembled": null,
+                "role": null,
+                "connection": null,
+                "production_meta": null,
+            }));
+        }
+        Ok(ok) => ok,
+    };
     json_response(&json!({
+        "nothing_to_do": false,
+        "nothing_to_do_reason": null,
         "digest": ai::content_digest(&conn, &assembled),
         "assembled": to_json(&assembled, "文脈")?,
         "role": to_json(&role, "役割")?,
+        "production_meta": to_json(&production_meta, "実制作メタ情報")?,
         "connection": {
             "name": conn.name,
             "model": conn.model_label(),
@@ -521,7 +741,7 @@ pub(crate) async fn ai_run(
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    let (started_session, project, root) = {
+    let (started_session, project, root, dirty_chapters) = {
         let mut guard = locked(&state.workspace)?;
         verify_workspace_session(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
@@ -529,6 +749,7 @@ pub(crate) async fn ai_run(
             state.workspace_session.load(Ordering::Acquire),
             workspace.project().clone(),
             workspace.root().to_owned(),
+            collect_dirty_or_conflicted_chapters(workspace),
         )
     };
     let machine = read_machine_settings_strict(&app)?;
@@ -547,17 +768,21 @@ pub(crate) async fn ai_run(
         }
     });
     let root_for_history = root.clone();
+    let task_for_noop = task.clone();
+    let scene_for_noop = scene.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         thread::Builder::new()
             .name("ai-run".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn(move || -> Result<_, String> {
                 let ir = analyze(&project);
-                let sources = ai::read_sources(&root);
-                let (definition, conn, role) = resolve_prepared_task(
+                let mut sources = ai::read_sources(&root);
+                attach_production_snapshot(&root, &project, &task, route.as_deref(), &mut sources)?;
+                let (definition, conn, role, production_meta) = match resolve_prepared_task(
                     &project,
                     &ir,
                     &sources,
+                    &dirty_chapters,
                     &task,
                     route.as_deref(),
                     scene.as_deref(),
@@ -565,7 +790,14 @@ pub(crate) async fn ai_run(
                     refine.as_ref(),
                     target_override.as_ref(),
                     &machine,
-                )?;
+                )? {
+                    PreparedTaskResolution::NoTargets { reason } => {
+                        return Ok(Err(reason));
+                    }
+                    PreparedTaskResolution::Ready(ready) => {
+                        (ready.task, ready.conn, ready.role, ready.production_meta)
+                    }
+                };
                 let key = key_for(&conn)?;
                 let started = std::time::Instant::now();
 
@@ -780,7 +1012,14 @@ pub(crate) async fn ai_run(
                     )),
                     _ => None,
                 };
-                Ok((outcome, stored, elapsed_ms, role, hist_record))
+                Ok(Ok((
+                    outcome,
+                    stored,
+                    elapsed_ms,
+                    role,
+                    hist_record,
+                    production_meta,
+                )))
             })
             .map_err(|e| format!("実行のスレッドを作れません：{e}"))?
             .join()
@@ -788,7 +1027,50 @@ pub(crate) async fn ai_run(
     })
     .await
     .map_err(|e| format!("AIタスクを実行できません：{e}"))??;
-    let (outcome, stored, elapsed_ms, role, hist_record) = result;
+    let (outcome, stored, elapsed_ms, role, hist_record, production_meta) = match result {
+        Err(reason) => {
+            return json_response(&json!({
+                "nothing_to_do": true,
+                "nothing_to_do_reason": reason,
+                "task": task_for_noop,
+                "scene": scene_for_noop,
+                "connection": "",
+                "model": "",
+                "findings": [],
+                "summary": null,
+                "proposals": [],
+                "draft": [],
+                "branches": [],
+                "skeleton": [],
+                "ideas": [],
+                "idea_candidates": [],
+                "concept": null,
+                "entries": null,
+                "plot": null,
+                "plot_candidates": [],
+                "field_candidates": [],
+                "entry_questions": [],
+                "dialogue": null,
+                "impact_findings": [],
+                "continuation_candidates": [],
+                "translations": [],
+                "missing_line_ids": [],
+                "acting_notes": [],
+                "unread": [],
+                "text": "",
+                "completion": { "text": "", "usage": { "input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "cache_creation_input_tokens": 0, "estimated": false }, "thinking_chars": 0, "stop_reason": null },
+                "repaired": false,
+                "repair_attempted": false,
+                "fixed_prefix": false,
+                "input_digest": "",
+                "elapsed_ms": 0,
+                "role": null,
+                "history_problem": null,
+                "production_meta": null,
+            }));
+        }
+        Ok(ok) => ok,
+    };
     let history_problem = hist_record.and_then(|rec| {
         record_history_if_session_matches(&state, &app, started_session, &root_for_history, rec)
     });
@@ -802,6 +1084,10 @@ pub(crate) async fn ai_run(
         map.insert("elapsed_ms".to_owned(), json!(elapsed_ms));
         map.insert("role".to_owned(), to_json(&role, "役割")?);
         map.insert("history_problem".to_owned(), json!(history_problem));
+        map.insert(
+            "production_meta".to_owned(),
+            to_json(&production_meta, "実制作メタ情報")?,
+        );
     }
     json_response(&value)
 }

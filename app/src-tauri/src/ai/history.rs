@@ -68,6 +68,8 @@ pub(crate) fn ai_history_get(
         (ws.project().clone(), ws.root().to_owned())
     };
     let mut record = ai::read_history_entry(&root, &id)?;
+    let mut live_translations: Option<Vec<ai::LiveTranslationCheck>> = None;
+    let mut live_acting_notes: Option<Vec<ai::LiveActingNoteCheck>> = None;
     let resolved_findings = match record.as_mut().and_then(|r| r.payload.as_mut()) {
         Some(HistoryPayload::Findings { findings }) => {
             let findings = findings.clone();
@@ -103,11 +105,61 @@ pub(crate) fn ai_history_get(
             *findings = updated;
             None
         }
+        Some(HistoryPayload::Translations { lang, items, .. }) => {
+            let lang = lang.clone();
+            let items = items.clone();
+            let root_ref = root.clone();
+            let verified = thread::scope(|scope| {
+                thread::Builder::new()
+                    .name("ai-history-tr-verify".into())
+                    .stack_size(ANALYZE_STACK_SIZE)
+                    .spawn_scoped(scope, || -> Result<_, String> {
+                        let ir = analyze(&project);
+                        let file = scn_core::i18n::read_translations(&root_ref, &lang)
+                            .map_err(|e| e.to_string())?;
+                        let prov = scn_core::provenance::read_provenance(&root_ref)
+                            .map_err(|e| e.to_string())?;
+                        Ok(ai::verify_translation_items_live(
+                            &ir, &lang, &file, &prov, &items,
+                        ))
+                    })
+                    .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+                    .join()
+                    .map_err(|_| "翻訳履歴の照合が途中で止まりました".to_owned())?
+            })?;
+            live_translations = Some(verified);
+            None
+        }
+        Some(HistoryPayload::ActingNotes { items, .. }) => {
+            let items = items.clone();
+            let root_ref = root.clone();
+            let verified = thread::scope(|scope| {
+                thread::Builder::new()
+                    .name("ai-history-an-verify".into())
+                    .stack_size(ANALYZE_STACK_SIZE)
+                    .spawn_scoped(scope, || -> Result<_, String> {
+                        let ir = analyze(&project);
+                        let comments = scn_core::comments::read_comments(&root_ref);
+                        let prov = scn_core::provenance::read_provenance(&root_ref)
+                            .map_err(|e| e.to_string())?;
+                        Ok(ai::verify_acting_note_items_live(
+                            &ir, &comments, &prov, &items,
+                        ))
+                    })
+                    .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+                    .join()
+                    .map_err(|_| "演技メモ履歴の照合が途中で止まりました".to_owned())?
+            })?;
+            live_acting_notes = Some(verified);
+            None
+        }
         _ => None,
     };
     json_response(&json!({
         "record": to_json(&record, "履歴詳細")?,
         "resolved_findings": to_json(&resolved_findings, "解決済み指摘")?,
+        "live_translations": to_json(&live_translations, "翻訳ライブ照合")?,
+        "live_acting_notes": to_json(&live_acting_notes, "演技メモライブ照合")?,
     }))
 }
 

@@ -44,7 +44,7 @@ pub(crate) fn ai_compare_prepare(
         ));
     }
     let owner = window.label().to_owned();
-    let (session_id, project, root) = {
+    let (session_id, project, root, dirty_chapters) = {
         let mut guard = locked(&state.workspace)?;
         verify_workspace_session_required(&state, expected_session_id)?;
         let ws = open_workspace(&mut guard)?;
@@ -52,18 +52,26 @@ pub(crate) fn ai_compare_prepare(
             state.workspace_session.load(Ordering::Acquire),
             ws.project().clone(),
             ws.root().to_owned(),
+            super::tasks::collect_dirty_or_conflicted_chapters(ws),
         )
     };
     let machine = read_machine_settings_strict(&app)?;
-    let sources = ai::read_sources(&root);
+    let mut sources = ai::read_sources(&root);
+    super::tasks::attach_production_snapshot(
+        &root,
+        &project,
+        &task,
+        route.as_deref(),
+        &mut sources,
+    )?;
 
-    let (prepared_slots, slots_json) = thread::scope(|scope| {
+    let prepared_outcome = thread::scope(|scope| {
         thread::Builder::new()
             .name("ai-compare-prepare".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || -> Result<_, String> {
                 let ir = analyze(&project);
-                let base_task = task_for_with_ir(
+                let mut base_task = task_for_with_ir(
                     &project,
                     Some(&ir),
                     &task,
@@ -81,16 +89,101 @@ pub(crate) fn ai_compare_prepare(
                             .to_owned(),
                     );
                 }
+                // 実制作タスクは全スロット同一チャンクで比較するため、最小出力予算で 1 回計画して凍結する（T6-11・T6-12）。
+                type ResolvedCompareTarget = (
+                    ai::RunTargetOverride,
+                    Result<(ai::Connection, Option<ai::ModelRole>), String>,
+                );
+                let resolved_targets: Vec<ResolvedCompareTarget> = targets
+                    .into_iter()
+                    .map(|target| {
+                        let r = ai::resolve_target_override(
+                            &project.settings,
+                            &machine,
+                            Some(&SystemKeys),
+                            &target,
+                        );
+                        (target, r)
+                    })
+                    .collect();
+                let mut production_meta: Option<super::tasks::ProductionPrepareMeta> = None;
+                if matches!(
+                    base_task.output,
+                    ai::TaskOutput::Translations | ai::TaskOutput::ActingNotes
+                ) {
+                    let sc_id = scene
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("{} は対象シーンを指定してください", base_task.name))?;
+                    let sc = ir
+                        .scenes
+                        .iter()
+                        .find(|s| s.id == sc_id)
+                        .ok_or_else(|| format!("シーン {sc_id} が見つかりません"))?;
+                    if dirty_chapters.iter().any(|f| f == &sc.file) {
+                        return Err(format!(
+                            "{} に未保存の編集または外部変更との競合があります。保存・解決してから実行してください",
+                            sc.file
+                        ));
+                    }
+                    let min_output = resolved_targets
+                        .iter()
+                        .filter_map(|(_, r)| r.as_ref().ok().map(|(c, _)| c.budget().output() as usize))
+                        .min()
+                        .unwrap_or(4096);
+                    match base_task.output {
+                        ai::TaskOutput::Translations => {
+                            let req = ai::parse_translate_request(route.as_deref())?;
+                            match ai::plan_translation_task(
+                                &project, &ir, &sources, &base_task, sc_id, &req, min_output,
+                            )? {
+                                ai::ProductionPlanOutcome::NoTargets { reason } => {
+                                    return Ok(Err(reason));
+                                }
+                                ai::ProductionPlanOutcome::Ready(planned) => {
+                                    production_meta = Some(super::tasks::ProductionPrepareMeta {
+                                        target_line_ids: planned.target_line_ids,
+                                        total_eligible_lines: planned.total_eligible_lines,
+                                        remaining_line_ids: planned.remaining_line_ids,
+                                        next_chunk_line_ids: planned.next_chunk_line_ids,
+                                        duplicate_ids_in_scene: planned.duplicate_ids_in_scene,
+                                        has_yaml_comments: planned.has_yaml_comments,
+                                        disclosure_categories: planned.disclosure_categories,
+                                    });
+                                    base_task = planned.task;
+                                }
+                            }
+                        }
+                        ai::TaskOutput::ActingNotes => {
+                            let req = ai::parse_acting_notes_request(route.as_deref())?;
+                            match ai::plan_acting_notes_task(
+                                &project, &ir, &sources, &base_task, sc_id, &req, min_output,
+                            )? {
+                                ai::ProductionPlanOutcome::NoTargets { reason } => {
+                                    return Ok(Err(reason));
+                                }
+                                ai::ProductionPlanOutcome::Ready(planned) => {
+                                    production_meta = Some(super::tasks::ProductionPrepareMeta {
+                                        target_line_ids: planned.target_line_ids,
+                                        total_eligible_lines: planned.total_eligible_lines,
+                                        remaining_line_ids: planned.remaining_line_ids,
+                                        next_chunk_line_ids: planned.next_chunk_line_ids,
+                                        duplicate_ids_in_scene: planned.duplicate_ids_in_scene,
+                                        has_yaml_comments: planned.has_yaml_comments,
+                                        disclosure_categories: planned.disclosure_categories,
+                                    });
+                                    base_task = planned.task;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 ai::runnable(&base_task)?;
-                let mut prepared_slots = Vec::with_capacity(targets.len());
-                let mut slots_json = Vec::with_capacity(targets.len());
-                for (slot_index, target) in targets.into_iter().enumerate() {
-                    let resolved = ai::resolve_target_override(
-                        &project.settings,
-                        &machine,
-                        Some(&SystemKeys),
-                        &target,
-                    );
+                let mut prepared_slots = Vec::with_capacity(resolved_targets.len());
+                let mut slots_json = Vec::with_capacity(resolved_targets.len());
+                for (slot_index, (target, resolved)) in resolved_targets.into_iter().enumerate() {
                     match resolved {
                         Ok((conn, role)) => {
                             let budget = conn.budget();
@@ -209,12 +302,27 @@ pub(crate) fn ai_compare_prepare(
                         }
                     }
                 }
-                Ok((prepared_slots, slots_json))
+                Ok(Ok((prepared_slots, slots_json, production_meta)))
             })
             .map_err(|e| format!("比較準備のスレッドを作れません：{e}"))?
             .join()
             .map_err(|_| "比較準備が途中で止まりました".to_owned())?
     })?;
+
+    let (prepared_slots, slots_json, production_meta) = match prepared_outcome {
+        Err(reason) => {
+            return json_response(&json!({
+                "nothing_to_do": true,
+                "nothing_to_do_reason": reason,
+                "compare_id": null,
+                "all_ready": false,
+                "session_id": session_id,
+                "slots": [],
+                "production_meta": null,
+            }));
+        }
+        Ok(ok) => ok,
+    };
 
     // D104：全スロット一括プリフライト。1 件でも準備不能があればスナップショットを登録せず部分課金を防ぐ。
     let all_ready = prepared_slots
@@ -254,10 +362,13 @@ pub(crate) fn ai_compare_prepare(
     };
 
     json_response(&json!({
+        "nothing_to_do": false,
+        "nothing_to_do_reason": null,
         "compare_id": compare_id,
         "all_ready": all_ready,
         "session_id": session_id,
         "slots": slots_json,
+        "production_meta": to_json(&production_meta, "実制作メタ情報")?,
     }))
 }
 
