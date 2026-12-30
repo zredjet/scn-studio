@@ -8,6 +8,7 @@ import {
   previewEntriesDraft,
   readBible,
   readSynopses,
+  restoreProductionFile,
 } from "../core/api.ts";
 import type {
   AiConnectionChoice,
@@ -61,7 +62,15 @@ import {
   tokensText,
   trimmedText,
 } from "./model.ts";
+import {
+  ActingNoteProposalReview,
+  TranslationProposalReview,
+} from "./ProductionProposalList.tsx";
 import { ProposalPanel } from "./ProposalPanel.tsx";
+import {
+  parseTranslateRequestJson,
+  sanitizeDestinationLabel,
+} from "./production.ts";
 import { StreamingPreview } from "./StreamingPreview.tsx";
 import type { PendingCompareConfirm } from "./useAiCompare.ts";
 
@@ -304,6 +313,22 @@ export function ComparePanel({
           onAdoptionChange({ status: "idle" });
           setPreviewRefreshSeq((n) => n + 1);
           setNotice("採用を取り消しました。別スロットを採用できます");
+        }
+      } else if (adoption.undo.kind === "production") {
+        try {
+          await restoreProductionFile({
+            undoToken: adoption.undo.undoToken,
+            expectedSessionId: adopt.sessionId,
+          });
+          adopt.onProductionMutated?.({
+            file: adoption.undo.file,
+            lang: adoption.undo.lang ?? null,
+          });
+          onAdoptionChange({ status: "idle" });
+          setPreviewRefreshSeq((n) => n + 1);
+          setNotice("採用を取り消しました。別スロットを採用できます");
+        } catch (err: unknown) {
+          setNotice(`取り消しに失敗しました：${String(err)}`);
         }
       } else {
         const res = await adopt.onUndoSummary({
@@ -629,7 +654,7 @@ export function ComparePanel({
               <p>
                 <strong>スロット {ps.slot_index + 1}</strong>：
                 {ps.ready && ps.connection !== null
-                  ? `${ps.connection.name} · ${ps.connection.model}（${ps.connection.cloud ? "クラウド" : "ローカル"}）`
+                  ? `${ps.connection.name} · ${ps.connection.model}${sanitizeDestinationLabel(ps.connection.destination) !== "" ? ` · ${sanitizeDestinationLabel(ps.connection.destination)}` : ""}（${ps.connection.cloud ? "クラウド" : "ローカル"}）`
                   : `実行不可：${ps.error ?? "不明な誤り"}`}
               </p>
               {ps.assembled !== null && (
@@ -655,6 +680,31 @@ export function ComparePanel({
               )}
             </div>
           ))}
+          {pendingConfirm.prepared.production_meta != null && (
+            <>
+              <p className="t-small t-2">
+                対象行：
+                {pendingConfirm.prepared.production_meta.target_line_ids.length}{" "}
+                / {pendingConfirm.prepared.production_meta.total_eligible_lines}{" "}
+                行（全スロット共通チャンク）
+              </p>
+              {pendingConfirm.prepared.production_meta.disclosure_categories
+                .length > 0 && (
+                <p className="t-caption t-2">
+                  送信カテゴリ：
+                  {pendingConfirm.prepared.production_meta.disclosure_categories.join(
+                    "・",
+                  )}
+                </p>
+              )}
+              {pendingConfirm.prepared.production_meta.has_yaml_comments && (
+                <p className="notice notice-warn">
+                  対象の YAML ファイルに手書きの #
+                  コメントがあります。採用時に再整形されます。
+                </p>
+              )}
+            </>
+          )}
           {pendingConfirm.output !== undefined &&
             supportsJsonRepair(pendingConfirm.output) && (
               <p className="context-faint ai-prepared-note">
@@ -889,6 +939,7 @@ function CompareSlotColumn({
             resolvedOutput={resolvedOutput}
             targetScene={targetScene}
             targetFile={targetFile}
+            previewRefreshSeq={previewRefreshSeq}
             canAdoptSingle={canAdoptSingle}
             canAdoptMulti={canAdoptMulti}
             adoptingRef={adoptingRef}
@@ -952,6 +1003,7 @@ function CompareOutcomeBody({
   resolvedOutput,
   targetScene,
   targetFile,
+  previewRefreshSeq,
   canAdoptSingle,
   canAdoptMulti,
   adoptingRef,
@@ -975,6 +1027,7 @@ function CompareOutcomeBody({
   readonly resolvedOutput: AiTask["output"] | undefined;
   readonly targetScene: string | null;
   readonly targetFile: string | null;
+  readonly previewRefreshSeq: number;
   readonly canAdoptSingle: boolean;
   readonly canAdoptMulti: boolean;
   readonly adoptingRef: { current: boolean };
@@ -2090,6 +2143,170 @@ function CompareOutcomeBody({
             )}
           </div>
         ))}
+      </div>
+    );
+  }
+
+  if (
+    resolvedOutput === "translations" ||
+    (outcome.translations?.length ?? 0) > 0
+  ) {
+    const trItems = outcome.translations ?? [];
+    const trLang = parseTranslateRequestJson(request?.route)?.lang ?? "en";
+    const missing = outcome.missing_line_ids ?? [];
+    return (
+      <div className="ai-history-cards">
+        {outcome.unread.length > 0 && (
+          <div className="notice notice-warn">
+            {outcome.unread.map((u) => (
+              <p key={u} className="t-caption">
+                {u}
+              </p>
+            ))}
+          </div>
+        )}
+        {missing.length > 0 && (
+          <p className="notice notice-warn">
+            {missing.length} 行の訳文が応答から欠落しました（
+            {missing
+              .slice(0, 5)
+              .map((id) => `^${id}`)
+              .join("、")}
+            ）。
+          </p>
+        )}
+        {trItems.length === 0 && outcome.text !== "" ? (
+          <div className="ai-result-card">
+            <pre className="ai-preview">{outcome.text}</pre>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onCopy("tr-raw", outcome.text)}
+            >
+              {copied === "tr-raw" ? "コピー済み" : "コピー"}
+            </button>
+          </div>
+        ) : (
+          <TranslationProposalReview
+            lang={trLang}
+            items={trItems}
+            resetKey={`cmp-tr:${slotRunKey}:${trLang}:${previewRefreshSeq}`}
+            taskId={outcome.task}
+            model={outcome.model}
+            sessionId={adopt.sessionId}
+            hasYamlComments={
+              outcome.production_meta?.has_yaml_comments === true
+            }
+            disabled={!canAdopt}
+            lockedNote={lockedNote}
+            onNotice={onNotice}
+            onBeforeAdopt={() => {
+              if (!canAdopt || adoptingRef.current) return false;
+              adoptingRef.current = true;
+              onAdoptionChange({ status: "adopting", slotIndex });
+              return true;
+            }}
+            onAdoptEnd={(applied) => {
+              adoptingRef.current = false;
+              if (!applied) {
+                onAdoptionChange({ status: "idle" });
+              }
+            }}
+            onAdopted={(report, appliedIds) => {
+              adopt.onProductionMutated?.({ file: report.file, lang: trLang });
+              onAdoptionChange({
+                status: "adopted",
+                slotIndex,
+                label: `${report.file} へ ${appliedIds.length} 行の翻訳を採用しました`,
+                undo:
+                  report.undo_token != null
+                    ? {
+                        kind: "production",
+                        label: `${report.file} へ ${appliedIds.length} 行の翻訳を採用しました`,
+                        undoToken: report.undo_token,
+                        file: report.file,
+                        lang: trLang,
+                      }
+                    : null,
+              });
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (
+    resolvedOutput === "acting_notes" ||
+    (outcome.acting_notes?.length ?? 0) > 0
+  ) {
+    const anItems = outcome.acting_notes ?? [];
+    return (
+      <div className="ai-history-cards">
+        {outcome.unread.length > 0 && (
+          <div className="notice notice-warn">
+            {outcome.unread.map((u) => (
+              <p key={u} className="t-caption">
+                {u}
+              </p>
+            ))}
+          </div>
+        )}
+        {anItems.length === 0 && outcome.text !== "" ? (
+          <div className="ai-result-card">
+            <pre className="ai-preview">{outcome.text}</pre>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onCopy("an-raw", outcome.text)}
+            >
+              {copied === "an-raw" ? "コピー済み" : "コピー"}
+            </button>
+          </div>
+        ) : (
+          <ActingNoteProposalReview
+            items={anItems}
+            resetKey={`cmp-an:${slotRunKey}:${previewRefreshSeq}`}
+            taskId={outcome.task}
+            model={outcome.model}
+            sessionId={adopt.sessionId}
+            hasYamlComments={
+              outcome.production_meta?.has_yaml_comments === true
+            }
+            disabled={!canAdopt}
+            lockedNote={lockedNote}
+            onNotice={onNotice}
+            onBeforeAdopt={() => {
+              if (!canAdopt || adoptingRef.current) return false;
+              adoptingRef.current = true;
+              onAdoptionChange({ status: "adopting", slotIndex });
+              return true;
+            }}
+            onAdoptEnd={(applied) => {
+              adoptingRef.current = false;
+              if (!applied) {
+                onAdoptionChange({ status: "idle" });
+              }
+            }}
+            onAdopted={(report) => {
+              adopt.onProductionMutated?.({ file: report.file });
+              onAdoptionChange({
+                status: "adopted",
+                slotIndex,
+                label: `${report.file} へ ${report.applied.length} 件の演技メモを採用しました`,
+                undo:
+                  report.undo_token != null
+                    ? {
+                        kind: "production",
+                        label: `${report.file} へ ${report.applied.length} 件の演技メモを採用しました`,
+                        undoToken: report.undo_token,
+                        file: report.file,
+                      }
+                    : null,
+              });
+            }}
+          />
+        )}
       </div>
     );
   }

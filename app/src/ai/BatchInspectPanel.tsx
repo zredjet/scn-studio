@@ -34,6 +34,7 @@ import {
   SEVERITY_LABEL,
   tokensText,
 } from "./model.ts";
+import { formatBatchKindRunningMessage } from "./production.ts";
 
 const DEFAULT_BATCH_TASK_IDS = ["tone_check", "setting_check", "wording_check"];
 
@@ -274,7 +275,7 @@ export function BatchInspectPanel({
       )}
       {activeElsewhere !== null && !running && (
         <p className="notice notice-warn">
-          別ウィンドウで一括バッチ点検を実行中です（完了するまで新しい一括点検や消去はできません）。
+          {formatBatchKindRunningMessage(activeElsewhere)}
         </p>
       )}
       {problem !== null && (

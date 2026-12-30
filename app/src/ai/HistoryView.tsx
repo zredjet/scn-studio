@@ -10,7 +10,10 @@ import {
   previewConceptDraft,
   previewEntriesDraft,
   readBible,
+  readComments,
   readSynopses,
+  readTranslations,
+  restoreProductionFile,
 } from "../core/api.ts";
 import type {
   AiHistoryDetail,
@@ -26,6 +29,8 @@ import type {
   FieldsWritten,
   FileChange,
   FindingRecord,
+  LiveActingNoteCheck,
+  LiveTranslationCheck,
   ResolvedStoredFinding,
 } from "../core/types.ts";
 import { effortLabel, viaLabel } from "../preferences/connection.ts";
@@ -53,6 +58,10 @@ import {
   SEVERITY_LABEL,
   tokensText,
 } from "./model.ts";
+import {
+  ActingNoteProposalReview,
+  TranslationProposalReview,
+} from "./ProductionProposalList.tsx";
 import { ProposalPanel } from "./ProposalPanel.tsx";
 
 const KIND_OPTIONS: readonly (AiHistoryRecordKind | "all")[] = [
@@ -75,6 +84,13 @@ type LocalUndo =
       readonly priorSummaryCache: CachedSummary | null;
       readonly writtenSummaryCache?: CachedSummary | null;
       readonly storyRestored?: boolean;
+    }
+  | {
+      readonly kind: "production";
+      readonly label: string;
+      readonly undoToken: string;
+      readonly file: string;
+      readonly lang?: string | null;
     };
 
 interface Props {
@@ -110,6 +126,8 @@ export function HistoryView({
   const [confirmClear, setConfirmClear] = useState(false);
   const [previewRefreshSeq, setPreviewRefreshSeq] = useState(0);
   const detailSeq = useRef(0);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   const entries = list?.entries ?? [];
   const taskChoices = useMemo(() => {
@@ -168,8 +186,15 @@ export function HistoryView({
   useEffect(() => {
     void adopt.savedVersion;
     void adopt.textVersion;
+    void adopt.notesVersion;
     loadDetail(selectedId);
-  }, [selectedId, adopt.savedVersion, adopt.textVersion, loadDetail]);
+  }, [
+    selectedId,
+    adopt.savedVersion,
+    adopt.textVersion,
+    adopt.notesVersion,
+    loadDetail,
+  ]);
 
   useEffect(() => {
     void selectedId;
@@ -222,6 +247,22 @@ export function HistoryView({
           setUndo(null);
           setPreviewRefreshSeq((n) => n + 1);
           setNotice("直前の採用を取り消しました");
+        }
+      } else if (undo.kind === "production") {
+        try {
+          await restoreProductionFile({
+            undoToken: undo.undoToken,
+            expectedSessionId: adopt.sessionId,
+          });
+          adopt.onProductionMutated?.({
+            file: undo.file,
+            lang: undo.lang ?? null,
+          });
+          setUndo(null);
+          loadDetail(selectedId);
+          setNotice("直前の採用を取り消しました");
+        } catch (err: unknown) {
+          setNotice(String(err));
         }
       } else {
         const res = await adopt.onUndoSummary({
@@ -462,6 +503,9 @@ export function HistoryView({
               <HistoryDetailBody
                 record={detail.record}
                 resolvedFindings={detail.resolved_findings}
+                liveTranslations={detail.live_translations ?? null}
+                liveActingNotes={detail.live_acting_notes ?? null}
+                selectedIdRef={selectedIdRef}
                 adopt={adopt}
                 undo={undo}
                 busyAction={busyAction}
@@ -469,6 +513,7 @@ export function HistoryView({
                 onNotice={setNotice}
                 onUndoChange={setUndo}
                 onRunUndo={() => void handleUndo()}
+                onReloadDetail={() => loadDetail(selectedIdRef.current)}
               />
             )}
           </section>
@@ -481,6 +526,9 @@ export function HistoryView({
 function HistoryDetailBody({
   record,
   resolvedFindings,
+  liveTranslations,
+  liveActingNotes,
+  selectedIdRef,
   adopt,
   undo,
   busyAction,
@@ -488,9 +536,13 @@ function HistoryDetailBody({
   onNotice,
   onUndoChange,
   onRunUndo,
+  onReloadDetail,
 }: {
   readonly record: AiHistoryRecord;
   readonly resolvedFindings: readonly ResolvedStoredFinding[] | null;
+  readonly liveTranslations: readonly LiveTranslationCheck[] | null;
+  readonly liveActingNotes: readonly LiveActingNoteCheck[] | null;
+  readonly selectedIdRef: { readonly current: string | null };
   readonly adopt: AiAdoptAdapter;
   readonly undo: LocalUndo | null;
   readonly busyAction: boolean;
@@ -498,8 +550,10 @@ function HistoryDetailBody({
   readonly onNotice: (msg: string | null) => void;
   readonly onUndoChange: (next: LocalUndo | null) => void;
   readonly onRunUndo: () => void;
+  readonly onReloadDetail: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [prodHasYamlComments, setProdHasYamlComments] = useState(false);
   const [conceptPreview, setConceptPreview] = useState<FieldsWritten | null>(
     null,
   );
@@ -524,7 +578,41 @@ function HistoryDetailBody({
     setConceptPreview(null);
     setEntriesPreview(null);
     setCopiedId(null);
+    setProdHasYamlComments(false);
   }, [record.id]);
+
+  // 実制作履歴では手書き YAML `#` コメントの有無を取得し、採用前に警告表示できるようにする。
+  useEffect(() => {
+    void adopt.notesVersion;
+    const payload = record.payload;
+    if (payload == null) {
+      setProdHasYamlComments(false);
+      return;
+    }
+    let live = true;
+    if (payload.kind === "translations") {
+      readTranslations(payload.lang)
+        .then((file) => {
+          if (live) setProdHasYamlComments(file.has_comments === true);
+        })
+        .catch(() => {
+          if (live) setProdHasYamlComments(false);
+        });
+    } else if (payload.kind === "acting_notes") {
+      readComments()
+        .then((data) => {
+          if (live) setProdHasYamlComments(data.has_comments === true);
+        })
+        .catch(() => {
+          if (live) setProdHasYamlComments(false);
+        });
+    } else {
+      setProdHasYamlComments(false);
+    }
+    return () => {
+      live = false;
+    };
+  }, [record.payload, adopt.notesVersion]);
 
   // concept / entries はオンデマンドで propose_only プレビューを展開する（自動書込ゼロ）。
   useEffect(() => {
@@ -695,6 +783,10 @@ function HistoryDetailBody({
           record={record}
           payload={record.payload}
           resolvedFindings={resolvedFindings}
+          liveTranslations={liveTranslations}
+          liveActingNotes={liveActingNotes}
+          prodHasYamlComments={prodHasYamlComments}
+          selectedIdRef={selectedIdRef}
           adopt={adopt}
           targetScene={targetScene}
           targetFile={targetFile}
@@ -731,6 +823,7 @@ function HistoryDetailBody({
           onNotice={onNotice}
           onUndoChange={onUndoChange}
           onCopy={(tag, text) => void doCopy(tag, text)}
+          onReloadDetail={onReloadDetail}
         />
       )}
     </div>
@@ -741,6 +834,10 @@ function HistoryPayloadSection({
   record,
   payload,
   resolvedFindings,
+  liveTranslations,
+  liveActingNotes,
+  prodHasYamlComments,
+  selectedIdRef,
   adopt,
   targetScene,
   targetFile,
@@ -762,10 +859,15 @@ function HistoryPayloadSection({
   onNotice,
   onUndoChange,
   onCopy,
+  onReloadDetail,
 }: {
   readonly record: AiHistoryRecord;
   readonly payload: AiHistoryPayload;
   readonly resolvedFindings: readonly ResolvedStoredFinding[] | null;
+  readonly liveTranslations: readonly LiveTranslationCheck[] | null;
+  readonly liveActingNotes: readonly LiveActingNoteCheck[] | null;
+  readonly prodHasYamlComments: boolean;
+  readonly selectedIdRef: { readonly current: string | null };
   readonly adopt: AiAdoptAdapter;
   readonly targetScene: string | null;
   readonly targetFile: string | null;
@@ -791,7 +893,26 @@ function HistoryPayloadSection({
   readonly onNotice: (msg: string | null) => void;
   readonly onUndoChange: (next: LocalUndo | null) => void;
   readonly onCopy: (tag: string, text: string) => void;
+  readonly onReloadDetail: () => void;
 }) {
+  const liveTranslationMap = useMemo(() => {
+    if (liveTranslations === null) return undefined;
+    const map: Record<string, LiveTranslationCheck> = {};
+    for (const c of liveTranslations) {
+      map[c.line] = c;
+    }
+    return map;
+  }, [liveTranslations]);
+
+  const liveActingNoteMap = useMemo(() => {
+    if (liveActingNotes === null) return undefined;
+    const map: Record<string, LiveActingNoteCheck> = {};
+    for (const c of liveActingNotes) {
+      map[c.line] = c;
+    }
+    return map;
+  }, [liveActingNotes]);
+
   switch (payload.kind) {
     case "diff": {
       if (!canDirectAdopt) {
@@ -1718,5 +1839,78 @@ function HistoryPayloadSection({
           ))}
         </div>
       );
+
+    case "translations": {
+      return (
+        <div className="ai-history-cards">
+          {(payload.missing_line_ids?.length ?? 0) > 0 && (
+            <p className="notice notice-warn">
+              欠落行：
+              {payload.missing_line_ids?.map((id) => `^${id}`).join("、")}
+            </p>
+          )}
+          <TranslationProposalReview
+            lang={payload.lang}
+            items={payload.items}
+            resetKey={`hist-tr:${record.id}`}
+            taskId={record.task_id}
+            model={record.model}
+            sessionId={adopt.sessionId}
+            liveChecks={liveTranslationMap}
+            hasYamlComments={prodHasYamlComments}
+            disabled={busy || !canDirectAdopt}
+            onNotice={onNotice}
+            onAdopted={(report, appliedIds) => {
+              adopt.onProductionMutated?.({
+                file: report.file,
+                lang: payload.lang,
+              });
+              if (selectedIdRef.current !== record.id) return;
+              if (report.undo_token != null) {
+                onUndoChange({
+                  kind: "production",
+                  label: `${report.file} へ ${appliedIds.length} 行の翻訳を再採用しました`,
+                  undoToken: report.undo_token,
+                  file: report.file,
+                  lang: payload.lang,
+                });
+              }
+              onReloadDetail();
+            }}
+          />
+        </div>
+      );
+    }
+
+    case "acting_notes": {
+      return (
+        <div className="ai-history-cards">
+          <ActingNoteProposalReview
+            items={payload.items}
+            resetKey={`hist-an:${record.id}`}
+            taskId={record.task_id}
+            model={record.model}
+            sessionId={adopt.sessionId}
+            liveChecks={liveActingNoteMap}
+            hasYamlComments={prodHasYamlComments}
+            disabled={busy || !canDirectAdopt}
+            onNotice={onNotice}
+            onAdopted={(report) => {
+              adopt.onProductionMutated?.({ file: report.file });
+              if (selectedIdRef.current !== record.id) return;
+              if (report.undo_token != null) {
+                onUndoChange({
+                  kind: "production",
+                  label: `${report.file} へ ${report.applied.length} 件の演技メモを再採用しました`,
+                  undoToken: report.undo_token,
+                  file: report.file,
+                });
+              }
+              onReloadDetail();
+            }}
+          />
+        </div>
+      );
+    }
   }
 }

@@ -60,6 +60,7 @@ import type { FindingRecord } from "./model.ts";
 import { useAiBatch } from "./useAiBatch.ts";
 import { useAiCompare } from "./useAiCompare.ts";
 import { useAiHistory } from "./useAiHistory.ts";
+import { useAiTranslateBatch } from "./useAiTranslateBatch.ts";
 
 const NOOP = () => {};
 
@@ -87,6 +88,16 @@ export function AiWindow() {
   const [savedVersion, setSavedVersion] = useState(0);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [plotVersion, setPlotVersion] = useState(0);
+  const [notesVersion, setNotesVersion] = useState(0);
+  const lastRequestedSeqRef = useRef<number>(0);
+  const applyExternalTaskRequestRef = useRef<
+    (req: {
+      readonly task: string;
+      readonly scene?: string | null;
+      readonly lang?: string | null;
+      readonly seq: number;
+    }) => void
+  >(() => {});
   const [dirty, setDirty] = useState<ReadonlySet<string>>(() => new Set());
   const [adoptedSkeleton, setAdoptedSkeleton] = useState<{
     readonly run: number;
@@ -210,6 +221,25 @@ export function AiWindow() {
       if (prev === null || prev.savedVersion !== next.savedVersion) {
         setSavedVersion((n) => n + 1);
       }
+      if (
+        next.notesVersion !== undefined &&
+        (prev === null || prev.notesVersion !== next.notesVersion)
+      ) {
+        setNotesVersion((n) => n + 1);
+      }
+      if (
+        next.requestedSeq !== undefined &&
+        next.requestedTask != null &&
+        next.requestedSeq !== lastRequestedSeqRef.current
+      ) {
+        lastRequestedSeqRef.current = next.requestedSeq;
+        applyExternalTaskRequestRef.current({
+          task: next.requestedTask,
+          scene: next.requestedScene ?? null,
+          lang: next.requestedLang ?? null,
+          seq: next.requestedSeq,
+        });
+      }
       if (needsProjectSnapshotReload(prev, next)) {
         reloadSnapshot();
       }
@@ -232,6 +262,7 @@ export function AiWindow() {
       let bumpPlot = false;
       let bumpSaved = false;
       let bumpProposals = false;
+      let bumpNotes = false;
       for (const ch of wsEvent.changes) {
         switch (ch.kind) {
           case "reloaded":
@@ -258,8 +289,10 @@ export function AiWindow() {
           case "proposals":
             bumpProposals = true;
             break;
-          case "layout":
           case "notes":
+            bumpNotes = true;
+            break;
+          case "layout":
             break;
         }
       }
@@ -267,6 +300,7 @@ export function AiWindow() {
       if (bumpSettings) setSettingsVersion((n) => n + 1);
       if (bumpPlot) setPlotVersion((n) => n + 1);
       if (bumpSaved) setSavedVersion((n) => n + 1);
+      if (bumpNotes) setNotesVersion((n) => n + 1);
       if (bumpProposals) bumpProposalsRef.current();
     });
 
@@ -347,6 +381,7 @@ export function AiWindow() {
     openSeq,
     savedVersion,
     settingsVersion,
+    notesVersion,
     latest,
     aiRun,
   });
@@ -435,6 +470,23 @@ export function AiWindow() {
     blockDirtyStoryWrites: true,
   });
   bumpProposalsRef.current = aiWork.bumpProposalsVersion;
+  applyExternalTaskRequestRef.current = (req) => {
+    aiWork.setAiScreenRequest(req);
+  };
+
+  const onProductionMutated = useCallback(
+    (info: { readonly file: string; readonly lang?: string | null }) => {
+      setNotesVersion((v) => v + 1);
+      aiConn.bumpProvenance();
+      notifyMutation({
+        kind: "notes",
+        session_id: project?.sessionId ?? sessionIdRef.current ?? undefined,
+        file: info.file,
+        lang: info.lang ?? null,
+      });
+    },
+    [aiConn.bumpProvenance, notifyMutation, project?.sessionId],
+  );
 
   const aiHistory = useAiHistory({
     projectRoot,
@@ -459,6 +511,16 @@ export function AiWindow() {
     onBatchDone: aiWork.bumpDrift,
   });
 
+  const aiTranslateBatch = useAiTranslateBatch({
+    projectRoot,
+    sessionId: project?.sessionId ?? sessionIdRef.current,
+    openSeq,
+    savedVersion,
+    notesVersion,
+    settingsVersion,
+    aiRun,
+  });
+
   const aiAdapters = useAiAdapters({
     hasProject: project !== null,
     projectRoot,
@@ -470,7 +532,10 @@ export function AiWindow() {
     aiRoles: aiConn.aiRoles,
     aiHasActiveRoles: aiConn.aiHasActiveRoles,
     aiActiveConnection: aiConn.aiActiveConnection,
-    extraActiveRuns: aiCompare.runningCount + (aiBatch.running ? 1 : 0),
+    extraActiveRuns:
+      aiCompare.runningCount +
+      (aiBatch.running ? 1 : 0) +
+      (aiTranslateBatch.running ? 1 : 0),
     aiRunState: aiWork.aiRunState,
     aiAutoRun: aiWork.aiAutoRun,
     summarizeRun: aiWork.summarizeRun,
@@ -651,7 +716,9 @@ export function AiWindow() {
       chapters: project?.files ?? [],
       savedVersion,
       textVersion: savedVersion,
+      notesVersion,
       findingFix: findingFixAi,
+      onProductionMutated,
       onWriteDraft: aiWork.adoptDraftWithUndo,
       onAdoptSummary: aiWork.adoptSummaryWithUndo,
       onUndoSummary: aiWork.undoSummaryAdoption,
@@ -689,7 +756,9 @@ export function AiWindow() {
       project?.summary.scenes,
       project?.files,
       savedVersion,
+      notesVersion,
       findingFixAi,
+      onProductionMutated,
       aiWork.adoptDraftWithUndo,
       aiWork.adoptSummaryWithUndo,
       aiWork.undoSummaryAdoption,
@@ -858,6 +927,9 @@ export function AiWindow() {
             workbench={{
               summary: project.summary,
               sessionId: project.sessionId ?? sessionIdRef.current,
+              openSeq,
+              savedVersion,
+              notesVersion,
               dirtyChapters: dirty,
               settingsVersion,
               plotVersion,
@@ -870,6 +942,7 @@ export function AiWindow() {
               brainstorm: aiAdapters.brainstormAiFor(false),
               onIdeasWritten,
               onPlotWritten,
+              onProductionMutated,
               onStoryWritten: (result) => {
                 buffers.current.set(result.file, result.text);
                 saved.current.set(result.file, result.text);
@@ -917,6 +990,7 @@ export function AiWindow() {
               history: aiHistory,
               compare: aiCompare,
               batch: aiBatch,
+              translateBatch: aiTranslateBatch,
               adopt: wave2Adopt,
             }}
           />

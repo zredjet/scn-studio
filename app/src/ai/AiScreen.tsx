@@ -18,6 +18,7 @@ import type {
   AiProposalFile,
   AiProposalView,
   AiRoleStatus,
+  AiScreenRequest,
   AiTaskInfo,
   AutoResult,
   AutoStages,
@@ -36,6 +37,7 @@ import { isRephraseSelectionRequest } from "../editor/editorAi.ts";
 import type { PlotAi as PlotPanelAi } from "../graph/PlotAiPanel.tsx";
 import { AiMark } from "../shell/AiMark.tsx";
 import { Icon } from "../shell/icons.tsx";
+import { ActingNotesWorkbench } from "./ActingNotesWorkbench.tsx";
 import { AutoPanel } from "./AutoPanel.tsx";
 import type { AiAdoptAdapter } from "./adoptTypes.ts";
 import { BatchInspectPanel } from "./BatchInspectPanel.tsx";
@@ -99,9 +101,11 @@ import {
 } from "./refineFormat.ts";
 import { StreamingPreview } from "./StreamingPreview.tsx";
 import { SyncPanel } from "./SyncPanel.tsx";
+import { TranslationWorkbench } from "./TranslationWorkbench.tsx";
 import type { useAiBatch } from "./useAiBatch.ts";
 import type { useAiCompare } from "./useAiCompare.ts";
 import type { useAiHistory } from "./useAiHistory.ts";
+import type { useAiTranslateBatch } from "./useAiTranslateBatch.ts";
 import {
   type BoundWorkbenchTasks,
   standaloneTaskGuide,
@@ -122,6 +126,7 @@ export interface AiScreenWave2Props {
   readonly history: ReturnType<typeof useAiHistory>;
   readonly compare: ReturnType<typeof useAiCompare>;
   readonly batch: ReturnType<typeof useAiBatch>;
+  readonly translateBatch: ReturnType<typeof useAiTranslateBatch>;
   readonly adopt: AiAdoptAdapter;
   readonly externalCompareRequest?: {
     readonly request: CompareRequest;
@@ -239,8 +244,8 @@ interface Props {
   readonly onBranchMerge: (name: string) => Promise<void>;
   /** 捨てる（人が確かめなければ false）。 */
   readonly onBranchDelete: (name: string) => Promise<boolean>;
-  /** ほかの画面から開くタスク（`seq` が変わったら選ぶ。T3-10）。 */
-  readonly request: { readonly task: string; readonly seq: number } | null;
+  /** ほかの画面から開くタスク（`seq` が変わったら選ぶ。T3-10・T6-11・T6-12）。 */
+  readonly request: AiScreenRequest | null;
   /** ルートの骨格を、LLM を呼ばずに書き直す（前の回の骨格。T3-10）。 */
   readonly onRewriteSkeleton: (
     info: AiTaskInfo,
@@ -252,6 +257,9 @@ interface Props {
   readonly workbench: {
     readonly summary: Summary;
     readonly sessionId?: number | null;
+    readonly openSeq?: number;
+    readonly savedVersion?: number;
+    readonly notesVersion?: number;
     readonly dirtyChapters: ReadonlySet<string>;
     readonly settingsVersion: number;
     readonly plotVersion: number;
@@ -270,6 +278,10 @@ interface Props {
     readonly brainstorm: IdeaBrainstormAi;
     readonly onIdeasWritten: () => void;
     readonly onPlotWritten: () => void;
+    readonly onProductionMutated?: (info: {
+      readonly file: string;
+      readonly lang?: string | null;
+    }) => void;
     readonly onStoryWritten: (result: {
       readonly file: string;
       readonly text: string;
@@ -378,6 +390,8 @@ export function AiScreen({
   /** 開いている提案ファイル（選んでいればタスクの代わりに出す）。 */
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [scene, setScene] = useState<string | null>(currentScene);
+  const [requestedLang, setRequestedLang] = useState<string | null>(null);
+  const [requestedLangSeq, setRequestedLangSeq] = useState<number>(0);
   const [metaOpen, setMetaOpen] = useState(false);
   const [prepared, setPrepared] = useState<AiPrepared | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -409,16 +423,24 @@ export function AiScreen({
   const currentDestination = info?.connection?.destination ?? null;
   const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // ほかの画面から頼まれたタスクを選ぶ。
+  // ほかの画面から頼まれたタスク（および対象シーン・言語）を選ぶ。
   useEffect(() => {
     if (request === null) return;
     setMode("task");
     setSelected(request.task);
     setSelectedFile(null);
+    if (request.scene !== undefined && request.scene !== null) {
+      setScene(request.scene);
+    }
+    if (request.lang !== undefined && request.lang !== null) {
+      setRequestedLang(request.lang);
+      setRequestedLangSeq(request.seq);
+    }
   }, [request]);
   // エディタ等からコンテキスト比較の起動要求を受けたら比較モードへ切り替える（T6-09）。
   const externalCompareReq = wave2?.externalCompareRequest;
   const adoptSessionId = wave2?.adopt.sessionId ?? null;
+  const dismissCompareConfirm = wave2?.compare.dismissConfirm;
   useEffect(() => {
     if (externalCompareReq == null) return;
     if (
@@ -428,10 +450,11 @@ export function AiScreen({
     ) {
       return;
     }
+    dismissCompareConfirm?.();
     setMode("compare");
     setSelectedFile(null);
     setContextCompareReq(externalCompareReq.request);
-  }, [externalCompareReq, adoptSessionId]);
+  }, [externalCompareReq, adoptSessionId, dismissCompareConfirm]);
   // 別ウィンドウの連動 ON 時は、メイン画面のシーン選択変化へ自動追従する（T5-17）。
   useEffect(() => {
     if (!followCurrentScene || currentScene === null) return;
@@ -726,10 +749,17 @@ export function AiScreen({
                 >
                   <span className="name">{t.task.name}</span>
                   <span className="meta">
-                    {locked !== null && (
-                      <Icon name="lock" size={11} stroke={2} />
+                    {t.task.id === "translate_scene" &&
+                    wave2?.translateBatch.running ? (
+                      "実行中"
+                    ) : (
+                      <>
+                        {locked !== null && (
+                          <Icon name="lock" size={11} stroke={2} />
+                        )}
+                        {placeText(t)}
+                      </>
                     )}
-                    {placeText(t)}
                   </span>
                 </button>
               );
@@ -1013,6 +1043,7 @@ export function AiScreen({
                 className="btn btn-sm"
                 title="このタスクを 2〜3 モデルで並列実行して比較します"
                 onClick={() => {
+                  wave2.compare.dismissConfirm();
                   setContextCompareReq({
                     taskId: task.id,
                     taskName: task.name,
@@ -1199,6 +1230,71 @@ export function AiScreen({
                   <IdeaBrainstorm ai={workbench.brainstorm} />
                 </div>
               </div>
+            ) : kind === "translation" ? (
+              <TranslationWorkbench
+                info={info}
+                scenes={scenes}
+                chapters={plot.chapters}
+                selectedScene={scene}
+                onSelectScene={setScene}
+                requestedLang={requestedLang}
+                requestedLangSeq={requestedLangSeq}
+                dirtyChapters={workbench.dirtyChapters}
+                sessionId={workbench.sessionId ?? null}
+                openSeq={workbench.openSeq ?? 0}
+                savedVersion={workbench.savedVersion ?? 0}
+                notesVersion={workbench.notesVersion ?? 0}
+                batch={wave2?.translateBatch ?? null}
+                connections={connections}
+                roles={wave2?.roles ?? []}
+                activeConnection={activeConnection}
+                onChooseConnection={onChooseConnection}
+                running={running}
+                result={results.get(task.id)}
+                onPrepare={onPrepare}
+                onRun={onRun}
+                onCancel={onCancel}
+                onOpenScene={workbench.onOpenScene}
+                onProductionMutated={workbench.onProductionMutated}
+                onLaunchCompare={
+                  wave2 !== undefined
+                    ? (req) => {
+                        wave2.compare.dismissConfirm();
+                        setContextCompareReq(req);
+                        setMode("compare");
+                      }
+                    : undefined
+                }
+              />
+            ) : kind === "acting_notes" ? (
+              <ActingNotesWorkbench
+                info={info}
+                scenes={scenes}
+                selectedScene={scene}
+                onSelectScene={setScene}
+                dirtyChapters={workbench.dirtyChapters}
+                sessionId={workbench.sessionId ?? null}
+                connections={connections}
+                roles={wave2?.roles ?? []}
+                activeConnection={activeConnection}
+                onChooseConnection={onChooseConnection}
+                running={running}
+                result={results.get(task.id)}
+                onPrepare={onPrepare}
+                onRun={onRun}
+                onCancel={onCancel}
+                onOpenScene={workbench.onOpenScene}
+                onProductionMutated={workbench.onProductionMutated}
+                onLaunchCompare={
+                  wave2 !== undefined
+                    ? (req) => {
+                        wave2.compare.dismissConfirm();
+                        setContextCompareReq(req);
+                        setMode("compare");
+                      }
+                    : undefined
+                }
+              />
             ) : task.level === "auto" ? (
               <AutoPanel
                 key={task.id}

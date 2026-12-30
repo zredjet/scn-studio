@@ -24,6 +24,7 @@ import {
   type TaskRunner,
   trimmedText,
 } from "./model.ts";
+import { sanitizeDestinationLabel } from "./production.ts";
 import {
   estimateMaxRefinePreviousChars,
   type RefineTargetOption,
@@ -209,9 +210,12 @@ export function RefineBar({
     runner
       .onPrepare(info.task.id, scene, extra)
       .then((p) => {
-        if (seq === prepareSeq.current) {
-          setPrepared({ data: p, key: keyAtStart });
+        if (seq !== prepareSeq.current) return;
+        if (p.nothing_to_do === true) {
+          setError(p.nothing_to_do_reason);
+          return;
         }
+        setPrepared({ data: p, key: keyAtStart });
       })
       .catch((e: unknown) => {
         if (seq === prepareSeq.current) setError(String(e));
@@ -302,9 +306,28 @@ export function RefineBar({
         <div className="ai-confirm">
           <p>
             クラウド（{shown.connection.name} · {shown.connection.model}
+            {sanitizeDestinationLabel(shown.connection.destination) !== ""
+              ? ` · ${sanitizeDestinationLabel(shown.connection.destination)}`
+              : ""}
             ）へリファイン依頼を送ります：
             {shown.assembled.sections.map((s) => s.title).join("、")}
           </p>
+          {shown.production_meta != null && (
+            <>
+              {shown.production_meta.disclosure_categories.length > 0 && (
+                <p className="t-caption t-2">
+                  送信カテゴリ：
+                  {shown.production_meta.disclosure_categories.join("・")}
+                </p>
+              )}
+              {shown.production_meta.has_yaml_comments && (
+                <p className="notice notice-warn">
+                  対象の YAML ファイルに手書きの #
+                  コメントがあります。採用して保存すると手書きコメント行は再整形で失われます。
+                </p>
+              )}
+            </>
+          )}
           {supportsJsonRepair(info.task.output) && (
             <p className="context-faint ai-prepared-note">
               {AUTO_REPAIR_CONFIRM_NOTE}

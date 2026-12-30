@@ -148,8 +148,12 @@ export function QuickRun({
     runner
       .onPrepare(info.task.id, scene)
       .then((p) => {
-        if (seq === prepareSeq.current)
-          setPrepared({ data: p, requestKey: reqKeyAtStart });
+        if (seq !== prepareSeq.current) return;
+        if (p.nothing_to_do === true) {
+          setError(p.nothing_to_do_reason);
+          return;
+        }
+        setPrepared({ data: p, requestKey: reqKeyAtStart });
       })
       .catch((e: unknown) => {
         if (seq === prepareSeq.current) setError(String(e));
