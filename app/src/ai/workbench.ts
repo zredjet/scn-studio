@@ -18,6 +18,19 @@ export interface BoundWorkbenchTasks {
   readonly brainstorm: string | null;
 }
 
+/** 構造化リクエスト必須のため AiScreen 汎用単発実行から抑止する組み込みタスク ID（T6-06、D103）。 */
+export const STANDALONE_BLOCKED_TASK_IDS: ReadonlySet<string> = new Set([
+  "finding_fix_scene",
+]);
+
+/** 汎用単発実行で無効化・案内表示すべきタスクの案内文を返す。通常タスクは null。 */
+export function standaloneTaskGuide(task: AiTask): string | null {
+  if (STANDALONE_BLOCKED_TASK_IDS.has(task.id)) {
+    return "このタスクは、AI の指摘カード（口調・設定・表記・分岐など）または検証画面の「修正案を出す」ボタンから実行します。";
+  }
+  return null;
+}
+
 /** 既定の組み込みキャラ・設定深掘りタスク ID。 */
 export const DEFAULT_CHARACTER_WORKBENCH_IDS: ReadonlySet<string> = new Set([
   "character_candidates",

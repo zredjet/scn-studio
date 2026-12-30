@@ -169,9 +169,27 @@ export function isRephraseSelectionRequest(
 }
 
 /**
+ * 行の構文種別を判定する（Rust `scn_core::ai::proposal::line_kind` と 1 対 1 一致。T6-06、D103）。
+ * 台詞と地の文は設定DBが無いと分けられないため同じ `"text"` として扱い、括弧で終わる地の文の誤拒否と
+ * コメント・見出し・選択肢・区切り線へのすり替え防止を両立する。
+ */
+export function inlineLineKind(
+  body: string,
+): "comment" | "heading" | "jump" | "directive" | "option" | "meta" | "text" {
+  const t = body.replace(/^[ \t]+/, "");
+  if (t.startsWith("//")) return "comment";
+  if (t.startsWith("#")) return "heading";
+  if (t.startsWith("->")) return "jump";
+  if (t.startsWith("@")) return "directive";
+  if (t.startsWith("- ") || t === "-") return "option";
+  if (t === "---") return "meta";
+  return "text";
+}
+
+/**
  * 行IDを持つ 1 行をライブエディタ（CodeMirror `doc` は常に LF 区切り文字数で計算）上で置換する範囲と置換文を計算する。
  * - 行頭の字下げ（半角スペース・タブ）と末尾の ` ^lineId` は必ず維持する。
- * - `expectedBefore` が指定されていれば、現在の行内容（字下げ・行ID除く）と一致する場合のみ適用する。
+ * - 空でない `expectedBefore` の一致と、行種別（台詞／地の文／選択肢など）が変わらないことを必須とする（T6-06、D103）。
  * - 戻り値の `cursorPos` は ` ^lineId` の直前を指し、執筆表示で隠し行IDの後ろへカーソルが閉じ込められるのを防ぐ。
  * - 行IDが見つからない・重複・構造破壊行・案が空または改行を含む場合は `null` を返す。
  */
@@ -189,6 +207,8 @@ export function applyLineIdInlinePatch(
   const cleanId = lineId.trim().replace(/^\^/, "");
   if (
     cleanId === "" ||
+    expectedBefore == null ||
+    expectedBefore.trim() === "" ||
     after.includes("\n") ||
     after.includes("\r") ||
     hasStructuralScnLine(after)
@@ -231,19 +251,16 @@ export function applyLineIdInlinePatch(
   }
 
   if (match === null) return null;
-  if (
-    expectedBefore !== undefined &&
-    expectedBefore !== null &&
-    expectedBefore.trim() !== ""
-  ) {
-    const normExpected = stripAnyTrailingLineId(expectedBefore)
-      .replace(/^[ \t]+/, "")
-      .trimEnd();
-    if (match.body !== normExpected) {
-      return null;
-    }
+  const normExpected = stripAnyTrailingLineId(expectedBefore)
+    .replace(/^[ \t]+/, "")
+    .trimEnd();
+  if (match.body !== normExpected) {
+    return null;
   }
   const replacedBody = cleanAfter.replace(/^[ \t]+/, "");
+  if (inlineLineKind(match.body) !== inlineLineKind(replacedBody)) {
+    return null;
+  }
   const head = `${match.indent}${replacedBody}`;
   return {
     from: match.from,

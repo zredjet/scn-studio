@@ -492,6 +492,22 @@ export type EntryEdit =
   | { readonly kind: "unsupported"; readonly message: string }
   | { readonly kind: "created"; readonly path: string };
 
+/** 設定DB新規エントリ作成結果（`create_ai_entry_only`。T6-05・T6-06、D103）。 */
+export interface EntryCreatedEdit {
+  readonly path: string;
+  readonly text: string;
+  readonly written: readonly string[];
+  readonly prior_provenance: readonly PriorFieldProvenance[];
+}
+
+export interface EntryCreatedResult extends SettingsWrittenExtra {
+  readonly edit: EntryCreatedEdit;
+  readonly bible: BibleData;
+  readonly assist: AssistData;
+  readonly summary: Summary;
+  readonly checks: readonly IrDiagnostic[];
+}
+
 /** 設定DBの一括 Undo 後に受け取るもの（`restore_bible_files`。T4-40、D096）。 */
 export interface BibleRestored extends SettingsWrittenExtra {
   readonly edit: {
@@ -937,6 +953,7 @@ export interface AiTaskInfo {
     readonly allowed: boolean;
     readonly confirm_before_send: boolean;
     readonly context_tokens: number;
+    readonly output_tokens?: number | null;
   } | null;
   readonly connection_problem: string | null;
   /** 接続先をどこで決めたか（個別・一括・自動・定義・既定。T4-1、D093）。接続先が無ければ null。 */
@@ -1289,6 +1306,146 @@ export interface SummaryDrift {
   readonly diff: readonly AiDiffPart[];
 }
 
+/** 軽量 1 往復リファインの依頼（コアの `ai::RefineRequest`。T6-05、D103）。 */
+export interface RefineRequest {
+  readonly previous: string;
+  readonly instruction: string;
+  readonly target_label?: string | null;
+  readonly stub_base_scene_text?: string | null;
+}
+
+/** 指摘・診断修正用の補足引数（コアの `ai::FindingFixHint`。T6-06、D103）。 */
+export interface FindingFixHint {
+  readonly source: string;
+  readonly code?: string | null;
+  readonly message: string;
+  readonly hint?: string | null;
+  readonly target_entry_type?: string | null;
+  readonly target_entry_id?: string | null;
+  readonly target_entry_name?: string | null;
+  readonly ref_field_key?: string | null;
+  readonly target_scene_id?: string | null;
+  readonly target_ending_id?: string | null;
+}
+
+/** `finding_fix_scene` 構造化リクエスト（コアの `ai::FindingFixSceneRequest`。T6-06、D103）。 */
+export interface FindingFixSceneRequest {
+  readonly kind: "finding_fix_scene";
+  readonly source: string;
+  readonly scene: string;
+  readonly line?: string | null;
+  readonly excerpt?: string | null;
+  readonly code?: string | null;
+  readonly message: string;
+  readonly hint?: string | null;
+  readonly strict_line_scope?: boolean;
+}
+
+/** ストリーミング途中表示のフェーズ（コアの `ai::StreamPhase`。T6-05、D103）。 */
+export type AiStreamPhase = "thinking" | "text" | "repairing";
+
+/** Tauri `ai-run-progress` イベントのペイロード（後方互換維持。T6-05、D103）。 */
+export interface AiRunProgress {
+  readonly run: number;
+  readonly seq?: number;
+  readonly attempt?: number;
+  readonly phase?: AiStreamPhase;
+  readonly chars: number;
+  readonly thinking: boolean;
+  readonly delta?: string;
+  readonly reset?: boolean;
+}
+
+/** 検証画面での W504 接続元シーン候補 1 件（コアの `ai::SceneChoiceOption`。T6-06、D103）。 */
+export interface SceneChoiceOption {
+  readonly id: string;
+  readonly title: string;
+  readonly file: string;
+}
+
+/** 検証診断 1 件に対する修正アクション（コアの `ai::DiagnosticFixAction`。T6-06、D103）。 */
+export type DiagnosticFixAction =
+  | {
+      readonly kind: "scene_diff";
+      readonly label: string;
+      readonly scene: string;
+      readonly line: string;
+      readonly excerpt: string;
+      readonly strict_line_scope: boolean;
+    }
+  | {
+      readonly kind: "quickfix_w406";
+      readonly label: string;
+      readonly file: string;
+      readonly span: readonly [number, number];
+      readonly symbol: string;
+      readonly halfwidth_preview: string;
+      readonly escape_preview: string;
+    }
+  | {
+      readonly kind: "entry_overhaul";
+      readonly label: string;
+      readonly entry_path: string;
+      readonly field_key: string;
+      readonly direction: string;
+      readonly ref_field_key: string | null;
+    }
+  | {
+      readonly kind: "create_missing_entry";
+      readonly label: string;
+      readonly entry_type: string;
+      readonly entry_id: string;
+      readonly suggested_name: string;
+    }
+  | {
+      readonly kind: "append_concept_ending";
+      readonly label: string;
+      readonly ending_id: string;
+      readonly source_scene: string | null;
+    }
+  | {
+      readonly kind: "branch_fix";
+      readonly label: string;
+      readonly from_scene: string | null;
+      readonly target_scene: string | null;
+      readonly candidate_from_scenes: readonly SceneChoiceOption[];
+    };
+
+/** 検証診断 1 件に対する適合解決結果（コアの `ai::DiagnosticFixPlan`。T6-06、D103）。 */
+export interface DiagnosticFixPlan {
+  readonly identity: string;
+  readonly actions: readonly DiagnosticFixAction[];
+  readonly blocked_reason: string | null;
+}
+
+/** W406 クイックフィックスの適用モード（コアの `workspace::W406QuickfixMode`。T6-06）。 */
+export type W406QuickfixMode = "halfwidth" | "escape";
+
+/** W406 クイックフィックスの適用結果（`apply_w406_quickfix`。T6-06）。 */
+export interface W406QuickfixResult {
+  readonly kind: "saved";
+  readonly file: string;
+  readonly text: string;
+  readonly changes: readonly FileChange[];
+  readonly summary: Summary;
+  readonly checks: readonly IrDiagnostic[];
+}
+
+/** スタブ下書きリファインの置換結果（`replace_ai_draft`。T6-05、D103）。 */
+export type DraftReplaceResult =
+  | {
+      readonly kind: "saved";
+      readonly text: string;
+      readonly ids: readonly string[];
+      readonly changes: readonly FileChange[];
+      readonly prior_provenance: readonly PriorLineProvenance[];
+      readonly provenance_problem: string | null;
+      readonly summary: Summary;
+      readonly checks: readonly IrDiagnostic[];
+    }
+  | { readonly kind: "conflict"; readonly deleted: boolean }
+  | { readonly kind: "refused"; readonly reason: string };
+
 /** 提案ノードの採用・ルートの骨格を書いた結果（T3-10）。 */
 export type PlotWriteResult =
   | {
@@ -1303,6 +1460,8 @@ export type PlotWriteResult =
       readonly checks: readonly IrDiagnostic[];
       /** 今ある章に書いたときの前と後（プロット表示の取り消し。T4-37）。 */
       readonly changes?: readonly FileChange[];
+      /** 追加行の直前出自スナップショット（1 手 Undo 用。T6-06）。 */
+      readonly prior_line_provenance?: readonly PriorLineProvenance[];
     }
   | { readonly kind: "conflict"; readonly deleted: boolean }
   | { readonly kind: "refused"; readonly reason: string };

@@ -9,6 +9,7 @@ import type {
   AiProposal,
   AiProposalFile,
   AiProposalView,
+  AiStreamPhase,
   AiTask,
   AiTaskInfo,
   AutoEvent,
@@ -22,6 +23,7 @@ import type {
   EntryQuestion,
   FieldCandidate,
   FieldsWritten,
+  FindingFixHint,
   IdeaCandidate,
   IdeaSuggestion,
   ImpactFinding,
@@ -29,6 +31,7 @@ import type {
   PlotCandidate,
   PlotDraft,
   PlotWriteResult,
+  RefineRequest,
   SceneSummary,
   SkeletonScene,
   SummarizeResult,
@@ -283,15 +286,71 @@ export function trimmedText(a: AiAssembled): string[] {
   );
 }
 
-/** 走っている実行。 */
+/** 実行時の自動書き込み方針（T6-05・T6-06、D103）：リファインや修正起点では強制的に `"propose"`（自動書込ゼロ）。 */
+export type WritePolicy = "auto" | "propose";
+
+/** AI 実行の発生元（通常実行と指摘・診断修正ドロワーの結果を完全分離する。T6-06、D103）。 */
+export type RunOrigin =
+  | { readonly kind: "normal" }
+  | { readonly kind: "finding_fix"; readonly findingKey: string }
+  | { readonly kind: "diagnostic_fix"; readonly diagnosticKey: string };
+
+/** 通常実行（指摘・診断修正ドロワー由来でない実行）か判定する。 */
+export function isNormalRun(state: RunState | null | undefined): boolean {
+  return state != null && (state.origin?.kind ?? "normal") === "normal";
+}
+
+/** 確認プレビュー（意図的 propose_only）と JSON 自動修復救済（repaired）の表示分離（T6-05、D103）。 */
+export type PreviewMode = "propose_only" | "repaired";
+
+/** スタブ下書き初回書き込み時の不変スナップショット（連鎖リファイン v1→v2→v3 で安全置換する。T6-05、D103）。 */
+export interface StubDraftSnapshot {
+  readonly sessionId: number | null;
+  readonly file: string;
+  readonly scene: string;
+  /** 初回書き込み前のスタブ状態の章本文（不変。`replace_ai_draft` へ渡す）。 */
+  readonly stubBeforeText: string;
+  /** 初回書き込み前の対象シーン単体のスタブ本文（`RefineRequest.stub_base_scene_text` 用。他シーン行ID混入・12K超過を防止）。 */
+  readonly stubBeforeSceneText: string;
+  /** 直近の書き込み／置換後の章本文（次の置換でディスク一致確認に使う）。 */
+  readonly afterWriteText: string;
+  /** 直近の下書き本文（行IDなし）。 */
+  readonly generatedBody: readonly string[];
+  /** 直近の書き込み／置換で付与された行ID一覧。 */
+  readonly writtenIds: readonly string[];
+}
+
+/** 実行・下見に渡す直交オプション（`refine` / `fixHint` / `writePolicy` / `origin`）。 */
+export interface TaskRunExtra {
+  readonly refine?: RefineRequest | null;
+  readonly fixHint?: FindingFixHint | null;
+  readonly writePolicy?: WritePolicy;
+  readonly origin?: RunOrigin;
+}
+
+/** 走っている実行（ストリーミング途中表示・思考・自動修復遷移を含む。T6-05、D103）。 */
 export interface RunState {
   readonly run: number;
   readonly task: string;
   readonly scene: string | null;
+  /** 出力種別（ストリーミング枠の高さ判定に使用）。 */
+  readonly output?: AiTask["output"];
+  /** 発生元（通常 vs 指摘・診断修正ドロワー）。 */
+  readonly origin?: RunOrigin;
+  /** 現在の試行番号（1 = 初回、2 = JSON 自動修復）。 */
+  readonly attempt?: number;
+  /** 現在のストリームフェーズ。 */
+  readonly phase?: AiStreamPhase;
   /** 届いた文字の数（考えた中身も含む）。 */
   readonly chars: number;
   /** 考えている間（考えるモデルの考えた中身が届いている。T4-2）。 */
   readonly thinking: boolean;
+  /** 受信済みの非思考テキスト（最大 64 KiB、完了で確定カードへ置換）。 */
+  readonly previewText?: string;
+  /** プレビュー表示が 64 KiB 上限で切り詰められているか。 */
+  readonly previewTruncated?: boolean;
+  /** 最後に受理した `seq` 番号。 */
+  readonly lastSeq?: number;
 }
 
 /** 送る中身に構造化出力を付けるときの知らせ（T4-2、D094）。 */
@@ -309,10 +368,13 @@ export function effortNote(effort: AiEffort | null): string | null {
   return `考える量：${label}（${effort}）を付けて送ります（環境設定の接続先で変えられます）`;
 }
 
-/** 実行中の進み具合の文（T4-2：考えている間は「考えています」）。 */
+/** 実行中の進み具合の文（T4-2・T6-05：思考・JSON 自動修復・通常受信を区別）。 */
 export function progressText(state: RunState): string {
   const chars = state.chars.toLocaleString("ja-JP");
-  return state.thinking
+  if (state.phase === "repairing") {
+    return `JSON 形式を整えています… · 受け取った文字 ${chars}`;
+  }
+  return state.thinking || state.phase === "thinking"
     ? `考えています · 受け取った文字 ${chars}`
     : `受け取った文字 ${chars}`;
 }
@@ -347,6 +409,16 @@ export type RunResult =
       readonly created: readonly string[];
       /** 書かなかったもののわけ（設定の下書き。T4-5）。 */
       readonly notes: readonly string[];
+      /** 生成の下書き本文（行IDなし。スタブ下書きリファイン・確認プレビュー用。T6-05、D103）。 */
+      readonly draftLines?: readonly string[];
+      /** あらすじの純粋な生成本文（フロントマター無し。`PlotDraft::Written` 含むリファイン用。T6-05、D103）。 */
+      readonly plotBody?: string | null;
+      /** プレビュー表示モード（意図的な確認プレビューか自動修復救済か。T6-05、D103）。 */
+      readonly previewMode?: PreviewMode;
+      /** 軽量 1 往復リファイン由来の結果か（T6-05）。 */
+      readonly refined?: boolean;
+      /** リファイン実行が失敗または取り消されたときに直前の有効案を保持したまま示す通知（T6-05）。 */
+      readonly refineError?: string | null;
       /** あらすじの下書き（`output: plot`。書いたか案か。T4-37）。 */
       readonly plotDraft?: PlotDraft | null;
       /** 箱の案（`output: plot_candidates`。T4-38）。 */
@@ -828,11 +900,13 @@ export interface TaskRunner {
   readonly onPrepare: (
     task: string,
     scene: string | null,
+    extra?: TaskRunExtra,
   ) => Promise<AiPrepared>;
   readonly onRun: (
     info: AiTaskInfo,
     scene: string | null,
     digest: string | null,
+    extra?: TaskRunExtra,
   ) => void;
   readonly onCancel: () => void;
   /** この場でタスクの接続先を切り替えられるようにする材料（D093）。 */
@@ -940,6 +1014,14 @@ export interface SkeletonTarget {
   readonly newChapter: string | null;
   /** 書かずに候補として見せる（プロット表示のあらすじから箱に割る。T4-37）。 */
   readonly preview?: boolean;
+  /** 軽量リファイン依頼（T6-05）。 */
+  readonly refine?: RefineRequest | null;
+  /** 指摘・診断修正の補足引数（T6-06）。 */
+  readonly fixHint?: FindingFixHint | null;
+  /** 実行時の自動書き込み方針（T6-05・T6-06）。 */
+  readonly writePolicy?: WritePolicy;
+  /** 実行の発生元（結果スロットの分離用。T6-06）。 */
+  readonly origin?: RunOrigin;
 }
 
 /** 章の要約をまとめて作り直している回（T3-10）。 */

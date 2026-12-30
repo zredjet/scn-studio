@@ -24,6 +24,7 @@ import type {
   AiProposalView,
   AiProvider,
   AiRunOutcome,
+  AiRunProgress,
   AiTaskInfo,
   AiTestResult,
   AiVia,
@@ -47,11 +48,15 @@ import type {
   DefinitionTarget,
   DeletePreview,
   DevSettings,
+  DiagnosticFixPlan,
+  DraftReplaceResult,
   DraftWriteResult,
   EditorCompletion,
   EntriesDraft,
   EntriesWritten,
   EntriesWrittenResult,
+  EntryCreatedResult,
+  EntryDraft,
   EntryHistoryDiff,
   EntrySnapshotResult,
   EntryStage,
@@ -64,6 +69,7 @@ import type {
   FieldsWrittenResult,
   FileChange,
   FileHistory,
+  FindingFixHint,
   FlowEdge,
   GraphLevel,
   HistorySourceRef,
@@ -100,6 +106,7 @@ import type {
   ReadingResult,
   ReadingTarget,
   RecentProject,
+  RefineRequest,
   RelationGraph,
   ReloadedFile,
   RenamePreview,
@@ -135,6 +142,8 @@ import type {
   VariablesData,
   VariablesWritten,
   ViewMode,
+  W406QuickfixMode,
+  W406QuickfixResult,
   WorkspaceChanged,
   WritePreview,
 } from "./types.ts";
@@ -320,11 +329,12 @@ export function deleteStub(
   return invoke<PlotEditedResult>("delete_stub", { scene, keepMemo });
 }
 
-/** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の中身と出自に戻す。T4-35・T5-05）。 */
+/** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の中身と出自に戻す。T4-35・T5-05・T6-06）。 */
 export function restoreFiles(
   changes: readonly FileChange[],
   priorLineProvenance?: readonly PriorLineProvenance[],
   priorFieldProvenance?: readonly PriorFieldProvenance[],
+  expectedSessionId?: number | null,
 ): Promise<PlotEditedResult> {
   return invoke<PlotEditedResult>("restore_files", {
     changes,
@@ -336,6 +346,7 @@ export function restoreFiles(
       priorFieldProvenance !== undefined && priorFieldProvenance.length > 0
         ? priorFieldProvenance
         : null,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -895,12 +906,13 @@ export function previewEntriesDraft(
   });
 }
 
-/** AI の下書きの項目の案を採用する（人の操作。T4-4）。`seen` は案を見せたときの中身。 */
+/** AI の下書きの項目の案を採用する（人の操作。T4-4・T6-06）。`seen` は案を見せたときの中身。 */
 export function adoptFieldProposal(
   proposal: FieldProposal,
   seen: string,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<BibleWritten> {
   return invoke<BibleWritten>("adopt_field_proposal", {
     file: proposal.file,
@@ -909,6 +921,7 @@ export function adoptFieldProposal(
     seen,
     task,
     model,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -919,6 +932,7 @@ export function adoptFieldProposals(
   seen: string,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<BibleWritten> {
   return invoke<BibleWritten>("adopt_field_proposals", {
     file,
@@ -926,6 +940,58 @@ export function adoptFieldProposals(
     seen,
     task,
     model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 企画書の `endings` 配列末尾へ 1 件だけ安全追記する（W702 用。T6-06、D103）。 */
+export function appendConceptEnding(
+  endingId: string,
+  name: string,
+  intent: string,
+  seen: string,
+  task: string,
+  model: string,
+  expectedSessionId?: number | null,
+): Promise<BibleWritten> {
+  return invoke<BibleWritten>("append_concept_ending", {
+    endingId,
+    name,
+    intent,
+    seen,
+    task,
+    model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** AI が提案した新規設定DBエントリを 1 件だけ安全作成する（既存衝突は必ず拒否。T6-05・T6-06、D103）。 */
+export function createAiEntryOnly(
+  draft: EntryDraft,
+  task: string,
+  model: string,
+  expectedSessionId?: number | null,
+): Promise<EntryCreatedResult> {
+  return invoke<EntryCreatedResult>("create_ai_entry_only", {
+    draft,
+    task,
+    model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** `createAiEntryOnly` で作成した設定DBエントリを 1 手で取り消す（T6-05・T6-06、D103）。 */
+export function undoCreatedEntry(
+  path: string,
+  expectedText: string,
+  priorProvenance: readonly PriorFieldProvenance[],
+  expectedSessionId?: number | null,
+): Promise<BibleRestored> {
+  return invoke<BibleRestored>("undo_created_entry", {
+    path,
+    expectedText,
+    priorProvenance,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -933,10 +999,12 @@ export function adoptFieldProposals(
 export function restoreBibleFiles(
   changes: readonly FileChange[],
   priorProvenance: readonly PriorFieldProvenance[],
+  expectedSessionId?: number | null,
 ): Promise<BibleRestored> {
   return invoke<BibleRestored>("restore_bible_files", {
     changes,
     priorProvenance,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1062,17 +1130,25 @@ export function aiTaskList(): Promise<{
   }>("ai_tasks");
 }
 
-/** 実行する前に、組み立てた文脈（送る中身と見積もり）を見る。 */
+/** 実行する前に、組み立てた文脈（送る中身と見積もり）を見る（リファイン・指摘修正ヒント対応。T6-05・T6-06）。 */
 export function prepareAiTask(
   task: string,
   scene: string | null,
   route: string | null = null,
+  refine: RefineRequest | null = null,
+  fixHint: FindingFixHint | null = null,
 ): Promise<AiPrepared> {
-  return invoke<AiPrepared>("ai_prepare", { task, scene, route });
+  return invoke<AiPrepared>("ai_prepare", {
+    task,
+    scene,
+    route,
+    refine,
+    fixHint,
+  });
 }
 
 /**
- * AIタスクを実行する（今は指摘の段階）。`run` は回の番号（取り消しに使う）。`digest` は人が確かめた送る中身の
+ * AIタスクを実行する（T3-7・T6-05・T6-06）。`run` は回の番号（取り消しに使う）。`digest` は人が確かめた送る中身の
  * 要約値（クラウドの接続先では、これと同じ中身のときだけ送る）。
  */
 export function runAiTask(
@@ -1081,20 +1157,32 @@ export function runAiTask(
   run: number,
   digest: string | null,
   route: string | null = null,
+  refine: RefineRequest | null = null,
+  fixHint: FindingFixHint | null = null,
 ): Promise<AiRunOutcome> {
-  return invoke<AiRunOutcome>("ai_run", { task, scene, route, run, digest });
+  return invoke<AiRunOutcome>("ai_run", {
+    task,
+    scene,
+    route,
+    run,
+    digest,
+    refine,
+    fixHint,
+  });
 }
 
-/** 提案ノードを採用する（人の操作。T3-10）。スタブを足し、選択肢を書き足して保存し、検証する。 */
+/** 提案ノードを採用する（人の操作。T3-10・T6-06）。スタブを足し、選択肢を書き足して保存し、検証する。 */
 export function adoptBranchProposal(
   proposal: BranchProposal,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<PlotWriteResult> {
   return invoke<PlotWriteResult>("adopt_branch_proposal", {
     proposal,
     task,
     model,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1134,7 +1222,7 @@ export function writePlotDraft(
   return invoke("write_plot_draft", { route, body, proposeOnly, task, model });
 }
 
-/** あらすじの案を採用する（人の操作。無ければ作る。T4-37）。 */
+/** あらすじの案を採用する（人の操作。無ければ作る。T4-37・T6-06）。 */
 export function adoptPlotDraft(
   route: string | null,
   file: string | null,
@@ -1142,6 +1230,7 @@ export function adoptPlotDraft(
   body: string,
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<SynopsisWritten> {
   return invoke<SynopsisWritten>("adopt_plot_draft", {
     route,
@@ -1150,6 +1239,7 @@ export function adoptPlotDraft(
     body,
     task,
     model,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1231,6 +1321,7 @@ export function adoptProposals(
   proposals: readonly AiProposal[],
   task: string,
   model: string,
+  expectedSessionId?: number | null,
 ): Promise<AdoptResult> {
   return invoke<AdoptResult>("adopt_proposals", {
     file,
@@ -1239,6 +1330,64 @@ export function adoptProposals(
     proposals,
     task,
     model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** スタブ下書きリファインの安全置換（初回スタブ基準で差し込み直し、Undo 情報を返す。T6-05、D103）。 */
+export function replaceAiDraft(
+  file: string,
+  scene: string,
+  stubBeforeText: string,
+  expectedCurrentText: string,
+  expectedWrittenIds: readonly string[],
+  body: readonly string[],
+  task: string,
+  model: string,
+  expectedSessionId?: number | null,
+): Promise<DraftReplaceResult> {
+  return invoke<DraftReplaceResult>("replace_ai_draft", {
+    file,
+    scene,
+    stubBeforeText,
+    expectedCurrentText,
+    expectedWrittenIds,
+    body,
+    task,
+    model,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 検証診断 1 件に対する修正可否・アクション一覧をコアの実解析から解決する（T6-06、D103）。 */
+export function resolveDiagnosticFix(
+  code: string,
+  file: string,
+  span: readonly [number, number],
+  message: string,
+): Promise<DiagnosticFixPlan> {
+  return invoke<DiagnosticFixPlan>("resolve_diagnostic_fix", {
+    code,
+    file,
+    span,
+    message,
+  });
+}
+
+/** W406（全角記号誤入力）を確定的に 1 クリック修正する（LLM 不要。T6-06、D103）。 */
+export function applyW406Quickfix(
+  file: string,
+  span: readonly [number, number],
+  mode: W406QuickfixMode,
+  expectedText: string,
+  expectedSessionId?: number | null,
+): Promise<W406QuickfixResult> {
+  return invoke<W406QuickfixResult>("apply_w406_quickfix", {
+    file,
+    span,
+    mode,
+    expectedText,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -1361,18 +1510,12 @@ export function aiBranchDelete(
   });
 }
 
-/** AIタスクの実行の進み具合（届いた文字の数）。 */
+/** AIタスクの実行の進み具合（ストリーミング途中テキスト・思考・修復フェーズ含む。T6-05、D103）。 */
 export function onAiRunProgress(
-  handler: (progress: {
-    readonly run: number;
-    readonly chars: number;
-    /** 考えている間（T4-2）。 */
-    readonly thinking: boolean;
-  }) => void,
+  handler: (progress: AiRunProgress) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ run: number; chars: number; thinking: boolean }>(
-    "ai-run-progress",
-    (event) => handler(event.payload),
+  return listen<AiRunProgress>("ai-run-progress", (event) =>
+    handler(event.payload),
   );
 }
 

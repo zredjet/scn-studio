@@ -12,15 +12,18 @@ import {
   connectionOptions,
   effortNote,
   estimateText,
+  isNormalRun,
   needsCloudConfirm,
   preparedFor,
   progressText,
+  type RunOrigin,
   STRUCTURED_NOTE,
   supportsJsonRepair,
   type TaskRunner,
   taskBlocker,
   trimmedText,
 } from "./model.ts";
+import { StreamingPreview } from "./StreamingPreview.tsx";
 
 interface Props {
   readonly runner: TaskRunner;
@@ -31,6 +34,30 @@ interface Props {
   readonly disabledReason?: string | null;
   /** 依頼の中身（方向性・対象など）が変わったら、下見したクラウド確認を捨てる（T4-39）。 */
   readonly requestKey?: string;
+  /** この実行ボタンの発生元（通常実行と指摘・診断修正ドロワーの実行中表示を分離する。T6-06）。 */
+  readonly origin?: RunOrigin;
+}
+
+function matchesRunOrigin(
+  runningOrigin: RunOrigin | undefined,
+  expected: RunOrigin | undefined,
+): boolean {
+  if (expected === undefined || expected.kind === "normal") {
+    return (runningOrigin?.kind ?? "normal") === "normal";
+  }
+  if (runningOrigin === undefined || runningOrigin.kind !== expected.kind) {
+    return false;
+  }
+  if (expected.kind === "finding_fix" && runningOrigin.kind === "finding_fix") {
+    return runningOrigin.findingKey === expected.findingKey;
+  }
+  if (
+    expected.kind === "diagnostic_fix" &&
+    runningOrigin.kind === "diagnostic_fix"
+  ) {
+    return runningOrigin.diagnosticKey === expected.diagnosticKey;
+  }
+  return false;
 }
 
 export function QuickRun({
@@ -39,6 +66,7 @@ export function QuickRun({
   label,
   disabledReason,
   requestKey,
+  origin,
 }: Props) {
   const { info, running } = runner;
   const [prepared, setPrepared] = useState<{
@@ -77,7 +105,12 @@ export function QuickRun({
     );
   }
   const blocked = blocker(info);
-  const thisRunning = running !== null && running.task === info.task.id;
+  const thisRunning =
+    running !== null &&
+    running.task === info.task.id &&
+    (origin === undefined
+      ? isNormalRun(running)
+      : matchesRunOrigin(running.origin, origin));
   const cloud = info.connection?.cloud === true;
   const mustConfirm = currentMustConfirm;
   const canSwitch =
@@ -193,6 +226,9 @@ export function QuickRun({
           </span>
         )}
       </div>
+      {thisRunning && (
+        <StreamingPreview running={running} output={info.task.output} />
+      )}
       {taskBlocker(info) !== null && (
         <p className="notice notice-warn">{taskBlocker(info)}</p>
       )}
