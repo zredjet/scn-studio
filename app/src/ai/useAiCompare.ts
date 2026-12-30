@@ -347,6 +347,18 @@ export function useAiCompare(opts: UseAiCompareOptions) {
           expectedSessionId: sessionIdRef.current,
         });
         if (prepGen !== prepareGenRef.current) return;
+        if (prepared.nothing_to_do === true) {
+          setSlots([]);
+          setActiveRequest(request);
+          setActiveOutput(output);
+          setActiveGroupId(null);
+          setAdoption({ status: "idle" });
+          setPrepareError(
+            prepared.nothing_to_do_reason ??
+              "対象となる行がないため並列比較をスキップしました",
+          );
+          return;
+        }
         const allReady =
           prepared.compare_id !== null &&
           prepared.all_ready !== false &&

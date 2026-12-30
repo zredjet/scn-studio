@@ -26,6 +26,11 @@ export function buildAiWindowContext(params: {
   readonly settingsVersion: number;
   readonly ideasVersion: number;
   readonly plotVersion: number;
+  readonly notesVersion?: number;
+  readonly requestedTask?: string | null;
+  readonly requestedScene?: string | null;
+  readonly requestedLang?: string | null;
+  readonly requestedSeq?: number;
 }): AiWindowContext {
   return {
     projectRoot: params.projectRoot,
@@ -37,6 +42,17 @@ export function buildAiWindowContext(params: {
     settingsVersion: params.settingsVersion,
     ideasVersion: params.ideasVersion,
     plotVersion: params.plotVersion,
+    ...(params.notesVersion !== undefined
+      ? { notesVersion: params.notesVersion }
+      : {}),
+    ...(params.requestedSeq !== undefined
+      ? {
+          requestedTask: params.requestedTask ?? null,
+          requestedScene: params.requestedScene ?? null,
+          requestedLang: params.requestedLang ?? null,
+          requestedSeq: params.requestedSeq,
+        }
+      : {}),
   };
 }
 

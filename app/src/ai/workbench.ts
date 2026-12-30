@@ -6,7 +6,13 @@ import type { AiTask } from "../core/types.ts";
 import { isSkeleton, needsScene } from "./model.ts";
 
 /** AI 実行画面の中央ワークベンチで表示する専用面の種類。 */
-export type WorkbenchKind = "character" | "plot" | "brainstorm" | "standard";
+export type WorkbenchKind =
+  | "character"
+  | "plot"
+  | "brainstorm"
+  | "translation"
+  | "acting_notes"
+  | "standard";
 
 /** 標準タスクのトップバーに出す関連画面への移動ボタンの種類。 */
 export type StandardNavTarget = "scene" | "concept" | "bible" | "flow" | null;
@@ -16,6 +22,8 @@ export interface BoundWorkbenchTasks {
   readonly character: ReadonlySet<string>;
   readonly plot: ReadonlySet<string>;
   readonly brainstorm: string | null;
+  readonly translation?: string | null;
+  readonly actingNotes?: string | null;
 }
 
 /** 構造化リクエスト必須のため AiScreen 汎用単発実行から抑止する組み込みタスク ID（T6-06、D103）。 */
@@ -55,6 +63,8 @@ export const DEFAULT_BOUND_WORKBENCH_TASKS: BoundWorkbenchTasks = {
   character: DEFAULT_CHARACTER_WORKBENCH_IDS,
   plot: DEFAULT_PLOT_WORKBENCH_IDS,
   brainstorm: "idea_brainstorm",
+  translation: "translate_scene",
+  actingNotes: "acting_notes",
 };
 
 /**
@@ -70,6 +80,12 @@ export function workbenchKind(
   if (bound.plot.has(task.id)) return "plot";
   if (bound.brainstorm !== null && task.id === bound.brainstorm) {
     return "brainstorm";
+  }
+  if (task.level !== "auto" && task.output === "translations") {
+    return "translation";
+  }
+  if (task.level !== "auto" && task.output === "acting_notes") {
+    return "acting_notes";
   }
   return "standard";
 }

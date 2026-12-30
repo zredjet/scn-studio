@@ -2,12 +2,14 @@
 // React や DOM に依存させず、全 8 種結果カードの previous 整形とクラウド確認キー分離を単体テストで検証する。
 
 import type {
+  ActingNoteProposalItem,
   AiProposal,
   ContinuationCandidate,
   FieldCandidate,
   FindingFixHint,
   IdeaCandidate,
   PlotCandidate,
+  TranslationProposalItem,
 } from "../core/types.ts";
 import { stripAnyTrailingLineId } from "../editor/editorAi.ts";
 import { proposalValueText } from "./fields.ts";
@@ -354,4 +356,74 @@ export function draftLinesRefineOptions(
       previous: clean,
     },
   ];
+}
+
+/** 9. AI 多言語翻訳（`translations`）：チャンク全体または 1 行（T6-11、D105）。 */
+export function translationsRefineOptions(
+  items: readonly TranslationProposalItem[],
+): RefineTargetOption[] {
+  if (items.length === 0) return [];
+  const renderOne = (item: TranslationProposalItem): string => {
+    const sp = item.speaker ? `（${item.speaker}）` : "";
+    const note =
+      item.note != null && item.note.trim() !== ""
+        ? `\nメモ：${item.note}`
+        : "";
+    return `[^${item.line}${sp}]\n原文：${item.source_text}\n訳文：${item.text}${note}`;
+  };
+  const all = items.map(renderOne).join("\n\n");
+  const options: RefineTargetOption[] = [
+    {
+      id: "all",
+      label: `この翻訳案すべて（${items.length}行）をベースに`,
+      targetLabel: null,
+      previous: all,
+    },
+  ];
+  if (items.length > 1) {
+    for (const item of items) {
+      const sp = item.speaker ? `${item.speaker} ` : "";
+      const targetLabel = sanitizeRefineTargetLabel(`^${item.line}`);
+      options.push({
+        id: `line-${item.line}`,
+        label: `^${item.line}（${sp}${item.source_text.slice(0, 18)}）だけをベースに`,
+        targetLabel,
+        previous: renderOne(item),
+      });
+    }
+  }
+  return options;
+}
+
+/** 10. AI 収録演技メモ（`acting_notes`）：チャンク全体または 1 行（T6-12、D105）。 */
+export function actingNotesRefineOptions(
+  items: readonly ActingNoteProposalItem[],
+): RefineTargetOption[] {
+  if (items.length === 0) return [];
+  const renderOne = (item: ActingNoteProposalItem): string => {
+    const sp = item.speaker ? `（${item.speaker}）` : "";
+    return `[^${item.line}${sp}]\n台詞：${item.source_text}\n演技メモ：${item.formatted}`;
+  };
+  const all = items.map(renderOne).join("\n\n");
+  const options: RefineTargetOption[] = [
+    {
+      id: "all",
+      label: `この演技メモ案すべて（${items.length}件）をベースに`,
+      targetLabel: null,
+      previous: all,
+    },
+  ];
+  if (items.length > 1) {
+    for (const item of items) {
+      const sp = item.speaker ? `${item.speaker} ` : "";
+      const targetLabel = sanitizeRefineTargetLabel(`^${item.line}`);
+      options.push({
+        id: `line-${item.line}`,
+        label: `^${item.line}（${sp}${item.source_text.slice(0, 18)}）だけをベースに`,
+        targetLabel,
+        previous: renderOne(item),
+      });
+    }
+  }
+  return options;
 }

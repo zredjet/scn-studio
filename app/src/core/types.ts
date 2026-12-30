@@ -860,9 +860,14 @@ export interface AiLines {
   };
   /** 出自の記録の読めない行の数。 */
   readonly problems: number;
-  /** 企画書と設定DBの AI の項目（T4-3）。 */
+  /** 企画書と設定DB・実制作（翻訳・行メモ）の AI の項目（T4-3・T6-11・T6-12）。 */
   readonly fields: readonly AiFieldRecord[];
   readonly field_counts: { readonly ai: number; readonly ai_edited: number };
+  /** 実制作ファイル（`i18n/*.yaml`・`notes/comments.yaml`）の AI 項目件数（T6-11・T6-12）。 */
+  readonly production_counts?: {
+    readonly ai: number;
+    readonly ai_edited: number;
+  };
 }
 
 /** AIの接続の種類（`openai-compatible` か `anthropic`。D093）。 */
@@ -997,7 +1002,9 @@ export interface AiTask {
     | "entry_questions"
     | "dialogue"
     | "impact_findings"
-    | "continuation_candidates";
+    | "continuation_candidates"
+    | "translations"
+    | "acting_notes";
   readonly scope: string | null;
   readonly branch: string | null;
   readonly checks: readonly string[];
@@ -1086,13 +1093,28 @@ export interface AiAssembled {
   readonly problem: string | null;
 }
 
-/** 実行する前に見る中身（`ai_prepare`）。 */
-export interface AiPrepared {
+/** 実制作タスク準備時の追加メタ情報（チャンク残数・YAML `#` コメント警告・送信カテゴリ開示。T6-11・T6-12、D105）。 */
+export interface AiProductionPrepareMeta {
+  readonly target_line_ids: readonly string[];
+  readonly total_eligible_lines: number;
+  readonly remaining_line_ids: readonly string[];
+  readonly next_chunk_line_ids?: readonly string[];
+  readonly duplicate_ids_in_scene: readonly string[];
+  readonly has_yaml_comments: boolean;
+  readonly disclosure_categories: readonly string[];
+}
+
+/** 実行する前に見る中身（実行可能な状態。`ai_prepare`）。 */
+export interface AiPreparedReady {
+  readonly nothing_to_do?: false;
+  readonly nothing_to_do_reason?: null;
   /** 送る中身の要約値。クラウドへは、これを添えて頼んだときだけ送る（コアが組み立て直して照らす）。 */
   readonly digest: string;
   readonly assembled: AiAssembled;
   /** 適用された役割プロファイル（無ければ null。T6-07）。 */
   readonly role?: AiModelRole | null;
+  /** 実制作タスク（翻訳・演技メモ）の準備メタ情報（T6-11・T6-12）。 */
+  readonly production_meta?: AiProductionPrepareMeta | null;
   readonly connection: {
     readonly name: string;
     readonly model: string;
@@ -1109,6 +1131,20 @@ export interface AiPrepared {
     readonly effort: AiEffort | null;
   };
 }
+
+/** 対象行 0 件でモデル解決・トークン消費を行わずに完了した `ai_prepare` 応答（T6-11・T6-12、D105）。 */
+export interface AiPreparedNoTargets {
+  readonly nothing_to_do: true;
+  readonly nothing_to_do_reason: string;
+  readonly digest: null;
+  readonly assembled: null;
+  readonly role: null;
+  readonly connection: null;
+  readonly production_meta?: null;
+}
+
+/** 実行する前に見る中身（`ai_prepare`）。 */
+export type AiPrepared = AiPreparedReady | AiPreparedNoTargets;
 
 /** AIの指摘（コアの `ai::Finding`）。 */
 export interface AiFinding {
@@ -1159,6 +1195,17 @@ export interface AiRunOutcome {
   readonly impact_findings: readonly ImpactFinding[];
   /** カーソル位置の続き複数方向提案（`output: continuation_candidates`。T5-07、D098）。 */
   readonly continuation_candidates: readonly ContinuationCandidate[];
+  /** AI 多言語翻訳提案（`output: translations`。T6-11、D105）。 */
+  readonly translations?: readonly TranslationProposalItem[];
+  /** 翻訳要求行のうちモデル応答から欠落した行 ID（T6-11、D105）。 */
+  readonly missing_line_ids?: readonly string[];
+  /** AI 収録演技メモ提案（`output: acting_notes`。T6-12、D105）。 */
+  readonly acting_notes?: readonly ActingNoteProposalItem[];
+  /** 対象行 0 件でトークン消費ゼロで終了したか（T6-11・T6-12、D105）。 */
+  readonly nothing_to_do?: boolean;
+  readonly nothing_to_do_reason?: string | null;
+  /** 実制作タスクのチャンク残数・開示カテゴリ（T6-11・T6-12）。 */
+  readonly production_meta?: AiProductionPrepareMeta | null;
   readonly unread: readonly string[];
   readonly text: string;
   readonly completion: {
@@ -2748,6 +2795,7 @@ export interface LineComment {
 /** `notes/comments.yaml` の読み込み結果（コアの `comments::CommentsData`）。 */
 export interface CommentsData {
   readonly comments: Readonly<Record<string, LineComment>>;
+  readonly has_comments?: boolean;
   readonly problem: string | null;
 }
 
@@ -2755,6 +2803,13 @@ export interface CommentsData {
 export interface TranslationFile {
   readonly lang: string;
   readonly entries: Readonly<Record<string, string>>;
+  readonly source_hashes?: Readonly<Record<string, string>>;
+  readonly invalid_hash_ids?: readonly string[];
+  readonly has_comments?: boolean;
+  /** 手動保存（`set_translation`）で `source_hash` を計測・記録できたか（T6-11）。 */
+  readonly measured?: boolean;
+  /** 手動保存時に対象章が未保存／競合中だったか（T6-11）。 */
+  readonly dirty_chapter?: boolean;
   readonly problem: string | null;
 }
 
@@ -2765,6 +2820,8 @@ export interface SceneTranslationProgress {
   readonly file: string;
   readonly total: number;
   readonly translated: number;
+  readonly stale?: number;
+  readonly unmeasured?: number;
 }
 
 /** 言語ごとの翻訳状況サマリ（コアの `i18n::TranslationStatus`）。 */
@@ -2773,12 +2830,18 @@ export interface TranslationStatus {
   readonly total_lines: number;
   readonly translated_lines: number;
   readonly untranslated_lines: number;
+  readonly stale_lines?: number;
+  readonly unmeasured_lines?: number;
+  readonly stale_ids?: readonly string[];
+  readonly unmeasured_ids?: readonly string[];
+  readonly duplicate_ids?: readonly string[];
+  readonly invalid_hash_ids?: readonly string[];
   readonly orphan_ids: readonly string[];
   readonly scenes: readonly SceneTranslationProgress[];
   readonly problem: string | null;
 }
 
-/** メインウィンドウから AI 別ウィンドウへ同期する現在地コンテキスト（T5-17）。 */
+/** メインウィンドウから AI 別ウィンドウへ同期する現在地コンテキスト（T5-17・T6-11・T6-12）。 */
 export interface AiWindowContext {
   readonly projectRoot: string | null;
   readonly screen: string;
@@ -2789,6 +2852,19 @@ export interface AiWindowContext {
   readonly settingsVersion: number;
   readonly ideasVersion: number;
   readonly plotVersion: number;
+  readonly notesVersion?: number;
+  readonly requestedTask?: string | null;
+  readonly requestedScene?: string | null;
+  readonly requestedLang?: string | null;
+  readonly requestedSeq?: number;
+}
+
+/** 画面から AI 実行画面・別ウィンドウへ渡すタスク選択要求（T3-10・T6-11・T6-12）。 */
+export interface AiScreenRequest {
+  readonly task: string;
+  readonly scene?: string | null;
+  readonly lang?: string | null;
+  readonly seq: number;
 }
 
 /** 画面が持つ指摘（実行ごと。T3-7・T6-10）。 */
@@ -2823,6 +2899,12 @@ export type AiWindowMutation =
         readonly task: string;
         readonly target: string | null;
       }[];
+    }
+  | {
+      readonly kind: "notes";
+      readonly session_id?: number;
+      readonly file?: string;
+      readonly lang?: string | null;
     };
 
 // ---- Phase 6 Wave 2：実行履歴・並列比較・一括バッチ点検（T6-08〜T6-10、D104） ----
@@ -2842,6 +2924,7 @@ export type AiHistoryTarget =
       readonly kind: "scene";
       readonly scene: string;
       readonly file?: string | null;
+      readonly lang?: string | null;
     }
   | {
       readonly kind: "plot";
@@ -2951,6 +3034,18 @@ export type AiHistoryPayload =
       readonly kind: "entries";
       readonly draft: EntriesDraft;
       readonly only_entry?: readonly [string, string] | null;
+    }
+  | {
+      readonly kind: "translations";
+      readonly lang: string;
+      readonly scene: string;
+      readonly items: readonly TranslationProposalItem[];
+      readonly missing_line_ids?: readonly string[];
+    }
+  | {
+      readonly kind: "acting_notes";
+      readonly scene: string;
+      readonly items: readonly ActingNoteProposalItem[];
     };
 
 /** 実行履歴の軽量一覧項目（コアの `ai::AiHistorySummary`）。 */
@@ -3005,6 +3100,8 @@ export interface AiHistoryList {
 export interface AiHistoryDetail {
   readonly record: AiHistoryRecord | null;
   readonly resolved_findings: readonly ResolvedStoredFinding[] | null;
+  readonly live_translations?: readonly LiveTranslationCheck[] | null;
+  readonly live_acting_notes?: readonly LiveActingNoteCheck[] | null;
 }
 
 /** `ai_compare_prepare` のスロット別接続先情報。 */
@@ -3036,10 +3133,13 @@ export interface AiCompareSlotPrepared {
 
 /** `ai_compare_prepare` の返却形。 */
 export interface AiComparePrepared {
+  readonly nothing_to_do?: boolean;
+  readonly nothing_to_do_reason?: string | null;
   readonly compare_id: string | null;
   readonly all_ready?: boolean;
   readonly session_id: number;
   readonly slots: readonly AiCompareSlotPrepared[];
+  readonly production_meta?: AiProductionPrepareMeta | null;
 }
 
 /** バッチ点検の対象範囲（コアの `ai::BatchScope`）。 */
@@ -3221,11 +3321,17 @@ export interface AiResolvedBatchFinding {
   readonly resolved: ResolvedStoredFinding;
 }
 
+/** 実行中一括バッチの種別（点検／多言語翻訳。T6-11、D105）。 */
+export type AiBatchKind =
+  | { readonly kind: "inspect" }
+  | { readonly kind: "translate"; readonly lang: string };
+
 /** 実行中バッチの占有情報。 */
 export interface AiBatchActiveRun {
   readonly batch_id: string;
   readonly owner: string;
   readonly run: number;
+  readonly kind?: AiBatchKind;
 }
 
 /** `ai_batch_load` の返却形。 */
@@ -3242,7 +3348,346 @@ export interface AiBatchLoadResult {
 export interface AiBatchChangedPayload {
   readonly session_id: number;
   readonly active: boolean;
+  readonly batch_id?: string | null;
+  readonly kind?: AiBatchKind;
+  readonly active_run?: AiBatchActiveRun | null;
+}
+
+// ---- Phase 6 Wave 3：AI 多言語翻訳・収録演技メモ（T6-11・T6-12、D105） ----
+
+/** 翻訳・演技メモの対象行種別（コアの `i18n::TranslatableLineKind`）。 */
+export type TranslatableLineKind =
+  | "say"
+  | "narrate"
+  | "choice_prompt"
+  | "choice_option";
+
+/** 翻訳対象行の状態分類（コアの `i18n::TranslationLineState`）。 */
+export type TranslationLineState =
+  | "untranslated"
+  | "stale"
+  | "fresh"
+  | "unmeasured"
+  | "ambiguous";
+
+/** AI 多言語翻訳の対象抽出モード（コアの `ai::TranslateMode`）。 */
+export type TranslateMode =
+  | "untranslated_and_stale"
+  | "include_unmeasured"
+  | "all_lines";
+
+/** `translate_scene` 構造化リクエスト（`route` JSON 経由。コアの `ai::TranslateRequest`）。 */
+export interface TranslateRequest {
+  readonly kind: "translate_scene";
+  readonly lang: string;
+  readonly lang_label?: string | null;
+  readonly mode?: TranslateMode;
+  readonly line_ids?: readonly string[] | null;
+  readonly instructions?: string | null;
+}
+
+/** 収録演技メモの対象行範囲（コアの `ai::ActingNotesScope`）。 */
+export type ActingNotesScope = "dialogue_only" | "dialogue_and_narration";
+
+/** `acting_notes` 構造化リクエスト（`route` JSON 経由。コアの `ai::ActingNotesRequest`）。 */
+export interface ActingNotesRequest {
+  readonly kind: "acting_notes";
+  readonly scope?: ActingNotesScope;
+  readonly only_uncommented?: boolean;
+  readonly speakers?: readonly string[] | null;
+  readonly direction?: string | null;
+  readonly line_ids?: readonly string[] | null;
+}
+
+/** AI 翻訳提案 1 行分（コアの `ai::TranslationProposalItem`）。 */
+export interface TranslationProposalItem {
+  readonly line: string;
+  readonly text: string;
+  readonly note?: string | null;
+  readonly source_text: string;
+  readonly source_hash: string;
+  readonly speaker?: string | null;
+  readonly line_kind: TranslatableLineKind;
+  readonly baseline_text?: string | null;
+  readonly baseline_state: TranslationLineState;
+  readonly baseline_origin?: string | null;
+  readonly protected_existing: boolean;
+  readonly warnings: readonly string[];
+}
+
+/** AI 収録演技メモ提案 1 行分（コアの `ai::ActingNoteProposalItem`）。 */
+export interface ActingNoteProposalItem {
+  readonly line: string;
+  readonly emotion?: string | null;
+  readonly tempo?: string | null;
+  readonly note: string;
+  readonly formatted: string;
+  readonly source_text: string;
+  readonly source_hash: string;
+  readonly speaker?: string | null;
+  readonly line_kind: TranslatableLineKind;
+  readonly existing_text?: string | null;
+  readonly existing_kind?: string | null;
+  readonly existing_origin?: string | null;
+}
+
+/** 履歴・バッチ再表示時の翻訳ライブ照合（コアの `ai::LiveTranslationCheck`）。 */
+export interface LiveTranslationCheck {
+  readonly line: string;
+  readonly live_state: TranslationLineState;
+  readonly source_changed: boolean;
+  readonly concurrent_edit: boolean;
+  readonly live_text: string | null;
+  readonly live_origin: string | null;
+  readonly protected_existing: boolean;
+  readonly adoptable: boolean;
+  readonly reason: string | null;
+}
+
+/** 履歴再表示時の演技メモライブ照合（コアの `ai::LiveActingNoteCheck`）。 */
+export interface LiveActingNoteCheck {
+  readonly line: string;
+  readonly source_changed: boolean;
+  readonly concurrent_edit: boolean;
+  readonly live_text: string | null;
+  readonly live_kind: string | null;
+  readonly live_origin: string | null;
+  readonly adoptable: boolean;
+  readonly reason: string | null;
+}
+
+/** AI 翻訳案の採用リクエスト 1 行分（コアの `workspace::TranslationAdoptItem`）。 */
+export interface TranslationAdoptItem {
+  readonly line_id: string;
+  readonly text: string;
+  readonly expected_source_hash: string;
+  readonly expected_current_text: string | null;
+  readonly expected_origin?: string | null;
+  readonly allow_replace_protected: boolean;
+  readonly edited_by_user?: boolean;
+}
+
+/** AI 翻訳案の採用スキップ理由（コアの `workspace::TranslationAdoptSkip`）。 */
+export interface TranslationAdoptSkip {
+  readonly line_id: string;
+  readonly code: string;
+  readonly reason: string;
+}
+
+/** AI 翻訳案の一括採用結果（コアの `workspace::TranslationAdoptReport`）。 */
+export interface TranslationAdoptReport {
+  readonly lang: string;
+  readonly file: string;
+  readonly applied: readonly string[];
+  readonly skipped: readonly TranslationAdoptSkip[];
+  readonly change: FileChange | null;
+  readonly prior_provenance: readonly PriorFieldProvenance[];
+  readonly translation_file: TranslationFile;
+  readonly undo_token?: string | null;
+}
+
+/** 既存メモがある行への AI 収録演技メモ採用方式（コアの `comments::CommentAdoptMode`）。 */
+export type CommentAdoptMode = "skip_if_exists" | "append" | "replace";
+
+/** AI 収録演技メモ案の採用リクエスト 1 行分（コアの `workspace::CommentAdoptItem`）。 */
+export interface CommentAdoptItem {
+  readonly line_id: string;
+  readonly text: string;
+  readonly kind: string | null;
+  readonly mode: CommentAdoptMode;
+  readonly expected_source_hash: string;
+  readonly expected_existing_text: string | null;
+  readonly expected_existing_kind: string | null;
+  readonly edited_by_user?: boolean;
+}
+
+/** AI 収録演技メモ案の採用スキップ理由（コアの `workspace::CommentAdoptSkip`）。 */
+export interface CommentAdoptSkip {
+  readonly line_id: string;
+  readonly code: string;
+  readonly reason: string;
+}
+
+/** AI 収録演技メモ案の一括採用結果（コアの `workspace::CommentAdoptReport`）。 */
+export interface CommentAdoptReport {
+  readonly file: string;
+  readonly applied: readonly string[];
+  readonly skipped: readonly CommentAdoptSkip[];
+  readonly change: FileChange | null;
+  readonly prior_provenance: readonly PriorFieldProvenance[];
+  readonly comments_data: CommentsData;
+  readonly undo_token?: string | null;
+}
+
+/** 一括翻訳バッチの対象範囲（コアの `ai::TranslateBatchScope`）。 */
+export type TranslateBatchScope =
+  | { readonly kind: "scene"; readonly scene_id: string }
+  | { readonly kind: "chapter"; readonly file: string }
+  | {
+      readonly kind: "route";
+      readonly route?: string | null;
+      readonly include_common?: boolean;
+    }
+  | { readonly kind: "project" };
+
+/** 一括翻訳チャンクの実行状態（コアの `ai::TranslateChunkStatus`）。 */
+export type TranslateChunkStatus =
+  | { readonly kind: "pending" }
+  | { readonly kind: "done" }
+  | { readonly kind: "partial"; readonly missing_line_ids: readonly string[] }
+  | { readonly kind: "skipped" }
+  | {
+      readonly kind: "failed";
+      readonly code: string;
+      readonly message: string;
+    };
+
+/** 一括翻訳提案 1 行の解決状態（コアの `ai::TranslateProposalResolution`）。 */
+export type TranslateProposalResolution = "pending" | "adopted" | "rejected";
+
+/** 一括翻訳チェックポイント内の 1 行提案（コアの `ai::StoredTranslateProposal`）。 */
+export interface StoredTranslateProposal {
+  readonly item: TranslationProposalItem;
+  readonly resolution: TranslateProposalResolution;
+}
+
+/** 一括翻訳チャンクジョブ（コアの `ai::TranslateChunkJob`）。 */
+export interface TranslateChunkJob {
+  readonly key: string;
+  readonly scene_id: string;
+  readonly scene_title: string;
+  readonly file: string;
+  readonly chunk_index: number;
+  readonly chunk_total: number;
+  readonly line_ids: readonly string[];
+  readonly line_source_hashes: Readonly<Record<string, string>>;
+  readonly input_digest: string;
+  readonly status: TranslateChunkStatus;
+  readonly model?: string | null;
+  readonly role?: AiModelRole | null;
+  readonly usage?: AiUsage | null;
+  readonly repaired: boolean;
+  readonly fixed_prefix: boolean;
+  readonly proposals: readonly StoredTranslateProposal[];
+}
+
+/** 一括翻訳バッチ全体の状態（コアの `ai::TranslateBatchStatus`）。 */
+export type TranslateBatchStatus =
+  | "idle"
+  | "running"
+  | "completed"
+  | "cancelled"
+  | "stopped";
+
+/** 一括翻訳チェックポイント（`.cache/ai-translate-batch-<lang>.json`）。 */
+export interface TranslateBatchCheckpoint {
+  readonly schema_version: number;
+  readonly revision: number;
+  readonly batch_id: string;
+  readonly lang: string;
+  readonly lang_label?: string | null;
+  readonly scope: TranslateBatchScope | null;
+  readonly mode: TranslateMode;
+  readonly skip_stubs: boolean;
+  readonly instructions_hash: string;
+  readonly instructions?: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly status: TranslateBatchStatus;
+  readonly execution_signature: string;
+  readonly jobs: readonly TranslateChunkJob[];
+  readonly usage_total: AiUsage;
+  readonly stopped_reason?: string | null;
+}
+
+/** 一括翻訳の事前計画（コアの `ai::TranslateBatchPlan`）。 */
+export interface TranslateBatchPlan {
+  readonly batch_id: string;
+  readonly lang: string;
+  readonly lang_label: string | null;
+  readonly scope: TranslateBatchScope;
+  readonly mode: TranslateMode;
+  readonly skip_stubs: boolean;
+  readonly resume: boolean;
+  readonly total_chunks: number;
+  readonly pending_chunks: number;
+  readonly skipped_chunks: number;
+  readonly partial_retry_chunks: number;
+  readonly total_target_lines: number;
+  readonly target_scenes: number;
+  readonly execution_signature: string;
+  readonly model_label: string;
+  readonly destination: string;
+  readonly cloud: boolean;
+  readonly confirm_before_send: boolean;
+  readonly has_existing_pending_proposals: boolean;
+  readonly has_yaml_comments: boolean;
+  readonly disclosure_categories: readonly string[];
+  readonly instructions_changed?: boolean;
+  readonly regenerating_done_chunks?: number;
+  readonly effective_instructions?: string | null;
+  readonly expected_existing_batch_id?: string | null;
+  readonly expected_existing_revision?: number | null;
+  readonly jobs: readonly TranslateChunkJob[];
+}
+
+/** `ai_translate_batch_plan` の返却形。 */
+export interface TranslateBatchPlanResponse {
+  readonly plan_id: string;
+  readonly session_id: number;
+  readonly plan: TranslateBatchPlan;
+}
+
+/** `ai_translate_batch_load` の返却形。 */
+export interface TranslateBatchLoadResult {
+  readonly checkpoint: TranslateBatchCheckpoint | null;
+  readonly live_checks: Readonly<Record<string, LiveTranslationCheck>>;
+  readonly has_unadopted: boolean;
+  readonly problem: string | null;
+  readonly gitignore_warning: string | null;
+  readonly active: boolean;
   readonly active_run: AiBatchActiveRun | null;
+  readonly batch_languages: readonly string[];
+}
+
+/** `ai_translate_batch_run` の返却形。 */
+export interface TranslateBatchRunResult {
+  readonly checkpoint: TranslateBatchCheckpoint;
+  readonly live_checks: Readonly<Record<string, LiveTranslationCheck>>;
+  readonly has_unadopted: boolean;
+  readonly stopped: string | null;
+}
+
+/** 一括翻訳バッチのリアルタイム進捗（コアの `ai::TranslateBatchProgress`）。 */
+export interface TranslateBatchProgress {
+  readonly batch_id: string;
+  readonly lang: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly done: number;
+  readonly partial: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly current_scene: string | null;
+  readonly current_scene_title: string | null;
+  readonly current_chunk: number | null;
+  readonly current_chunk_total: number | null;
+  readonly usage_total: AiUsage;
+  readonly status: TranslateBatchStatus;
+  readonly stopped_reason: string | null;
+}
+
+/** Tauri `ai-translate-batch-progress` イベントのペイロード。 */
+export interface TranslateBatchProgressPayload {
+  readonly session_id: number;
+  readonly run: number;
+  readonly progress: TranslateBatchProgress;
+}
+
+/** `ai_translate_batch_mark` の返却形。 */
+export interface TranslateBatchMarkResult {
+  readonly checkpoint: TranslateBatchCheckpoint | null;
+  readonly has_unadopted: boolean;
 }
 
 /** `ai_batch_run` の返却形。 */

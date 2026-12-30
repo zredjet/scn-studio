@@ -1,6 +1,7 @@
 // AI実行の画面（docs/ui/mockups/07-ai.html、T3-7、D068）の判断：タスクの並べ方、指摘の持ち方、行の印、文。
 
 import type {
+  ActingNoteProposalItem,
   AiAssembled,
   AiConnectionChoice,
   AiEffort,
@@ -8,6 +9,8 @@ import type {
   AiFinding,
   AiModelRole,
   AiPrepared,
+  AiPreparedReady,
+  AiProductionPrepareMeta,
   AiProposal,
   AiProposalFile,
   AiProposalView,
@@ -40,6 +43,7 @@ import type {
   SkeletonScene,
   SummarizeResult,
   SummaryDrift,
+  TranslationProposalItem,
 } from "../core/types.ts";
 
 export type { FindingRecord } from "../core/types.ts";
@@ -537,6 +541,17 @@ export type RunResult =
       readonly impactFindings?: readonly ImpactFinding[];
       /** カーソル位置の続き複数方向提案（`output: continuation_candidates`。T5-07、D098）。 */
       readonly continuationCandidates?: readonly ContinuationCandidate[];
+      /** AI 多言語翻訳提案（`output: translations`。T6-11、D105）。 */
+      readonly translations?: readonly TranslationProposalItem[];
+      /** 翻訳要求行のうち応答から欠落した行 ID（T6-11）。 */
+      readonly missingLineIds?: readonly string[];
+      /** AI 収録演技メモ提案（`output: acting_notes`。T6-12、D105）。 */
+      readonly actingNotes?: readonly ActingNoteProposalItem[];
+      /** 対象行 0 件でトークン消費ゼロで終了したか（T6-11・T6-12）。 */
+      readonly nothingToDo?: boolean;
+      readonly nothingToDoReason?: string | null;
+      /** 実制作タスクのチャンク残数・開示カテゴリ（T6-11・T6-12）。 */
+      readonly productionMeta?: AiProductionPrepareMeta | null;
       /**
        * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
        * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
@@ -671,6 +686,27 @@ export function historyStatus(
           ? "書く項目なし"
           : `${made}${w}項目を書き、案 ${p + pendingCount}件`;
       }
+      if (output === "translations") {
+        if (result.nothingToDo === true) return "対象行なし";
+        const n = result.translations?.length ?? 0;
+        const missing = result.missingLineIds?.length ?? 0;
+        if (n === 0) {
+          return result.unread.length > 0 ? "翻訳案を読めません" : "翻訳案なし";
+        }
+        return missing > 0
+          ? `翻訳案 ${n}行（欠落 ${missing}行）`
+          : `翻訳案 ${n}行`;
+      }
+      if (output === "acting_notes") {
+        if (result.nothingToDo === true) return "対象行なし";
+        const n = result.actingNotes?.length ?? 0;
+        if (n === 0) {
+          return result.unread.length > 0
+            ? "演技メモ案を読めません"
+            : "演技メモ案なし";
+        }
+        return `演技メモ案 ${n}件`;
+      }
       if (output === "draft")
         return result.written === null
           ? "書き込みなし"
@@ -773,9 +809,12 @@ export function preparedFor(
   scene: string | null,
   destination?: string | null,
   executionSignature?: string | null,
-): prepared is AiPrepared {
+): prepared is AiPreparedReady {
   if (
     prepared === null ||
+    prepared.nothing_to_do === true ||
+    prepared.assembled === null ||
+    prepared.connection === null ||
     prepared.assembled.task !== task ||
     prepared.assembled.scene !== scene
   ) {

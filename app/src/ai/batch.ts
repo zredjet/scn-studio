@@ -38,6 +38,9 @@ export function classifyBatchTask(task: AiTask): AiBatchTaskEligibility {
   ) {
     return "not_eligible";
   }
+  if (task.output === "translations" || task.output === "acting_notes") {
+    return "not_eligible";
+  }
   if (task.output === "summary" && needsScene) return "scene_batch";
   if (task.output === "findings" && needsScene) return "scene_batch";
   if (task.output === "findings") return "project_batch";

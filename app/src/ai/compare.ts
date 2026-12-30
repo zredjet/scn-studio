@@ -65,6 +65,13 @@ export type CompareUndo =
       readonly priorSummaryCache: CachedSummary | null;
       readonly writtenSummaryCache?: CachedSummary | null;
       readonly storyRestored?: boolean;
+    }
+  | {
+      readonly kind: "production";
+      readonly label: string;
+      readonly undoToken: string;
+      readonly file: string;
+      readonly lang?: string | null;
     };
 
 /** 比較結果の排他採用状態マシン（1 スロットのみ採用可、検証済み Undo で解除）。 */
@@ -102,7 +109,9 @@ export function isStandaloneCompareTask(task: AiTask): boolean {
     task.output === "continuation_candidates" ||
     task.output === "entry_questions" ||
     task.output === "field_candidates" ||
-    task.output === "dialogue"
+    task.output === "dialogue" ||
+    task.output === "translations" ||
+    task.output === "acting_notes"
   ) {
     return false;
   }

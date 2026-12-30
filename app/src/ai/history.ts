@@ -127,13 +127,41 @@ export function describeHistoryReadoptPolicy(
       }
       return { canDirectAdopt: true, copyOnlyReason: null };
     }
+    case "translations":
+      return payload.items.length > 0
+        ? { canDirectAdopt: true, copyOnlyReason: null }
+        : {
+            canDirectAdopt: false,
+            copyOnlyReason: "採用できる翻訳案がありません",
+          };
+    case "acting_notes":
+      return payload.items.length > 0
+        ? { canDirectAdopt: true, copyOnlyReason: null }
+        : {
+            canDirectAdopt: false,
+            copyOnlyReason: "採用できる演技メモ案がありません",
+          };
+    case "findings":
+    case "summary":
+    case "plot":
+    case "plot_candidates":
+    case "branches":
+    case "field_candidates":
+    case "idea_candidates":
+    case "skeleton":
+    case "concept":
+    case "entries":
+      return { canDirectAdopt: true, copyOnlyReason: null };
     case "continuation_candidates":
     case "dialogue":
     case "entry_questions":
     case "impact_findings":
     case "ideas":
       return { canDirectAdopt: false, copyOnlyReason: null };
-    default:
-      return { canDirectAdopt: true, copyOnlyReason: null };
+    default: {
+      const _exhaustive: never = payload;
+      void _exhaustive;
+      return { canDirectAdopt: false, copyOnlyReason: null };
+    }
   }
 }

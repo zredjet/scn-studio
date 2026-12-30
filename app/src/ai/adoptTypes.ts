@@ -52,7 +52,13 @@ export interface AiAdoptAdapter {
   readonly chapters: readonly string[];
   readonly savedVersion: number;
   readonly textVersion: number;
+  readonly notesVersion?: number;
   readonly findingFix: FindingFixAi;
+  /** 実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）への採用・Undo 完了通知（T6-11・T6-12）。 */
+  readonly onProductionMutated?: (info: {
+    readonly file: string;
+    readonly lang?: string | null;
+  }) => void;
   readonly onWriteDraft: (params: {
     readonly file: string;
     readonly scene: string;

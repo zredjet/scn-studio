@@ -58,6 +58,8 @@ import type {
   BranchProposal,
   CachedSummary,
   CatalogWritten,
+  CommentAdoptItem,
+  CommentAdoptReport,
   CommentsData,
   ConceptData,
   ConceptDraft,
@@ -150,6 +152,16 @@ import type {
   SummaryWriteResult,
   Synopses,
   SynopsisWritten,
+  TranslateBatchLoadResult,
+  TranslateBatchMarkResult,
+  TranslateBatchPlanResponse,
+  TranslateBatchProgressPayload,
+  TranslateBatchRunResult,
+  TranslateBatchScope,
+  TranslateMode,
+  TranslateProposalResolution,
+  TranslationAdoptItem,
+  TranslationAdoptReport,
   TranslationFile,
   TranslationStatus,
   TypeEdit,
@@ -2323,13 +2335,42 @@ export function readComments(): Promise<CommentsData> {
   return invoke<CommentsData>("read_comments");
 }
 
-/** 行コメントを保存・削除する（`text` が空白のみなら削除）。 */
+/** 行コメントを保存・削除する（`text` が空白のみなら削除。楽観的競合検知・セッション確認対応。T6-12、D105）。 */
 export function setComment(
   lineId: string,
   text: string,
   kind: string | null = null,
+  options?: {
+    readonly expectedSessionId?: number | null;
+    readonly checkExpected?: boolean;
+    readonly expectedCurrentText?: string | null;
+    readonly expectedCurrentKind?: string | null;
+  },
 ): Promise<CommentsData> {
-  return invoke<CommentsData>("set_comment", { lineId, text, kind });
+  return invoke<CommentsData>("set_comment", {
+    lineId,
+    text,
+    kind,
+    expectedSessionId: options?.expectedSessionId ?? null,
+    checkExpected: options?.checkExpected ?? null,
+    expectedCurrentText: options?.expectedCurrentText ?? null,
+    expectedCurrentKind: options?.expectedCurrentKind ?? null,
+  });
+}
+
+/** AI 収録演技メモ案を `notes/comments.yaml` へ一括採用する（Undo 用の差分・出自を返す。T6-12、D105）。 */
+export function adoptComments(params: {
+  readonly items: readonly CommentAdoptItem[];
+  readonly task: string;
+  readonly model: string;
+  readonly expectedSessionId?: number | null;
+}): Promise<CommentAdoptReport> {
+  return invoke<CommentAdoptReport>("adopt_comments", {
+    items: params.items,
+    task: params.task,
+    model: params.model,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
 }
 
 /** 作品フォルダの `i18n/*.yaml` の言語コード一覧を返す。 */
@@ -2343,17 +2384,162 @@ export function readTranslations(lang: string): Promise<TranslationFile> {
 }
 
 /** 新しい言語ファイル（`i18n/<lang>.yaml`）を作成する。 */
-export function createLanguage(lang: string): Promise<TranslationFile> {
-  return invoke<TranslationFile>("create_language", { lang });
+export function createLanguage(
+  lang: string,
+  expectedSessionId?: number | null,
+): Promise<TranslationFile> {
+  return invoke<TranslationFile>("create_language", {
+    lang,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
-/** 指定言語の行訳を保存・削除する（`text` が空白のみなら削除）。 */
+/** 指定言語の行訳を保存・削除する（`text` が空白のみなら削除。クリーン章では `source_hash` を記録、楽観的競合検知・セッション確認対応。T6-11、D105）。 */
 export function setTranslation(
   lang: string,
   lineId: string,
   text: string,
+  options?: {
+    readonly expectedSessionId?: number | null;
+    readonly checkExpected?: boolean;
+    readonly expectedCurrentText?: string | null;
+  },
 ): Promise<TranslationFile> {
-  return invoke<TranslationFile>("set_translation", { lang, lineId, text });
+  return invoke<TranslationFile>("set_translation", {
+    lang,
+    lineId,
+    text,
+    expectedSessionId: options?.expectedSessionId ?? null,
+    checkExpected: options?.checkExpected ?? null,
+    expectedCurrentText: options?.expectedCurrentText ?? null,
+  });
+}
+
+/** AI 翻訳案を人間訳保護・楽観的競合検知付きで `i18n/<lang>.yaml` へ一括採用する（T6-11、D105）。 */
+export function adoptTranslations(params: {
+  readonly lang: string;
+  readonly items: readonly TranslationAdoptItem[];
+  readonly task: string;
+  readonly model: string;
+  readonly expectedSessionId?: number | null;
+}): Promise<TranslationAdoptReport> {
+  return invoke<TranslationAdoptReport>("adopt_translations", {
+    lang: params.lang,
+    items: params.items,
+    task: params.task,
+    model: params.model,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）の AI 採用を、バックエンド発行の単回 Undo トークンで 1 手戻す（T6-11・T6-12、D105）。 */
+export function restoreProductionFile(params: {
+  readonly undoToken: string;
+  readonly expectedSessionId?: number | null;
+}): Promise<void> {
+  return invoke<void>("restore_production_file", {
+    undoToken: params.undoToken,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+// ---- Phase 6 Wave 3：一括 AI 多言語翻訳バッチ（T6-11、D105） ----
+
+/** 指定言語の一括翻訳チェックポイント・ライブ照合・アクティブ状態・チェックポイント言語一覧を読む。 */
+export function aiTranslateBatchLoad(
+  lang: string,
+  expectedSessionId?: number | null,
+): Promise<TranslateBatchLoadResult> {
+  return invoke<TranslateBatchLoadResult>("ai_translate_batch_load", {
+    lang,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+/** 一括翻訳バッチの事前計画を作成し不変 `plan_id` を凍結する。 */
+export function aiTranslateBatchPlan(params: {
+  readonly lang: string;
+  readonly langLabel?: string | null;
+  readonly scope: TranslateBatchScope;
+  readonly mode?: TranslateMode;
+  readonly skipStubs?: boolean;
+  readonly instructions?: string | null;
+  readonly resume?: boolean;
+  readonly expectedSessionId?: number | null;
+}): Promise<TranslateBatchPlanResponse> {
+  return invoke<TranslateBatchPlanResponse>("ai_translate_batch_plan", {
+    lang: params.lang,
+    langLabel: params.langLabel ?? null,
+    scope: params.scope,
+    mode: params.mode ?? null,
+    skipStubs: params.skipStubs ?? null,
+    instructions: params.instructions ?? null,
+    resume: params.resume ?? false,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 凍結済み `plan_id` の一括翻訳バッチを実行する（`i18n/<lang>.yaml` へは自動書込しない）。 */
+export function aiTranslateBatchRun(params: {
+  readonly planId: string;
+  readonly run: number;
+  readonly confirmedCloud?: readonly string[];
+  readonly discardPending?: boolean;
+  readonly expectedSessionId?: number | null;
+}): Promise<TranslateBatchRunResult> {
+  return invoke<TranslateBatchRunResult>("ai_translate_batch_run", {
+    planId: params.planId,
+    run: params.run,
+    confirmedCloud: params.confirmedCloud ?? null,
+    discardPending: params.discardPending ?? false,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 指定言語の一括翻訳チェックポイントを消去する（未採用提案保護・CAS 検証対応）。 */
+export function aiTranslateBatchClear(params: {
+  readonly lang: string;
+  readonly allowDiscardPending?: boolean;
+  readonly expectedBatchId?: string | null;
+  readonly expectedRevision?: number | null;
+  readonly expectedSessionId?: number | null;
+}): Promise<void> {
+  return invoke<void>("ai_translate_batch_clear", {
+    lang: params.lang,
+    allowDiscardPending: params.allowDiscardPending ?? false,
+    expectedBatchId: params.expectedBatchId ?? null,
+    expectedRevision: params.expectedRevision ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 一括翻訳チェックポイント内の指定行 ID の採用／却下状態を更新する（CAS 検証対応）。 */
+export function aiTranslateBatchMark(params: {
+  readonly lang: string;
+  readonly lineIds: readonly string[];
+  readonly resolution: TranslateProposalResolution;
+  readonly expectedBatchId?: string | null;
+  readonly expectedRevision?: number | null;
+  readonly expectedSessionId?: number | null;
+}): Promise<TranslateBatchMarkResult> {
+  return invoke<TranslateBatchMarkResult>("ai_translate_batch_mark", {
+    lang: params.lang,
+    lineIds: params.lineIds,
+    resolution: params.resolution,
+    expectedBatchId: params.expectedBatchId ?? null,
+    expectedRevision: params.expectedRevision ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+/** 一括翻訳バッチのリアルタイム進捗イベントを受け取る。 */
+export function onAiTranslateBatchProgress(
+  handler: (payload: TranslateBatchProgressPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<TranslateBatchProgressPayload>(
+    "ai-translate-batch-progress",
+    (event) => handler(event.payload),
+  );
 }
 
 /** 指定言語の翻訳進捗サマリを返す。 */
