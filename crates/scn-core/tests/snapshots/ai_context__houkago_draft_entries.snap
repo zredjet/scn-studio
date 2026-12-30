@@ -4,10 +4,10 @@ expression: dump(&assembled)
 ---
 タスク draft_entries、シーン なし、文脈の長さ 200000、上限 195904、見積もり 2124
 節 concept（企画書）379
+節 types（設定DBの型）195
 節 ideas（アイデアメモ）214
 節 characters（キャラクター）539
 節 terms（用語）124
-節 types（設定DBの型）195
 節 missing_entries（足りない設定）72
 
 === system ===
@@ -57,6 +57,28 @@ endings:
 ## 参考にしたい感触
 
 - [参考作品や資料を書く]
+
+## 設定DBの型
+
+### キャラクター（character）
+- name（名前、text。必須）
+- aliases（呼び名、list<text>）
+- first_person（一人称、text）
+- speech（口調メモ、longtext）
+- want（欲求、text）
+- conflict（葛藤、text）
+- org（所属、ref<organization>）
+- voice（声優、text）
+
+### 伏線（foreshadow）
+- name（名前、text。必須）
+- setup（仕込み、list<ref<scene>>）
+- payoff（回収、ref<scene>）
+
+### 組織（organization）
+- name（名前、text。必須）
+- kind（種類、select。選択肢：学校・部活・店・その他）
+- members（主な人物、list<ref<character>>）
 
 ## アイデアメモ
 
@@ -122,28 +144,6 @@ endings:
 - 種類：学校
 - 主な人物：灯（akari）、紬（tsumugi）、湊（minato）、三浦先生（miura）
 坂の上にある公立高校。屋上は本来立ち入り禁止。
-
-## 設定DBの型
-
-### キャラクター（character）
-- name（名前、text。必須）
-- aliases（呼び名、list<text>）
-- first_person（一人称、text）
-- speech（口調メモ、longtext）
-- want（欲求、text）
-- conflict（葛藤、text）
-- org（所属、ref<organization>）
-- voice（声優、text）
-
-### 伏線（foreshadow）
-- name（名前、text。必須）
-- setup（仕込み、list<ref<scene>>）
-- payoff（回収、ref<scene>）
-
-### 組織（organization）
-- name（名前、text。必須）
-- kind（種類、select。選択肢：学校・部活・店・その他）
-- members（主な人物、list<ref<character>>）
 
 ## 足りない設定
 

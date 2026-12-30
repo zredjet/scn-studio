@@ -44,6 +44,28 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ6 Wave 0：AI 実行基盤の底上げ（Prompt Caching・統一 Usage・構造化出力拡張・JSON 自動修復）（T6-01〜T6-04、D102、人の頼み）
+
+- フェーズ6（Wave 0〜3：`docs/plan/phase6.md`）の土台となる Wave 0（T6-01〜T6-04）を完了した（ネイティブ `Provider::Gemini` は方針どおり見送り、`Via::Agy` と `Provider::OpenaiCompatible` で最大限効かせた）
+- 主な変更：
+  - **T6-01（固定プレフィックス構成と Prompt Caching）**：
+    - `crates/scn-core/src/ai/context.rs` に `PrefixMode`（`Compact`［単発既定］／`FixedPrefix`［`auto.rs`・`adopt.rs` の一括要約・Wave 2/3 バッチ向け］）と `AssembleOptions`（`for_connection` / `for_connection_batch`）を導入。静的節（企画書・あらすじ・文体・型・全キャラ/用語等）を先頭に固め、動的節（`plot_order`・`missing_entries`・`previous_summaries`・`variables`・対象エントリ・対象シーン）を末尾へ寄せてバイト一致プレフィックス境界（`stable_prefix_bytes`）を算出（静的節・動的節のトリミング超過時は自動で `Compact` へ安全フォールバック）
+    - `crates/scn-core/src/ai/client.rs`・`run.rs` で Anthropic API に `cache_control: {"type": "ephemeral"}`（`fixed_prefix` または連続バッチで 1,024 トークン以上のときのみ付与し単発 1.25x 割増を回避）、OpenAI API に公式 HTTPS ホスト（`*.openai.com`・`*.openai.azure.com`、厳格ホスト／ポート／userInfo 検証）限定の `prompt_cache_key`（FNV-1a 非 PII ハッシュ）を実装し、`content_digest`・`ai_prepare`・`scn ai context` のオプション解決を統一
+  - **T6-02（全 5 系統のキャッシュヒット数統一取得と自律上限）**：
+    - `Usage` に `cached_input_tokens`・`cache_creation_input_tokens` と `billable_tokens()`・`accumulate()` を追加し、Anthropic API（SSE／一括）・Claude Code CLI・OpenAI 互換 API（SSE 分割チャンク／空 `usage: {}`／明示ゼロ対応）・Codex CLI・AGY CLI の全 5 系統から統一取得
+    - `auto.rs` の `budget.tokens` をキャッシュ読取除きの課金相当トークン（`input - cached + output`）で判定するよう変更し、`AutoEvent::Tokens { used, cached }`・`AutoOutcome.cached_tokens` を追加。フロント `tokensText`・`usageText`・`AutoPanel` でキャッシュ内数・作成数・実質消費を 0 除算安全に表示
+  - **T6-03（構造化出力の穴埋めと安定化）**：
+    - `crates/scn-core/src/ai/schema.rs` を新設し、単一解決関数 `effective_output_schema`・`strict_schema`（OpenAI `strict: true` / Codex 向け）・`anthropic_schema`（Anthropic `output_config.format` 向け、`effort` と単一 `output_config` へ安全統合）を一本化
+    - `entries_schema()` の `fields` を閉じた配列形式 `[{"key": string, "value": ...}]` に移行し、全 11 種 JSON タスクを全系統で strict 対応（`parse_entries_draft` は配列・旧オブジェクト・`null` すべて互換＋重複キー先勝ち警告）
+    - `client.rs` に `prompt_cache_key`・`cache_control`・`strict: true` を単調降格する統一 HTTP 400/422 状態機械とプロセス内互換キャッシュ（応答デコード成功後のみ永続化、認証・文脈超過・`effort` 等の無関係 4xx は非リトライ、通信障害時は初回 4xx エラーを保持）を実装。構造化出力時のプロンプト重複例示整理と、妥当／フェンス付き JSON 内のリテラル `</think>` 誤切断防止を追加
+  - **T6-04（JSON パース失敗時の 1 回自動修復リトライ）**：
+    - `crates/scn-core/src/ai/repair.rs` を新設し、ドメインフィルタ前の共通分類（`ParseKind`：`ValidItems` / `ExplicitEmpty` / `MalformedItems` / `Unrecognized`）と非空・非拒否・非途中切れ限定かつ切り詰め禁止の 1 回軽量修復リトライを `run.rs`・`auto.rs` へ実装
+    - 修復結果が `ValidItems` かつドメインフィルタ後に有効項目 1 件以上のときだけ採用（fail-closed：空配列化けを絶対不採用）、課金トークンを成否・SSE 途中失敗を含め確実に合算。修復で救済された `Concept`/`Entries` は `Workspace::preview_concept_draft`・`preview_entries_draft` により自動書き込みせず人の確認（提案カード・`PendingEntriesPanel`）へ回す
+  - 品質レビュー（`/tri-review`：Rust コア／CLI・Tauri／フロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust コア**：`schema.rs` の混合 `anyOf` 拒否・型別 `enum` フィルタ、`repair.rs` の大文字 `MAX_TOKENS`／`model_context_window_exceeded`・安全フィルタ（`refusal`/`content_filter`/`safety` 等）検知と wire schema トークン予算計上、`context.rs` の `Compact` シーン依存除外・`impact_scope` 単独除外・`FixedPrefix` 動的トリミング時フォールバック・`AUTO_SCENE_INSTRUCTION`、`client.rs` の `prompt_cache_key` 厳格 URL 検証・`OpenaiUsageAcc` 分割 SSE 蓄積・`complete_observing_usage` 途中エラー課金捕捉・`blames_schema_format` の `output_config.effort` 保護・フェンス付き JSON の `</think>` 保護、`run.rs` の空フェンス／同行フェンス／`before: null` 修復拒否、`fielddraft.rs` の空 `volume` 厳密分類・空先行重複キー一貫検出、`workspace.rs` の未作成 `concept.md` 採用初期化・ゼロ書込プレビュー、`auto.rs` の読取不能点検での修正ループ抑止・`Step::write` 後キャンセル再確認・行IDなし修復拒否・`MalformedItems` 段階失敗化
+    - **Tauri / CLI / フロント**：`ai_auto.rs` のロック取得後キャンセル再確認、`adopt.rs` の `FixedPrefix` ループ外固定とメモリ要約更新、`scn-cli` の接続未解決時フォールバック、`useAiWorkflow.ts`/`AutoPanel.tsx`/`AiScreen.tsx`/`FieldProposals.tsx` の修復済み `Concept`/`Entries` ゼロ自動書込＋確認パネル表示、読取不能 `findings` の過去指摘保護、`autoBudgetProgress` の `budget <= 0`・`aria-valuenow` 防御、キャッシュ＋作成同時表示、`FixedPrefix` 全文脈開示
+  - 確かめたこと：`scripts/check-all` 成功（43 秒、Rust 609 件・app 375 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ5 Wave 4：実制作支援（行コメント・多言語翻訳・収録ボイス・台本絞り込み）・作品専用 MCP サーバー・AI 別ウィンドウ（T5-15〜T5-17、D101、人の頼み）
 
 - フェーズ5の最終 Wave である Wave 4（T5-15〜T5-17）を完了し、フェーズ5（Wave 0〜4：T5-01〜T5-17、D097〜D101）を全件完了した

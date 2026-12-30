@@ -1149,3 +1149,28 @@
     - 別ウィンドウには 2 カラム統合 AI ワークベンチ（`AiScreen`）をフル表示し、メインウィンドウの現在シーン／設定DBエントリ／ルート選択へ自動追従するトグル（既定オン）と、採用・Undo・設定変更・画面ジャンプの Tauri イベント双方向同期を提供する。
 - 理由：人の承認（2026-12-30、Wave 4 の 4 点すべて推奨案で合意）。テキスト正本・依存最小化・既存セキュリティ境界を保ちつつ、実制作の収録／翻訳ワークフロー、外部 AI エージェントとの安全な連携、マルチモニターでの AI 駆動執筆を完成させるため。
 - 影響：`docs/plan/phase5.md`、`crates/scn-core/src/`（`comments.rs`・`i18n.rs`・`voice.rs`・`mcp.rs`・`script.rs`・`preview.rs`・`plaintext.rs`・`provenance.rs`・`workspace.rs`・`lib.rs`）、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/`（`state.rs`・`story.rs`・`settings.rs`・`export.rs`・`ai/`・`lib.rs`）、`app/src/`（`ai/{AiWindow,aiWindowSync}.ts*`・`editor/LineNotesPanel.tsx`・`export/ExportScreen.tsx`・`preview/`・`shell/PanelLayoutContext.tsx`・`core/{api,types}.ts`・`App.tsx`・`main.tsx`・`styles/app.css`）、`docs/guide/{scn,app}.md`。
+
+## D102 フェーズ6 Wave 0（固定プレフィックス＆Prompt Caching・Usage キャッシュ統一・構造化出力拡張・JSON 自動修復）（2026-12-30）
+
+- 決定：
+  - **ネイティブ `Provider::Gemini` は今回は見送る**：フェーズ6 では現行の `Via::Agy` および `Provider::OpenaiCompatible` 経由の範囲で最大限効かせ、ネイティブ Gemini API 直叩きは後日必要になったタイミングで検討する。
+  - **T6-01（固定プレフィックス構成と Prompt Caching）**：
+    - `AssembleOptions { prefix_mode, structured }` を導入し、単発実行（`assemble()` 既定）は **`PrefixMode::Compact`**（登場キャラ・言及用語・対象ルートあらすじのみ）を維持して単発クラウド送信範囲・初回コスト・`EntryContext` 表示の整合を守る。全キャラ・全用語・全あらすじを先頭に固定展開する **`PrefixMode::FixedPrefix`** は、再利用が確実な自律実行（`auto.rs`）・要約一括更新（`adopt.rs`）・Wave 2 一括バッチ点検／並列比較・Wave 3 一括翻訳で自動適用する（静的節のトリミング発生時は自動で `Compact` へ安全フォールバック）。
+    - `SECTION_ORDER` で `concept → plot → style` の先頭順を維持しつつ、静的節を先頭・動的節（`plot_order`・`missing_entries`・`previous_summaries`・`variables`・`target_related`・`impact_excerpts`・`impact_scope`・`target_entry`・`scene`）を末尾（`# 依頼` 直前）へ分離する。`target_entry` / `impact_scope` の重複除外が掛かるタスクでは `stable_prefix_bytes` を `characters`/`terms` の手前で止める。
+    - Anthropic API には有効な静的プレフィックス境界へ `cache_control: {"type": "ephemeral"}` を付与する。OpenAI API の `prompt_cache_key` はローカル／LAN（`!conn.cloud`）および非 OpenAI 互換クラウドへは送らず、HTTPS の OpenAI 公式ホスト（`api.openai.com`・`*.openai.com`・`*.openai.azure.com`、ドット境界厳格照合）のみ既定送信する。
+    - `ai_prepare`・`run_task`・`ai_summarize_missing`・`auto.rs`・`scn ai context` のすべてで共通オプション解決を使い、`content_digest` を完全一致させる。
+  - **T6-02（全 5 系統 `Usage` 拡張・UI 表示・自律上限）**：
+    - `Usage` に `cached_input_tokens` と `cache_creation_input_tokens` を追加し、Anthropic API（SSE の生カウンタ保持＋一括）・Claude Code CLI・OpenAI 互換 API（`cache_write_tokens` 含む）・Codex CLI・AGY CLI の全 5 系統で `input_tokens` を「キャッシュ読取・書込を含む総入力トークン数」に統一する。
+    - UI（`tokensText`・`usageText`・`AutoPanel`）はキャッシュヒット（または作成）が 1 以上のときのみ割合付きで括弧表示する。
+    - 自律実行（`auto.rs`）のトークン上限（`budget.tokens`）判定は、固定プレフィックス導入で上限が早まらないよう **キャッシュ読取分を除いた実質消費（`input_tokens - cached_input_tokens + output_tokens`）** で行い、UI には総数とキャッシュ内数を併記する。
+  - **T6-03（構造化出力の穴埋めと安定化）**：
+    - `crates/scn-core/src/ai/schema.rs` を新設し、OpenAI / Codex 向け `strict_schema`、Anthropic `output_config.format` 向け `anthropic_schema`（`anyOf` への型固有キーワード巻き上げ対応）、および単一のスキーマ解決関数 `effective_output_schema(conn, task)` へ一本化する（`Connection::sends_structured_output`・`Via::supports_structured_output`・フロント `canStructureOutput` をすべて Anthropic API 対応へ更新し、既存の Anthropic `structured_output = true` 設定も有効化する）。
+    - `entries_schema()` の `fields` を閉じた配列 `[{"key": string, "value": string|number|boolean|array}]` にして全 11 JSON タスクを strict 対応する（`parse_entries_draft` は配列・旧オブジェクト・`null` すべて互換、重複キーは先勝ち＋注記）。`Diff` は `before` を必須化し、`DiffScope::Selection` 専用スキーマ・指示を用意する。
+    - HTTP 400/422 時の `prompt_cache_key`・`cache_control`・`strict: true` 降格を **単一の有限状態機械**（パラメータ別判定・最大 2 回・認証/文脈超過/`max_tokens` 非リトライ・通信失敗時は初回エラー保持・プロセス内降格記憶）に統合する。
+    - 構造化出力有効時は重複する JSON テンプレート・矛盾する NDJSON 指示を除き、1 行キー案内＋ドメイン規約・優先規則（`concept_questions.yaml` 互換）に整理する。API 経路にも `codex`/`agy` と同じ構造化 JSON 向け `strip_thinking` 保護を入れる。
+  - **T6-04（JSON パース失敗時の 1 回自動修復リトライ）**：
+    - 全 11 JSON タスクでドメインフィルタ前の共通 `ParseReport`（`ValidItems` / `ExplicitEmpty` / `MalformedItems` / `Unrecognized`）を評価し、空応答・`refusal`・`content_filter`・`ThinkingOnly`・`length` 途中切れ・部分成功・正当な空コンテナでは発動せず、`MalformedItems` または非空 `Unrecognized` のときだけ 1 回軽量リトライする（切り詰めなしで予算に収まる場合のみ）。
+    - **修復結果が有効項目 1 件以上になったときだけ採用**し、壊れた応答が空配列へ化けて「問題なし」扱いになる事故を構造的に禁止する（fail-closed）。修復で救済された `Concept`/`Entries` は自動書き込みせず人の確認（提案）へ回す。
+    - `confirm_before_send == true` のクラウド接続では、確認画面に「応答 JSON が崩れたとき同じ接続先へ 1 回だけ整形リトライする」旨を明記して確認対象に含める。修復時の `Usage` は成否にかかわらず合算し、`auto.rs` は修復専用呼び出しで `Cancelled` のみ即中断・書き込み直前再確認を行う。
+- 理由：人の承認（2026-12-30、Wave 0 の 6 点すべて推奨案で合意）および計画 `/tri-review`（Gemini・Codex・Claude 3 者）の指摘反映。データ送信範囲・fail-closed 原則・ローカル互換サーバー安全性を崩さずに、全 5 系統のキャッシュ効率・構造化出力安定性・JSON 救済率を底上げするため。
+- 影響：`docs/plan/phase6.md`、`crates/scn-core/src/ai/`（`schema.rs`・`repair.rs`・`context.rs`・`client.rs`・`run.rs`・`auto.rs`・`fielddraft.rs`・`codex.rs`・`claude_code.rs`・`agy.rs`・`connection/`・`mod.rs`）、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/ai/`（`tasks.rs`・`adopt.rs`）、`app/src/`（`core/types.ts`・`ai/{model,AutoPanel,AiScreen,QuickRun}.ts*`・`app/useAiWorkflow.ts`・`preferences/connection.ts`）。
