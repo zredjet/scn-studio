@@ -4,15 +4,31 @@
 // - カーソル位置の続き 3 方向数行提案（continue_scene）→ 広幅時は 2 列カードで比較＆ ⌘Z 対応の直接挿入
 // - スタブ下書き（draft_stub）→ スタブシーンのときに上部へ強調表示
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  type FindingFixAi,
+  FindingFixDrawer,
+} from "../ai/FindingFixDrawer.tsx";
+import { optionsForAiFinding } from "../ai/findingFix.ts";
 import {
   type FindingRecord,
   type RunResult,
   SEVERITY_LABEL,
+  type StubDraftSnapshot,
   type TaskRunner,
 } from "../ai/model.ts";
 import { QuickRun } from "../ai/QuickRun.tsx";
-import type { SceneSummary } from "../core/types.ts";
+import { RefineBar } from "../ai/RefineBar.tsx";
+import {
+  continuationRefineOptions,
+  draftLinesRefineOptions,
+  proposalsRefineOptions,
+} from "../ai/refineFormat.ts";
+import type {
+  FileChange,
+  PriorLineProvenance,
+  SceneSummary,
+} from "../core/types.ts";
 import type { EditorInlineEdit, EditorSelectionSnapshot } from "./Editor.tsx";
 import {
   buildContinueSceneRequest,
@@ -81,6 +97,30 @@ interface Props {
   readonly onSetEditFeedback?: (
     feedback: { readonly ok: boolean; readonly message: string } | null,
   ) => void;
+  /** Wave 1：指摘カードからの 1 クリック修正ドロワー・スタブ下書きリファイン安全置換。 */
+  readonly findingFix?: FindingFixAi;
+  readonly composing?: boolean;
+  readonly stubSnapshots?: ReadonlyMap<string, StubDraftSnapshot>;
+  readonly onReplaceDraft?: (
+    scene: string,
+    body: readonly string[],
+    task: string,
+    model: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  }>;
+  readonly onUndoStoryChanges?: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: undefined,
+    undoOpts?: {
+      readonly restoreStubSnapshot?: StubDraftSnapshot;
+    },
+  ) => Promise<string | null>;
 }
 
 export function EditorAiPanel({
@@ -97,13 +137,33 @@ export function EditorAiPanel({
   appliedKeys = EMPTY_APPLIED,
   editFeedback = null,
   onSetEditFeedback,
+  findingFix,
+  composing = false,
+  stubSnapshots,
+  onReplaceDraft,
+  onUndoStoryChanges,
 }: Props) {
   const [rephraseDir, setRephraseDir] = useState("");
   const [continueDir, setContinueDir] = useState("");
+  const [draftReplaceBusy, setDraftReplaceBusy] = useState(false);
+  const [draftUndo, setDraftUndo] = useState<{
+    readonly file: string | null;
+    readonly sceneId: string | null;
+    readonly run: number;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  } | null>(null);
 
   const liveSel =
     selection !== null && selection.file === currentFile ? selection : null;
   const sceneId = currentScene?.id ?? null;
+
+  useEffect(() => {
+    void currentFile;
+    void sceneId;
+    setDraftUndo(null);
+  }, [currentFile, sceneId]);
   const noSceneReason =
     sceneId === null ? "シーンの中にカーソルを置いてから実行します" : null;
 
@@ -130,11 +190,12 @@ export function EditorAiPanel({
         info: Parameters<TaskRunner["onRun"]>[0],
         scene: string | null,
         digest: string | null,
+        extra?: Parameters<TaskRunner["onRun"]>[3],
       ) => {
         if (liveSel !== null && rephraseReq !== "") {
           onRememberSelection?.(rephraseReq, liveSel);
         }
-        base.onRun(info, scene, digest);
+        base.onRun(info, scene, digest, extra);
       },
     };
   }, [ai.rephrase, rephraseReq, sceneId, liveSel, onRememberSelection]);
@@ -385,20 +446,162 @@ export function EditorAiPanel({
               </button>
             </div>
           )}
-          {stubOk !== null && (
-            <div className="ai-result-head">
-              <p className={stubOk.wroteOk ? "notice" : "notice notice-warn"}>
-                {stubOk.written ?? "下書きを完了しました"} · {stubOk.tokens}
-              </p>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => ai.draftStub.onDismiss(stubOk.run)}
-              >
-                閉じる
-              </button>
-            </div>
-          )}
+          {stubOk !== null &&
+            (() => {
+              const snap =
+                currentFile !== null && sceneId !== null
+                  ? stubSnapshots?.get(`${currentFile}\u0000${sceneId}`)
+                  : undefined;
+              const draftLines = stubOk.draftLines ?? snap?.generatedBody ?? [];
+              const draftOptions = draftLinesRefineOptions(draftLines);
+              const draftText = draftLines.join("\n");
+              return (
+                <div className="editor-ai-results">
+                  <div className="ai-result-head">
+                    <p
+                      className={
+                        stubOk.wroteOk ? "notice" : "notice notice-warn"
+                      }
+                    >
+                      {stubOk.written ?? "下書きを完了しました"} ·{" "}
+                      {stubOk.tokens}
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => ai.draftStub.onDismiss(stubOk.run)}
+                    >
+                      閉じる
+                    </button>
+                  </div>
+                  {stubOk.refined === true && draftLines.length > 0 && (
+                    <div className="ai-draft-preview">
+                      <pre className="char-dev-dialogue-text">{draftText}</pre>
+                      <div className="ai-actions">
+                        {snap !== undefined && onReplaceDraft !== undefined && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={
+                              draftReplaceBusy || sceneId === null || composing
+                            }
+                            title={
+                              composing
+                                ? "日本語変換を確定してから置き換えてください"
+                                : undefined
+                            }
+                            onClick={async () => {
+                              if (sceneId === null || composing) return;
+                              setDraftReplaceBusy(true);
+                              const res = await onReplaceDraft(
+                                sceneId,
+                                draftLines,
+                                draftStubRunner.info?.task.id ?? "draft_stub",
+                                stubOk.model,
+                              );
+                              setDraftReplaceBusy(false);
+                              onSetEditFeedback?.({
+                                ok: res.ok,
+                                message: res.message,
+                              });
+                              if (res.ok && res.changes.length > 0) {
+                                setDraftUndo({
+                                  file: currentFile,
+                                  sceneId,
+                                  run: stubOk.run,
+                                  changes: res.changes,
+                                  priorLineProvenance: res.priorLineProvenance,
+                                  beforeSnapshot: res.beforeSnapshot,
+                                });
+                              }
+                            }}
+                          >
+                            この下書きで置き換える
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(draftText)
+                              .then(() =>
+                                onSetEditFeedback?.({
+                                  ok: true,
+                                  message: "リファイン案をコピーしました",
+                                }),
+                              );
+                          }}
+                        >
+                          コピー
+                        </button>
+                        {draftUndo !== null &&
+                          draftUndo.file === currentFile &&
+                          draftUndo.sceneId === sceneId &&
+                          draftUndo.run === stubOk.run &&
+                          onUndoStoryChanges !== undefined && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={draftReplaceBusy || composing}
+                              onClick={async () => {
+                                setDraftReplaceBusy(true);
+                                const err = await onUndoStoryChanges(
+                                  draftUndo.changes,
+                                  draftUndo.priorLineProvenance,
+                                  undefined,
+                                  draftUndo.beforeSnapshot !== undefined
+                                    ? {
+                                        restoreStubSnapshot:
+                                          draftUndo.beforeSnapshot,
+                                      }
+                                    : undefined,
+                                );
+                                setDraftReplaceBusy(false);
+                                if (err === null) {
+                                  setDraftUndo(null);
+                                  onSetEditFeedback?.({
+                                    ok: true,
+                                    message: "下書きの置き換えを元に戻しました",
+                                  });
+                                } else {
+                                  onSetEditFeedback?.({
+                                    ok: false,
+                                    message: err,
+                                  });
+                                }
+                              }}
+                            >
+                              置き換えを元に戻す
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  )}
+                  {draftOptions.length > 0 && (
+                    <RefineBar
+                      runner={draftStubRunner}
+                      scene={sceneId}
+                      baseRequestKey={`draft_stub:${sceneId ?? ""}`}
+                      options={draftOptions}
+                      stubBaseSceneText={snap?.stubBeforeSceneText ?? null}
+                      refineError={stubOk.refineError ?? null}
+                      disabledReason={
+                        noSceneReason ??
+                        (ai.otherTaskRunning(
+                          draftStubRunner.info?.task.id ?? null,
+                          sceneId,
+                        )
+                          ? "ほかのタスクを実行しています"
+                          : null)
+                      }
+                      placeholder="一言足して下書きを作り直す（例：もう少し緊張感を高める）"
+                      showStreaming={!currentScene?.is_stub}
+                    />
+                  )}
+                </div>
+              );
+            })()}
         </section>
       )}
 
@@ -535,6 +738,23 @@ export function EditorAiPanel({
                     閉じる
                   </button>
                 </div>
+                {findingFix !== undefined &&
+                  (() => {
+                    const fixPlan = optionsForAiFinding({
+                      task: r.task,
+                      finding: r.finding,
+                      sceneSummary: currentScene,
+                    });
+                    return (
+                      <FindingFixDrawer
+                        findingKey={`editor:${r.id}`}
+                        originKind="finding_fix"
+                        options={fixPlan.options}
+                        blockedReason={fixPlan.blockedReason}
+                        fixAi={findingFix}
+                      />
+                    );
+                  })()}
               </div>
             ))}
           </div>
@@ -682,6 +902,32 @@ export function EditorAiPanel({
                 );
               })
             )}
+            {rephraseOk.proposals.length > 0 &&
+              (() => {
+                // 親実行の不変 `request` キーをそのまま引き継ぎ、リファイン子孫でも `EditorSelectionSnapshot` を維持する（D103）。
+                const parentReqKey = rephraseOk.request ?? rephraseReq;
+                const parentRunner = ai.rephrase.runner(parentReqKey, sceneId);
+                return (
+                  <RefineBar
+                    runner={parentRunner}
+                    scene={sceneId}
+                    baseRequestKey={parentReqKey}
+                    options={proposalsRefineOptions(rephraseOk.proposals)}
+                    refineError={rephraseOk.refineError ?? null}
+                    disabledReason={
+                      parentReqKey === ""
+                        ? "元の言い換え依頼が取得できません"
+                        : ai.otherTaskRunning(
+                              parentRunner.info?.task.id ?? null,
+                              sceneId,
+                            )
+                          ? "ほかのタスクを実行しています"
+                          : null
+                    }
+                    placeholder="一言足して言い換えを作り直す（例：もう少し柔らかく）"
+                  />
+                );
+              })()}
           </div>
         )}
       </section>
@@ -816,6 +1062,36 @@ export function EditorAiPanel({
                 })}
               </div>
             )}
+            {(continueOk.continuationCandidates ?? []).length > 0 &&
+              (() => {
+                const parentReqKey = continueOk.request ?? continueReq;
+                const parentRunner = ai.continueScene.runner(
+                  parentReqKey,
+                  sceneId,
+                );
+                return (
+                  <RefineBar
+                    runner={parentRunner}
+                    scene={sceneId}
+                    baseRequestKey={parentReqKey}
+                    options={continuationRefineOptions(
+                      continueOk.continuationCandidates ?? [],
+                    )}
+                    refineError={continueOk.refineError ?? null}
+                    disabledReason={
+                      parentReqKey === ""
+                        ? "元の続き提案の依頼が取得できません"
+                        : ai.otherTaskRunning(
+                              parentRunner.info?.task.id ?? null,
+                              sceneId,
+                            )
+                          ? "ほかのタスクを実行しています"
+                          : null
+                    }
+                    placeholder="一言足して続き案を作り直す（例：もう少し間を持たせる）"
+                  />
+                );
+              })()}
           </div>
         )}
       </section>

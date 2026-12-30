@@ -5,12 +5,18 @@ import {
   useRef,
   useState,
 } from "react";
+import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import { resultShown } from "../ai/fields.ts";
+import type {
+  FindingFixActionKind,
+  PersistentUndoRecord,
+} from "../ai/findingFix.ts";
 import {
   type AutoRun,
   type FindingRecord,
   findTask,
   ideaRequestRoute,
+  isNormalRun,
   isSkeleton,
   type RunResult,
   type RunState,
@@ -38,13 +44,26 @@ import {
   brainstormKey,
   type IdeaBrainstormAi,
 } from "../concept/IdeaBrainstorm.tsx";
-import { addAiIdeas, addTaskTemplate, prepareAiTask } from "../core/api.ts";
+import {
+  addAiIdeas,
+  addTaskTemplate,
+  adoptFieldProposals,
+  prepareAiTask,
+} from "../core/api.ts";
 import type {
   AiConnectionChoice,
   AiConnections,
   AiTaskInfo,
+  AssistData,
+  FieldAdoptItem,
   FieldAdoptMode,
+  FileChange,
   IdeaCandidate,
+  IrDiagnostic,
+  PriorFieldProvenance,
+  PriorLineProvenance,
+  SettingsWrittenExtra,
+  Summary,
 } from "../core/types.ts";
 import type { EditorAiAdapter } from "../editor/EditorAiPanel.tsx";
 import { isRephraseSelectionRequest } from "../editor/editorAi.ts";
@@ -65,6 +84,8 @@ export interface UseAiAdaptersOptions {
   readonly aiAutoRun: AutoRun | null;
   readonly summarizeRun: SummarizeRun | null;
   readonly aiResults: ReadonlyMap<string, RunResult>;
+  readonly findingFixResults?: ReadonlyMap<string, RunResult>;
+  readonly clearFindingFixResult?: (key: string) => void;
   readonly aiFindings: readonly FindingRecord[];
   readonly hiddenResults: ReadonlySet<number>;
   readonly ideaHidden: ReadonlySet<string>;
@@ -102,6 +123,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     aiAutoRun,
     summarizeRun,
     aiResults,
+    findingFixResults,
+    clearFindingFixResult,
     aiFindings,
     hiddenResults,
     ideaHidden,
@@ -239,12 +262,23 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     connections: aiTaskConnections,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
-    onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-    onRun: (info, scene, digest) =>
+    onPrepare: (task, scene, extra) =>
+      prepareAiTask(
+        task,
+        scene,
+        request,
+        extra?.refine ?? null,
+        extra?.fixHint ?? null,
+      ),
+    onRun: (info, scene, digest, extra) =>
       runTask(info, scene, digest, {
         route: request,
         file: null,
         newChapter: null,
+        refine: extra?.refine ?? null,
+        fixHint: extra?.fixHint ?? null,
+        writePolicy: extra?.writePolicy,
+        origin: extra?.origin,
       }),
     onCancel: cancelTaskRun,
   });
@@ -272,6 +306,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
               ok: true,
               candidates: brainstormResult.ideaCandidates,
               request,
+              refineError: brainstormResult.refineError ?? null,
             }
           : brainstormResult?.kind === "failed"
             ? {
@@ -328,7 +363,9 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         return null;
       },
       otherRunning:
-        aiRunState !== null && aiRunState.task !== brainstormTask?.task.id,
+        aiRunState !== null &&
+        (!isNormalRun(aiRunState) ||
+          aiRunState.task !== brainstormTask?.task.id),
     };
   };
 
@@ -362,6 +399,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       impactFixRunning !== null &&
       info !== null &&
       impactFixRunning.task === info.task.id;
+    const blockedByDrawer = aiRunState !== null && !isNormalRun(aiRunState);
     return {
       id: info?.task.id ?? null,
       runner: (request) => ({
@@ -370,13 +408,24 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
-        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-        onRun: (i, scene, digest) => {
+        onPrepare: (task, scene, extra) =>
+          prepareAiTask(
+            task,
+            scene,
+            request,
+            extra?.refine ?? null,
+            extra?.fixHint ?? null,
+          ),
+        onRun: (i, scene, digest, extra) => {
           const started = runTask(i, scene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? null,
+            writePolicy: extra?.writePolicy,
+            origin: extra?.origin,
           });
           if (started === null) return;
           impactFixActiveRef.current = null;
@@ -386,10 +435,15 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       }),
       result: resultShown(result?.run, hiddenResults) ? result : undefined,
       running:
-        info !== null && aiRunState?.task === info.task.id && !blockedByImpact,
+        info !== null &&
+        isNormalRun(aiRunState) &&
+        aiRunState?.task === info.task.id &&
+        !blockedByImpact,
       blockedReason: blockedByImpact
         ? "影響確認のあらすじ修正案を作成しています"
-        : null,
+        : blockedByDrawer
+          ? "指摘・診断の修正案を作成しています"
+          : null,
     };
   };
 
@@ -505,6 +559,12 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   const impactFixSceneTask = findExactCharacterTask(
     aiTasks,
     "impact_fix_scene",
+    "diff",
+    "propose",
+  );
+  const findingFixSceneTask = findExactCharacterTask(
+    aiTasks,
+    "finding_fix_scene",
     "diff",
     "propose",
   );
@@ -652,14 +712,24 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
-        onPrepare: (task, scene) =>
-          prepareAiTask(task, scene ?? targetScene, request),
-        onRun: (i, scene, digest) => {
+        onPrepare: (task, scene, extra) =>
+          prepareAiTask(
+            task,
+            scene ?? targetScene,
+            request,
+            extra?.refine ?? null,
+            extra?.fixHint ?? null,
+          ),
+        onRun: (i, scene, digest, extra) => {
           const started = runTask(i, scene ?? targetScene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview: false,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? null,
+            writePolicy: extra?.writePolicy,
+            origin: extra?.origin,
           });
           if (started === null) return;
           impactFixActiveRef.current = {
@@ -715,17 +785,106 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     },
   };
 
+  // Wave 1（T6-06、D103）：全指摘カード・検証診断共通の修正ランナー（RunOrigin で通常結果と完全分離）。
+  const findingFixTaskFor = (kind: FindingFixActionKind): AiTaskInfo | null => {
+    switch (kind) {
+      case "scene_diff":
+        return findingFixSceneTask;
+      case "plot":
+        return plotSyncTask;
+      case "branch":
+        return branchTask;
+      case "concept":
+      case "append_ending":
+        return conceptDraftTask;
+      case "entry":
+        return charOverhaulTask;
+      case "create_entry":
+        return entriesTask;
+    }
+  };
+
+  const isRunForOriginKey = (
+    state: RunState | null,
+    originKey: string,
+  ): boolean => {
+    if (state === null || state.origin === undefined) return false;
+    if (state.origin.kind === "finding_fix") {
+      return state.origin.findingKey === originKey;
+    }
+    if (state.origin.kind === "diagnostic_fix") {
+      return state.origin.diagnosticKey === originKey;
+    }
+    return false;
+  };
+
+  const findingFixRunnerAi: Pick<
+    FindingFixAi,
+    "runner" | "resultFor" | "isRunningFor" | "otherRunning" | "onDismiss"
+  > = {
+    runner: ({ originKey, origin, actionKind, route, scene, fixHint }) => {
+      const info = findingFixTaskFor(actionKind);
+      return {
+        info,
+        running:
+          isRunForOriginKey(aiRunState, originKey) &&
+          info !== null &&
+          aiRunState?.task === info.task.id
+            ? aiRunState
+            : null,
+        connections: aiTaskConnections,
+        activeConnection: aiActiveConnection,
+        onChooseConnection: chooseTaskConnection,
+        onPrepare: (task, sc, extra) =>
+          prepareAiTask(
+            task,
+            sc ?? scene,
+            route,
+            extra?.refine ?? null,
+            extra?.fixHint ?? fixHint,
+          ),
+        onRun: (i, sc, digest, extra) => {
+          runTask(i, sc ?? scene, digest, {
+            route,
+            file: null,
+            newChapter: null,
+            preview: false,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? fixHint,
+            writePolicy: "propose",
+            origin: extra?.origin ?? origin,
+          });
+        },
+        onCancel: cancelTaskRun,
+      };
+    },
+    resultFor: (originKey) => {
+      const raw = findingFixResults?.get(originKey);
+      if (raw === undefined) return null;
+      return resultShown(raw.run, hiddenResults) ? raw : null;
+    },
+    isRunningFor: (originKey) => isRunForOriginKey(aiRunState, originKey),
+    otherRunning: (originKey) =>
+      aiRunState !== null && !isRunForOriginKey(aiRunState, originKey),
+    onDismiss: (originKey, run) => {
+      hideResult(run);
+      clearFindingFixResult?.(originKey);
+    },
+  };
+
   const charTaskOf = (info: AiTaskInfo | null): CharacterDevTask => {
     const ownedByImpactFix =
       impactFixRunning !== null &&
       info !== null &&
       impactFixRunning.task === info.task.id;
+    const ownedByDrawer = aiRunState !== null && !isNormalRun(aiRunState);
     return {
       id: info?.task.id ?? null,
       runner: (request) => ({
         info,
         running:
           ownedByImpactFix ||
+          ownedByDrawer ||
           (aiRunState !== null &&
             info !== null &&
             aiRunState.task === info.task.id &&
@@ -737,13 +896,24 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
-        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-        onRun: (i, scene, digest) => {
+        onPrepare: (task, scene, extra) =>
+          prepareAiTask(
+            task,
+            scene,
+            request,
+            extra?.refine ?? null,
+            extra?.fixHint ?? null,
+          ),
+        onRun: (i, scene, digest, extra) => {
           const started = runTask(i, scene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview: false,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? null,
+            writePolicy: extra?.writePolicy,
+            origin: extra?.origin,
           });
           if (started === null) return;
           impactFixActiveRef.current = null;
@@ -773,6 +943,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       },
       runningForOtherEntry: (entryPath: string) =>
         !ownedByImpactFix &&
+        !ownedByDrawer &&
         aiRunState !== null &&
         info !== null &&
         aiRunState.task === info.task.id &&
@@ -781,6 +952,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         charRunningTarget.entry !== entryPath,
       otherTaskRunning:
         ownedByImpactFix ||
+        ownedByDrawer ||
         (aiRunState !== null &&
           (info === null || aiRunState.task !== info.task.id)),
     };
@@ -855,15 +1027,30 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     connections: aiTaskConnections,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
-    onPrepare: (task, scene) => prepareAiTask(task, scene, target),
-    onRun: (info, scene, digest) =>
+    onPrepare: (task, scene, extra) =>
+      prepareAiTask(
+        task,
+        scene,
+        target,
+        extra?.refine ?? null,
+        extra?.fixHint ?? null,
+      ),
+    onRun: (info, scene, digest, extra) =>
       runTask(
         info,
         scene,
         digest,
-        target === null
+        target === null && extra === undefined
           ? undefined
-          : { route: target, file: null, newChapter: null },
+          : {
+              route: target,
+              file: null,
+              newChapter: null,
+              refine: extra?.refine ?? null,
+              fixHint: extra?.fixHint ?? null,
+              writePolicy: extra?.writePolicy,
+              origin: extra?.origin,
+            },
       ),
     onCancel: cancelTaskRun,
   });
@@ -875,8 +1062,31 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     connections: aiTaskConnections,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
-    onPrepare: prepareAiTask,
-    onRun: runTask,
+    onPrepare: (task, scene, extra) =>
+      prepareAiTask(
+        task,
+        scene,
+        null,
+        extra?.refine ?? null,
+        extra?.fixHint ?? null,
+      ),
+    onRun: (i, scene, digest, extra) =>
+      runTask(
+        i,
+        scene,
+        digest,
+        extra === undefined
+          ? undefined
+          : {
+              route: null,
+              file: null,
+              newChapter: null,
+              refine: extra.refine ?? null,
+              fixHint: extra.fixHint ?? null,
+              writePolicy: extra.writePolicy,
+              origin: extra.origin,
+            },
+      ),
     onCancel: cancelTaskRun,
   });
 
@@ -932,15 +1142,38 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       aiRunState !== null &&
       info !== null &&
       aiRunState.task === info.task.id &&
-      aiRunState.scene === sceneId
+      aiRunState.scene === sceneId &&
+      (aiRunState.origin?.kind ?? "normal") === "normal"
         ? aiRunState
         : null,
     connections: aiTaskConnections,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
-    onPrepare: prepareAiTask,
-    onRun: (i, scene, digest) => {
-      runTask(i, scene, digest);
+    onPrepare: (task, scene, extra) =>
+      prepareAiTask(
+        task,
+        scene,
+        null,
+        extra?.refine ?? null,
+        extra?.fixHint ?? null,
+      ),
+    onRun: (i, scene, digest, extra) => {
+      runTask(
+        i,
+        scene,
+        digest,
+        extra === undefined
+          ? undefined
+          : {
+              route: null,
+              file: null,
+              newChapter: null,
+              refine: extra.refine ?? null,
+              fixHint: extra.fixHint ?? null,
+              writePolicy: extra.writePolicy,
+              origin: extra.origin,
+            },
+      );
     },
     onCancel: cancelTaskRun,
   });
@@ -976,13 +1209,24 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
-        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-        onRun: (info, scene, digest) => {
+        onPrepare: (task, scene, extra) =>
+          prepareAiTask(
+            task,
+            scene,
+            request,
+            extra?.refine ?? null,
+            extra?.fixHint ?? null,
+          ),
+        onRun: (info, scene, digest, extra) => {
           const started = runTask(info, scene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview: false,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? null,
+            writePolicy: extra?.writePolicy,
+            origin: extra?.origin,
           });
           if (started === null) return;
           setEditorRephraseRunning({ run: started, scene });
@@ -1003,22 +1247,33 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       runner: (request, sceneId) => ({
         info: continueSceneTask,
         running:
-          aiRunState !== null &&
+          isNormalRun(aiRunState) &&
           continueSceneTask !== null &&
-          aiRunState.task === continueSceneTask.task.id &&
+          aiRunState?.task === continueSceneTask.task.id &&
           aiRunState.scene === sceneId
             ? aiRunState
             : null,
         connections: aiTaskConnections,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
-        onPrepare: (task, scene) => prepareAiTask(task, scene, request),
-        onRun: (info, scene, digest) => {
+        onPrepare: (task, scene, extra) =>
+          prepareAiTask(
+            task,
+            scene,
+            request,
+            extra?.refine ?? null,
+            extra?.fixHint ?? null,
+          ),
+        onRun: (info, scene, digest, extra) => {
           runTask(info, scene, digest, {
             route: request,
             file: null,
             newChapter: null,
             preview: false,
+            refine: extra?.refine ?? null,
+            fixHint: extra?.fixHint ?? null,
+            writePolicy: extra?.writePolicy,
+            origin: extra?.origin,
           });
         },
         onCancel: cancelTaskRun,
@@ -1028,6 +1283,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     },
     otherTaskRunning: (taskId, sceneId) => {
       if (aiRunState === null) return false;
+      if ((aiRunState.origin?.kind ?? "normal") !== "normal") return true;
       if (taskId === null || aiRunState.task !== taskId) return true;
       if (taskId === "rephrase") {
         return (
@@ -1105,6 +1361,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     plotAi,
     characterDevAi,
     impactFixRunnerAi,
+    findingFixRunnerAi,
     editorAi,
     boundWorkbenchTasks,
     entriesRunner,
@@ -1112,5 +1369,173 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     ideaSuggestions,
     aiActive,
     ai,
+  };
+}
+
+/**
+ * メインウィンドウ（App.tsx）と AI 別ウィンドウ（AiWindow.tsx）で共通の `FindingFixAi` を組み立てるヘルパー（T6-06、D103）。
+ * 設定DB一括採用・出自復元付き Undo・新規エントリ作成 Undo をすべての画面で同一挙動にする。
+ */
+export function composeFindingFixAi(params: {
+  readonly runnerAi: Pick<
+    FindingFixAi,
+    "runner" | "resultFor" | "isRunningFor" | "otherRunning" | "onDismiss"
+  >;
+  readonly savedVersion: number;
+  readonly settingsVersion: number;
+  readonly sessionId: number | null;
+  readonly getCurrentSessionId?: () => number | null;
+  readonly scenes: FindingFixAi["scenes"];
+  readonly rejectedProposals: FindingFixAi["rejectedProposals"];
+  readonly onToggleRejectProposal: FindingFixAi["onToggleRejectProposal"];
+  readonly onGoToProposal: FindingFixAi["onGoToProposal"];
+  readonly fieldDecisions: FindingFixAi["fieldDecisions"];
+  readonly onRejectField: FindingFixAi["onRejectField"];
+  readonly branchHidden: FindingFixAi["branchHidden"];
+  readonly onRejectBranch: FindingFixAi["onRejectBranch"];
+  readonly onAdoptSceneProposals: FindingFixAi["onAdoptSceneProposals"];
+  readonly onAdoptBranch: FindingFixAi["onAdoptBranch"];
+  readonly onAdoptField: FindingFixAi["onAdoptField"];
+  readonly onAppendEnding: FindingFixAi["onAppendEnding"];
+  readonly onCreateEntry: FindingFixAi["onCreateEntry"];
+  readonly onPlotWritten: () => void;
+  readonly onSettingsWritten: (
+    result: {
+      readonly assist: AssistData;
+      readonly summary: Summary;
+      readonly checks: readonly IrDiagnostic[];
+    } & SettingsWrittenExtra,
+  ) => void;
+  readonly setSettingsVersion: Dispatch<SetStateAction<number>>;
+  readonly restoreStoryChanges: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: readonly PriorFieldProvenance[],
+    undoOpts?: {
+      readonly resetBranchKey?: string;
+    },
+  ) => Promise<string | null>;
+  readonly undoBibleChanges: (
+    changes: readonly FileChange[],
+    priorProvenance: readonly PriorFieldProvenance[],
+    resetField?: {
+      readonly run: number | string;
+      readonly proposal: Parameters<FindingFixAi["onRejectField"]>[1];
+      readonly beforeText: string;
+    },
+  ) => Promise<string | null>;
+  readonly undoCreatedAiEntry: (
+    path: string,
+    expectedText: string,
+    priorProvenance: readonly PriorFieldProvenance[],
+  ) => Promise<string | null>;
+}): FindingFixAi {
+  return {
+    ...params.runnerAi,
+    savedVersion: params.savedVersion,
+    settingsVersion: params.settingsVersion,
+    sessionId: params.sessionId,
+    scenes: params.scenes,
+    rejectedProposals: params.rejectedProposals,
+    onToggleRejectProposal: params.onToggleRejectProposal,
+    onGoToProposal: params.onGoToProposal,
+    fieldDecisions: params.fieldDecisions,
+    onRejectField: params.onRejectField,
+    branchHidden: params.branchHidden,
+    onRejectBranch: params.onRejectBranch,
+    onAdoptSceneProposals: params.onAdoptSceneProposals,
+    onAdoptBranch: params.onAdoptBranch,
+    onAdoptField: params.onAdoptField,
+    onAppendEnding: params.onAppendEnding,
+    onCreateEntry: params.onCreateEntry,
+    onPlotWritten: params.onPlotWritten,
+    onAdoptEntryBatch: async ({
+      entryPath,
+      seen,
+      items,
+      taskId,
+      model,
+    }: {
+      readonly entryPath: string;
+      readonly seen: string;
+      readonly items: readonly FieldAdoptItem[];
+      readonly taskId: string;
+      readonly model: string;
+    }) => {
+      const capturedSessionId =
+        params.getCurrentSessionId?.() ?? params.sessionId;
+      try {
+        const res = await adoptFieldProposals(
+          entryPath,
+          items,
+          seen,
+          taskId,
+          model,
+          capturedSessionId,
+        );
+        if (
+          params.getCurrentSessionId !== undefined &&
+          params.getCurrentSessionId() !== capturedSessionId
+        ) {
+          return {
+            error: "作品が切り替わりました",
+            changes: [],
+            priorProvenance: [],
+          };
+        }
+        if (res.edit.kind === "saved") {
+          params.onSettingsWritten(res);
+          params.setSettingsVersion((n) => n + 1);
+          return {
+            error: null,
+            changes: res.edit.changes ?? [],
+            priorProvenance: res.edit.prior_provenance ?? [],
+          };
+        }
+        if (res.edit.kind === "conflict") {
+          return {
+            error:
+              "外で同じ項目が変更されていたため採用しませんでした。最新の状態を確認してやり直してください",
+            changes: [],
+            priorProvenance: [],
+          };
+        }
+        return {
+          error:
+            res.edit.kind === "unsupported"
+              ? res.edit.message
+              : "採用できませんでした",
+          changes: [],
+          priorProvenance: [],
+        };
+      } catch (e) {
+        return { error: String(e), changes: [], priorProvenance: [] };
+      }
+    },
+    onUndoRecord: async (record: PersistentUndoRecord) => {
+      switch (record.kind) {
+        case "story":
+          return params.restoreStoryChanges(
+            record.changes,
+            record.priorLineProvenance,
+            record.priorFieldProvenance,
+            record.resetBranchKey !== undefined
+              ? { resetBranchKey: record.resetBranchKey }
+              : undefined,
+          );
+        case "bible":
+          return params.undoBibleChanges(
+            record.changes,
+            record.priorFieldProvenance,
+            record.resetField,
+          );
+        case "created_entry":
+          return params.undoCreatedAiEntry(
+            record.path,
+            record.expectedText,
+            record.priorFieldProvenance,
+          );
+      }
+    },
   };
 }

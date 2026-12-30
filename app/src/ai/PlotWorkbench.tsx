@@ -15,6 +15,7 @@ import type {
   FileChange,
   IrDiagnostic,
   PlotCandidate,
+  PriorFieldProvenance,
   SceneSummary,
   Summary,
   Synopsis,
@@ -27,10 +28,12 @@ import {
   slotText,
   type UndoEntry,
 } from "../graph/plot.ts";
+import type { FindingFixAi } from "./FindingFixDrawer.tsx";
 import { resolveTargetKey } from "./workbench.ts";
 
 interface Props {
   readonly summary: Summary;
+  readonly sessionId?: number | null;
   readonly chapters: readonly string[];
   readonly dirtyChapters: ReadonlySet<string>;
   readonly plotVersion: number;
@@ -58,10 +61,12 @@ interface Props {
     readonly file: string | null;
     readonly route: string | null;
   }) => void;
+  readonly findingFix?: FindingFixAi;
 }
 
 export function PlotWorkbench({
   summary,
+  sessionId = null,
   chapters,
   dirtyChapters,
   plotVersion,
@@ -74,6 +79,7 @@ export function PlotWorkbench({
   onStoryWritten,
   onOpenScene,
   onOpenPlot,
+  findingFix,
 }: Props) {
   const [synopses, setSynopses] = useState<readonly Synopsis[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -156,9 +162,12 @@ export function PlotWorkbench({
   const recordUndo = (
     label: string,
     changes: readonly FileChange[] | undefined,
+    priorFieldProvenance?: readonly PriorFieldProvenance[],
   ) => {
     if (changes === undefined || changes.length === 0) return;
-    setUndo((u) => pushUndo(u, { label, changes, layout: null }));
+    setUndo((u) =>
+      pushUndo(u, { label, changes, layout: null, priorFieldProvenance }),
+    );
     setUndoError(null);
   };
 
@@ -168,7 +177,12 @@ export function PlotWorkbench({
     setUndoBusy(true);
     setUndoError(null);
     try {
-      const result = await restoreFiles(last.changes);
+      const result = await restoreFiles(
+        last.changes,
+        undefined,
+        last.priorFieldProvenance,
+        sessionId,
+      );
       for (const w of result.written) {
         onStoryWritten({
           file: w.file,
@@ -179,6 +193,10 @@ export function PlotWorkbench({
       }
       if (last.changes.some((c) => c.path.startsWith("ideas/"))) {
         onIdeasWritten();
+      }
+      if (last.changes.some((c) => c.path.startsWith("plot/"))) {
+        setReloadSeq((n) => n + 1);
+        onPlotWritten();
       }
       setUndo((u) => u.slice(0, -1));
     } catch (e: unknown) {
@@ -313,12 +331,27 @@ export function PlotWorkbench({
                 draft.proposed,
                 taskId,
                 model,
+                sessionId,
               );
-              setReloadSeq((n) => n + 1);
-              onPlotWritten();
-              return written.kind === "saved"
-                ? null
-                : "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+              if (written.kind === "saved") {
+                recordUndo(
+                  `あらすじ（${written.file}）を採用`,
+                  [
+                    {
+                      path: written.file,
+                      before: written.before,
+                      after: written.text,
+                    },
+                  ],
+                  written.prior_provenance != null
+                    ? [written.prior_provenance]
+                    : undefined,
+                );
+                setReloadSeq((n) => n + 1);
+                onPlotWritten();
+                return null;
+              }
+              return "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
             } catch (e) {
               return String(e);
             }
@@ -410,6 +443,7 @@ export function PlotWorkbench({
             const sc = scenesById.get(id);
             if (sc !== undefined) onOpenScene(sc);
           }}
+          findingFix={findingFix}
         />
       </div>
 

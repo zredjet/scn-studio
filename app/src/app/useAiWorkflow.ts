@@ -24,23 +24,36 @@ import {
   historyStatus,
   isSkeleton,
   mergeFindings,
+  type PreviewMode,
   type ProposalSet,
   plotRequestRoute,
   plotWrittenText,
   proposalsByFile,
+  type RunOrigin,
   type RunResult,
   type RunState,
   type SkeletonTarget,
+  type StubDraftSnapshot,
   type SummarizeRun,
   shouldDeferRepairedAutoWrite,
   tokensText,
+  type WritePolicy,
 } from "../ai/model.ts";
+import { extractSceneSlice } from "../ai/refineFormat.ts";
+import {
+  applyStreamProgress,
+  initialStreamState,
+  type StreamPreviewState,
+} from "../ai/streaming.ts";
 import {
   adoptBranchProposal,
   adoptFieldProposal,
   adoptProposals,
   aiBranches,
+  appendConceptEnding,
+  applyW406Quickfix,
   cancelAi,
+  createAiEntryOnly,
   onAiAutoProgress,
   onAiDraftWritten,
   onAiRunProgress,
@@ -48,12 +61,15 @@ import {
   previewConceptDraft,
   previewEntriesDraft,
   proposalFiles as readProposalFiles,
+  replaceAiDraft,
+  restoreBibleFiles,
   restoreFiles,
   runAiAuto,
   runAiSummarize,
   runAiTask,
   setSceneSummary,
   summaryDrift,
+  undoCreatedEntry,
   writeAiDraft,
   writeAiSkeleton,
   writeConceptDraft,
@@ -84,6 +100,7 @@ import type {
   SummarizeResult,
   Summary,
   SummaryDrift,
+  W406QuickfixMode,
 } from "../core/types.ts";
 import type { Analysis, Focus } from "../editor/Editor.tsx";
 import { locateLine } from "../preview/locate.ts";
@@ -173,16 +190,30 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   /** 走っている AI タスクの実行と、その回の番号（結果を受け取る回）。 */
   const [aiRunState, setAiRunState] = useState<RunState | null>(null);
   const taskRun = useRef<number | null>(null);
-  /** 走っている実行のタスクと対象（取り消したときの結果に使う）。 */
-  const taskRunTarget = useRef<{ task: string; scene: string | null } | null>(
-    null,
-  );
+  const streamStateRef = useRef<StreamPreviewState>(initialStreamState());
+  /** 走っている実行のタスク・対象・発生元・リファイン有無（取り消し時の格納先分離・直前有効案保持。T6-05・T6-06）。 */
+  const taskRunTarget = useRef<{
+    task: string;
+    scene: string | null;
+    origin: RunOrigin;
+    isRefine: boolean;
+  } | null>(null);
   /** タスクごとの最後の結果、実行の履歴、AIの指摘（この画面を開いている間だけ持つ）。 */
   const [aiResults, setAiResults] = useState<ReadonlyMap<string, RunResult>>(
     () => new Map(),
   );
   const aiResultsRef = useRef(aiResults);
   aiResultsRef.current = aiResults;
+  /** 指摘・検証診断からの 1 クリック修正結果（`findingKey`/`diagnosticKey` 単位で通常 `aiResults` と完全分離。T6-06、D103）。 */
+  const [findingFixResults, setFindingFixResults] = useState<
+    ReadonlyMap<string, RunResult>
+  >(() => new Map());
+  /** スタブ下書き初回書込時の不変スナップショット（`file\0scene` 単位。連鎖リファイン置換用。T6-05、D103）。 */
+  const [stubSnapshots, setStubSnapshots] = useState<
+    ReadonlyMap<string, StubDraftSnapshot>
+  >(() => new Map());
+  const stubSnapshotsRef = useRef(stubSnapshots);
+  stubSnapshotsRef.current = stubSnapshots;
   const [aiHistory, setAiHistory] = useState<readonly HistoryEntry[]>([]);
   const [aiFindings, setAiFindings] = useState<readonly FindingRecord[]>([]);
   /** 外部のAIエージェントが置いた提案（`ai/proposals/*.md`。T3-8）と、外で変わった回数。 */
@@ -251,8 +282,12 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     void openSeq;
     if (taskRun.current !== null) void cancelAi(taskRun.current);
     taskRun.current = null;
+    taskRunTarget.current = null;
+    streamStateRef.current = initialStreamState();
     setAiRunState(null);
     setAiResults(new Map());
+    setFindingFixResults(new Map());
+    setStubSnapshots(new Map());
     setAiHistory([]);
     setAiFindings([]);
     setRejectedProposals(new Map());
@@ -284,14 +319,27 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     };
   }, []);
 
-  // 実行の進み具合（届いた文字の数）。
+  // 実行の進み具合（ストリーミング途中テキスト・思考・自動修復遷移。seq 順序・attempt 切替・64 KiB 上限管理。T6-05）。
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let live = true;
     void onAiRunProgress((p) => {
+      if (taskRun.current !== p.run) return;
+      const next = applyStreamProgress(streamStateRef.current, p);
+      if (next === streamStateRef.current) return;
+      streamStateRef.current = next;
       setAiRunState((r) =>
         r !== null && r.run === p.run
-          ? { ...r, chars: p.chars, thinking: p.thinking }
+          ? {
+              ...r,
+              attempt: next.attempt,
+              phase: next.phase,
+              chars: next.chars,
+              thinking: next.thinking,
+              previewText: next.previewText,
+              previewTruncated: next.previewTruncated,
+              lastSeq: next.lastSeq,
+            }
           : r,
       );
     }).then((u) => {
@@ -362,20 +410,24 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [onSettingsWritten, setSettingsVersion],
   );
 
-  /** JSON 自動修復で救済された企画書下書きを書き込まず、すべて案として返す（T6-04、D102）。 */
+  /** 企画書下書きを書き込まず、すべて案として返す（確認プレビューと自動修復救済の文言・成否を分離。T6-04・T6-05）。 */
   const previewConcept = useCallback(
     async (
       draft: ConceptDraft | null,
       task: string,
       model: string,
+      mode: PreviewMode = "repaired",
     ): Promise<Written> => {
       if (draft === null)
         return { text: "応答から企画書の下書きを読めませんでした", ok: false };
       try {
         const result = await previewConceptDraft(draft, task, model);
         return {
-          text: "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
-          ok: false,
+          text:
+            mode === "propose_only"
+              ? "確認用の案として表示しています（下の採用ボタンで企画書へ反映できます）"
+              : "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
+          ok: mode === "propose_only",
           fields: [result.written],
           notes: result.written.notes,
         };
@@ -414,21 +466,25 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [onSettingsWritten, setSettingsVersion],
   );
 
-  /** JSON 自動修復で救済された設定下書きを書き込まず、既存案＋新規作成候補として返す（T6-04、D102）。 */
+  /** 設定下書きを書き込まず、既存案＋新規作成候補として返す（確認プレビューと自動修復救済を分離。T6-04・T6-05）。 */
   const previewEntries = useCallback(
     async (
       draft: EntriesDraft | null,
       task: string,
       model: string,
       only: string | null,
+      mode: PreviewMode = "repaired",
     ): Promise<Written> => {
       if (draft === null)
         return { text: "応答から設定の下書きを読めませんでした", ok: false };
       try {
         const result = await previewEntriesDraft(draft, task, model, only);
         return {
-          text: "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
-          ok: false,
+          text:
+            mode === "propose_only"
+              ? "確認用の案として表示しています（下のボタンで確認後に作成・採用できます）"
+              : "応答の JSON を自動修復したため、自動書き込みを見送り、下の案として表示しています",
+          ok: mode === "propose_only",
           fields: result.written.files,
           notes: result.written.notes,
           pendingEntries: result.pending_entries,
@@ -440,32 +496,302 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [],
   );
 
-  /** JSON 自動修復で救済された新規エントリ候補を人の確認後に作成する（T6-04、D102）。 */
+  /** 新規エントリ候補を既存衝突拒否の専用コマンド `createAiEntryOnly` で作成し、Undo 情報も返す（T6-05・T6-06、D103）。 */
+  const createPendingEntryWithUndo = useCallback(
+    async (
+      entry: EntryDraft,
+      task: string,
+      model: string,
+    ): Promise<{
+      readonly error: string | null;
+      readonly created?: {
+        readonly path: string;
+        readonly text: string;
+        readonly priorProvenance: readonly PriorFieldProvenance[];
+      };
+    }> => {
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const result = await createAiEntryOnly(
+          entry,
+          task,
+          model,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return { error: "作品が切り替わりました" };
+        }
+        onSettingsWritten(result);
+        setSettingsVersion((n) => n + 1);
+        return {
+          error: result.provenance_problem ?? null,
+          created: {
+            path: result.edit.path,
+            text: result.edit.text,
+            priorProvenance: result.edit.prior_provenance,
+          },
+        };
+      } catch (e) {
+        return { error: String(e) };
+      }
+    },
+    [latest, onSettingsWritten, setSettingsVersion],
+  );
+
+  /** `createPendingEntryWithUndo` で作成したエントリを 1 手で取り消す（T6-05・T6-06、D103）。 */
+  const undoCreatedAiEntry = useCallback(
+    async (
+      path: string,
+      expectedText: string,
+      priorProvenance: readonly PriorFieldProvenance[],
+    ): Promise<string | null> => {
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const result = await undoCreatedEntry(
+          path,
+          expectedText,
+          priorProvenance,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return "作品が切り替わりました";
+        }
+        onSettingsWritten(result);
+        setSettingsVersion((n) => n + 1);
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+    [latest, onSettingsWritten, setSettingsVersion],
+  );
+
+  /** 新規エントリ候補を人の確認後に作成する（互換ラッパー：既存衝突は `createAiEntryOnly` が拒否。T6-04・T6-05）。 */
   const adoptPendingEntry = useCallback(
     async (
       entry: EntryDraft,
       task: string,
       model: string,
-      only: string | null = null,
+      _only: string | null = null,
     ): Promise<string | null> => {
+      const res = await createPendingEntryWithUndo(entry, task, model);
+      return res.error;
+    },
+    [createPendingEntryWithUndo],
+  );
+
+  /** 設定DB・企画書のファイル変更を `restoreBibleFiles` で 1 手取り消しする（T6-06、D103）。 */
+  const undoBibleChanges = useCallback(
+    async (
+      changes: readonly FileChange[],
+      priorProvenance: readonly PriorFieldProvenance[],
+      resetField?: {
+        readonly run: number | string;
+        readonly proposal: FieldProposal;
+        readonly beforeText: string;
+      },
+    ): Promise<string | null> => {
+      if (changes.length === 0) return null;
+      const capturedSession = sessionKeyRef.current;
       try {
-        const result = await writeEntriesDraft(
-          { entries: [entry] },
-          task,
-          model,
-          only,
+        const result = await restoreBibleFiles(
+          changes,
+          priorProvenance,
+          latest.current.project?.sessionId ?? null,
         );
+        if (sessionKeyRef.current !== capturedSession) {
+          return "作品が切り替わりました";
+        }
         onSettingsWritten(result);
         setSettingsVersion((n) => n + 1);
-        if (result.edit.created.length === 0 && result.edit.notes.length > 0) {
-          return result.edit.notes.join(" / ");
+        if (resetField !== undefined) {
+          const decisionKey = fieldProposalKey(
+            resetField.run,
+            resetField.proposal,
+          );
+          setFieldDecisions((prev) => {
+            if (!prev.has(decisionKey)) return prev;
+            const next = new Map(prev);
+            next.delete(decisionKey);
+            return next;
+          });
+          const restoreSeen = (prev: ReadonlyMap<string, RunResult>) => {
+            let changed = false;
+            const next = new Map(prev);
+            for (const [k, r] of prev) {
+              if (
+                r.kind === "ok" &&
+                r.run === resetField.run &&
+                r.fields.some((f) => f.file === resetField.proposal.file)
+              ) {
+                changed = true;
+                next.set(k, {
+                  ...r,
+                  fields: r.fields.map((f) =>
+                    f.file === resetField.proposal.file
+                      ? { ...f, text: resetField.beforeText }
+                      : f,
+                  ),
+                });
+              }
+            }
+            return changed ? next : prev;
+          };
+          setAiResults(restoreSeen);
+          setFindingFixResults(restoreSeen);
         }
-        return result.edit.provenance_problem;
+        return null;
       } catch (e) {
         return String(e);
       }
     },
-    [onSettingsWritten, setSettingsVersion],
+    [latest, onSettingsWritten, setSettingsVersion],
+  );
+
+  /** 企画書の `endings` 配列末尾へ 1 件だけ安全追記する（W702 用。Undo 情報付き。T6-06、D103）。 */
+  const appendConceptEndingWithUndo = useCallback(
+    async (
+      endingId: string,
+      name: string,
+      intent: string,
+      seen: string,
+      task: string,
+      model: string,
+    ): Promise<{
+      readonly error: string | null;
+      readonly newText?: string;
+      readonly changes?: readonly FileChange[];
+      readonly priorProvenance?: readonly PriorFieldProvenance[];
+    }> => {
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const result = await appendConceptEnding(
+          endingId,
+          name,
+          intent,
+          seen,
+          task,
+          model,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return { error: "作品が切り替わりました" };
+        }
+        switch (result.edit.kind) {
+          case "saved":
+            onSettingsWritten(result);
+            setSettingsVersion((n) => n + 1);
+            return {
+              error: null,
+              newText: result.edit.text,
+              changes: result.edit.changes ?? [],
+              priorProvenance: result.edit.prior_provenance ?? [],
+            };
+          case "conflict":
+            return {
+              error:
+                "外で企画書のエンディング一覧が変わっていたため追記しませんでした。最新の状態を確認してやり直してください",
+            };
+          case "unsupported":
+            return { error: result.edit.message };
+          default:
+            return { error: null };
+        }
+      } catch (e) {
+        return { error: String(e) };
+      }
+    },
+    [latest, onSettingsWritten, setSettingsVersion],
+  );
+
+  /** 案を採用し、連続採用で `seen` が古くならないよう結果の `written.text` を更新して Undo 情報も返す（T4-4・T6-06）。 */
+  const adoptFieldWithUndo = useCallback(
+    async (
+      run: number | string,
+      proposal: FieldProposal,
+      written: FieldsWritten,
+      task: string,
+      model: string,
+    ): Promise<{
+      readonly error: string | null;
+      readonly newText?: string;
+      readonly changes?: readonly FileChange[];
+      readonly priorProvenance?: readonly PriorFieldProvenance[];
+    }> => {
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const result = await adoptFieldProposal(
+          proposal,
+          written.text,
+          task,
+          model,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return { error: "作品が切り替わりました" };
+        }
+        switch (result.edit.kind) {
+          case "saved": {
+            const nextText = result.edit.text;
+            const changes = result.edit.changes ?? [];
+            onSettingsWritten(result);
+            setSettingsVersion((n) => n + 1);
+            setFieldDecisions((m) =>
+              new Map(m).set(fieldProposalKey(run, proposal), "adopted"),
+            );
+            // 他の項目に外部編集が混入していない（before === written.text または新規作成）ときだけ `written.text` を進める。
+            // 別項目に外部編集があった場合に `seen` を暗黙前進させると次項目の競合検知を素通りしてしまうため防ぐ。
+            const beforeOnDisk = changes[0]?.before;
+            const safeToAdvanceSeen =
+              changes.length === 0 ||
+              beforeOnDisk === written.text ||
+              (beforeOnDisk === null && written.text === "");
+            if (safeToAdvanceSeen) {
+              const updateSeen = (prev: ReadonlyMap<string, RunResult>) => {
+                let changed = false;
+                const next = new Map(prev);
+                for (const [k, r] of prev) {
+                  if (
+                    r.kind === "ok" &&
+                    r.run === run &&
+                    r.fields.some((f) => f.file === proposal.file)
+                  ) {
+                    changed = true;
+                    next.set(k, {
+                      ...r,
+                      fields: r.fields.map((f) =>
+                        f.file === proposal.file ? { ...f, text: nextText } : f,
+                      ),
+                    });
+                  }
+                }
+                return changed ? next : prev;
+              };
+              setAiResults(updateSeen);
+              setFindingFixResults(updateSeen);
+            }
+            return {
+              error: null,
+              newText: nextText,
+              changes,
+              priorProvenance: result.edit.prior_provenance ?? [],
+            };
+          }
+          case "conflict":
+            return {
+              error:
+                "外でこの項目が変わっていたので、書きませんでした（今の中身を見てから、もう一度下書きを作ります）",
+            };
+          case "unsupported":
+            return { error: result.edit.message };
+          default:
+            return { error: null };
+        }
+      } catch (e) {
+        return { error: String(e) };
+      }
+    },
+    [latest, onSettingsWritten, setSettingsVersion],
   );
 
   /** 案を採用する（人の操作。T4-4）。誤りの文を返す。 */
@@ -476,34 +802,9 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       written: FieldsWritten,
       task: string,
       model: string,
-    ): Promise<string | null> => {
-      try {
-        const result = await adoptFieldProposal(
-          proposal,
-          written.text,
-          task,
-          model,
-        );
-        switch (result.edit.kind) {
-          case "saved":
-            onSettingsWritten(result);
-            setSettingsVersion((n) => n + 1);
-            setFieldDecisions((m) =>
-              new Map(m).set(fieldProposalKey(run, proposal), "adopted"),
-            );
-            return null;
-          case "conflict":
-            return "外でこの項目が変わっていたので、書きませんでした（今の中身を見てから、もう一度下書きを作ります）";
-          case "unsupported":
-            return result.edit.message;
-          default:
-            return null;
-        }
-      } catch (e) {
-        return String(e);
-      }
-    },
-    [onSettingsWritten, setSettingsVersion],
+    ): Promise<string | null> =>
+      (await adoptFieldWithUndo(run, proposal, written, task, model)).error,
+    [adoptFieldWithUndo],
   );
 
   const rejectField = useCallback(
@@ -543,6 +844,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       const text = buffers.current.get(file);
       if (text === undefined)
         return { text: `${file} が開かれていません`, ok: false };
+      const capturedSession = sessionKeyRef.current;
       const result = await writeAiDraft(
         file,
         scene,
@@ -552,14 +854,31 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         text,
         saved.current.get(file) ?? null,
       );
+      if (sessionKeyRef.current !== capturedSession) {
+        return { text: "作品が切り替わりました", ok: false };
+      }
       switch (result.kind) {
-        case "saved":
+        case "saved": {
           applyWrittenText(
             file,
             result.text,
             text,
             result.summary,
             result.checks,
+          );
+          const stubBeforeSceneText = extractSceneSlice(text, scene) ?? text;
+          // 初回スタブ下書きの時点スナップショットを保持（連鎖リファイン置換用。T6-05、D103）。
+          setStubSnapshots((prev) =>
+            new Map(prev).set(`${file}\u0000${scene}`, {
+              sessionId: latest.current.project?.sessionId ?? null,
+              file,
+              scene,
+              stubBeforeText: text,
+              stubBeforeSceneText,
+              afterWriteText: result.text,
+              generatedBody: body,
+              writtenIds: result.ids,
+            }),
           );
           return {
             text:
@@ -568,6 +887,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
                 : `${scene} に下書きを書き込みましたが、出自を記録できませんでした：${result.provenance_problem}`,
             ok: true,
           };
+        }
         case "conflict":
           setConflicts((map) =>
             new Map(map).set(file, { deleted: result.deleted }),
@@ -701,39 +1021,98 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       aiRun.current += 1;
       const run = aiRun.current;
       const task = info.task;
-      // ルートの骨格は、書く先を送る前に確かめる（書けないのに送らない）。プロット表示の候補（書かずに見せる）は
-      // 書く章を後で選ぶので確かめない（T4-37）。
+      const origin: RunOrigin = target?.origin ?? { kind: "normal" };
+      const isRefine = target?.refine != null;
+      const isFixHint = target?.fixHint != null;
+      // 中央管理の WritePolicy：リファイン・指摘修正・診断修正は出力種別や修復有無を問わず強制的に自動書き込みゼロ（D103）。
+      const writePolicy: WritePolicy =
+        isRefine ||
+        isFixHint ||
+        origin.kind !== "normal" ||
+        target?.writePolicy === "propose"
+          ? "propose"
+          : "auto";
+      // ルートの骨格は、書く先を送る前に確かめる（書けないのに送らない）。プロット表示の候補（書かずに見せる）や
+      // propose モードでは書く章を後で選ぶので確かめない（T4-37・T6-05）。
       const blocked =
-        isSkeleton(task) && target?.preview !== true
+        isSkeleton(task) && target?.preview !== true && writePolicy === "auto"
           ? skeletonProblem(target)
           : null;
       if (blocked !== null) {
-        setAiResults((m) =>
-          new Map(m).set(task.id, {
-            kind: "failed",
-            run,
-            scene,
-            message: blocked,
-            request: target?.route ?? null,
-            sessionKey: runSession,
-          }),
-        );
+        const failedResult: RunResult = {
+          kind: "failed",
+          run,
+          scene,
+          message: blocked,
+          request: target?.route ?? null,
+          sessionKey: runSession,
+        };
+        if (origin.kind === "normal") {
+          setAiResults((m) => new Map(m).set(task.id, failedResult));
+        } else {
+          const originKey =
+            origin.kind === "finding_fix"
+              ? origin.findingKey
+              : origin.diagnosticKey;
+          setFindingFixResults((m) => new Map(m).set(originKey, failedResult));
+        }
         return null;
       }
       taskRun.current = run;
-      taskRunTarget.current = { task: task.id, scene };
+      taskRunTarget.current = { task: task.id, scene, origin, isRefine };
+      streamStateRef.current = initialStreamState();
       const at = new Date().toLocaleTimeString("ja-JP", {
         hour: "2-digit",
         minute: "2-digit",
       });
-      setAiRunState({ run, task: task.id, scene, chars: 0, thinking: false });
+      setAiRunState({
+        run,
+        task: task.id,
+        scene,
+        output: task.output,
+        origin,
+        attempt: 1,
+        phase: "text",
+        chars: 0,
+        thinking: false,
+        previewText: "",
+        previewTruncated: false,
+        lastSeq: 0,
+      });
       setAiHistory((h) => [
-        { run, taskName: task.name, at, status: "実行中" },
+        {
+          run,
+          taskName: isRefine ? `${task.name}（リファイン）` : task.name,
+          at,
+          status: "実行中",
+        },
         ...h,
       ]);
       const finish = (result: RunResult, findings: number) => {
         if (sessionKeyRef.current !== runSession) return;
-        setAiResults((m) => new Map(m).set(task.id, result));
+        const mergeResult = (
+          prevMap: ReadonlyMap<string, RunResult>,
+          key: string,
+        ) => {
+          const prev = prevMap.get(key);
+          // リファイン失敗時は直前の有効案を消さず、エラー文だけ添えて保持する（再試行しやすくする。T6-05）。
+          if (isRefine && result.kind === "failed" && prev?.kind === "ok") {
+            return new Map(prevMap).set(key, {
+              ...prev,
+              refineError: result.message,
+            });
+          }
+          return new Map(prevMap).set(key, result);
+        };
+        if (origin.kind === "normal") {
+          setAiResults((m) => mergeResult(m, task.id));
+        } else {
+          const originKey =
+            origin.kind === "finding_fix"
+              ? origin.findingKey
+              : origin.diagnosticKey;
+          setFindingFixResults((m) => mergeResult(m, originKey));
+        }
         setAiHistory((h) =>
           h.map((e) =>
             e.run === run
@@ -742,29 +1121,47 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           ),
         );
       };
-      runAiTask(task.id, scene, run, digest, target?.route ?? null)
+      runAiTask(
+        task.id,
+        scene,
+        run,
+        digest,
+        target?.route ?? null,
+        target?.refine ?? null,
+        target?.fixHint ?? null,
+      )
         .then(async (outcome) => {
           if (taskRun.current !== run || sessionKeyRef.current !== runSession)
             return;
-          // 生成は、下書きをスタブに書き込む・ルートの骨格のスタブを足す（人が書いた行は変えない）。企画書と設定の
-          // 下書きは空いている項目にだけ書き、値のある項目は案にする（T4-4・T4-5）。
-          // JSON 自動修復で救済された concept / entries は安全のため自動書き込みせず人の確認へ回す（T6-04、D102）。
           const deferRepairedAutoWrite = shouldDeferRepairedAutoWrite(
             task.output,
             outcome.repaired,
           );
+          const proposeConceptOrEntries =
+            writePolicy === "propose" || deferRepairedAutoWrite;
+          const previewMode: PreviewMode | undefined = proposeConceptOrEntries
+            ? outcome.repaired === true
+              ? "repaired"
+              : "propose_only"
+            : undefined;
           const written =
             task.output === "concept"
-              ? deferRepairedAutoWrite
-                ? await previewConcept(outcome.concept, task.id, outcome.model)
+              ? proposeConceptOrEntries
+                ? await previewConcept(
+                    outcome.concept,
+                    task.id,
+                    outcome.model,
+                    previewMode ?? "propose_only",
+                  )
                 : await writeConcept(outcome.concept, task.id, outcome.model)
               : task.output === "entries"
-                ? deferRepairedAutoWrite
+                ? proposeConceptOrEntries
                   ? await previewEntries(
                       outcome.entries,
                       task.id,
                       outcome.model,
                       target?.route ?? null,
+                      previewMode ?? "propose_only",
                     )
                   : await writeEntries(
                       outcome.entries,
@@ -772,30 +1169,43 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
                       outcome.model,
                       target?.route ?? null,
                     )
-                : isSkeleton(task) && target?.preview !== true
+                : isSkeleton(task) &&
+                    target?.preview !== true &&
+                    writePolicy === "auto"
                   ? await writeSkeleton(
                       outcome.skeleton,
                       outcome.model,
                       task.id,
                       target,
                     )
-                  : task.level === "generate" && scene !== null
-                    ? await writeDraft(
-                        scene,
-                        outcome.draft,
-                        task.id,
-                        outcome.model,
-                      )
+                  : task.output === "draft" &&
+                      task.level === "generate" &&
+                      scene !== null
+                    ? writePolicy === "auto"
+                      ? await writeDraft(
+                          scene,
+                          outcome.draft,
+                          task.id,
+                          outcome.model,
+                        )
+                      : outcome.draft.length > 0
+                        ? {
+                            text: "リファイン案を作成しました（確認して「この下書きで置き換える」またはコピーで反映できます）",
+                            ok: true,
+                          }
+                        : {
+                            text: "下書きの本文を読めませんでした",
+                            ok: false,
+                          }
                     : null;
-          // あらすじ（T4-37）：空いていれば書き（提案の段階は書かない）、あれば案にする。書いたらプロット表示が
-          // 読み直す（自分の書き込みは知らせが来ない）。書けなかったら、そのわけを結果に残す。
+          // あらすじ（T4-37・T6-05）：propose モード（リファイン／指摘修正／plot_sync）は自動書込しない。
           let plotProblem: string | null = null;
           const plotDraft =
             task.output === "plot" && outcome.plot !== null
               ? await writePlotDraft(
                   plotRequestRoute(target?.route ?? null),
                   outcome.plot,
-                  task.level === "propose",
+                  task.level === "propose" || writePolicy === "propose",
                   task.id,
                   outcome.model,
                 )
@@ -812,6 +1222,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           if (taskRun.current !== run || sessionKeyRef.current !== runSession)
             return;
           taskRun.current = null;
+          taskRunTarget.current = null;
           setAiRunState(null);
           const source = `${outcome.connection} · ${outcome.model}`;
           const records: FindingRecord[] = outcome.findings.map(
@@ -830,8 +1241,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
             task.output === "findings" &&
             records.length === 0 &&
             outcome.unread.length > 0;
-          // 変換中は画面を変えない（変換が終わってから入れる）。
-          if (!unreadableFindings) {
+          // 通常実行の指摘のみメインの `aiFindings` へ反映する（修正ドロワー実行では上書きしない）。
+          if (origin.kind === "normal" && !unreadableFindings) {
             whenIdle(() =>
               setAiFindings((old) =>
                 mergeFindings(old, records, task.id, scene),
@@ -849,6 +1260,11 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               model: outcome.model,
               written: written?.text ?? null,
               wroteOk: written?.ok ?? false,
+              draftLines: task.output === "draft" ? outcome.draft : undefined,
+              plotBody: task.output === "plot" ? outcome.plot : undefined,
+              previewMode,
+              refined: isRefine,
+              refineError: null,
               branches: outcome.branches,
               skeleton: outcome.skeleton,
               ideas: outcome.ideas,
@@ -881,6 +1297,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           if (taskRun.current !== run || sessionKeyRef.current !== runSession)
             return;
           taskRun.current = null;
+          taskRunTarget.current = null;
           setAiRunState(null);
           finish(
             {
@@ -940,23 +1357,54 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [writeSkeleton],
   );
 
-  /** 提案ノードを採用する（人の操作。T3-10）。結果の文を返す。 */
-  const adoptBranch = useCallback(
+  /** 提案ノードを採用し、1 手 Undo 用の変更と行出自も返す（T3-10・T6-06、D103）。 */
+  const adoptBranchWithUndo = useCallback(
     async (
       proposal: BranchProposal,
       key: string,
       model: string,
       task: string,
-    ): Promise<string> => {
+    ): Promise<{
+      readonly ok: boolean;
+      readonly message: string;
+      readonly changes: readonly FileChange[];
+      readonly priorLineProvenance: readonly PriorLineProvenance[];
+    }> => {
       const file = latest.current.project?.summary.scenes.find(
         (s) => s.id === proposal.from,
       )?.file;
-      if (file !== undefined && latest.current.dirty.has(file))
-        return `${file} に保存していない変更があります。保存してから採用します`;
-      if (file !== undefined && latest.current.conflicts.has(file))
-        return `${file} は外部の変更とぶつかっています。選んでから採用します`;
+      if (file !== undefined && latest.current.dirty.has(file)) {
+        return {
+          ok: false,
+          message: `${file} に保存していない変更があります。保存してから採用します`,
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      if (file !== undefined && latest.current.conflicts.has(file)) {
+        return {
+          ok: false,
+          message: `${file} は外部の変更とぶつかっています。選んでから採用します`,
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      const capturedSession = sessionKeyRef.current;
       try {
-        const result = await adoptBranchProposal(proposal, task, model);
+        const result = await adoptBranchProposal(
+          proposal,
+          task,
+          model,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return {
+            ok: false,
+            message: "作品が切り替わりました",
+            changes: [],
+            priorLineProvenance: [],
+          };
+        }
         applyPlotWritten(result);
         if (result.kind === "saved")
           setBranchHidden((h) => new Set(h).add(key));
@@ -964,15 +1412,38 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           setConflicts((map) =>
             new Map(map).set(file, { deleted: result.deleted }),
           );
-        return plotWrittenText(
-          result,
-          `「${proposal.label}」を ${proposal.from} に足しました`,
-        );
+        return {
+          ok: result.kind === "saved",
+          message: plotWrittenText(
+            result,
+            `「${proposal.label}」を ${proposal.from} に足しました`,
+          ),
+          changes: result.kind === "saved" ? (result.changes ?? []) : [],
+          priorLineProvenance:
+            result.kind === "saved" ? (result.prior_line_provenance ?? []) : [],
+        };
       } catch (e) {
-        return String(e);
+        return {
+          ok: false,
+          message: String(e),
+          changes: [],
+          priorLineProvenance: [],
+        };
       }
     },
     [applyPlotWritten, latest, setConflicts],
+  );
+
+  /** 提案ノードを採用する（人の操作。T3-10）。結果の文を返す。 */
+  const adoptBranch = useCallback(
+    async (
+      proposal: BranchProposal,
+      key: string,
+      model: string,
+      task: string,
+    ): Promise<string> =>
+      (await adoptBranchWithUndo(proposal, key, model, task)).message,
+    [adoptBranchWithUndo],
   );
 
   // 要約のずれ（T3-10）：AI実行の画面を開いているとき、本文や要約が変わったときに取り直す。
@@ -1046,6 +1517,201 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       saved,
       setConflicts,
     ],
+  );
+
+  /** スタブ下書きリファイン案を初回スタブ基準で安全置換する（`replace_ai_draft`、1 手 Undo 付き。T6-05、D103）。 */
+  const replaceDraft = useCallback(
+    async (
+      scene: string,
+      body: readonly string[],
+      task: string,
+      model: string,
+    ): Promise<{
+      readonly ok: boolean;
+      readonly message: string;
+      readonly changes: readonly FileChange[];
+      readonly priorLineProvenance: readonly PriorLineProvenance[];
+      readonly beforeSnapshot?: StubDraftSnapshot;
+    }> => {
+      const file = latest.current.project?.summary.scenes.find(
+        (s) => s.id === scene,
+      )?.file;
+      if (file === undefined) {
+        return {
+          ok: false,
+          message: `シーン ${scene} が見つかりません`,
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      const snapKey = `${file}\u0000${scene}`;
+      const snap = stubSnapshotsRef.current.get(snapKey);
+      const currentSessionId = latest.current.project?.sessionId ?? null;
+      if (snap === undefined || snap.sessionId !== currentSessionId) {
+        return {
+          ok: false,
+          message:
+            "元のスタブ情報が見つからないか作品セッションが変わったため安全に置き換えられません（コピーして反映してください）",
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      if (latest.current.conflicts.has(file)) {
+        return {
+          ok: false,
+          message: `${file} は外部の変更とぶつかっています。解決してから置き換えてください`,
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      if (latest.current.dirty.has(file)) {
+        return {
+          ok: false,
+          message: `${file} に未保存の編集があるため置き換えません（保存またはコピーして反映してください）`,
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const result = await replaceAiDraft(
+          file,
+          scene,
+          snap.stubBeforeText,
+          snap.afterWriteText,
+          snap.writtenIds,
+          body,
+          task,
+          model,
+          currentSessionId,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return {
+            ok: false,
+            message: "作品が切り替わりました",
+            changes: [],
+            priorLineProvenance: [],
+          };
+        }
+        switch (result.kind) {
+          case "saved": {
+            applyWrittenText(
+              file,
+              result.text,
+              snap.afterWriteText,
+              result.summary,
+              result.checks,
+            );
+            // `stubBeforeText`・`stubBeforeSceneText` は維持したまま `afterWriteText` / `writtenIds` のみ更新して v1→v2→v3 連鎖を可能にする。
+            setStubSnapshots((prev) =>
+              new Map(prev).set(snapKey, {
+                ...snap,
+                afterWriteText: result.text,
+                generatedBody: body,
+                writtenIds: result.ids,
+              }),
+            );
+            return {
+              ok: true,
+              message: `${scene} の下書きを置き換えました（${result.ids.length}行）`,
+              changes: result.changes,
+              priorLineProvenance: result.prior_provenance,
+              beforeSnapshot: snap,
+            };
+          }
+          case "conflict":
+            setConflicts((map) =>
+              new Map(map).set(file, { deleted: result.deleted }),
+            );
+            return {
+              ok: false,
+              message: `${file} が外部で変更されていたため置き換えませんでした`,
+              changes: [],
+              priorLineProvenance: [],
+            };
+          case "refused":
+            return {
+              ok: false,
+              message: result.reason,
+              changes: [],
+              priorLineProvenance: [],
+            };
+        }
+      } catch (e) {
+        return {
+          ok: false,
+          message: String(e),
+          changes: [],
+          priorLineProvenance: [],
+        };
+      }
+    },
+    [applyWrittenText, latest, setConflicts],
+  );
+
+  /** W406（全角記号誤入力）を LLM を呼ばずに確定的に 1 クリック修正する（T6-06、D103）。 */
+  const applyW406 = useCallback(
+    async (
+      file: string,
+      span: readonly [number, number],
+      mode: W406QuickfixMode,
+    ): Promise<{
+      readonly ok: boolean;
+      readonly message: string;
+      readonly changes: readonly FileChange[];
+    }> => {
+      if (latest.current.dirty.has(file)) {
+        return {
+          ok: false,
+          message: `${file} に未保存の変更があります。保存（⌘S）してから適用してください`,
+          changes: [],
+        };
+      }
+      if (latest.current.conflicts.has(file)) {
+        return {
+          ok: false,
+          message: `${file} は外部の変更とぶつかっています。選んでから適用してください`,
+          changes: [],
+        };
+      }
+      const expectedText = buffers.current.get(file);
+      if (expectedText === undefined) {
+        return {
+          ok: false,
+          message: `${file} が開かれていません`,
+          changes: [],
+        };
+      }
+      const capturedSession = sessionKeyRef.current;
+      try {
+        const res = await applyW406Quickfix(
+          file,
+          span,
+          mode,
+          expectedText,
+          latest.current.project?.sessionId ?? null,
+        );
+        if (sessionKeyRef.current !== capturedSession) {
+          return {
+            ok: false,
+            message: "作品が切り替わりました",
+            changes: [],
+          };
+        }
+        applyWrittenText(file, res.text, expectedText, res.summary, res.checks);
+        return {
+          ok: true,
+          message:
+            mode === "halfwidth"
+              ? `${file} の全角記号を半角へ直しました`
+              : `${file} の記号を \\ でエスケープしました`,
+          changes: res.changes,
+        };
+      } catch (e) {
+        return { ok: false, message: String(e), changes: [] };
+      }
+    },
+    [applyWrittenText, buffers, latest],
   );
 
   /** 章のシーンの要約をまとめて作り直す（T3-10）。 */
@@ -1241,13 +1907,33 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     taskRunTarget.current = null;
     void cancelAi(run);
     setAiRunState(null);
-    setAiResults((m) =>
-      new Map(m).set(target.task, {
-        kind: "cancelled",
-        run,
-        scene: target.scene,
-      }),
-    );
+    const cancelled: RunResult = {
+      kind: "cancelled",
+      run,
+      scene: target.scene,
+    };
+    const applyCancel = (
+      prevMap: ReadonlyMap<string, RunResult>,
+      key: string,
+    ) => {
+      const prev = prevMap.get(key);
+      if (target.isRefine && prev?.kind === "ok") {
+        return new Map(prevMap).set(key, {
+          ...prev,
+          refineError: "作り直しを取り消しました",
+        });
+      }
+      return new Map(prevMap).set(key, cancelled);
+    };
+    if (target.origin.kind === "normal") {
+      setAiResults((m) => applyCancel(m, target.task));
+    } else {
+      const originKey =
+        target.origin.kind === "finding_fix"
+          ? target.origin.findingKey
+          : target.origin.diagnosticKey;
+      setFindingFixResults((m) => applyCancel(m, originKey));
+    }
     setAiHistory((h) =>
       h.map((e) => (e.run === run ? { ...e, status: "取り消し" } : e)),
     );
@@ -1366,6 +2052,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           proposals,
           set.task,
           set.model,
+          latest.current.project?.sessionId ?? null,
         );
         if (sessionKeyRef.current !== capturedSession) {
           parts.push("作品が切り替わりました");
@@ -1426,21 +2113,23 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [adoptWithChanges],
   );
 
-  /** 影響指摘のシーン・あらすじ修正採用を `restoreFiles` で元に戻す（出自復元・セッション検証付き。T5-05）。 */
+  /** 影響指摘・診断修正・下書き置換の採用を `restoreFiles` で元に戻す（出自復元・未保存保護・スナップショット／分岐状態復元付き。T5-05・T6-06）。 */
   const restoreStoryChanges = useCallback(
     async (
       changes: readonly FileChange[],
       priorLineProvenance?: readonly PriorLineProvenance[],
       priorFieldProvenance?: readonly PriorFieldProvenance[],
+      undoOpts?: {
+        readonly restoreStubSnapshot?: StubDraftSnapshot;
+        readonly resetBranchKey?: string;
+      },
     ): Promise<string | null> => {
       if (changes.length === 0) return null;
-      if (blockDirtyStoryWrites) {
-        const dirtyTarget = changes.find((c) =>
-          latest.current.dirty.has(c.path),
-        );
-        if (dirtyTarget !== undefined) {
-          return `${dirtyTarget.path} には未保存の編集があります。メインウィンドウで保存してから元に戻してください`;
-        }
+      const dirtyTarget = changes.find((c) => latest.current.dirty.has(c.path));
+      if (dirtyTarget !== undefined) {
+        return blockDirtyStoryWrites
+          ? `${dirtyTarget.path} には未保存の編集があります。メインウィンドウで保存してから元に戻してください`
+          : `${dirtyTarget.path} に未保存の編集があるため元に戻せません。保存（⌘S）または編集を戻してからやり直してください`;
       }
       const capturedSession = sessionKeyRef.current;
       try {
@@ -1448,6 +2137,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           changes,
           priorLineProvenance,
           priorFieldProvenance,
+          latest.current.project?.sessionId ?? null,
         );
         if (sessionKeyRef.current !== capturedSession) {
           return "作品が切り替わりました";
@@ -1461,6 +2151,21 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           if (w.file === latest.current.currentFile) {
             replaceText(w.file, w.text, prev, prev);
           }
+        }
+        if (undoOpts?.restoreStubSnapshot !== undefined) {
+          const snap = undoOpts.restoreStubSnapshot;
+          setStubSnapshots((prev) =>
+            new Map(prev).set(`${snap.file}\u0000${snap.scene}`, snap),
+          );
+        }
+        if (undoOpts?.resetBranchKey !== undefined) {
+          const key = undoOpts.resetBranchKey;
+          setBranchHidden((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
         }
         if (changes.some((c) => c.path.startsWith("plot/"))) {
           setPlotVersion((n) => n + 1);
@@ -1529,9 +2234,21 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [],
   );
 
+  const clearFindingFixResult = useCallback((key: string) => {
+    setFindingFixResults((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
   return {
     aiRunState,
     aiResults,
+    findingFixResults,
+    clearFindingFixResult,
+    stubSnapshots,
     aiHistory,
     aiFindings,
     findingMap,
@@ -1561,11 +2278,19 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     hiddenResults,
     hideResult,
     adoptField,
+    adoptFieldWithUndo,
     rejectField,
     adoptPendingEntry,
+    createPendingEntryWithUndo,
+    undoCreatedAiEntry,
+    appendConceptEndingWithUndo,
+    undoBibleChanges,
+    replaceDraft,
+    applyW406,
     runTask,
     rewriteSkeleton,
     adoptBranch,
+    adoptBranchWithUndo,
     adoptDrift,
     runSummarize,
     cancelSummarize,

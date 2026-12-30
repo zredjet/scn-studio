@@ -8,14 +8,17 @@ import {
   useRef,
   useState,
 } from "react";
-import type { FindingRecord } from "../ai/model.ts";
+import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
+import type { FindingRecord, StubDraftSnapshot } from "../ai/model.ts";
 import type {
   AssistData,
   CommentsData,
   EditorSettings,
+  FileChange,
   IrDiagnostic,
   LineComment,
   MergeChoice,
+  PriorLineProvenance,
   SceneInfo,
   SceneSummary,
   ViewMode,
@@ -136,6 +139,29 @@ export interface EditorWorkspaceProps {
   readonly onDismissFinding: (id: string) => void;
   /** T5-07：本文右パネルの 1 クリック AI 支援アダプタ。 */
   readonly editorAi?: EditorAiAdapter;
+  /** Wave 1：指摘 1 クリック修正ドロワー・スタブ下書きリファイン安全置換（T6-05・T6-06、D103）。 */
+  readonly findingFix?: FindingFixAi;
+  readonly stubSnapshots?: ReadonlyMap<string, StubDraftSnapshot>;
+  readonly onReplaceDraft?: (
+    scene: string,
+    body: readonly string[],
+    task: string,
+    model: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  }>;
+  readonly onUndoStoryChanges?: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: undefined,
+    undoOpts?: {
+      readonly restoreStubSnapshot?: StubDraftSnapshot;
+    },
+  ) => Promise<string | null>;
 }
 
 export function EditorWorkspace({
@@ -206,6 +232,10 @@ export function EditorWorkspace({
   onGoToFinding,
   onDismissFinding,
   editorAi,
+  findingFix,
+  stubSnapshots,
+  onReplaceDraft,
+  onUndoStoryChanges,
 }: EditorWorkspaceProps) {
   const [selection, setSelection] = useState<EditorSelectionSnapshot | null>(
     null,
@@ -502,6 +532,11 @@ export function EditorWorkspace({
           appliedInlineKeys={appliedInlineKeys}
           inlineFeedback={inlineFeedback}
           onSetInlineFeedback={setInlineFeedback}
+          findingFix={findingFix}
+          composing={composing}
+          stubSnapshots={stubSnapshots}
+          onReplaceDraft={onReplaceDraft}
+          onUndoStoryChanges={onUndoStoryChanges}
           miniStage={
             currentFile === null
               ? undefined

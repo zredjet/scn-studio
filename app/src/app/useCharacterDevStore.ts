@@ -55,6 +55,7 @@ export interface ImpactFindingUndoState {
 export interface UseCharacterDevStoreOptions {
   readonly projectRoot: string | null;
   readonly openSeq: number;
+  readonly sessionId?: number | null;
   readonly onResetDecisions: (decisionKeys: readonly string[]) => void;
   readonly onSettingsWritten: (
     written: {
@@ -153,6 +154,7 @@ export interface CharacterDevStore {
 export function useCharacterDevStore({
   projectRoot,
   openSeq,
+  sessionId = null,
   onResetDecisions,
   onSettingsWritten,
   onIdeasWritten,
@@ -160,6 +162,8 @@ export function useCharacterDevStore({
   const sessionKey = `${projectRoot ?? ""}\u0000${openSeq}`;
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
 
   const [draftsByEntry, setDraftsByEntry] = useState<
     Readonly<Record<string, CharacterDevDraft>>
@@ -442,6 +446,7 @@ export function useCharacterDevStore({
               seen,
               taskId,
               model,
+              sessionIdRef.current,
             );
             if (sessionKeyRef.current !== capturedSession) {
               resolve({
@@ -615,6 +620,7 @@ export function useCharacterDevStore({
             const restored = await restoreBibleFiles(
               top.changes,
               top.priorProvenance,
+              sessionIdRef.current,
             );
             if (sessionKeyRef.current !== capturedSession) {
               resolve({

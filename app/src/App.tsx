@@ -23,7 +23,7 @@ import {
   withoutConflict,
   withoutFiles,
 } from "./app/helpers.ts";
-import { useAiAdapters } from "./app/useAiAdapters.ts";
+import { composeFindingFixAi, useAiAdapters } from "./app/useAiAdapters.ts";
 import { useAiConnections } from "./app/useAiConnections.ts";
 import { useAiWorkflow } from "./app/useAiWorkflow.ts";
 import { useCharacterDevStore } from "./app/useCharacterDevStore.ts";
@@ -639,6 +639,8 @@ export function App() {
     aiAutoRun: aiWork.aiAutoRun,
     summarizeRun: aiWork.summarizeRun,
     aiResults: aiWork.aiResults,
+    findingFixResults: aiWork.findingFixResults,
+    clearFindingFixResult: aiWork.clearFindingFixResult,
     aiFindings: aiWork.aiFindings,
     hiddenResults: aiWork.hiddenResults,
     ideaHidden: aiWork.ideaHidden,
@@ -654,6 +656,7 @@ export function App() {
   const characterDevStore = useCharacterDevStore({
     projectRoot,
     openSeq,
+    sessionId: project?.sessionId ?? null,
     onResetDecisions: aiAdapters.characterDevAi.onResetDecisions,
     onSettingsWritten,
     onIdeasWritten: useCallback(() => setIdeasVersion((v) => v + 1), []),
@@ -704,6 +707,61 @@ export function App() {
       characterDevStore.setImpactFindingUndo,
       characterDevStore.adoptBatch,
       characterDevStore.undoChanges,
+    ],
+  );
+
+  // Wave 1（T6-06、D103）：全画面の指摘カード＆検証診断共通の修正ドロワーアダプタ。
+  const findingFixAi = useMemo(
+    () =>
+      composeFindingFixAi({
+        runnerAi: aiAdapters.findingFixRunnerAi,
+        savedVersion,
+        settingsVersion,
+        sessionId: project?.sessionId ?? null,
+        getCurrentSessionId: () => latest.current.project?.sessionId ?? null,
+        scenes: project?.summary.scenes ?? [],
+        rejectedProposals: aiWork.rejectedProposals,
+        onToggleRejectProposal: aiWork.toggleReject,
+        onGoToProposal: aiWork.goToProposal,
+        fieldDecisions: aiWork.fieldDecisions,
+        onRejectField: aiWork.rejectField,
+        branchHidden: aiWork.branchHidden,
+        onRejectBranch: (key) =>
+          aiWork.setBranchHidden((h) => new Set(h).add(key)),
+        onAdoptSceneProposals: aiWork.adoptWithChanges,
+        onAdoptBranch: aiWork.adoptBranchWithUndo,
+        onAdoptField: aiWork.adoptFieldWithUndo,
+        onAppendEnding: aiWork.appendConceptEndingWithUndo,
+        onCreateEntry: aiWork.createPendingEntryWithUndo,
+        onPlotWritten: () => setPlotVersion((v) => v + 1),
+        onSettingsWritten,
+        setSettingsVersion,
+        restoreStoryChanges: aiWork.restoreStoryChanges,
+        undoBibleChanges: aiWork.undoBibleChanges,
+        undoCreatedAiEntry: aiWork.undoCreatedAiEntry,
+      }),
+    [
+      aiAdapters.findingFixRunnerAi,
+      savedVersion,
+      settingsVersion,
+      project?.sessionId,
+      project?.summary.scenes,
+      aiWork.rejectedProposals,
+      aiWork.toggleReject,
+      aiWork.goToProposal,
+      aiWork.fieldDecisions,
+      aiWork.rejectField,
+      aiWork.branchHidden,
+      aiWork.setBranchHidden,
+      aiWork.adoptWithChanges,
+      aiWork.adoptBranchWithUndo,
+      aiWork.adoptFieldWithUndo,
+      aiWork.appendConceptEndingWithUndo,
+      aiWork.createPendingEntryWithUndo,
+      onSettingsWritten,
+      aiWork.restoreStoryChanges,
+      aiWork.undoBibleChanges,
+      aiWork.undoCreatedAiEntry,
     ],
   );
 
@@ -1564,6 +1622,10 @@ export function App() {
                       onGoToFinding={aiWork.goToFinding}
                       onDismissFinding={aiWork.dismissFinding}
                       editorAi={aiAdapters.editorAi}
+                      findingFix={findingFixAi}
+                      stubSnapshots={aiWork.stubSnapshots}
+                      onReplaceDraft={aiWork.replaceDraft}
+                      onUndoStoryChanges={aiWork.restoreStoryChanges}
                     />
                     {(screen === "flow" || visited.has("flow")) && (
                       <section
@@ -1574,6 +1636,7 @@ export function App() {
                         <KeepAlive active={screen === "flow"}>
                           <SceneGraph
                             projectRoot={project.root}
+                            sessionId={project.sessionId}
                             summary={project.summary}
                             checks={project.checks}
                             level={flowLevel}
@@ -1594,6 +1657,7 @@ export function App() {
                             plotVersion={plotVersion}
                             shown={shownCount}
                             plotAi={aiAdapters.plotAi}
+                            findingFix={findingFixAi}
                             focusSynopsis={plotFocusSynopsis}
                             onOpen={selectScene}
                             onOpenAt={(file, span) => goTo(file, span[0])}
@@ -1647,6 +1711,7 @@ export function App() {
                             settingsVersion={settingsVersion}
                             ideasVersion={ideasVersion}
                             aiFields={aiConn.aiFieldMap}
+                            findingFix={findingFixAi}
                             onWritten={onSettingsWritten}
                             onStoryWritten={session.onStoryWritten}
                             onOpenLocation={openFromSettings}
@@ -2047,6 +2112,7 @@ export function App() {
                             }}
                             workbench={{
                               summary: project.summary,
+                              sessionId: project.sessionId,
                               dirtyChapters: dirty,
                               settingsVersion,
                               plotVersion,
@@ -2095,6 +2161,10 @@ export function App() {
                                 session.selectScreen("concept"),
                               onOpenFlow: () => session.selectScreen("flow"),
                             }}
+                            findingFix={findingFixAi}
+                            stubSnapshots={aiWork.stubSnapshots}
+                            onReplaceDraft={aiWork.replaceDraft}
+                            onUndoStoryChanges={aiWork.restoreStoryChanges}
                           />
                         </KeepAlive>
                       </section>
@@ -2211,6 +2281,9 @@ export function App() {
                               at: stage2Ctrl.stage2At,
                               onRun: stage2Ctrl.runStage2,
                             }}
+                            sessionKey={`${project.root}\u0000${openSeq}`}
+                            findingFix={findingFixAi}
+                            onApplyW406={aiWork.applyW406}
                           />
                         </KeepAlive>
                       </section>

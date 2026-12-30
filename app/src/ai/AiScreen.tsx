@@ -22,7 +22,11 @@ import type {
   EntryDraft,
   FieldProposal,
   FieldsWritten,
+  FileChange,
+  FindingFixHint,
   IrDiagnostic,
+  PriorLineProvenance,
+  RefineRequest,
   SceneSummary,
   Summary,
 } from "../core/types.ts";
@@ -38,6 +42,8 @@ import {
   FieldProposals,
   PendingEntriesPanel,
 } from "./FieldProposals.tsx";
+import { type FindingFixAi, FindingFixDrawer } from "./FindingFixDrawer.tsx";
+import { optionsForAiFinding } from "./findingFix.ts";
 import {
   AUTO_REPAIR_CONFIRM_NOTE,
   type AutoRun,
@@ -51,6 +57,7 @@ import {
   globalConnectionOptions,
   groupTasks,
   type HistoryEntry,
+  isNormalRun,
   isSkeleton,
   LEVEL_LABEL,
   needsCloudConfirm,
@@ -66,15 +73,24 @@ import {
   SEVERITY_LABEL,
   type SkeletonTarget,
   STRUCTURED_NOTE,
+  type StubDraftSnapshot,
   supportsJsonRepair,
+  type TaskRunner,
   taskBlocker,
   trimmedText,
 } from "./model.ts";
 import { PlotWorkbench } from "./PlotWorkbench.tsx";
 import { ProposalPanel } from "./ProposalPanel.tsx";
+import { RefineBar } from "./RefineBar.tsx";
+import {
+  draftLinesRefineOptions,
+  proposalsRefineOptions,
+} from "./refineFormat.ts";
+import { StreamingPreview } from "./StreamingPreview.tsx";
 import { SyncPanel } from "./SyncPanel.tsx";
 import {
   type BoundWorkbenchTasks,
+  standaloneTaskGuide,
   standardNavTarget,
   workbenchKind,
 } from "./workbench.ts";
@@ -123,6 +139,8 @@ interface Props {
     task: string,
     scene: string | null,
     route?: string | null,
+    refine?: RefineRequest | null,
+    fixHint?: FindingFixHint | null,
   ) => Promise<AiPrepared>;
   /**
    * 実行する。`digest` は確かめた送る中身の要約値（クラウドの接続先で要る）。`target` はルートの骨格を書く先
@@ -201,6 +219,7 @@ interface Props {
   /** 2 カラム統合ワークベンチ用のデータとハンドラ（T5-04・D097）。 */
   readonly workbench: {
     readonly summary: Summary;
+    readonly sessionId?: number | null;
     readonly dirtyChapters: ReadonlySet<string>;
     readonly settingsVersion: number;
     readonly plotVersion: number;
@@ -235,6 +254,30 @@ interface Props {
     readonly onOpenConcept: () => void;
     readonly onOpenFlow: () => void;
   };
+  /** Wave 1：指摘カード 1 クリック修正ドロワー・スタブ下書きリファイン安全置換（T6-05・T6-06、D103）。 */
+  readonly findingFix?: FindingFixAi;
+  readonly draftReplaceBlockedReason?: string | null;
+  readonly stubSnapshots?: ReadonlyMap<string, StubDraftSnapshot>;
+  readonly onReplaceDraft?: (
+    scene: string,
+    body: readonly string[],
+    task: string,
+    model: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  }>;
+  readonly onUndoStoryChanges?: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: undefined,
+    undoOpts?: {
+      readonly restoreStubSnapshot?: StubDraftSnapshot;
+    },
+  ) => Promise<string | null>;
 }
 
 export function AiScreen({
@@ -284,6 +327,11 @@ export function AiScreen({
   onRewriteSkeleton,
   plot,
   workbench,
+  findingFix,
+  draftReplaceBlockedReason = null,
+  stubSnapshots,
+  onReplaceDraft,
+  onUndoStoryChanges,
 }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   /** 開いている提案ファイル（選んでいればタスクの代わりに出す）。 */
@@ -301,6 +349,18 @@ export function AiScreen({
   const [route, setRoute] = useState("");
   const [chapter, setChapter] = useState(plot.chapters[0] ?? "");
   const [newChapter, setNewChapter] = useState("");
+  const [draftReplaceBusy, setDraftReplaceBusy] = useState(false);
+  const [draftFeedback, setDraftFeedback] = useState<{
+    readonly ok: boolean;
+    readonly message: string;
+  } | null>(null);
+  const [draftUndo, setDraftUndo] = useState<{
+    readonly sceneId: string | null;
+    readonly run: number;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  } | null>(null);
   /** 今のタスクと対象（見る中身の応答が、頼んだ後に変わっていたら捨てる）。 */
   const current = useRef("");
   const prepareSeq = useRef(0);
@@ -330,6 +390,8 @@ export function AiScreen({
     setPrepareError(null);
     setConfirming(false);
     setPreparing(false);
+    setDraftFeedback(null);
+    setDraftUndo(null);
   }, [info?.task.id, scene, route, currentDestination, currentMustConfirm]);
 
   if (tasks === null) {
@@ -378,7 +440,7 @@ export function AiScreen({
   const taskBlocked = taskBlocker(info);
   const connectionBlocked = connectionBlocker(info);
   const isRunning = running !== null;
-  const thisRunning = running?.task === task.id;
+  const thisRunning = isNormalRun(running) && running?.task === task.id;
   const rawResult = results.get(task.id);
   // エディタ右パネルの選択範囲言い換え（line:"selection" 等）は AI 画面のシーン全体 ProposalPanel へ混ぜない。
   const result =
@@ -419,8 +481,40 @@ export function AiScreen({
       : findings.filter((f) => f.run === result.run && f.task === task.id);
   const kind = workbenchKind(task, workbench.boundTasks);
   const navTarget = standardNavTarget(task);
+  const standaloneGuide = standaloneTaskGuide(task);
   const selectedSceneSummary =
     scene === null ? undefined : scenes.find((s) => s.id === scene);
+  const standardTaskRunner: TaskRunner = {
+    info,
+    running: thisRunning ? running : null,
+    connections,
+    activeConnection,
+    onChooseConnection,
+    onPrepare: (taskId, sc, extra) =>
+      onPrepare(
+        taskId,
+        sc,
+        skeletonTarget?.route ?? null,
+        extra?.refine ?? null,
+        extra?.fixHint ?? null,
+      ),
+    onRun: (i, sc, digest, extra) =>
+      onRun(i, sc, digest, {
+        route: skeletonTarget?.route ?? null,
+        file: skeletonTarget?.file ?? null,
+        newChapter: skeletonTarget?.newChapter ?? null,
+        preview: false,
+        refine: extra?.refine ?? null,
+        fixHint: extra?.fixHint ?? null,
+        writePolicy:
+          extra?.writePolicy ??
+          (extra?.refine != null || extra?.fixHint != null
+            ? "propose"
+            : undefined),
+        origin: extra?.origin,
+      }),
+    onCancel,
+  };
 
   return (
     <div className="ai-screen-body">
@@ -744,6 +838,7 @@ export function AiScreen({
             ) : kind === "plot" ? (
               <PlotWorkbench
                 summary={workbench.summary}
+                sessionId={workbench.sessionId}
                 chapters={plot.chapters}
                 dirtyChapters={workbench.dirtyChapters}
                 plotVersion={workbench.plotVersion}
@@ -756,6 +851,7 @@ export function AiScreen({
                 onStoryWritten={workbench.onStoryWritten}
                 onOpenScene={workbench.onOpenScene}
                 onOpenPlot={workbench.onOpenPlot}
+                findingFix={findingFix}
               />
             ) : kind === "brainstorm" ? (
               <div className="ai-workbench">
@@ -928,6 +1024,9 @@ export function AiScreen({
                     </p>
                   </div>
                 )}
+                {standaloneGuide !== null && (
+                  <p className="notice">{standaloneGuide}</p>
+                )}
                 <div className="ai-run-actions">
                   {thisRunning ? (
                     <>
@@ -948,6 +1047,7 @@ export function AiScreen({
                       className="btn"
                       disabled={
                         blocked !== null ||
+                        standaloneGuide !== null ||
                         choosing ||
                         isRunning ||
                         confirming ||
@@ -966,7 +1066,7 @@ export function AiScreen({
                         task.output === "impact_findings" ||
                         shown?.assembled.problem != null
                       }
-                      title={blocked ?? undefined}
+                      title={standaloneGuide ?? blocked ?? undefined}
                       onClick={() => {
                         if (mustConfirm) {
                           setConfirming(true);
@@ -982,6 +1082,7 @@ export function AiScreen({
                     type="button"
                     className="btn btn-sm"
                     disabled={
+                      standaloneGuide !== null ||
                       choosing ||
                       preparing ||
                       (sceneNeeded && scene === null) ||
@@ -1005,6 +1106,10 @@ export function AiScreen({
                     </span>
                   )}
                 </div>
+                <StreamingPreview
+                  running={thisRunning ? running : null}
+                  output={task.output}
+                />
                 {prepareError !== null && (
                   <p className="notice notice-warn">{prepareError}</p>
                 )}
@@ -1178,23 +1283,213 @@ export function AiScreen({
                             </div>
                           ))}
                         {task.output === "diff" && (
-                          <ProposalPanel
-                            set={{
-                              id: `run-${result.run}`,
-                              label: task.name,
-                              task: task.id,
-                              model: result.model,
-                              proposals: result.proposals,
-                            }}
-                            version={textVersion}
-                            onAdopt={onAdopt}
-                            onGoTo={onGoToProposal}
-                            rejected={
-                              rejected.get(`run-${result.run}`) ?? NO_REJECTED
-                            }
-                            onToggleReject={onToggleReject}
-                          />
+                          <>
+                            <ProposalPanel
+                              set={{
+                                id: `run-${result.run}`,
+                                label: task.name,
+                                task: task.id,
+                                model: result.model,
+                                proposals: result.proposals,
+                              }}
+                              version={textVersion}
+                              onAdopt={onAdopt}
+                              onGoTo={onGoToProposal}
+                              rejected={
+                                rejected.get(`run-${result.run}`) ?? NO_REJECTED
+                              }
+                              onToggleReject={onToggleReject}
+                            />
+                            {result.proposals.length > 0 && (
+                              <RefineBar
+                                runner={standardTaskRunner}
+                                scene={result.scene}
+                                baseRequestKey={`${task.id}:${result.scene ?? ""}`}
+                                options={proposalsRefineOptions(
+                                  result.proposals,
+                                )}
+                                refineError={result.refineError ?? null}
+                                disabledReason={
+                                  isRunning
+                                    ? "ほかのタスクを実行しています"
+                                    : null
+                                }
+                              />
+                            )}
+                          </>
                         )}
+                        {task.output === "draft" &&
+                          (() => {
+                            const draftLines = result.draftLines ?? [];
+                            const draftOptions =
+                              draftLinesRefineOptions(draftLines);
+                            const draftText = draftLines.join("\n");
+                            const resultScene =
+                              result.scene !== null
+                                ? scenes.find((s) => s.id === result.scene)
+                                : undefined;
+                            const snap =
+                              resultScene !== undefined
+                                ? stubSnapshots?.get(
+                                    `${resultScene.file}\u0000${resultScene.id}`,
+                                  )
+                                : undefined;
+                            if (draftOptions.length === 0) return null;
+                            return (
+                              <>
+                                {draftFeedback !== null && (
+                                  <p
+                                    className={
+                                      draftFeedback.ok
+                                        ? "notice"
+                                        : "notice notice-warn"
+                                    }
+                                  >
+                                    {draftFeedback.message}
+                                  </p>
+                                )}
+                                {result.refined === true && (
+                                  <div className="ai-draft-preview">
+                                    <pre className="char-dev-dialogue-text">
+                                      {draftText}
+                                    </pre>
+                                    <div className="ai-actions">
+                                      {snap !== undefined &&
+                                        onReplaceDraft !== undefined &&
+                                        result.scene !== null && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm btn-primary"
+                                            disabled={
+                                              draftReplaceBusy ||
+                                              draftReplaceBlockedReason !== null
+                                            }
+                                            title={
+                                              draftReplaceBlockedReason ??
+                                              undefined
+                                            }
+                                            onClick={async () => {
+                                              if (
+                                                result.scene === null ||
+                                                draftReplaceBlockedReason !==
+                                                  null
+                                              )
+                                                return;
+                                              setDraftReplaceBusy(true);
+                                              const res = await onReplaceDraft(
+                                                result.scene,
+                                                draftLines,
+                                                task.id,
+                                                result.model,
+                                              );
+                                              setDraftReplaceBusy(false);
+                                              setDraftFeedback({
+                                                ok: res.ok,
+                                                message: res.message,
+                                              });
+                                              if (
+                                                res.ok &&
+                                                res.changes.length > 0
+                                              ) {
+                                                setDraftUndo({
+                                                  sceneId: result.scene,
+                                                  run: result.run,
+                                                  changes: res.changes,
+                                                  priorLineProvenance:
+                                                    res.priorLineProvenance,
+                                                  beforeSnapshot:
+                                                    res.beforeSnapshot,
+                                                });
+                                              }
+                                            }}
+                                          >
+                                            この下書きで置き換える
+                                          </button>
+                                        )}
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => {
+                                          void navigator.clipboard
+                                            ?.writeText(draftText)
+                                            .then(() =>
+                                              setDraftFeedback({
+                                                ok: true,
+                                                message:
+                                                  "リファイン案をコピーしました",
+                                              }),
+                                            );
+                                        }}
+                                      >
+                                        コピー
+                                      </button>
+                                      {draftUndo !== null &&
+                                        draftUndo.sceneId === result.scene &&
+                                        draftUndo.run === result.run &&
+                                        onUndoStoryChanges !== undefined && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm"
+                                            disabled={
+                                              draftReplaceBusy ||
+                                              draftReplaceBlockedReason !== null
+                                            }
+                                            onClick={async () => {
+                                              setDraftReplaceBusy(true);
+                                              const err =
+                                                await onUndoStoryChanges(
+                                                  draftUndo.changes,
+                                                  draftUndo.priorLineProvenance,
+                                                  undefined,
+                                                  draftUndo.beforeSnapshot !==
+                                                    undefined
+                                                    ? {
+                                                        restoreStubSnapshot:
+                                                          draftUndo.beforeSnapshot,
+                                                      }
+                                                    : undefined,
+                                                );
+                                              setDraftReplaceBusy(false);
+                                              if (err === null) {
+                                                setDraftUndo(null);
+                                                setDraftFeedback({
+                                                  ok: true,
+                                                  message:
+                                                    "下書きの置き換えを元に戻しました",
+                                                });
+                                              } else {
+                                                setDraftFeedback({
+                                                  ok: false,
+                                                  message: err,
+                                                });
+                                              }
+                                            }}
+                                          >
+                                            置き換えを元に戻す
+                                          </button>
+                                        )}
+                                    </div>
+                                  </div>
+                                )}
+                                <RefineBar
+                                  runner={standardTaskRunner}
+                                  scene={result.scene}
+                                  baseRequestKey={`${task.id}:${result.scene ?? ""}`}
+                                  options={draftOptions}
+                                  stubBaseSceneText={
+                                    snap?.stubBeforeSceneText ?? null
+                                  }
+                                  refineError={result.refineError ?? null}
+                                  disabledReason={
+                                    isRunning
+                                      ? "ほかのタスクを実行しています"
+                                      : null
+                                  }
+                                  placeholder="一言足して下書きを作り直す（例：もう少し緊張感を高める）"
+                                />
+                              </>
+                            );
+                          })()}
                         {task.output === "proposals" && (
                           <BranchProposals
                             result={result}
@@ -1411,6 +1706,31 @@ export function AiScreen({
                                 閉じる
                               </button>
                             </div>
+                            {findingFix !== undefined &&
+                              (() => {
+                                const sceneIdForFinding =
+                                  r.finding.scene ?? result.scene;
+                                const findingSceneSummary =
+                                  sceneIdForFinding === null
+                                    ? null
+                                    : (scenes.find(
+                                        (s) => s.id === sceneIdForFinding,
+                                      ) ?? null);
+                                const fixPlan = optionsForAiFinding({
+                                  task: r.task,
+                                  finding: r.finding,
+                                  sceneSummary: findingSceneSummary,
+                                });
+                                return (
+                                  <FindingFixDrawer
+                                    findingKey={`ai:${r.id}`}
+                                    originKind="finding_fix"
+                                    options={fixPlan.options}
+                                    blockedReason={fixPlan.blockedReason}
+                                    fixAi={findingFix}
+                                  />
+                                );
+                              })()}
                           </div>
                         ))}
                         {result.unread.length > 0 && (

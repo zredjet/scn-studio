@@ -11,13 +11,24 @@ import {
   useRef,
   useState,
 } from "react";
-import { type FindingRecord, SEVERITY_LABEL } from "../ai/model.ts";
+import {
+  type FindingFixAi,
+  FindingFixDrawer,
+} from "../ai/FindingFixDrawer.tsx";
+import { optionsForAiFinding } from "../ai/findingFix.ts";
+import {
+  type FindingRecord,
+  SEVERITY_LABEL,
+  type StubDraftSnapshot,
+} from "../ai/model.ts";
 import { CheckList } from "../check/CheckList.tsx";
 import type {
   AssistData,
   Bracket,
   CommentsData,
+  FileChange,
   IrDiagnostic,
+  PriorLineProvenance,
   SceneInfo,
   SceneSummary,
 } from "../core/types.ts";
@@ -95,6 +106,30 @@ interface Props {
   readonly onSetInlineFeedback?: (
     feedback: { readonly ok: boolean; readonly message: string } | null,
   ) => void;
+  /** Wave 1：指摘カードからの 1 クリック修正ドロワー・スタブ下書きリファイン安全置換。 */
+  readonly findingFix?: FindingFixAi;
+  readonly composing?: boolean;
+  readonly stubSnapshots?: ReadonlyMap<string, StubDraftSnapshot>;
+  readonly onReplaceDraft?: (
+    scene: string,
+    body: readonly string[],
+    task: string,
+    model: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+    readonly priorLineProvenance: readonly PriorLineProvenance[];
+    readonly beforeSnapshot?: StubDraftSnapshot;
+  }>;
+  readonly onUndoStoryChanges?: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: undefined,
+    undoOpts?: {
+      readonly restoreStubSnapshot?: StubDraftSnapshot;
+    },
+  ) => Promise<string | null>;
   /** T5-10：エディタ連動ミニライブステージ用。 */
   readonly miniStage?: {
     readonly openSeq: number;
@@ -167,6 +202,11 @@ export function ContextPanel({
   appliedInlineKeys,
   inlineFeedback = null,
   onSetInlineFeedback,
+  findingFix,
+  composing = false,
+  stubSnapshots,
+  onReplaceDraft,
+  onUndoStoryChanges,
   miniStage,
   lineNotes,
 }: Props) {
@@ -417,6 +457,23 @@ export function ContextPanel({
                   閉じる
                 </button>
               </div>
+              {findingFix !== undefined &&
+                (() => {
+                  const fixPlan = optionsForAiFinding({
+                    task: r.task,
+                    finding: r.finding,
+                    sceneSummary: currentSceneSummary,
+                  });
+                  return (
+                    <FindingFixDrawer
+                      findingKey={`ctx:${r.id}`}
+                      originKind="finding_fix"
+                      options={fixPlan.options}
+                      blockedReason={fixPlan.blockedReason}
+                      fixAi={findingFix}
+                    />
+                  );
+                })()}
             </div>
           ))}
         </section>
@@ -539,6 +596,11 @@ export function ContextPanel({
                     appliedKeys={appliedInlineKeys}
                     editFeedback={inlineFeedback}
                     onSetEditFeedback={onSetInlineFeedback}
+                    findingFix={findingFix}
+                    composing={composing}
+                    stubSnapshots={stubSnapshots}
+                    onReplaceDraft={onReplaceDraft}
+                    onUndoStoryChanges={onUndoStoryChanges}
                   />
                 )}
               </div>

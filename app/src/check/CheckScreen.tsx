@@ -2,12 +2,25 @@
 // シーンごとにまとめた一覧。行ごとに行き先（今ある移り先）。段階1（保存のたび）と段階2（手で）を分けて示す。
 // 右の欄に、選んだ問題の説明・該当の行・直し方（`fixes.ts` の表）。段階2の結果（カバレッジとエンディング）は一覧の下。
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FindingFixAi,
+  FindingFixDrawer,
+} from "../ai/FindingFixDrawer.tsx";
+import {
+  diagnosticKeyOf,
+  optionsForDiagnosticPlan,
+  type PersistentUndoRecord,
+} from "../ai/findingFix.ts";
+import { resolveDiagnosticFix } from "../core/api.ts";
 import type {
+  DiagnosticFixPlan,
+  FileChange,
   IrDiagnostic,
   Playthrough,
   SceneSummary,
   Severity,
+  W406QuickfixMode,
 } from "../core/types.ts";
 import { Icon, type IconName } from "../shell/icons.tsx";
 import {
@@ -52,6 +65,18 @@ interface Props {
     readonly at: string | null;
     readonly onRun: () => void;
   };
+  /** Wave 1：検証診断からの 1 クリック修正案生成・W406 クイックフィックス・永続 Undo バナー（T6-06、D103）。 */
+  readonly sessionKey?: string;
+  readonly findingFix?: FindingFixAi;
+  readonly onApplyW406?: (
+    file: string,
+    span: readonly [number, number],
+    mode: W406QuickfixMode,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+  }>;
 }
 
 const SEVERITIES: readonly {
@@ -70,10 +95,8 @@ const ICON: Readonly<Record<Severity, IconName>> = {
   info: "info",
 };
 
-/** 診断の見分け（一覧の選択とキー）。 */
-function keyOf(d: IrDiagnostic): string {
-  return `${d.code}\u0000${d.file}\u0000${d.span[0]}\u0000${d.span[1]}`;
-}
+/** 診断の見分け（一覧の選択とキー：同一スパンの複数 W806 等も message を含めて区別する）。 */
+const keyOf = diagnosticKeyOf;
 
 export function CheckScreen({
   diagnostics,
@@ -84,10 +107,54 @@ export function CheckScreen({
   onRegister,
   onShowPanel,
   stage2,
+  sessionKey = "",
+  findingFix,
+  onApplyW406,
 }: Props) {
   const [severity, setSeverity] = useState<Severity | null>(null);
   const [grouping, setGrouping] = useState<Grouping>("category");
   const [selected, setSelected] = useState<string | null>(null);
+  /** 採用後に段階1診断が消滅／段階2結果が破棄されても残る上位 Undo スタック（T6-06、D103）。 */
+  const [undoStack, setUndoStack] = useState<readonly PersistentUndoRecord[]>(
+    [],
+  );
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoNotice, setUndoNotice] = useState<{
+    readonly ok: boolean;
+    readonly text: string;
+  } | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const w406UndoSeq = useRef(100_000);
+
+  useEffect(() => {
+    void sessionKey;
+    setUndoStack([]);
+    setUndoNotice(null);
+    setBannerDismissed(false);
+  }, [sessionKey]);
+
+  const pushUndo = (record: PersistentUndoRecord) => {
+    setUndoStack((prev) => [...prev, record]);
+    setUndoNotice({ ok: true, text: `適用しました：${record.label}` });
+    setBannerDismissed(false);
+  };
+
+  const handleTopUndo = async () => {
+    const top = undoStack[undoStack.length - 1];
+    if (top === undefined || findingFix === undefined || undoBusy) return;
+    setUndoBusy(true);
+    setUndoNotice(null);
+    setBannerDismissed(false);
+    const err = await findingFix.onUndoRecord(top);
+    setUndoBusy(false);
+    if (err === null) {
+      setUndoStack((prev) => prev.slice(0, -1));
+      setUndoNotice({ ok: true, text: `元に戻しました：${top.label}` });
+    } else {
+      setUndoNotice({ ok: false, text: err });
+    }
+  };
+  const topUndo = undoStack[undoStack.length - 1] ?? null;
   const counts = countBySeverity(diagnostics);
   const total = counts.error + counts.warning + counts.info;
   const groups = useMemo(
@@ -197,6 +264,44 @@ export function CheckScreen({
             {stage2.error}
           </p>
         )}
+        {!bannerDismissed && (topUndo !== null || undoNotice !== null) && (
+          <div
+            className={
+              undoNotice?.ok === false
+                ? "check-undo-banner notice-warn"
+                : "check-undo-banner"
+            }
+            role={undoNotice?.ok === false ? "alert" : "status"}
+          >
+            <span className="t-small">
+              {undoNotice !== null
+                ? undoNotice.text
+                : `直前の修正を元に戻せます：${topUndo?.label ?? ""}`}
+            </span>
+            <span className="grow" />
+            {topUndo !== null && findingFix !== undefined && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={undoBusy}
+                onClick={() => void handleTopUndo()}
+              >
+                元に戻す（Undo
+                {undoStack.length > 1 ? ` · ${undoStack.length}` : ""}）
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setUndoNotice(null);
+                setBannerDismissed(true);
+              }}
+            >
+              閉じる
+            </button>
+          </div>
+        )}
         <div className="check-scroll">
           {total === 0 ? (
             <p className="empty">問題はありません。</p>
@@ -258,6 +363,10 @@ export function CheckScreen({
             place={place(current)}
             text={textOf(current.file)}
             onOpen={onOpen}
+            findingFix={findingFix}
+            onApplyW406={onApplyW406}
+            onUndoRegistered={pushUndo}
+            nextLocalUndoId={() => ++w406UndoSeq.current}
           />
         )}
       </aside>
@@ -352,16 +461,108 @@ function Detail({
   place,
   text,
   onOpen,
+  findingFix,
+  onApplyW406,
+  onUndoRegistered,
+  nextLocalUndoId,
 }: {
   readonly d: IrDiagnostic;
   readonly files: readonly string[];
   readonly place: string;
   readonly text: string | undefined;
   readonly onOpen: (d: IrDiagnostic) => void;
+  readonly findingFix?: FindingFixAi;
+  readonly onApplyW406?: Props["onApplyW406"];
+  readonly onUndoRegistered?: (record: PersistentUndoRecord) => void;
+  readonly nextLocalUndoId?: () => number;
 }) {
   const info = codeInfo(d.code);
   const destination = destinationOf(d, files);
   const around = contextLines(text, d.span[0]);
+  const [fixPlan, setFixPlan] = useState<DiagnosticFixPlan | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [w406Busy, setW406Busy] = useState(false);
+  const [w406Error, setW406Error] = useState<string | null>(null);
+
+  const diagKey = diagnosticKeyOf(d);
+  const spanStart = d.span[0];
+  const spanEnd = d.span[1];
+  const hasFindingFix = findingFix !== undefined;
+  const savedVersion = findingFix?.savedVersion ?? 0;
+  const settingsVersion = findingFix?.settingsVersion ?? 0;
+  const lastDiagKeyRef = useRef<string | null>(null);
+
+  // `findingFix` オブジェクト参照はストリーミング 100ms 進捗ごとに再生成されるため依存に含めない
+  // （含めると毎フレーム resolveDiagnosticFix が再実行され FindingFixDrawer がアンマウントされる）。
+  useEffect(() => {
+    void savedVersion;
+    void settingsVersion;
+    if (!hasFindingFix) {
+      setFixPlan(null);
+      setPlanLoading(false);
+      lastDiagKeyRef.current = null;
+      return;
+    }
+    const diagChanged = lastDiagKeyRef.current !== diagKey;
+    lastDiagKeyRef.current = diagKey;
+    if (diagChanged) {
+      setFixPlan(null);
+    }
+    let live = true;
+    setPlanLoading(true);
+    setW406Error(null);
+    resolveDiagnosticFix(d.code, d.file, [spanStart, spanEnd], d.message)
+      .then((plan) => {
+        if (live) setFixPlan(plan);
+      })
+      .catch(() => {
+        if (live) setFixPlan(null);
+      })
+      .finally(() => {
+        if (live) setPlanLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    diagKey,
+    hasFindingFix,
+    savedVersion,
+    settingsVersion,
+    d.code,
+    d.file,
+    spanStart,
+    spanEnd,
+    d.message,
+  ]);
+
+  const resolved = useMemo(
+    () => (fixPlan === null ? null : optionsForDiagnosticPlan(d, fixPlan)),
+    [d, fixPlan],
+  );
+
+  const runW406 = async (
+    file: string,
+    span: readonly [number, number],
+    mode: W406QuickfixMode,
+  ) => {
+    if (onApplyW406 === undefined || w406Busy) return;
+    setW406Busy(true);
+    setW406Error(null);
+    const res = await onApplyW406(file, span, mode);
+    setW406Busy(false);
+    if (res.ok && res.changes.length > 0) {
+      onUndoRegistered?.({
+        id: nextLocalUndoId?.() ?? Date.now(),
+        kind: "story",
+        label: res.message,
+        changes: res.changes,
+      });
+    } else if (!res.ok) {
+      setW406Error(res.message);
+    }
+  };
+
   return (
     <>
       <div className="panel-head">
@@ -395,6 +596,69 @@ function Detail({
           </button>
         )}
       </section>
+      {findingFix !== undefined && (
+        <section className="section check-ai-fix" aria-label="1クリック修正">
+          <h3 className="h-label">修正アクション</h3>
+          {planLoading && fixPlan === null && (
+            <p className="t-caption t-3">修正できるか確認しています…</p>
+          )}
+          {resolved?.w406Action != null && (
+            <div className="check-w406-box">
+              <p className="t-caption t-2">
+                全角記号「{resolved.w406Action.symbol}」を LLM
+                を呼ばずに確定的に直します。
+              </p>
+              {w406Error !== null && (
+                <p className="notice notice-warn">{w406Error}</p>
+              )}
+              <div className="ai-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={w406Busy}
+                  title={resolved.w406Action.halfwidth_preview}
+                  onClick={() => {
+                    const act = resolved.w406Action;
+                    if (act !== null) {
+                      void runW406(act.file, act.span, "halfwidth");
+                    }
+                  }}
+                >
+                  半角にする
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={w406Busy}
+                  title={resolved.w406Action.escape_preview}
+                  onClick={() => {
+                    const act = resolved.w406Action;
+                    if (act !== null) {
+                      void runW406(act.file, act.span, "escape");
+                    }
+                  }}
+                >
+                  \ で地の文のまま
+                </button>
+              </div>
+            </div>
+          )}
+          {resolved !== null &&
+            (resolved.options.length > 0 ||
+              resolved.blockedReason !== null) && (
+              <FindingFixDrawer
+                key={fixPlan?.identity ?? diagKey}
+                findingKey={`diag:${fixPlan?.identity ?? diagKey}`}
+                originKind="diagnostic_fix"
+                options={resolved.options}
+                blockedReason={resolved.blockedReason}
+                fixAi={findingFix}
+                defaultOpen={true}
+                onUndoRegistered={onUndoRegistered}
+              />
+            )}
+        </section>
+      )}
       {info.fixes.length > 0 && (
         <section className="section" aria-label="直し方">
           <h3 className="h-label">直し方</h3>
