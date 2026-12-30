@@ -47,6 +47,7 @@ mod ai_plot;
 mod ai_proposal;
 mod ai_run;
 mod ai_wave0;
+mod ai_wave1;
 mod analyze;
 mod assets;
 mod assist;

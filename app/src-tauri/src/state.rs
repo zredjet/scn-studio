@@ -143,6 +143,20 @@ pub(crate) fn verify_workspace_session(
     Ok(())
 }
 
+/// 呼び出し元が期待する作品セッション ID を必須で検証する（Wave 1 新規変更コマンド用。T6-05・T6-06、D103）。
+pub(crate) fn verify_workspace_session_required(
+    state: &AppState,
+    expected: Option<u64>,
+) -> Result<(), String> {
+    let Some(expected_id) = expected else {
+        return Err(
+            "作品セッション ID が指定されていないため操作を中止しました（画面を更新してからやり直してください）"
+                .to_owned(),
+        );
+    };
+    verify_workspace_session(state, Some(expected_id))
+}
+
 /// 指定ウィンドウが開始した進行中の AI 実行をすべて取り消す（別ウィンドウ閉鎖・作品切替時）。
 pub(crate) fn cancel_runs_for_window(state: &AppState, owner: &str) {
     if let Ok(mut slot) = state.ai_cancel.lock() {

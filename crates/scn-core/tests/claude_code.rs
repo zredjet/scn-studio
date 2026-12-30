@@ -337,11 +337,17 @@ fn whole_reply_without_deltas(cli: &Path) {
     mode(cli, "whole");
     let (result, received) = call(&connection(cli));
     let done = result.unwrap();
-    // 考えた中身（<think>）は本文から除き、トークン数が無ければ見積もる。
+    // 考えた中身（<think>）は本文から除き、ストリーム通知でも思考と本文を分離し、トークン数が無ければ見積もる（T6-05）。
     assert_eq!(done.text, "まとめて");
     assert_eq!(done.thinking_chars, 4);
     assert!(done.usage.estimated);
-    assert_eq!(received.len(), 1);
+    let streamed_text: String = received
+        .iter()
+        .filter(|(thinking, _)| !*thinking)
+        .map(|(_, s)| s.as_str())
+        .collect();
+    assert_eq!(streamed_text, "まとめて");
+    assert!(received.iter().any(|(thinking, _)| *thinking));
 }
 
 fn login_and_crash_errors(cli: &Path) {

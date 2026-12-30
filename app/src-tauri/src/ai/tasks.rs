@@ -68,6 +68,7 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
                     "allowed": c.allowed,
                     "confirm_before_send": c.confirm_before_send,
                     "context_tokens": c.context_tokens,
+                    "output_tokens": c.budget().output(),
                 })),
                 "connection_problem": conn.err(),
                 // 自律は章を選んで `ai_auto` で実行する（T3-9）。
@@ -135,9 +136,20 @@ pub(crate) fn set_ai_task_connection(
     })
 }
 
-/// タスクの定義（組み込み26タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093、D095、D096）。
+/// タスクの定義（組み込み29タスクも自動補完する。破損した `ai/*.yaml` は組み込みで置き換えない。T3-10、D093、D095、D096、D103）。
 pub(super) fn task_for(
     project: &Project,
+    task: &str,
+    route: Option<&str>,
+    scene: Option<&str>,
+) -> Result<ai::AiTask, String> {
+    task_for_with_ir(project, None, task, route, scene)
+}
+
+/// 解析済み `Ir` を共有してタスク定義と構造化依頼を解決する（`finding_fix_scene` 対応。T6-06、D103）。
+pub(super) fn task_for_with_ir(
+    project: &Project,
+    ir: Option<&scn_core::Ir>,
     task: &str,
     route: Option<&str>,
     scene: Option<&str>,
@@ -152,6 +164,32 @@ pub(super) fn task_for(
         .iter()
         .find(|t| t.id == task)
         .ok_or_else(|| format!("ai/{task}.yaml がありません"))?;
+    // 指摘・診断からのシーン修正案（T6-06、D103）：上書き定義で output が変わっていても必ず専用検証を通す。
+    if definition.id == "finding_fix_scene" {
+        if definition.output != ai::TaskOutput::Diff {
+            return Err("finding_fix_scene の定義は output: diff である必要があります".to_owned());
+        }
+        let Some(r) = route.map(str::trim).filter(|r| !r.is_empty()) else {
+            return Err("指摘・診断からの修正依頼を指定してください".to_owned());
+        };
+        let request: ai::FindingFixSceneRequest =
+            serde_json::from_str(r).map_err(|e| format!("指摘修正案の依頼を読めません：{e}"))?;
+        if let Some(sc) = scene.map(str::trim).filter(|s| !s.is_empty())
+            && request.scene.trim() != sc
+        {
+            return Err(format!(
+                "実行対象のシーン（{sc}）と依頼のシーン（{}）が一致しません",
+                request.scene.trim()
+            ));
+        }
+        return match ir {
+            Some(ir) => ai::with_finding_fix_scene_request(definition, project, ir, &request),
+            None => {
+                let computed = analyze(project);
+                ai::with_finding_fix_scene_request(definition, project, &computed, &request)
+            }
+        };
+    }
     // ネタ出しでは、方向性と数（JSON。T4-29）。書いていなければ既定の数で頼む。
     if definition.output == ai::TaskOutput::IdeaCandidates {
         let request: ai::IdeaRequest = route
@@ -265,6 +303,12 @@ pub(super) fn task_for(
                 }
                 return ai::with_impact_fix_scene_request(definition, project, &request);
             }
+            if kind == Some("finding_fix_scene") {
+                return Err(
+                    "指摘・診断からの修正依頼は finding_fix_scene タスクでのみ実行できます"
+                        .to_owned(),
+                );
+            }
             if kind == Some("rephrase_selection") {
                 let request: ai::RephraseSelectionRequest = serde_json::from_value(parsed_val)
                     .map_err(|e| format!("言い換えの依頼を読めません：{e}"))?;
@@ -286,12 +330,43 @@ pub(super) fn task_for(
     })
 }
 
+/// `ai_prepare` と `ai_run` で共通のタスク解決パイプライン（`task_for` → `apply_fix_hint` → `apply_refine`）。
+/// 常に同一順序・同一予算で組み立てることで `content_digest` を 100% 一致させる（T6-05・T6-06、D103）。
+#[allow(clippy::too_many_arguments)]
+fn resolve_prepared_task(
+    project: &Project,
+    ir: &scn_core::Ir,
+    sources: &ai::ContextSources,
+    task: &str,
+    route: Option<&str>,
+    scene: Option<&str>,
+    fix_hint: Option<&ai::FindingFixHint>,
+    refine: Option<&ai::RefineRequest>,
+    machine: &ai::MachineSettings,
+) -> Result<(ai::AiTask, ai::Connection), String> {
+    let base = task_for_with_ir(project, Some(ir), task, route, scene)?;
+    let conn = task_connection(project, machine, &base)?;
+    let budget = conn.budget();
+    let input_limit = budget.context_tokens.saturating_sub(budget.output()) as usize;
+    let mut prepared = base;
+    if let Some(hint) = fix_hint {
+        prepared = ai::apply_fix_hint(&prepared, project, ir, Some(sources), hint)?;
+    }
+    if let Some(ref_req) = refine {
+        prepared = ai::apply_refine(&prepared, ref_req, input_limit)?;
+    }
+    Ok((prepared, conn))
+}
+
 /// 実行する前に、組み立てた文脈（送る中身と見積もり）を見る。保存していない本文も含む。
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ai_prepare(
     task: String,
     scene: Option<String>,
     route: Option<String>,
+    refine: Option<ai::RefineRequest>,
+    fix_hint: Option<ai::FindingFixHint>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
@@ -301,31 +376,43 @@ pub(crate) fn ai_prepare(
         (workspace.project().clone(), workspace.root().to_owned())
     };
     let machine = read_machine_settings_strict(&app)?;
-    let definition = task_for(&project, &task, route.as_deref(), scene.as_deref())?;
-    let definition = &definition;
-    let conn = task_connection(&project, &machine, definition)?;
     let sources = ai::read_sources(&root);
-    let assembled = thread::scope(|scope| {
+    let (definition, conn, assembled) = thread::scope(|scope| {
         thread::Builder::new()
             .name("ai-context".into())
             .stack_size(ANALYZE_STACK_SIZE)
-            .spawn_scoped(scope, || {
+            .spawn_scoped(scope, || -> Result<_, String> {
                 let ir = analyze(&project);
-                let opts =
-                    ai::AssembleOptions::for_connection(&conn, definition, ai::PrefixMode::Compact);
-                ai::assemble_with_options(
+                let (definition, conn) = resolve_prepared_task(
                     &project,
                     &ir,
                     &sources,
-                    definition,
+                    &task,
+                    route.as_deref(),
+                    scene.as_deref(),
+                    fix_hint.as_ref(),
+                    refine.as_ref(),
+                    &machine,
+                )?;
+                let opts = ai::AssembleOptions::for_connection(
+                    &conn,
+                    &definition,
+                    ai::PrefixMode::Compact,
+                );
+                let assembled = ai::assemble_with_options(
+                    &project,
+                    &ir,
+                    &sources,
+                    &definition,
                     scene.as_deref(),
                     conn.budget(),
                     opts,
-                )
+                );
+                Ok((definition, conn, assembled))
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
             .join()
-            .map_err(|_| "文脈の組み立てが途中で止まりました".to_owned())
+            .map_err(|_| "文脈の組み立てが途中で止まりました".to_owned())?
     })?;
     json_response(&json!({
         "digest": ai::content_digest(&conn, &assembled),
@@ -338,16 +425,16 @@ pub(crate) fn ai_prepare(
             "allowed": conn.allowed,
             "confirm_before_send": conn.confirm_before_send,
             // 構造化出力（返す形）を実際に付けて送るか（タスク単位で統一解決。T4-2・D094・D102）。
-            "structured": conn.sends_structured_output_for_task(definition),
+            "structured": conn.sends_structured_output_for_task(&definition),
             // 考える量（T4-28。この端末の上書き。無ければ null）。
             "effort": conn.effort,
         },
     }))
 }
 
-/// AIタスクを実行する（T3-7。今は指摘の段階）。届いた文字の数を `ai-run-progress` で知らせる。シーン要約の
-/// 結果は `.cache/summaries.json` に入れる。`run` は画面が付けた回の番号（取り消しに使う）。`digest` は人が
-/// 確かめた送る中身の要約値（`ai_prepare`）。クラウドの接続先では、組み立て直した中身と同じときだけ送る。
+/// AIタスクを実行する（T3-7。Wave 1 でリファイン・指摘修正・リアルタイム途中表示へ拡張。T6-05・T6-06、D103）。
+/// 受信テキスト・思考状態・自動修復遷移を 100ms 間隔（＋フェーズ切替・終端フラッシュ）で `ai-run-progress` へ送る。
+/// シーン要約の結果は `.cache/summaries.json` に入れる（リファイン・修正時は書き込まない）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_run(
@@ -356,6 +443,8 @@ pub(crate) async fn ai_run(
     route: Option<String>,
     run: u64,
     digest: Option<String>,
+    refine: Option<ai::RefineRequest>,
+    fix_hint: Option<ai::FindingFixHint>,
     window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
@@ -368,21 +457,81 @@ pub(crate) async fn ai_run(
         (workspace.project().clone(), workspace.root().to_owned())
     };
     let machine = read_machine_settings_strict(&app)?;
-    let definition = task_for(&project, &task, route.as_deref(), scene.as_deref())?;
     let emitter = app.clone();
+    let allow_summary_cache = refine.is_none() && fix_hint.is_none();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let conn = task_connection(&project, &machine, &definition)?;
-        let key = key_for(&conn)?;
         thread::Builder::new()
             .name("ai-run".into())
             .stack_size(ANALYZE_STACK_SIZE)
-            .spawn(move || {
+            .spawn(move || -> Result<_, String> {
                 let ir = analyze(&project);
                 let sources = ai::read_sources(&root);
-                let mut received = 0usize;
-                let mut last = std::time::Instant::now();
-                let mut thinking = false;
-                let outcome = ai::run_task(
+                let (definition, conn) = resolve_prepared_task(
+                    &project,
+                    &ir,
+                    &sources,
+                    &task,
+                    route.as_deref(),
+                    scene.as_deref(),
+                    fix_hint.as_ref(),
+                    refine.as_ref(),
+                    &machine,
+                )?;
+                let key = key_for(&conn)?;
+
+                // ストリーミング途中表示のバッチ送出状態（100ms / 1,024 バイト / フェーズ切替 / 終端フラッシュ。D103）。
+                const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+                const FLUSH_BYTES: usize = 1024;
+                let mut seq: u64 = 0;
+                let mut cur_attempt: u32 = 1;
+                let mut cur_phase: Option<ai::StreamPhase> = None;
+                let mut chars: usize = 0;
+                let mut pending_delta = String::new();
+                let mut pending_reset = false;
+                let mut pending_progress = false;
+                let mut last_emit = std::time::Instant::now();
+
+                let emit_event =
+                    |seq: &mut u64,
+                     attempt: u32,
+                     phase: ai::StreamPhase,
+                     chars: usize,
+                     pending_delta: &mut String,
+                     pending_reset: &mut bool,
+                     pending_progress: &mut bool,
+                     last_emit: &mut std::time::Instant| {
+                        *seq += 1;
+                        let phase_str = match phase {
+                            ai::StreamPhase::Thinking => "thinking",
+                            ai::StreamPhase::Text => "text",
+                            ai::StreamPhase::Repairing => "repairing",
+                        };
+                        let delta = if phase == ai::StreamPhase::Text {
+                            std::mem::take(pending_delta)
+                        } else {
+                            pending_delta.clear();
+                            String::new()
+                        };
+                        let reset = std::mem::take(pending_reset);
+                        *pending_progress = false;
+                        let _ = emitter.emit_to(
+                            &owner,
+                            "ai-run-progress",
+                            json!({
+                                "run": run,
+                                "seq": *seq,
+                                "attempt": attempt,
+                                "phase": phase_str,
+                                "chars": chars,
+                                "thinking": phase == ai::StreamPhase::Thinking,
+                                "delta": delta,
+                                "reset": reset,
+                            }),
+                        );
+                        *last_emit = std::time::Instant::now();
+                    };
+
+                let outcome = ai::run_task_with_progress(
                     &project,
                     &ir,
                     &sources,
@@ -392,26 +541,122 @@ pub(crate) async fn ai_run(
                     key.as_deref(),
                     digest.as_deref(),
                     &ai::CallOptions::default(),
+                    ai::RunOptions::default(),
                     &cancel,
-                    &mut |r| {
-                        received += r.text().chars().count();
-                        // 考えている間か（T4-2）。変わったときはすぐ知らせる。
-                        let changed = thinking != r.thinking();
-                        thinking = r.thinking();
-                        if changed || last.elapsed() >= Duration::from_millis(200) {
-                            last = std::time::Instant::now();
-                            let _ = emitter.emit_to(
-                                &owner,
-                                "ai-run-progress",
-                                json!({ "run": run, "chars": received, "thinking": thinking }),
+                    &mut |progress| {
+                        if cancel.load(Ordering::Relaxed) {
+                            pending_delta.clear();
+                            pending_reset = false;
+                            pending_progress = false;
+                            return;
+                        }
+                        let attempt_changed = progress.attempt != cur_attempt;
+                        if attempt_changed {
+                            cur_attempt = progress.attempt;
+                            cur_phase = Some(progress.phase);
+                            chars = progress.text.chars().count();
+                            pending_delta.clear();
+                            if progress.phase == ai::StreamPhase::Text {
+                                pending_delta.push_str(progress.text);
+                            }
+                            pending_reset = true;
+                            emit_event(
+                                &mut seq,
+                                cur_attempt,
+                                progress.phase,
+                                chars,
+                                &mut pending_delta,
+                                &mut pending_reset,
+                                &mut pending_progress,
+                                &mut last_emit,
+                            );
+                            return;
+                        }
+                        if progress.reset {
+                            pending_delta.clear();
+                            cur_phase = Some(progress.phase);
+                            chars = progress.text.chars().count();
+                            if progress.phase == ai::StreamPhase::Text {
+                                pending_delta.push_str(progress.text);
+                            }
+                            pending_reset = true;
+                            emit_event(
+                                &mut seq,
+                                cur_attempt,
+                                progress.phase,
+                                chars,
+                                &mut pending_delta,
+                                &mut pending_reset,
+                                &mut pending_progress,
+                                &mut last_emit,
+                            );
+                            return;
+                        }
+                        let phase_changed = cur_phase != Some(progress.phase);
+                        if phase_changed {
+                            if let Some(prev) = cur_phase
+                                && (pending_progress || !pending_delta.is_empty() || pending_reset)
+                            {
+                                emit_event(
+                                    &mut seq,
+                                    cur_attempt,
+                                    prev,
+                                    chars,
+                                    &mut pending_delta,
+                                    &mut pending_reset,
+                                    &mut pending_progress,
+                                    &mut last_emit,
+                                );
+                            }
+                            cur_phase = Some(progress.phase);
+                        }
+                        if !progress.text.is_empty() || phase_changed {
+                            pending_progress = true;
+                        }
+                        chars += progress.text.chars().count();
+                        if progress.phase == ai::StreamPhase::Text {
+                            pending_delta.push_str(progress.text);
+                        }
+                        if phase_changed
+                            || pending_delta.len() >= FLUSH_BYTES
+                            || last_emit.elapsed() >= FLUSH_INTERVAL
+                        {
+                            emit_event(
+                                &mut seq,
+                                cur_attempt,
+                                progress.phase,
+                                chars,
+                                &mut pending_delta,
+                                &mut pending_reset,
+                                &mut pending_progress,
+                                &mut last_emit,
                             );
                         }
                     },
                 );
-                // シーンの要約は、要約を作った本文のハッシュと一緒にキャッシュへ。取り消した回は書かない。
-                // 実行の間にほかの回が書いたかもしれないので、キャッシュを読み直してから足す。
+
+                // 正常完了直前に未送信バッファ・最終文字数を必ず終端フラッシュする。キャンセル時は破棄する（D103）。
+                if !cancel.load(Ordering::Relaxed)
+                    && outcome.is_ok()
+                    && let Some(phase) = cur_phase
+                    && (pending_progress || !pending_delta.is_empty() || pending_reset)
+                {
+                    emit_event(
+                        &mut seq,
+                        cur_attempt,
+                        phase,
+                        chars,
+                        &mut pending_delta,
+                        &mut pending_reset,
+                        &mut pending_progress,
+                        &mut last_emit,
+                    );
+                }
+
+                // シーンの要約は、要約を作った本文のハッシュと一緒にキャッシュへ。取り消した回・リファイン／修正は書かない。
                 let mut stored = None;
-                if let Ok(outcome) = &outcome
+                if allow_summary_cache
+                    && let Ok(outcome) = &outcome
                     && !cancel.load(Ordering::Relaxed)
                     && let (Some(summary), Some(scene)) = (&outcome.summary, &outcome.scene)
                     && let Some(source) = ai::scene_source(&project, &ir, scene)
@@ -419,11 +664,11 @@ pub(crate) async fn ai_run(
                     let mut fresh = ai::read_sources(&root).summaries;
                     stored = Some(ai::store_summary(&root, &mut fresh, scene, source, summary));
                 }
-                (outcome, stored)
+                Ok((outcome, stored))
             })
             .map_err(|e| format!("実行のスレッドを作れません：{e}"))?
             .join()
-            .map_err(|_| "AIタスクの実行が途中で止まりました".to_owned())
+            .map_err(|_| "AIタスクの実行が途中で止まりました".to_owned())?
     })
     .await
     .map_err(|e| format!("AIタスクを実行できません：{e}"))??;

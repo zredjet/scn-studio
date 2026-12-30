@@ -239,6 +239,21 @@ enum AiCommand {
         /// 変更内容または方針転換の指示（一括見直し・影響範囲スキャンのタスクで）
         #[arg(long)]
         change: Option<String>,
+        /// 指摘・診断の内容（`finding_fix_scene` で使用）
+        #[arg(long)]
+        message: Option<String>,
+        /// 対象の行ID（`finding_fix_scene` で使用。例：k3fg）
+        #[arg(long)]
+        line: Option<String>,
+        /// 診断コード（`finding_fix_scene` で使用。例：W203・I204・W506）
+        #[arg(long)]
+        code: Option<String>,
+        /// 指摘・診断の発生元（`finding_fix_scene` で使用。省くと cli）
+        #[arg(long)]
+        source: Option<String>,
+        /// 指定した 1 行（`--line`）のみに差分範囲を限定する（`finding_fix_scene` で使用）
+        #[arg(long)]
+        strict_line_scope: bool,
         /// JSONで出す
         #[arg(long)]
         json: bool,
@@ -533,19 +548,31 @@ fn run(command: Command) -> Result<u8, CliError> {
                     entry,
                     partner,
                     change,
+                    message,
+                    line,
+                    code,
+                    source,
+                    strict_line_scope,
                     json,
                 },
         } => run_ai_context(
             &project,
             &task,
-            scene.as_deref(),
-            route.as_deref(),
-            entry.as_deref(),
-            partner.as_deref(),
-            change.as_deref(),
-            tokens,
-            output_tokens,
-            json,
+            AiContextArgs {
+                scene: scene.as_deref(),
+                route: route.as_deref(),
+                entry: entry.as_deref(),
+                partner: partner.as_deref(),
+                change: change.as_deref(),
+                message: message.as_deref(),
+                line: line.as_deref(),
+                code: code.as_deref(),
+                source: source.as_deref(),
+                strict_line_scope,
+                tokens,
+                output_tokens,
+                json,
+            },
         ),
         Command::Export {
             what:
@@ -1676,18 +1703,38 @@ struct CliProvenance<'a> {
 /// 標準出力に。実行できない（入りきらない、シーンが要る）ときは終了コード1。
 /// `tokens`・`output_tokens` は `--tokens`・`--output-tokens`（省くと接続先の値）。
 #[allow(clippy::too_many_arguments)]
-fn run_ai_context(
-    dir: &Path,
-    task_id: &str,
-    scene: Option<&str>,
-    route: Option<&str>,
-    entry: Option<&str>,
-    partner: Option<&str>,
-    change: Option<&str>,
+struct AiContextArgs<'a> {
+    scene: Option<&'a str>,
+    route: Option<&'a str>,
+    entry: Option<&'a str>,
+    partner: Option<&'a str>,
+    change: Option<&'a str>,
+    message: Option<&'a str>,
+    line: Option<&'a str>,
+    code: Option<&'a str>,
+    source: Option<&'a str>,
+    strict_line_scope: bool,
     tokens: Option<u64>,
     output_tokens: Option<u64>,
     json: bool,
-) -> Result<u8, CliError> {
+}
+
+fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<u8, CliError> {
+    let AiContextArgs {
+        scene,
+        route,
+        entry,
+        partner,
+        change,
+        message,
+        line,
+        code,
+        source,
+        strict_line_scope,
+        tokens,
+        output_tokens,
+        json,
+    } = args;
     use scn_core::ai;
     let project = load_project(dir).map_err(CliError::Project)?;
     if project.broken_ai_tasks.iter().any(|id| id == task_id) {
@@ -1749,7 +1796,41 @@ fn run_ai_context(
     };
     let ir = analyze(&project);
     let sources = ai::read_sources(dir);
-    let task = &if let Some(entry_path) = entry {
+    let has_finding_flags = message.is_some()
+        || line.is_some()
+        || code.is_some()
+        || source.is_some()
+        || strict_line_scope;
+    let task = &if task.id == "finding_fix_scene" {
+        if entry.is_some() {
+            eprintln!("finding_fix_scene では --entry を使いません");
+        }
+        if partner.is_some() {
+            eprintln!("finding_fix_scene では --partner を使いません");
+        }
+        ai::with_finding_fix_scene_request(
+            task,
+            &project,
+            &ir,
+            &ai::FindingFixSceneRequest {
+                source: source.unwrap_or("cli").to_owned(),
+                scene: scene.unwrap_or_default().to_owned(),
+                line: line.map(str::to_owned),
+                excerpt: None,
+                code: code.map(str::to_owned),
+                message: message.unwrap_or_default().to_owned(),
+                hint: change.map(str::to_owned),
+                strict_line_scope,
+            },
+        )
+        .map_err(CliError::Refused)?
+    } else if let Some(entry_path) = entry {
+        if has_finding_flags {
+            eprintln!(
+                "{} では --message/--line/--code/--source/--strict-line-scope を使いません",
+                task.id
+            );
+        }
         match task.output {
             ai::TaskOutput::FieldCandidates => {
                 let req = if task.id == "character_overhaul" {
@@ -1833,6 +1914,12 @@ fn run_ai_context(
             }
         }
     } else {
+        if has_finding_flags {
+            eprintln!(
+                "{} では --message/--line/--code/--source/--strict-line-scope を使いません",
+                task.id
+            );
+        }
         if partner.is_some() {
             eprintln!("--partner は --entry と一緒に指定します");
         }

@@ -135,8 +135,9 @@ pub(crate) fn write_entries_draft(
     after_settings_write(workspace, to_json(&written, "書いた結果")?)
 }
 
-/// AI の下書きの項目の案を採用する（人の操作。T4-4）。`seen` は案を見せたときの中身。
+/// AI の下書きの項目の案を採用する（人の操作。T4-4。Wave 1 で Undo 用変更・出自も返却。T6-06、D103）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adopt_field_proposal(
     file: String,
     key: String,
@@ -144,28 +145,33 @@ pub(crate) fn adopt_field_proposal(
     seen: String,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
     let edit = workspace
-        .adopt_field_proposal(&file, &key, &value, &seen, &task, &model)
+        .adopt_field_proposal_with_undo(&file, &key, &value, &seen, &task, &model)
         .map_err(|e| e.to_string())?;
     after_settings_write(workspace, to_json(&edit, "書いた結果")?)
 }
 
 /// AI の項目案を1件または複数件まとめて採用する（置き換え・追記・リスト追加。T4-39・T4-40、D095・D096）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adopt_field_proposals(
     file: String,
     items: Vec<FieldAdoptItem>,
     seen: String,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_settings_during_auto(&state, workspace.root(), Some(&file))?;
     let edit = workspace
@@ -174,14 +180,77 @@ pub(crate) fn adopt_field_proposals(
     after_settings_write(workspace, to_json(&edit, "書いた結果")?)
 }
 
+/// 企画書の `endings` 配列末尾へ 1 件だけ安全追記する（W702 用。T6-06、D103）。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_concept_ending(
+    ending_id: String,
+    name: String,
+    intent: String,
+    seen: String,
+    task: String,
+    model: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session_required(&state, expected_session_id)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some("concept.md"))?;
+    let edit = workspace
+        .append_concept_ending(&ending_id, &name, &intent, &seen, &task, &model)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&edit, "追記した結果")?)
+}
+
+/// AI が提案した新規設定DBエントリを 1 件だけ安全作成する（既存衝突は必ず拒否。T6-05・T6-06、D103）。
+#[tauri::command]
+pub(crate) fn create_ai_entry_only(
+    draft: ai::EntryDraft,
+    task: String,
+    model: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session_required(&state, expected_session_id)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), None)?;
+    let created = workspace
+        .create_ai_entry_only(&draft, &task, &model)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, to_json(&created, "作成した結果")?)
+}
+
+/// [`create_ai_entry_only`] で作成した設定DBエントリを 1 手で取り消す（T6-05・T6-06、D103）。
+#[tauri::command]
+pub(crate) fn undo_created_entry(
+    path: String,
+    expected_text: String,
+    prior_provenance: Vec<PriorFieldProvenance>,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session_required(&state, expected_session_id)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
+    workspace
+        .undo_created_entry(&path, &expected_text, &prior_provenance)
+        .map_err(|e| e.to_string())?;
+    after_settings_write(workspace, json!({ "kind": "undone", "path": path }))
+}
+
 /// 設定DBエントリ・企画書への一括採用を `FileChange` ベースで原子的に取り消し、出自も巻き戻す（T4-40、D096）。
 #[tauri::command]
 pub(crate) fn restore_bible_files(
     changes: Vec<FileChange>,
     prior_provenance: Vec<PriorFieldProvenance>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     for change in &changes {
         refuse_settings_during_auto(&state, workspace.root(), Some(&change.path))?;

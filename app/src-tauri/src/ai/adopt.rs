@@ -59,6 +59,7 @@ pub(crate) fn view_proposals(
 /// 提案を採用する（人の操作。T3-8）：`text` を今の本文にして、採用できる行だけを置き換えて保存し、採用した行の
 /// 出自を `ai` として書き足す。`disk` はフロントが知っているディスクの中身（外部の変更を見分ける）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adopt_proposals(
     file: String,
     text: String,
@@ -66,9 +67,11 @@ pub(crate) fn adopt_proposals(
     proposals: Vec<ai::Proposal>,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
     if !workspace.set_buffer(&file, &text) {
@@ -166,15 +169,125 @@ pub(crate) fn write_ai_draft(
     }))
 }
 
-/// AI が書いた結果（T3-10）を、フロントの形にする：保存した本文、行ID、書いた後の検証、表示に要る分。
-fn plot_response(
-    workspace: &Workspace,
-    written: &scn_core::workspace::PlotWritten,
+/// スタブ下書きリファインの安全置換（T6-05、D103）：初回スタブ原文を基準に差し込み直し、Undo 用変更・出自を返す。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replace_ai_draft(
+    file: String,
+    scene: String,
+    stub_before_text: String,
+    expected_current_text: String,
+    expected_written_ids: Vec<String>,
+    body: Vec<String>,
+    task: String,
+    model: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    plot_response_with(workspace, written, &[])
+    let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session_required(&state, expected_session_id)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    let replaced = {
+        let mut generator = locked(&state.generator)?;
+        let generator = generator.get_or_insert_with(LineIdGenerator::new);
+        workspace
+            .replace_ai_draft(
+                &file,
+                &scene,
+                &stub_before_text,
+                &expected_current_text,
+                &expected_written_ids,
+                &body,
+                &task,
+                &model,
+                generator,
+            )
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(reason) = replaced.refused {
+        return json_response(&json!({ "kind": "refused", "reason": reason }));
+    }
+    if let Some(deleted) = replaced.conflict {
+        return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
+    }
+    let Some(saved) = replaced.saved else {
+        return json_response(&json!({ "kind": "refused", "reason": "置き換えられませんでした" }));
+    };
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "text": saved.text,
+        "ids": replaced.ids,
+        "changes": replaced.changes,
+        "prior_provenance": replaced.prior_provenance,
+        "provenance_problem": saved.provenance_problem,
+        "summary": summary,
+        "checks": checks,
+    }))
 }
 
-/// [`plot_response`] に、書いた章の前と後（プロット表示の取り消し。T4-37）を添える。
+/// 検証診断 1 件に対する修正可否・アクション一覧をコアの実解析から解決する（T6-06、D103）。
+#[tauri::command(async)]
+pub(crate) fn resolve_diagnostic_fix(
+    code: String,
+    file: String,
+    span: scn_core::Span,
+    message: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let project = {
+        let mut guard = locked(&state.workspace)?;
+        open_workspace(&mut guard)?.project().clone()
+    };
+    let plan = thread::scope(|scope| {
+        thread::Builder::new()
+            .name("resolve-diag-fix".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                let ir = analyze(&project);
+                ai::resolve_diagnostic_fix(&project, &ir, &code, &file, span, &message)
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "診断修正の解決が途中で止まりました".to_owned())
+    })?;
+    json_response(&to_json(&plan, "診断修正プラン")?)
+}
+
+/// W406（全角記号誤入力）を確定的に 1 クリック修正する（LLM 不要。T6-06、D103）。
+#[tauri::command]
+pub(crate) fn apply_w406_quickfix(
+    file: String,
+    span: scn_core::Span,
+    mode: scn_core::workspace::W406QuickfixMode,
+    expected_text: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session_required(&state, expected_session_id)?;
+    let workspace = open_workspace(&mut guard)?;
+    refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    let applied = workspace
+        .apply_w406_quickfix(&file, span, mode, &expected_text)
+        .map_err(|e| e.to_string())?;
+    let Analyzed {
+        summary, checks, ..
+    } = analyze_summary(workspace.project(), true, None)?;
+    json_response(&json!({
+        "kind": "saved",
+        "file": applied.file,
+        "text": applied.text,
+        "changes": applied.changes,
+        "summary": summary,
+        "checks": checks,
+    }))
+}
+
+/// AI が書いた結果（T3-10）を、フロントの形にし、書いた章の前と後（取り消し用）と行出自を添える。
 fn plot_response_with(
     workspace: &Workspace,
     written: &scn_core::workspace::PlotWritten,
@@ -202,6 +315,7 @@ fn plot_response_with(
         "summary": summary,
         "checks": checks,
         "changes": changes,
+        "prior_line_provenance": written.prior_provenance,
     }))
 }
 
@@ -211,9 +325,11 @@ pub(crate) fn adopt_branch_proposal(
     proposal: ai::BranchProposal,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     let file = analyze(workspace.project())
         .scenes
@@ -228,7 +344,15 @@ pub(crate) fn adopt_branch_proposal(
             .adopt_branch(&proposal, &task, &model, generator)
             .map_err(|e| e.to_string())?
     };
-    plot_response(workspace, &written)
+    let changes = match (&written.written.saved, &written.before_text) {
+        (Some(saved), Some(before)) => vec![FileChange {
+            path: written.file.clone(),
+            before: Some(before.clone()),
+            after: Some(saved.text.clone()),
+        }],
+        _ => Vec::new(),
+    };
+    plot_response_with(workspace, &written, &changes)
 }
 
 /// ルートの骨格を書く（T3-10）：`file` の章（`new_chapter` なら、その名前の新しい章を作って）の末尾に、スタブの
@@ -318,6 +442,7 @@ pub(crate) fn write_plot_draft(
 
 /// あらすじの案を採用する（人の操作。T4-37）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adopt_plot_draft(
     route: Option<String>,
     file: Option<String>,
@@ -325,9 +450,11 @@ pub(crate) fn adopt_plot_draft(
     body: String,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     let written = workspace
         .adopt_plot_draft(

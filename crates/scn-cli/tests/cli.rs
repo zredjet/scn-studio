@@ -2260,3 +2260,74 @@ fn provenance_record_and_script_text_filters() {
     let _ = fs::remove_dir_all(&col_dir);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Phase 6 Wave 1（T6-06、D103）：`scn ai context finding_fix_scene` が `--entry` 無しで動作し、
+/// `--message` / `--line` / `--code` / `--source` / `--strict-line-scope` を厳格に検証する。
+#[test]
+fn ai_context_finding_fix_scene_cli_options() {
+    let dir = repo_root().join("samples/houkago");
+    let ok = scn(
+        &[
+            "ai",
+            "context",
+            "finding_fix_scene",
+            ".",
+            "--scene",
+            "s012",
+            "--line",
+            "^k3f9",
+            "--code",
+            "W203",
+            "--source",
+            "check:W203",
+            "--message",
+            "台詞が3行を超えています",
+            "--strict-line-scope",
+            "--json",
+        ],
+        &dir,
+    );
+    assert_eq!(ok.code, SUCCESS, "stderr={}", ok.stderr);
+    let payload: Value = serde_json::from_str(&ok.stdout).expect("JSON");
+    assert_eq!(payload["task"], "finding_fix_scene");
+    assert_eq!(payload["scene"], "s012");
+    assert!(
+        payload["user"]
+            .as_str()
+            .unwrap_or("")
+            .contains("台詞が3行を超えています"),
+        "{}",
+        payload["user"]
+    );
+    assert!(
+        payload["user"].as_str().unwrap_or("").contains("k3f9"),
+        "{}",
+        payload["user"]
+    );
+
+    // `--message` 無しは拒否（終了コード2）。
+    let no_msg = scn(
+        &["ai", "context", "finding_fix_scene", ".", "--scene", "s012"],
+        &dir,
+    );
+    assert_eq!(no_msg.code, FAILURE, "{}", no_msg.stderr);
+
+    // `--strict-line-scope` にシーン外の行IDを指定した場合は拒否（終了コード2）。
+    let wrong_line = scn(
+        &[
+            "ai",
+            "context",
+            "finding_fix_scene",
+            ".",
+            "--scene",
+            "s012",
+            "--line",
+            "^zzzz",
+            "--message",
+            "存在しない行",
+            "--strict-line-scope",
+        ],
+        &dir,
+    );
+    assert_eq!(wrong_line.code, FAILURE, "{}", wrong_line.stderr);
+}

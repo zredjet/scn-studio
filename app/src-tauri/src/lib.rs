@@ -26,7 +26,7 @@ pub(crate) use state::{
     AI_WINDOW, ANALYZE_STACK_SIZE, AiRunGuard, AppState, AutoGuard, AutoTarget, PREVIEW_WINDOW,
     brackets, cancel_runs_for_window, json_response, locked, open_workspace, refuse_during_auto,
     refuse_notes_during_branch_auto, refuse_settings_during_auto, title_of,
-    verify_workspace_session,
+    verify_workspace_session, verify_workspace_session_required,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -127,6 +127,9 @@ pub fn run() {
             settings::write_entries_draft,
             settings::adopt_field_proposal,
             settings::adopt_field_proposals,
+            settings::append_concept_ending,
+            settings::create_ai_entry_only,
+            settings::undo_created_entry,
             settings::restore_bible_files,
             settings::history_entry_diff,
             settings::restore_entry_fields_from_history,
@@ -152,6 +155,9 @@ pub fn run() {
             ai::adopt::view_proposals,
             ai::adopt::adopt_proposals,
             ai::adopt::write_ai_draft,
+            ai::adopt::replace_ai_draft,
+            ai::adopt::resolve_diagnostic_fix,
+            ai::adopt::apply_w406_quickfix,
             ai::adopt::adopt_branch_proposal,
             ai::adopt::write_ai_skeleton,
             ai::adopt::summary_drift,

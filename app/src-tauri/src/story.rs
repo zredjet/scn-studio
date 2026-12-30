@@ -608,9 +608,11 @@ pub(crate) fn restore_files(
     changes: Vec<FileChange>,
     prior_line_provenance: Option<Vec<PriorLineProvenance>>,
     prior_field_provenance: Option<Vec<PriorFieldProvenance>>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     for change in &changes {
         if workspace.text(&change.path).is_some() {
