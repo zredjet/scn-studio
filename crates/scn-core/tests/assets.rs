@@ -564,7 +564,8 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         scn_core::workspace::CatalogEdit::Unsupported { .. }
     ));
     assert!(scn_core::assets::safe_asset_filename(Path::new("CON.png")).is_none());
-    assert!(scn_core::assets::safe_asset_filename(Path::new("a:b.png")).is_none());
+    assert!(scn_core::assets::safe_asset_filename(Path::new("foo:bar.png")).is_none());
+    assert!(scn_core::assets::safe_asset_filename(Path::new("dir/a:b.png")).is_none());
 
     // 6. 既存の立ち絵がキャラクターの dir 外にあるとき、Unsupported（dir不一致）が NotFound に誤変換されない。
     let outside_dir_img = proj_dir.join("assets/bg/sky.png");

@@ -37,7 +37,13 @@ fn fake_cli_dir_with_path(
         if let Some(path_var) = path_var {
             for dir in std::env::split_paths(path_var) {
                 let candidate = dir.join(p);
-                if candidate.exists() {
+                if candidate.exists()
+                    || (!std::env::consts::EXE_SUFFIX.is_empty()
+                        && p.extension().is_none()
+                        && dir
+                            .join(format!("{}{}", p.display(), std::env::consts::EXE_SUFFIX))
+                            .exists())
+                {
                     return Some(dir);
                 }
             }
