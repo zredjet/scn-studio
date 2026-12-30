@@ -2,7 +2,7 @@
 
 フェーズ6では、フェーズ5（Wave 0〜4）で整えた AI ワークベンチ・実制作基盤・別ウィンドウの上で、AI 機能の **実行基盤（キャッシュ・構造化出力・自動修復）**（Wave 0）、**共作ループと修正動線（軽量リファイン・ストリーミング表示・全指摘／診断からの 1 クリック修正）**（Wave 1）、**運用とスケール（役割別モデルプロファイル・履歴永続化・並列比較・一括バッチ点検）**（Wave 2）、**実制作 AI 拡張（多言語翻訳・収録演技メモ）**（Wave 3）の 6 テーマを段階的に計画・実装する。
 
-状態：Wave 0 完了（D102、2026-12-30）。Wave 1（T6-05〜T6-06）詳細設計の確認待ち。
+状態：Wave 0 完了（D102、2026-12-30）。Wave 1 完了（D103、2026-12-30）。次は Wave 2（T6-07〜T6-10）の詳細仕様策定・設計判断合意へ進む。
 
 ---
 
@@ -306,19 +306,185 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
 
 ---
 
-## Wave 1〜3 概要仕様（各 Wave 着手前に詳細仕様と設計判断を別途確定）
+## Wave 1 詳細仕様（AI 共作ループと修正動線の完成：T6-05〜T6-06）
 
-### Wave 1（AI 共作ループと修正動線の完成）
+Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィックス・構造化出力・自動修復）の上で、① 結果カードからその場で「一言足して作り直す（軽量 1 往復リファイン）」＋リアルタイムのストリーミング途中表示（`T6-05`）、② 既存の全 AI 指摘カードおよび検証画面（`scn check` 段階 1・2）からの 1 クリック修正案生成（`T6-06`）を完成させる。
 
-- **T6-05 結果カードからの「一言足して作り直す（軽量 1 往復リファイン）」＋ ストリーミング途中表示**
-  - 深掘り候補（`field_candidates`）・続き候補（`continuation_candidates`）・試し掛け合い（`dialogue`）・言い換え（`diff`）・あらすじ（`plot`）・スタブ下書き（`draft`）・箱の案（`plot_candidates`）・アイデア候補（`idea_candidates`）等の結果カードに、短い追加指示欄（例：「もう少し皮肉っぽく」「3行短く」）と「この案をもとに作り直す」ボタンを追加する。
-  - 重いチャット履歴 DB は持たず、「直前の生成結果＋追加指示」を `task_for` の構造化依頼として動的サフィックス側（`content_digest` 対象）に添えて 1 往復だけ再実行する（Wave 0 の固定プレフィックスによりキャッシュヒットを狙える）。
-  - `ai-run-progress` イベントへ **試行番号（`attempt`）・フェーズ（`thinking` / `text` / `repairing`）・シーケンス番号付きのバッファ吐き出しチャンク** を載せ、AI パネル・エディタ右パネル・別ウィンドウでストリーミング途中経過を欠落・混線なくリアルタイム描画する（完了時は確定パース結果へ置換）。
-- **T6-06 全指摘カード＆検証診断（段階 1・2）からの 1 クリック修正案生成**
-  - フェーズ5 Wave 1（T5-05）の影響確認で確立した「指摘 → 対象に応じた修正案生成（`diff` / `field_candidates` / `plot`）」動線を共通化し、対象種別ごとの **診断→修正アクション対応マトリクス** を整備する：
-    - 既存 AI 指摘カード：`tone_check`・`setting_check`・`wording_check`・`thin_branches`・`plot_review`・`concept_questions` 等（行 ID あり／シーン単位／企画・設定単位で分岐、未解決対象は直接採用を抑止）。
-    - 検証画面（段階 1・2 診断）：未登録話者（`W202`：曖昧一致と未登録を区別）・未定義参照（`W806`：新規作成／修正へルーティング）・行き止まり／到達不能・表記ゆれ（`I204`〜`I206`）など AI 修正提案が有効な診断。
-  - 未保存変更ガード・競合検知・出自記録・Undo をすべて既存採用経路と統一する。
+> **設計原則（3 者並列 `/tri-review` 反映済み）**：
+> - `route` 引数を過負荷せず、**`fix_hint: Option<FindingFixHint>`** と **`refine: Option<RefineRequest>`** を直交する独立引数として `ai_prepare` / `ai_run` へ追加し、単一の解決ヘルパー `resolve_prepared_task`（`task_for` → `apply_fix_hint` → `apply_refine`）で組み立てて `content_digest` を 100% 一致させる。
+> - 実行時に不変の **`WritePolicy`（`"auto" | "propose"`）** と **`RunOrigin`（通常／指摘修正／診断修正の識別）** を導入し、`refine != null`・`fixHint != null`・修正起点の実行は **出力種別や自動修復の有無を問わず強制的に `"propose"`（自動書き込みゼロ）** とする。
+> - すべての Wave 1 変更系・Undo 系コマンドに **`expected_session_id`** 検証と原子的出自ロールバック（書込前出自取得・失敗時ファイル巻戻し）を組み込み、作品切替・未保存編集・IME 変換中・別ウィンドウ競合によるデータ破壊を構造的に防ぐ。
+
+### T6-05 結果カードからの「一言足して作り直す（軽量 1 往復リファイン）」＋ ストリーミング途中表示
+
+**目的**：重い独自チャット DB を持たずに「出してもらった案に一言足して作り直す」共作ループを主要結果カード全体へ広げ、さらに実行中の応答をリアルタイムに可視化して待ち時間の体感と安心感を大きく引き上げる。
+
+**設計**
+1. **軽量 1 往復リファインのコア契約（`crates/scn-core/src/ai/refine.rs` 新設）**
+   - 既存のタスク別 `route` JSON（`PlotRequest`・`FieldCandidatesRequest`・`RephraseSelectionRequest`・`ContinueSceneRequest`・`IdeaRequest` 等）や `EditorSelectionSnapshot` のキーを壊さないよう、直交するオプション型 `RefineRequest` を定義する：
+     ```rust
+     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+     pub struct RefineRequest {
+         /// 直前の生成結果（整形済みテキストまたは選択した 1 案。空禁止・接続先の入力予算に応じた上限［最大 6,000 文字、8K モデルは概ね 2,000 文字相当］）。
+         pub previous: String,
+         /// 作者からの短い追加指示（例：「もう少し皮肉っぽく」「3行短く」。空禁止・最大 1,000 文字）。
+         pub instruction: String,
+         /// 複数案のうち特定 1 案をベースにする場合のラベル（任意・最大 120 文字）。
+         #[serde(default)]
+         pub target_label: Option<String>,
+         /// スタブ下書きリファイン時に元の未書込スタブ本文を文脈へ使うための識別（後述）。
+         #[serde(default)]
+         pub stub_base_scene_text: Option<String>,
+     }
+     ```
+   - `ai_prepare` および `ai_run`（`app/src-tauri/src/ai/tasks.rs`）へ `refine: Option<RefineRequest>` と `fix_hint: Option<FindingFixHint>` を追加する（既存呼び出しはどちらも `None` で完全後方互換）。
+   - `apply_refine(task: &AiTask, refine: &RefineRequest, budget_limit: usize) -> Result<AiTask, String>` は `task_for` → `apply_fix_hint` の **後段** で適用する：
+     - **改行・制御文字・区切り安全化**：`\r\n`/`\r` を `\n` に正規化し、`\n`・`\t` は許可しつつ非空白制御文字（`\0`・`\x1b` 等）を拒否。`previous`・`instruction`・`target_label` に含まれない動的ユニーク区切り（衝突回避フェンス、または JSON 文字列化ブロック）で囲み、`</previous_output>` や偽装見出しによるプロンプト境界突破を防ぐ。
+     - **接続先予算連動チェック**：`previous` の許容上限を接続先の入力上限（`limit`）に応じて計算し、8K 等の小規模モデルで文脈全体＋スキーマを圧迫しすぎる場合は「1 案だけ選んでリファインしてください」と明示案内する。またリファイン追記により初回より多く文脈節が削られた場合は `assembled.notes` に明示通知する。
+     - **安全境界とキャッシュ効率**：`task_for` の後段で適用するため、`character_overhaul` の `keep_keys`・`rephrase` の `DiffScope::LineIds`/`DiffScope::Selection`・`target_entry`・`target_route`・`target_at` の全制約がそのまま効く。文脈構成・トリミングが変わらない範囲では `system` と `# 文脈` の静的プレフィックスが前回実行とバイト一致し、暗黙キャッシュが効く。
+     - **`content_digest` と確認キーの分離**：フロントでは **不変ターゲットスナップショットキー**（元 `request`・`EditorSelectionSnapshot`・`PlotAt`・`keep_keys`・対象エントリ・シーン）と **クラウド確認キー**（元 `request`＋`refine`＋`fixHint`＋`destination` の組）を分離し、追加指示の 1 文字変更でも古いクラウド確認を即無効化する。
+2. **リファイン対象の全 8 種結果カードと書き込み安全策**
+   - 共通 UI コンポーネント `RefineBar`（短い 1 行入力＋既存 `isComposingKey` による `nativeEvent.isComposing || keyCode === 229` 変換中 Enter 送信防止＋実行中無効化＋クラウド確認フロー）を新設し、以下の 8 種結果カードへ配置する：
+     1. **深掘り候補／見直し案（`field_candidates`）**：`CharacterDevPanel`・`CharacterOverhaulTab`（全体または 1 案を選んでリファイン。元エントリ・`keep_keys`・対象キーをスナップショット継承）
+     2. **続き候補（`continuation_candidates`）**：`EditorAiPanel`（全体または 1 案を選んでリファイン。元の `ContinueSceneRequest`・カーソル基準を維持）
+     3. **試し掛け合い（`dialogue`）**：`CharacterDevPanel`（掛け合い全文をベースにリファイン）
+     4. **選択範囲言い換え・本文差分（`diff`）**：`EditorAiPanel`（親 `run` の不変 `EditorSelectionSnapshot` をリファイン子孫へ引き継ぎ、同一テキスト別位置の衝突やライブ選択上書きを防止）・`ProposalPanel`（`AiScreen`・`FindingFixDrawer`）
+     5. **あらすじ下書き・同期（`plot`）**：`PlotAiPanel`・`PlotWorkbench`（**初回自動書込 `PlotDraft::Written` の結果にも `generatedPlot` 本文を保持して `RefineBar` を表示**。リファイン時は常に `writePolicy: "propose"` で `PlotDraft::Proposed` の前後比較として返し、採用＋出自復元付き Undo を提供）
+     6. **箱の案（`plot_candidates`）**：`PlotAiPanel`・`PlotWorkbench`（元の `PlotAt`［`before`/`after`/`replace`］とルートを親スナップショットから継承）
+     7. **アイデア候補（`idea_candidates`）**：`IdeaBrainstorm`（企画画面・プロット画面・AI ワークベンチ）
+     8. **スタブ下書き（`draft`）**：`EditorAiPanel`・`AiScreen`
+   - **スタブ下書き（`draft_stub`）リファインの専用安全経路（`replace_ai_draft`）**：
+     - 初回書き込み成功時、結果スロットとは独立した `stubSnapshots: Map<run, StubDraftSnapshot>` へ `{ sessionId, file, scene, stubBeforeText, afterWriteText, generatedBody, writtenIds }` を保持する（リファイン結果で上書きしない。置換成功後は `afterWriteText`/`writtenIds` のみ更新して `stubBeforeText` を維持し、連鎖リファイン `v1 → v2 → v3` でも一貫して安全に置換できる）。
+     - `draft_stub` のリファイン時は、`previous` に行 ID なしの `generatedBody` を渡し、文脈組み立て（`context.rs`）の対象シーンも `stubBeforeText`（スタブ状態）を使うことで、**「維持したい行を行 ID ごと返して `generated_body()` に捨てられる」事故および本文二重送信を構造的に防止**する。また `useAiWorkflow.ts` の `writeDraft` 分岐を `task.output === "draft" && task.level === "generate"` に厳格限定し、`draft_plot` 等が誤流入しないようにする。
+     - `refine != null` では自動書き込みを行わず、結果カードにプレビュー案を表示する。「この下書きで置き換える」には新規専用 IPC **`replace_ai_draft`**（既存 `write_ai_draft` は絶対に流用しない）を用意し、ワークスペースロック下で **`expected_session_id`・`refuse_during_auto`・一意シーン・未保存バッファ／競合なし・ディスク本文が `afterWriteText` と完全一致・元の `writtenIds` 一致** を検証してから `stubBeforeText` 基準で新本文を差し込み（辺・構造無変更検証＋新行 ID 付与＋原子的出自記録）、`FileChange` と直前版（`afterWriteText`）復元用の `PriorLineProvenance`（削除・新規双方の行 ID）を返す。
+     - フロントではエディタ `!isComposing`・`!dirty.has(file)`・保存処理中でないことを検証（別ウィンドウ `AI_WINDOW` では未保存／同期未確定なら置換を無効化）し、常に「コピー」フォールバックを提供する。
+   - **あらすじ（`draft_plot`）リファインのクリーン本文保持**：`RunResult` にフロントマターを含まない純粋な本文 `plotBody`（`outcome.plot`）を `PlotDraft::Written`・`PlotDraft::Proposed` 双方で保持し、`RefineBar` は常に `plotBody` を `previous` へ渡す（`PlotDraft::Written` のフロントマター混入と `plot/*.md` との文脈二重投入を防止）。
+   - **確認プレビュー（`propose_only`）と自動修復（`repaired`）の UI 分離**：`previewConcept`・`previewEntries`・`RunResult` に `previewMode: "propose_only" | "repaired"` を導入し、意図的な確認プレビュー時は `wroteOk: true` と適切な案内文（「確認用の案として表示しています」）を返す（自動修復エラー表示の誤爆を防ぐ）。
+3. **リアルタイム ストリーミング途中表示（`crates/scn-core`・`app/src-tauri`・`app`）**
+   - **共有ストリーミング思考サニタイザ（`crates/scn-core/src/ai/client.rs`）**：
+     - `ThinkTracker` を bool 判定から **セグメント分割器（`Vec<Received>`）** へ刷新し、1 チャンク内に `</think>答え…` が混在しても答えの冒頭を落とさず、タグ判定保留中の `<` が思考タグでなかった場合もそのまま `Text` へ流す。開きタグ無しの単独 `</think>` を検出した場合は `reset: true` で直前までの思考プレビューを破棄し、Anthropic / OpenAI / Claude Code / Codex / AGY の全 5 系統へ共通適用する（妥当な構造化 JSON 内のリテラル `</think>` は壊さない）。
+   - **増分（Append）＋全文置換（Replace）対応の進捗プロトコル（`crates/scn-core/src/ai/run.rs`・`codex.rs`・`agy.rs`・`tasks.rs`）**：
+     - `StreamPhase`（`Thinking` / `Text` / `Repairing`）と `StreamOp`（`Append` / `Replace`）を持つ `RunProgress` および `run_task_with_progress(...)` を追加する（既存 `run_task` / `run_task_with_options` は互換維持）。
+     - **Codex 書き換え対応**：`codex.rs` はアイテム単位で本文を保持し、`item.updated` で prefix 連続性が切れた書き直し・短縮時（`猫 → 犬`・`はい  → はい` 等）に `Replace`（`reset: true`＋正本全文）を通知し、古い途中表示が残らないようにする。
+     - **自動修復遷移**：`run.rs` で修復開始時に `attempt = 2, phase = Repairing, reset = true` を通知し、修復中は `phase = Repairing`・`delta = ""`（文字数 `chars` のみ更新、`chars` は試行開始時に 0 へリセット）を維持して「JSON 形式を整えています…」を表示する（修復生 JSON による混線を防止。修復失敗時は正規 `RunOutcome` の初回応答が正本になる）。
+     - **Tauri `ai-run-progress` イベント（後方互換維持）**：
+       ```ts
+       export interface AiRunProgress {
+         readonly run: number;
+         readonly seq: number;          // 単調増加連番
+         readonly attempt: number;      // 1 = 初回、2 = JSON 自動修復
+         readonly phase: "thinking" | "text" | "repairing";
+         readonly chars: number;        // 現試行の累計受信文字数（attempt 切替で 0 にリセット）
+         readonly thinking: boolean;    // 後方互換（phase === "thinking"）
+         readonly delta: string;        // reset === true 時は置換全文（空可）、false 時は増分
+         readonly reset: boolean;
+       }
+       ```
+     - **終端フラッシュと欠落耐性**：Rust 側は非思考テキストを 100ms 間隔（または 1,024 バイト到達・フェーズ／試行切替・正常完了直前）で必ずフラッシュし、キャンセル時は未送信バッファを破棄する。フロント `useAiWorkflow.ts` は `lastSeqRef`（`run` 開始ごとに 0 へ初期化）で `run === taskRun.current && attempt >= prevAttempt && seq > lastSeqRef.current` のみ受理し、`attempt` 増加時は暗黙リセット、欠番時は最新スナップショットまたは完了時 `RunOutcome` へ安全復帰、表示バッファはサロゲートペアを割らない形で最大 64 KiB に上限管理する。
+   - 共通コンポーネント `StreamingPreview` を全実行面（`QuickRun`・`AiScreen`・`EditorAiPanel`・`AiWindow`・`PlotAiPanel`・`PlotWorkbench`・`IdeaBrainstorm`・`CharacterDevPanel`・`FindingFixDrawer`）の実行中表示へ組み込み、ユーザーが上へスクロールしたら自動追従を止め、完了した瞬間に確定結果カードへ差し替える。
+
+**完了条件**
+- [x] `apply_refine` の入力検証（`\n`/`\t` 許可・制御文字拒否・`target_label` 上限・接続先予算連動チェック・衝突回避区切りによる `</previous_output>` インジェクション防御）・`content_digest` 反映・`keep_keys`/`DiffScope` 維持の Rust 結合テストがある
+- [x] `replace_ai_draft`（`expected_session_id`・未保存/競合拒否・ディスク一致・辺無変更・行 ID 付き応答で行消失ゼロ・原子的出自記録と Undo）および `draft_plot` 初回書込後リファインの結合テストがある
+- [x] `ThinkTracker` 分割チャンク／偽タグ、Codex 途中書き直し（`Replace`）、修復遷移（`attempt: 2, phase: repairing`）、終端フラッシュ、キャンセル破棄の Rust テストがある
+- [x] フロントの `StreamingPreview` 状態機械（`seq` 順序・欠番・`attempt` リセット・完了後遅延イベント破棄・64 KiB 上限）、`RefineBar` の `isComposingKey`（`isComposing` + `keyCode === 229`）、不変スナップショット継承、確認キー分離のテストがある
+
+---
+
+### T6-06 全指摘カード＆検証診断（段階 1・2）からの 1 クリック修正案生成
+
+**目的**：フェーズ5 Wave 1（T5-05）で影響確認に導入した「指摘 → 対象に応じた修正案生成 → 比較 → 採用 → 出自巻き戻し付き Undo」動線を共通基盤化し、既存の全 AI 指摘カードおよび検証画面（`scn check` 段階 1・2）の主要診断へ横展開する。
+
+**設計**
+1. **新組み込みタスク `finding_fix_scene`・`FindingFixHint`・コア診断適合解決器（`crates/scn-core`）**
+   - `crates/scn-core/templates/ai/finding_fix_scene.yaml` を新設し、`crates/scn-core/src/scaffold.rs` の `TEMPLATES`（37 → 38、`builtin_task_templates()` が 29 組み込みタスクを返す；`samples/houkago/` の 19 サンプル一致テンプレートと `samples/` 自体は一切変更しない）へ登録する。既存テストの組み込み数（28→29・`houkago` 29→30）・`app/src/ai/workbench.ts`・`scn ai context finding_fix_scene`（`--entry` 不要で `--scene` / `--message` 等を受け付ける CLI 対応＋`docs/guide/scn.md`）も同期更新する。
+   - `finding_fix_scene` は構造化リクエスト必須タスクとし、`AiScreen` の汎用単発実行からは無効化／案内表示にする（Rust 側でも未指定・不正種別リクエストを無条件拒否）。
+   - `crates/scn-core/src/ai/fix.rs`（新設）に以下 3 つを実装する：
+     1. **`FindingFixSceneRequest` と `with_finding_fix_scene_request`**：
+        - `source`・`scene`（必須・実在検証）・`line`（任意・`^` 除去＋形式検証）・`excerpt`・`code`・`message`（必須）・`hint`・`strict_line_scope: bool`。
+        - 常に **`task.target_scene = Some(scene)`** と **`task.target_line = clean_line`** を設定（モデルが別シーンの行 ID を返しても初回・修復ともに必ず弾く）。
+        - **`strict_line_scope == true` で `line` が無い・または `scene` 内に実在しない場合は即エラー**とし、有効時のみ `task.diff_scope = Some(DiffScope::LineIds(vec![line]))` を設定する。
+        - `W203` 時は「改行で行を分けず、1 行のまま短くするか `{p}` で改ページする」、`W506` 時は「選択肢行の条件と文面のみを見直し、行き先や構造を壊さない」ことを明示指示する。
+     2. **`FindingFixHint`（`route` から独立した型付き補足引数）**：
+        - `draft_concept`・`draft_entries`・`branch_ideas`・`plot_sync`・`character_overhaul` へ「どの指摘／診断を直すための案か」（診断コード・メッセージ・期待エントリ型/ID・期待誘導先シーン等）を `task.prompt` 末尾へ安全に追記する（`route` の既存意味を一切壊さない）。
+        - `draft_entries` に期待する `(target_type, target_id)` が指定された場合は返却候補をその 1 件へ絞り、無関係なエントリの混入を防ぐ。
+        - `character_overhaul` が `W805`・`W806`・`W703` の参照項目（`ref<T>` / `ref<scene>`）を直す際は、実在する有効な参照先 ID 一覧（件数上限付き）を `FindingFixHint` へ自動添付し、`character_overhaul.yaml` の文脈に無い非キャラ型・シーン ID でも正確に有効値を選べるようにする。
+        - `finding_fix_scene` が `plot_review`・`thin_branches` 起点で呼ばれる場合は、対象ルートのあらすじ抜粋も `FindingFixHint`（または動的文脈）へ添える。
+     3. **コア診断適合解決器（`resolve_diagnostic_fix` / Tauri コマンド `resolve_diagnostic_fix`）**：
+        - 文字列の正規表現ではなく **実解析済みの AST・IR・Index・Bible** から診断の正確な修正可否・一意識別子（同一リスト内の複数 `W806` を `(entry_path, field_key, target_type, missing_id)` で完全分離！）・対象行の `^xxxx` 適合性（単一行・非複数行台詞・非重複 ID）・`flowedit::insert_choice` 事前適合性・`W805`/`W806` 対象項目の編集可否（`id`/`name`/`status` 除外）を算出する。
+2. **全 AI 指摘カードからの修正案生成マトリクス（共通 `FindingFixDrawer`）**
+   - 共通ドロワー `FindingFixDrawer`（展開 → 実行［クラウド確認対応］→ 差分比較 → 必要に応じ `RefineBar` で微調整 → 採用 → 1 手 Undo）を、**すべての AI 指摘レンダラ**へ接続する：
+     - `AiScreen.tsx`・`EditorAiPanel.tsx`・**`ContextPanel.tsx`（「このシーン」タブの AI 指摘欄）**・`PlotAiPanel.tsx` / `PlotWorkbench.tsx`・`Concept/AiAside.tsx`。
+   - **実行結果の完全分離（`RunOrigin`）**：通常結果（`aiResults`）とは別の `findingFixResults: Map<findingKey, ...>` へ保持し、`QuickRun` は `(origin, taskId)` で自分の実行中状態だけを識別する（複数ドロワー間や通常タブとの上書き・混線を禁止）。
+   - **対象種別ごとの自動ルーティング**：
+     | 指摘の条件 | 提供する 1 クリック修正アクション | 採用・安全経路 |
+     | --- | --- | --- |
+     | `!unresolved && scene != null`（`tone_check`・`setting_check`・`wording_check`・`thin_branches`・カスタム `findings`） | **「修正案を出す（本文差分）」**（`finding_fix_scene`、`diff`） | すべて厳格な Rust `adoptProposals`（`blockDirty: true`・`expectedFile`・`expectedScene`・`expected_session_id`）経由で比較・採用・原子的出自＋1 手 Undo（エディタ右パネルの緩いインライン置換は使わない） |
+     | `plot_review`（`plot_review.yaml` はルート全体指摘を先頭箱へ紐づけるため） | 主アクション **「あらすじ改訂案を出す」**（`plot_sync` + `fix_hint`、`writePolicy: "propose"`。`scene == null` のルート全体指摘でも実行元 `plot_review` の対象ルートを受け継いで有効化）。`line != null` または非スタブシーンでは副アクション **「シーン本文を直す」**（`finding_fix_scene`） | `PlotDraft::Proposed` 前後比較 → `adoptPlotDraft` → 1 手 Undo |
+     | `thin_branches` で `!unresolved && scene != null`（`insert_choice` 事前適合時） | 上記に加え **「分岐案を出す」**（`branch_ideas` + `fix_hint`、`proposals`） | `BranchProposals` → `adoptBranchProposal`（`FileChange`＋出自返却）→ 1 手 Undo |
+     | `concept_questions`（`line == null && scene == null`） | **「企画書の追記案を出す」**（`draft_concept` + `fix_hint`、`writePolicy: "propose"`） | `FieldProposals`（自動書込ゼロ・確認採用、採用ごとに `seen` を更新し連続採用衝突を防止）→ `restore_entry_files` 1 手 Undo |
+     | `setting_check` で設定側を直したい場合 | 副アクション **「設定DBを直す…」**（対象エントリを選んで `character_overhaul` + `fix_hint`） | 項目差分比較 → 共通 `adoptEntryBatch`＋Undo ヘルパー（`AiWindow`・`AiScreen`・`EditorAiPanel` すべてで同一動作） |
+     | `unresolved == true`（本文に存在しない行ID・シーンID） | **修正ボタン無効化（fail-closed）**＋理由明示 | — |
+3. **検証画面（`CheckScreen.tsx`・段階 1＆2 診断）からの 1 クリック修正案生成と確定的クイックフィックス**
+   - `CheckScreen` 右パネル「選んだ問題（`Detail`）」へ、コア解決器（`resolve_diagnostic_fix`）に基づく正確なアクションを表示する：
+     | 診断コード（段階） | アクション | 安全ガード・事前検証 |
+     | --- | --- | --- |
+     | **`W203`**（はみ出し・段階1）・**`I204`〜`I206`**（表記ゆれ・段階2）・**`W506`**（選べない選択肢・段階2） | **「本文の修正案を出す」**（`finding_fix_scene`、`strict_line_scope: true`） | コアが単一行・非重複 `^xxxx`・`proposal.rs` 適合を確認したときのみ有効（複数行台詞・未保存行・`E304` 不正行 ID は理由表示で抑止）。`W506` 等は採用前にプロジェクト全体を再解析し、新規 `E501`/`W602` や意図しない辺変更を持ち込む案を拒否 |
+     | **`W202`**（話者解決不能・段階1） | 未登録話者：① 既存「設定DBに登録」、② **「AI でキャラ設定案を作成」**（`draft_entries` + `fix_hint` + `writePolicy: "propose"` → `create_ai_entry_only`）、③（単一行 `^xxxx` 適合時）「本文の話者表記を直す」（`finding_fix_scene`）。曖昧一致：③ のみ | コアが未登録 vs 曖昧一致を厳密判別。新規エントリ採用は `create_ai_entry_only` で既存エントリへの衝突上書きを禁止 |
+     | **`W406`**（全角記号誤入力・段階1） | LLM を呼ばず既存 **`quickfix.ts`（`halfwidthOf`：「半角にする」／`\` で地の文のまま）** を右パネルから 1 クリック実行（`FileChange`＋Undo 対応） | `proposal.rs` は行種別変更を拒否するため確定的修正の方が高速・確実 |
+     | **`W805`**（設定DB型不一致）・**`W806`**（`ref<...>` 参照先欠落・段階1）・**`W703`**（伏線回収 `payoff` 欠落・段階1） | 対象項目が編集可能なら **「設定エントリの修正案を出す」**（`character_overhaul`、`keys: [offendingKey]`、非空 `direction`）。`W806` で参照先が実在する作成可能な設定 DB 型のときは **「欠落エントリを AI で下書き」**（`draft_entries` + `fix_hint` + `writePolicy: "propose"` → `create_ai_entry_only`）も提示 | `id`/`name`/`status`・`scene` 参照・未定義型には作成不能ボタンを出さない。リスト内複数 `W806` を `(entry, field, target, id)` で完全識別 |
+     | **`W702`**（本文エンディングが企画書に無い・段階1） | **「企画書エンディング追記案を出す」**（`draft_concept` + `fix_hint` + `writePolicy: "propose"`） | 配列全置換による既存 `endings` 消失を防ぐため、**診断対象 1 件だけを既存 `endings` 配列末尾へ安全マージする専用採用（`append_concept_ending`）** で差分比較・競合検知・Undo を行う |
+     | **`W503`**（行き止まり・段階1）・**`W504`**（到達不能・段階1）・**`W505`**（エンディング未着循環・段階1） | `W503`・`W505` は対象シーンが `flowedit::insert_choice` 事前適合を通過するときのみ **「つなぎの分岐案を出す」**（`branch_ideas` + `fix_hint`）。`W504` は到達可能シーンから「接続元シーン」を選ばせ、`target = 診断対象シーン` に制約した分岐案を生成 | `insert_choice` 不可（無条件ジャンプ終端等）のシーンでは理由を表示して抑止。採用前に辺検証 |
+     | **`W701`・`W508`・`W704`・`E201`・機械的構文/行ID/設定エラー（`E102`〜`E114`・`E301`〜`E304`・`E801`〜`E803` 等）** | AI 修正ボタンは出さず、既存の確定的な直し方・経路情報・該当箇所ジャンプを案内 | 現行の行 ID 置換・スタブ追加契約では安全に完結しないため、失敗する偽ボタンを置かない |
+4. **採用経路ごとの原子的出自・セッション保護・Undo 契約表（全経路統一）**
+   | 採用経路 | 専用 / 拡張コマンド | `expected_session_id` | 変更前＆出自の返却 | 復元コマンド（1 手 Undo） |
+   | --- | --- | --- | --- | --- |
+   | 本文行差分（`diff`） | `adopt_proposals`（＋採用前プロジェクト意味検証） | 必須 | `changes` + `prior_line_provenance`（読取不能時は fail-closed、出自追記失敗時は本文ロールバック） | `restore_files_with_provenance` |
+   | スタブ下書き置換（`draft` リファイン） | **`replace_ai_draft`**（新設） | 必須 | `changes` + 削除・新規双方の `prior_line_provenance` | `restore_files_with_provenance` |
+   | 分岐提案ノード（`proposals`） | `adopt_branch_proposal`（`changes` + `prior_line_provenance` 返却へ拡張） | 必須 | `changes` + `prior_line_provenance` | `restore_files_with_provenance` |
+   | あらすじ改訂（`plot`） | `adopt_plot_draft`（既存） | 必須 | `changes` + `prior_field_provenance` | `restore_files_with_provenance` |
+   | 設定エントリ項目（`field_candidates`） | `adopt_entry_batch`（既存） | 必須 | `changes` + `prior_field_provenance` + `undoId` | `restore_entry_files` |
+   | 企画書項目・`W702` エンディング追記 | `adopt_field_proposal`（`before` + `prior_field_provenance` 返却へ拡張）／**`append_concept_ending`**（新設） | 必須 | `changes` + `prior_field_provenance` | `restore_entry_files` |
+   | AI 新規エントリ作成（`PendingEntriesPanel`） | **`create_ai_entry_only`**（新設：既存衝突は必ず拒否） | 必須 | 作成ファイルパス・`after` 本文・出自 | **`undo_created_entry`**（ディスク一致検証付き削除＋出自ロールバック） |
+   - **検証画面の永続 Undo バナー**：採用で診断が解消（段階 1 再解析で一覧から消滅／段階 2 レポート破棄）されても Undo ボタンが消えないよう、Undo 履歴は `CheckScreen.Detail` より上位（作品セッション＋採用 ID 単位）で保持し、画面上部バナーからいつでも 1 クリック Undo → 診断復帰できるようにする。
+   - **エディタ右パネルの既存言い換えインライン適用（`Editor.tsx`）の厳格化**：ID 付き行のインライン置換でも空でない `expectedBefore` 一致と行種別無変更を必須化する。
+
+**完了条件**
+- [x] `finding_fix_scene` 組み込み登録（`scaffold::TEMPLATES` 38 件・組み込み 29 件・`houkago` 30 件・サンプル一致 19 件維持・`samples/` 無変更）、`target_scene`/`target_line`/`strict_line_scope` 強制（初回＋修復のシーン外行 ID 拒否）、`scn ai context finding_fix_scene`、`docs/guide/scn.md` のテストがある
+- [x] `resolve_diagnostic_fix` の全対象コード（`W203` 単一行 vs 複数行、`I204`〜`I206`、`W202` 未登録 vs 曖昧、`W506` 再解析ガード、`W805`/`W806` 複数リスト参照分離・編集可否・`scene`/未定義型除外、`W703` `payoff`、`W702` 安全追記マージ、`W503`〜`W505` `insert_choice` 事前検証、`W406` クイックフィックス、`W701`/`W508`/`W704`/構文エラー非表示）の Rust 結合テストがある
+- [x] `create_ai_entry_only`（既存衝突拒否＋作成 Undo）、`append_concept_ending`（既存配列非破壊＋競合拒否）、`adopt_branch_proposal` / `adopt_field_proposal` の `FileChange`＋出自返却、全変更系コマンドの `expected_session_id` 拒否、出自追記失敗時ファイルロールバックの故障注入テストがある
+- [x] `FindingFixDrawer`（`AiScreen`・`EditorAiPanel`・`ContextPanel`・`PlotAiPanel`・`AiAside`・`CheckScreen` 全画面）の `WritePolicy::propose` 強制、`RunOrigin` 分離、`plot_review` 主アクション、未解決 fail-closed、検証画面の診断消滅後も残る Undo バナーのフロントテストが通る
+
+---
+
+## Wave 1 設計判断（着工前確認項目 → 合意後に D103 へ記録）
+
+3 者並列 `/tri-review` の検証結果も踏まえ、Wave 1 着工前に以下の **5 点** を確認したい（すべて推奨案で進めてよいか）：
+
+1. **軽量リファインの依頼形式・予算・連鎖方針（T6-05）**
+   - **推奨案**：重いチャット履歴 DB は持たず、`ai_prepare`/`ai_run` に独立の任意引数 `refine: { previous, instruction, target_label }`（および修正用 `fix_hint`）を追加し、単一ヘルパー（`task_for → fix_hint → refine`）で動的サフィックスへ安全区切り付きで 1 往復分だけ追記する（既存 `route`・`keep_keys`・`DiffScope`・静的プレフィックスキャッシュを維持）。`previous` の上限は接続先の入力予算に連動させ（最大 6,000 文字、8K モデルは概ね 2,000 文字相当）、超過時は 1 案選択を案内。最新結果から何度でも 1 往復リファインを連鎖可能。
+   - **代替案**：直近 2〜3 往復分のやり取りをセッション内配列に積んで毎回すべて送る。
+2. **書き込み系結果（`draft_stub`・`draft_plot`・`draft_concept`・`draft_entries`）のリファイン／修正時の書き込み安全策（T6-05・T6-06）**
+   - **推奨案**：実行時に `WritePolicy`（`"auto" | "propose"`）を中央管理し、**リファイン実行・指摘修正・診断修正は出力種別や自動修復の有無を問わず強制的に自動書き込みゼロ（確認プレビューのみ）** とする。`draft_stub` の置換には専用コマンド `replace_ai_draft`（`expected_session_id`・未保存/競合なし・ディスク一致・元スタブ基準で文脈再構築して行消失を防止・1 手 Undo 付き）を新設し、手編集済みや別窓未保存時は上書き拒否＋コピー導線とする。新規エントリ採用も専用 `create_ai_entry_only`（既存衝突拒否＋作成 Undo）で行う。
+   - **代替案**：`draft_stub` のリファインは常にコピー専用とし、本文置換コマンドは設けない。
+3. **ストリーミング途中表示の仕様（思考分離・Codex 書き直し・JSON タスク）（T6-05）**
+   - **推奨案**：`ThinkTracker` をセグメント分割へ刷新して思考タグ境界の冒頭欠落・漏洩を根絶し、`ai-run-progress` へ `seq`・`attempt`・`phase`（`thinking`/`text`/`repairing`）・`delta`・`reset`（増分 `Append`＋Codex 書き直し／修復切替の全文 `Replace`）を追加（100ms 間隔バッチ＋終端フラッシュ＋キャンセル破棄）。自由文タスクは通常高さ、JSON 出力タスクもコンパクトなスクロール枠で受信途中経過を表示し、完了時に確定カードへ即置換する。
+   - **代替案**：JSON タスクは文字数とフェーズ表示のみとし、本文ストリーミングは自由文タスクだけに限定する。
+4. **全 AI 指摘カードからの修正案生成タスクと画面カバレッジ（T6-06）**
+   - **推奨案**：新組み込みタスク **`finding_fix_scene`**（`scaffold::TEMPLATES` 登録・`samples/` および既存 19 サンプル一致テンプレートは無変更、`target_scene`/`target_line`/`strict_line_scope` 厳格強制、汎用単発実行は抑止）を追加し、`AiScreen`・`EditorAiPanel`・`ContextPanel`・`PlotAiPanel`/`PlotWorkbench`・`Concept/AiAside` の全指摘レンダラへ共通 `FindingFixDrawer`（`RunOrigin` で通常結果と完全分離）を接続する。`plot_review` は「あらすじ改訂案（`plot_sync`）」を主アクションとし、すべての採用を厳格な Rust コマンド＋`expected_session_id`＋原子的出自 Undo へ統一する。
+   - **代替案**：新タスクを追加せず既存 `rephrase` を流用する（ただし `variables`・`terms` が文脈に入らず、`setting_check` や分岐指摘で根拠が不足する）。
+5. **検証画面（`scn check` 段階 1・2）からの修正対象マトリクスと非 AI クイックフィックス（T6-06）**
+   - **推奨案**：Rust コアの診断適合解決器（`resolve_diagnostic_fix`）により、実際に安全・確実に採用できる診断だけに絞って右パネルから 1 クリック修正を提供する：
+     - **本文行差分（`finding_fix_scene`、`strict_line_scope: true`）**：単一行 `^xxxx` 適合の `W203`（改行なし短縮／`{p}`）・`I204`〜`I206`・`W506`（採用前再解析ガード付き）・`W202`（曖昧／誤記）
+     - **確定的クイックフィックス（LLM 不要）**：`W406`（全角記号 → 既存 `quickfix.ts` で 1 クリック半角化／`\` エスケープ）
+     - **設定 DB・企画書**：`W202` 未登録話者（`draft_entries` → `create_ai_entry_only`）・`W805`/`W806`/`W703`（`character_overhaul`、`W806` 実在型のみ新規案可）・`W702`（既存配列を壊さない単一エンディング追記 `append_concept_ending`）
+     - **分岐構造（`branch_ideas`、`insert_choice` 事前適合時のみ）**：`W503`・`W504`（到達可能シーンから接続元を選択）・`W505`（末尾選択ブロック時）
+     - **案内・ジャンプのみ**：`W701`・`W508`・`W704`・機械的構文／行 ID／設定ファイルエラー（破綻する偽ボタンを出さない）。採用後に診断が消えても Undo できるよう、検証画面上部に永続 Undo バナーを設ける。
+   - **代替案**：`W701` 用の `@エンディング` 挿入コマンドや `W508` 用の無条件選択肢追加コマンドまで Wave 1 で同時新設する（スコープが拡大し、フロー編集仕様の追加設計が必要）。
+
+---
+
+## Wave 2〜3 概要仕様（各 Wave 着手前に詳細仕様と設計判断を別途確定）
 
 ### Wave 2（役割別モデル運用・履歴永続化・並列比較 ＋ 一括バッチ点検）
 

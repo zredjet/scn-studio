@@ -191,7 +191,7 @@ $ scn provenance . --record bible/entries/character/akari.md --key want --key "#
 - `--origin`：`ai`（既定）・`ai-edited`・`human`。
 - `--task`・`--model`：タスク名（外部エージェントなら `external:<名前>`）とモデル名（`ai` / `ai-edited` では両方必須）。
 
-### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--tokens N] [--output-tokens N] [--json]`
+### `scn ai context <タスク> [作品フォルダ] [--scene ID] [--route 名前] [--entry パス] [--partner パス] [--change 文] [--message 文] [--line 行ID] [--code 診断コード] [--source 発生元] [--strict-line-scope] [--tokens N] [--output-tokens N] [--json]`
 
 AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に渡す中身（指示と依頼）を出す。LLM は呼ばない（呼ぶのはアプリの「AI」の画面）。タスクの定義を直したときや、ローカルの LLM の文脈の長さに入るかを確かめるときに使う。入れた節・削った節・知らせは標準エラーに出る。
 
@@ -199,13 +199,18 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 - `--route`：対象のルート（ルートの骨格、あらすじのタスク（`draft_plot`・`plot_sync`）、箱の案（`plot_alternatives`）、ネタ出し（`idea_brainstorm`）で。文脈のあらすじとプロットの並びもそのルートのものになる。箱の案では、`--scene` の箱の差し替えの案の文脈になる）。
 - `--entry`：対象の設定DBエントリのパス（例：`bible/entries/character/akari.md`。設定DB深掘りAIの7タスク、`impact_fix_scene`、設定の下書き `draft_entries` で使う。T4-39〜T4-41・T5-05・T5-06）。
 - `--partner`：掛け合い相手キャラクターのパス（`character_dialogue` で `--entry` と一緒に指定する。T4-39）。
-- `--change`：方針転換の指示や変更内容（`character_overhaul`・`character_impact_scan`・`impact_fix_scene` では `--entry` と一緒に必須。`character_candidates`・`character_questions`・`character_dialogue` でも方向性やお題として渡せる。T4-40・T4-41・T5-05）。
+- `--change`：方針転換の指示や変更内容（`character_overhaul`・`character_impact_scan`・`impact_fix_scene` では `--entry` と一緒に必須。`character_candidates`・`character_questions`・`character_dialogue` でも方向性やお題として、`finding_fix_scene` では直し方の補足ヒントとして渡せる。T4-40・T4-41・T5-05・T6-06）。
+- `--message`：指摘・診断の内容（`finding_fix_scene` で必須。`--entry` は不要。T6-06）。
+- `--line`：対象の行ID（`finding_fix_scene` で指定。例：`k3fg`）。
+- `--code`：診断コード（`finding_fix_scene` で指定。例：`W203`・`I204`・`W506`）。
+- `--source`：指摘・診断の発生元（`finding_fix_scene` で指定。省くと `cli`）。
+- `--strict-line-scope`：`--line` に指定した 1 行のみに差分範囲を限定する（`finding_fix_scene` で使用）。
 - `--tokens`：文脈の長さ（省くとタスクの接続先の `context_tokens`）。返す分（答えの分）を取っておき、残りに入らない節を決まった順で削る。
 - `--output-tokens`：返す分の上限（省くとタスクの接続先の `output_tokens`。それも無ければ文脈の長さの4分の1、多くて4096。`--tokens` だけを渡しても、接続先に `output_tokens` があればそれを使う）。考えるモデルは考える分も返す分に数えるので、大きく取る（16384 など）。
 - 標準エラーの1行目に、文脈の長さ、返す分、文脈の上限（文脈の長さ − 返す分）、見積もりが出る。
 - 終了コード：文脈の組み立てで実行できない（シーンが要るのに無い、削っても入りきらない、返す分の上限が文脈の長さ以上）と1、無いタスクや引数指定の誤り（`--change` 必須タスクでの省略など）は2。
 
-組み込みのタスク28個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
+組み込みのタスク29個（`scn new` が `ai/` に置くが、`ai/*.yaml` が無くても組み込み定義から自動で補われる。定義は直してよく、自分のタスクも足せる。規約の9節）：
 
 | タスク | 中身 | 既定の接続先 |
 | --- | --- | --- |
@@ -216,6 +221,7 @@ AI タスクの定義（`ai/<タスク>.yaml`）から組み立てた、LLM に�
 | `rephrase` | 言い換え候補（行の差分の提案・選択範囲の言い換え） | local |
 | `continue_scene` | カーソル位置の続き 3 方向提案（数行の本文案） | local |
 | `impact_fix_scene` | 影響確認の指摘からシーン修正案を生成（行の差分の提案） | cloud |
+| `finding_fix_scene` | 指摘・検証診断からシーン修正案を生成（行の差分の提案） | cloud |
 | `thin_branches` | 分岐の薄さの指摘 | cloud |
 | `branch_ideas` | 分岐案を出す | cloud |
 | `concept_questions` | 企画書とメモへの問い返し | cloud |

@@ -44,6 +44,24 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2026-12-30 フェーズ6 Wave 1：軽量 1 往復リファイン・リアルタイムストリーミング表示・全指摘＆検証診断からの 1 クリック修正案生成（T6-05〜T6-06、D103、人の頼み）
+
+- フェーズ6の Wave 1（T6-05〜T6-06：`docs/plan/phase6.md`）を完了した
+- 主な変更：
+  - **T6-05（結果カードからの「一言足して作り直す」軽量 1 往復リファイン ＋ ストリーミング途中表示）**：
+    - `crates/scn-core/src/ai/refine.rs` を新設し、直交引数 `RefineRequest`（`previous`・`instruction`・`target_label`・`stub_base_scene_text`）を `task_for` → `apply_fix_hint` → `apply_refine` の単一解決ヘルパーで処理。制御文字拒否・動的衝突回避フェンス（`backtick_fence`）・接続先予算連動チェック・`content_digest` 反映・`keep_keys`/`DiffScope`/静的プレフィックスキャッシュ維持を実現
+    - `crates/scn-core/src/ai/client.rs` の `ThinkTracker` をセグメント分割器へ刷新し（構造化 JSON のリテラル `</think>` 保護・偽タグ／単独 `</think>` 対応）、`codex.rs` の途中書き直し `Replace`（`replay_preview`）・`claude_code.rs` の `ThinkTracker` 適用・`run.rs` の `RunProgress`（`StreamPhase`: `Thinking`/`Text`/`Repairing`、`StreamOp`: `Append`/`Replace`、修復試行 `attempt = 2` 遷移）・`app/src-tauri/src/ai/tasks.rs` の 100ms バッチ＋終端フラッシュ＋キャンセル破棄を実装
+    - `crates/scn-core/src/workspace.rs`・`app/src-tauri/src/ai/adopt.rs` にスタブ下書きリファイン専用置換コマンド `replace_ai_draft`（`expected_session_id`・未保存/競合拒否・ディスク完全一致・元スタブ基準差し込み・行 ID/出自原子的記録＋1 手 Undo）を新設
+    - フロント `app/src/ai/{streaming.ts,StreamingPreview.tsx,refineFormat.ts,RefineBar.tsx}` を新設し、全 8 種結果カード（深掘り候補・続き候補・試し掛け合い・言い換え/本文差分・あらすじ下書き/同期・箱の案・アイデア候補・スタブ下書き）へ IME 安全（`isComposingKey`）・不変スナップショット継承・確認キー分離・64 KiB UTF-8 バイト上限のリアルタイム表示を組み込み
+  - **T6-06（全 AI 指摘カード＆検証診断［段階 1・2］からの 1 クリック修正案生成）**：
+    - 新組み込みタスク `finding_fix_scene`（`crates/scn-core/templates/ai/finding_fix_scene.yaml`、`scaffold::TEMPLATES` 38 件・組み込み 29 件・`samples/` および既存 19 サンプル一致テンプレート無変更）と `crates/scn-core/src/ai/fix.rs`（`FindingFixSceneRequest`・`FindingFixHint`・コア診断適合解決器 `resolve_diagnostic_fix`・`w406_halfwidth_replacement`）を追加し、CLI `scn ai context finding_fix_scene` と `docs/guide/scn.md` を同期
+    - `crates/scn-core/src/workspace.rs`・`app/src-tauri/src/{state,settings,story,ai/adopt}.rs` に `create_ai_entry_only`・`undo_created_entry`・`append_concept_ending`・`apply_w406_quickfix`・`adopt_field_proposal_with_undo`・`adopt_branch` の出自返却・`proposal_semantic_problem`（採用前再解析ガード）・`safe_rollback_write`/`safe_rollback_remove`・全変更系コマンドの必須 `expected_session_id` 検証を整備
+    - 共通ドロワー `app/src/ai/{findingFix.ts,FindingFixDrawer.tsx}` を `AiScreen`・`EditorAiPanel`・`ContextPanel`・`PlotAiPanel`/`PlotWorkbench`・`Concept/AiAside`・`CheckScreen`（段階 1・2 診断＋診断消滅後も残る永続 Undo バナー）へ全面展開し、`RunOrigin` 分離と `WritePolicy: "propose"` 強制（自動書込ゼロ）を貫徹
+  - 品質レビュー（`/tri-review`：Rust コア／CLI・Tauri とフロントの 2 バッチ × Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の 3 者並列）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust コア／CLI・Tauri**：`context.rs` の単一シーン抽出（`extract_single_scene_slice`）と動的フェンス長、`refine.rs` の非シーン／骨格ガード、`task.rs`/`run.rs` の `target_branch_scene` 厳格検証と修復 `reset` 伝播、`client.rs`/`claude_code.rs`/`codex.rs` の非構造化 JSON 思考タグ保護と非末尾アイテム `Replace`、`fix.rs` の `Output::Diff` 強制・半端エントリ／不正エンディング拒否・共通ルートあらすじ優先・W703 仕込み後シーン優先・`excerpt` 600 字切り詰め・W406 行末空白修正・W702 発生シーン解決・W503 試行再検証・W504 事前フィルタ＋24 候補上限、`workspace.rs` の `replace_ai_draft` 集合完全一致＆AI 出自検証・未作成 `concept.md` の `create_new_file_atomic`＋`BODY_KEY` Undo・no-op 書込スキップ・`save_ai_text` 出自破損 fail-closed・マルチセット意味診断比較・外部編集非破壊ロールバック、`tasks.rs`/`adopt.rs`/`settings.rs`/`state.rs` の無条件 `finding_fix_scene` ガード・`output_tokens` 返却・終端進捗フラッシュ・全 5 コマンドの `verify_workspace_session_required`
+    - **フロント UI**：`streaming.ts`/`StreamingPreview.tsx` の厳密 64 KiB UTF-8 バイト上限＆サロゲート保護と `aria-live` 局所化、`editorAi.ts` の `inlineLineKind`（Rust `proposal.rs::line_kind` 完全一致）、`refineFormat.ts`/`RefineBar.tsx` の `targetLabel` 制御文字サニタイズ・`output_tokens` 予算計算・確認キー網羅・キャンセルボタン・失敗時指示文保持＋`refineError` 表示、`findingFix.ts`/`FindingFixDrawer.tsx`/`CheckScreen.tsx` の `plot_review` ルート優先・W702 厳格抽出＆初回値固定・W504 分岐検証・`resolveEntryOverhaulCandidate`（`replace` 既定＋不適合項目分離）・`diagnosticKeyOf`（`message` 含む）・背景更新中ドロワー維持・Undo 失敗警告・重複 Undo 解消・フック順序修正、`useAiWorkflow.ts`/`useAiAdapters.ts`/`useCharacterDevStore.ts`/`SceneGraph.tsx`/`EditorWorkspace.tsx`/`AiScreen.tsx`/`AiWindow.tsx` の全 `await` 後セッション照合・`isNormalRun` 徹底・スタブ単一シーン切り出し＆セッション照合＆Undo 復元・IME 変換中／別窓未同期時置換ブロック・`AiWindow` 二重イベント修正
+  - 確かめたこと：`scripts/check-all` 成功（26 秒、Rust 620 件・app 385 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）
+
 ### 2026-12-30 フェーズ6 Wave 0：AI 実行基盤の底上げ（Prompt Caching・統一 Usage・構造化出力拡張・JSON 自動修復）（T6-01〜T6-04、D102、人の頼み）
 
 - フェーズ6（Wave 0〜3：`docs/plan/phase6.md`）の土台となる Wave 0（T6-01〜T6-04）を完了した（ネイティブ `Provider::Gemini` は方針どおり見送り、`Via::Agy` と `Provider::OpenaiCompatible` で最大限効かせた）
