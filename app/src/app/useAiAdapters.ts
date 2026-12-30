@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { CompareRequest } from "../ai/compare.ts";
 import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import { resultShown } from "../ai/fields.ts";
 import type {
@@ -53,6 +54,8 @@ import {
 import type {
   AiConnectionChoice,
   AiConnections,
+  AiModelRole,
+  AiRoleStatus,
   AiTaskInfo,
   AssistData,
   FieldAdoptItem,
@@ -79,7 +82,11 @@ export interface UseAiAdaptersOptions {
   readonly aiTests: ReadonlyMap<string, TestRecord>;
   readonly aiTasks: readonly AiTaskInfo[] | null;
   readonly aiTaskConnections: readonly AiConnectionChoice[];
+  readonly aiRoles?: readonly AiRoleStatus[];
+  readonly aiHasActiveRoles?: boolean;
   readonly aiActiveConnection: string | null;
+  readonly extraActiveRuns?: number;
+  readonly onLaunchCompare?: (request: CompareRequest) => void;
   readonly aiRunState: RunState | null;
   readonly aiAutoRun: AutoRun | null;
   readonly summarizeRun: SummarizeRun | null;
@@ -92,6 +99,7 @@ export interface UseAiAdaptersOptions {
   readonly chooseTaskConnection: (
     task: string,
     connection: string | null,
+    role?: AiModelRole | null,
   ) => Promise<void>;
   readonly runTask: (
     info: AiTaskInfo,
@@ -118,7 +126,11 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     aiTests,
     aiTasks,
     aiTaskConnections,
+    aiRoles = [],
+    aiHasActiveRoles = false,
     aiActiveConnection,
+    extraActiveRuns = 0,
+    onLaunchCompare,
     aiRunState,
     aiAutoRun,
     summarizeRun,
@@ -260,6 +272,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     info: brainstormTask,
     running: aiRunState,
     connections: aiTaskConnections,
+    roles: aiRoles,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene, extra) =>
@@ -406,6 +419,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         info,
         running: blockedByImpact ? null : aiRunState,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene, extra) =>
@@ -710,6 +724,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             ? aiRunState
             : null,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene, extra) =>
@@ -833,6 +848,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             ? aiRunState
             : null,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, sc, extra) =>
@@ -894,6 +910,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             ? null
             : aiRunState,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene, extra) =>
@@ -1025,6 +1042,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     info: entriesTask,
     running: aiRunState,
     connections: aiTaskConnections,
+    roles: aiRoles,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene, extra) =>
@@ -1060,6 +1078,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     info,
     running: aiRunState,
     connections: aiTaskConnections,
+    roles: aiRoles,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene, extra) =>
@@ -1147,6 +1166,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         ? aiRunState
         : null,
     connections: aiTaskConnections,
+    roles: aiRoles,
     activeConnection: aiActiveConnection,
     onChooseConnection: chooseTaskConnection,
     onPrepare: (task, scene, extra) =>
@@ -1207,6 +1227,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             ? aiRunState
             : null,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene, extra) =>
@@ -1254,6 +1275,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
             ? aiRunState
             : null,
         connections: aiTaskConnections,
+        roles: aiRoles,
         activeConnection: aiActiveConnection,
         onChooseConnection: chooseTaskConnection,
         onPrepare: (task, scene, extra) =>
@@ -1294,6 +1316,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       }
       return aiRunState.scene !== sceneId;
     },
+    onCompare: onLaunchCompare,
   };
 
   const sortResult =
@@ -1308,11 +1331,12 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
           .filter(({ key }) => !ideaHidden.has(key))
       : [];
 
-  /** AI の実行中の数（AI実行・自律・要約の作り直し）。タイトルバーの AI の様子と、左端のバーの点。 */
+  /** AI の実行中の数（AI実行・並列比較・一括点検・自律・要約の作り直し）。タイトルバーの AI の様子と、左端のバーの点。 */
   const aiActive =
     (aiRunState !== null ? 1 : 0) +
     (aiAutoRun !== null ? 1 : 0) +
-    (summarizeRun !== null ? 1 : 0);
+    (summarizeRun !== null ? 1 : 0) +
+    extraActiveRuns;
   const ai =
     !hasProject || aiState === null
       ? null
@@ -1322,6 +1346,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
           aiActive,
           aiState.active_connection,
           aiState.task_override_count,
+          aiHasActiveRoles || aiState.has_active_roles === true,
         );
 
   const boundWorkbenchTasks: BoundWorkbenchTasks = {

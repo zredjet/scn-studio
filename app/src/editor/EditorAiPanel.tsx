@@ -5,6 +5,7 @@
 // - スタブ下書き（draft_stub）→ スタブシーンのときに上部へ強調表示
 
 import { useEffect, useMemo, useState } from "react";
+import type { CompareRequest } from "../ai/compare.ts";
 import {
   type FindingFixAi,
   FindingFixDrawer,
@@ -67,6 +68,8 @@ export interface EditorAiAdapter {
     taskId: string | null,
     sceneId: string | null,
   ) => boolean;
+  /** Wave 2：エディタコンテキストを凍結して複数モデル並列比較へ送る（T6-09）。 */
+  readonly onCompare?: (request: CompareRequest) => void;
 }
 
 const EMPTY_APPLIED = new Set<string>();
@@ -807,13 +810,33 @@ export function EditorAiPanel({
             onChange={(e) => setRephraseDir(e.target.value)}
           />
         </label>
-        <QuickRun
-          runner={rephraseRunner}
-          scene={sceneId}
-          label="言い換え案を出す"
-          disabledReason={rephraseDisabled}
-          requestKey={rephraseReq}
-        />
+        <div className="ai-actions">
+          <QuickRun
+            runner={rephraseRunner}
+            scene={sceneId}
+            label="言い換え案を出す"
+            disabledReason={rephraseDisabled}
+            requestKey={rephraseReq}
+          />
+          {ai.onCompare !== undefined && rephraseRunner.info !== null && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={rephraseDisabled !== null}
+              onClick={() =>
+                ai.onCompare?.({
+                  taskId: rephraseRunner.info?.task.id ?? "rephrase",
+                  taskName: rephraseRunner.info?.task.name ?? "言い換え",
+                  scene: sceneId,
+                  route: rephraseReq,
+                  label: "選択範囲の言い換え",
+                })
+              }
+            >
+              モデル比較
+            </button>
+          )}
+        </div>
         {rephraseFailed !== null && (
           <div className="ai-result-head">
             <p className="notice notice-warn">{rephraseFailed.message}</p>
@@ -968,23 +991,43 @@ export function EditorAiPanel({
             onChange={(e) => setContinueDir(e.target.value)}
           />
         </label>
-        <QuickRun
-          runner={continueRunner}
-          scene={sceneId}
-          label="続きを 3 方向で提案"
-          disabledReason={
-            noSceneReason ??
-            (liveSel === null
-              ? "エディタ内の挿入したい行へカーソルを置きます"
-              : ai.otherTaskRunning(
-                    continueRunner.info?.task.id ?? null,
-                    sceneId,
-                  )
-                ? "ほかのタスクを実行しています"
-                : null)
-          }
-          requestKey={continueReq}
-        />
+        <div className="ai-actions">
+          <QuickRun
+            runner={continueRunner}
+            scene={sceneId}
+            label="続きを 3 方向で提案"
+            disabledReason={
+              noSceneReason ??
+              (liveSel === null
+                ? "エディタ内の挿入したい行へカーソルを置きます"
+                : ai.otherTaskRunning(
+                      continueRunner.info?.task.id ?? null,
+                      sceneId,
+                    )
+                  ? "ほかのタスクを実行しています"
+                  : null)
+            }
+            requestKey={continueReq}
+          />
+          {ai.onCompare !== undefined && continueRunner.info !== null && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={noSceneReason !== null || liveSel === null}
+              onClick={() =>
+                ai.onCompare?.({
+                  taskId: continueRunner.info?.task.id ?? "continue_scene",
+                  taskName: continueRunner.info?.task.name ?? "続き提案",
+                  scene: sceneId,
+                  route: continueReq,
+                  label: "続きの複数方向提案",
+                })
+              }
+            >
+              モデル比較
+            </button>
+          )}
+        </div>
         {continueFailed !== null && (
           <div className="ai-result-head">
             <p className="notice notice-warn">{continueFailed.message}</p>

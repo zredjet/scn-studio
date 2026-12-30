@@ -194,6 +194,7 @@ export function useWorkspaceSession({
   const [unsavedSaving, setUnsavedSaving] = useState(false);
   const [unsavedError, setUnsavedError] = useState<string | null>(null);
   const [saveRequest, setSaveRequest] = useState(0);
+  const [textVersion, setTextVersion] = useState(0);
   const saveWaiters = useRef(new Map<string, (ok: boolean) => void>());
 
   /** 保存していない変更の確認のダイアログを出し、答えを待つ（T4-20）。 */
@@ -508,6 +509,7 @@ export function useWorkspaceSession({
         showSummary(result.summary);
         whenIdle(() => {
           if (seq !== requestSeq.current) return;
+          setTextVersion((n) => n + 1);
           if (result.scene !== null && result.scene.scene === sceneId) {
             setScene(result.scene);
           }
@@ -846,6 +848,7 @@ export function useWorkspaceSession({
     unsavedSaving,
     unsavedError,
     saveRequest,
+    textVersion,
     askUnsaved,
     leaveSettings,
     selectScreen,

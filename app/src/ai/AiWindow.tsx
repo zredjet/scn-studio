@@ -51,11 +51,15 @@ import {
   VIEW_PREFS_KEY,
 } from "../shell/viewPrefs.ts";
 import { AiScreen } from "./AiScreen.tsx";
+import type { AiAdoptAdapter } from "./adoptTypes.ts";
 import {
   describeSyncedContext,
   needsProjectSnapshotReload,
 } from "./aiWindowSync.ts";
 import type { FindingRecord } from "./model.ts";
+import { useAiBatch } from "./useAiBatch.ts";
+import { useAiCompare } from "./useAiCompare.ts";
+import { useAiHistory } from "./useAiHistory.ts";
 
 const NOOP = () => {};
 
@@ -432,6 +436,29 @@ export function AiWindow() {
   });
   bumpProposalsRef.current = aiWork.bumpProposalsVersion;
 
+  const aiHistory = useAiHistory({
+    projectRoot,
+    sessionId: project?.sessionId ?? sessionIdRef.current,
+    openSeq,
+  });
+
+  const aiCompare = useAiCompare({
+    sessionId: project?.sessionId ?? sessionIdRef.current,
+    openSeq,
+    aiRun,
+  });
+
+  const aiBatch = useAiBatch({
+    projectRoot,
+    sessionId: project?.sessionId ?? sessionIdRef.current,
+    openSeq,
+    savedVersion,
+    textVersion: savedVersion,
+    settingsVersion,
+    aiRun,
+    onBatchDone: aiWork.bumpDrift,
+  });
+
   const aiAdapters = useAiAdapters({
     hasProject: project !== null,
     projectRoot,
@@ -440,7 +467,10 @@ export function AiWindow() {
     aiTests: aiConn.aiTests,
     aiTasks: aiConn.aiTasks,
     aiTaskConnections: aiConn.aiTaskConnections,
+    aiRoles: aiConn.aiRoles,
+    aiHasActiveRoles: aiConn.aiHasActiveRoles,
     aiActiveConnection: aiConn.aiActiveConnection,
+    extraActiveRuns: aiCompare.runningCount + (aiBatch.running ? 1 : 0),
     aiRunState: aiWork.aiRunState,
     aiAutoRun: aiWork.aiAutoRun,
     summarizeRun: aiWork.summarizeRun,
@@ -611,6 +641,64 @@ export function AiWindow() {
       aiWork.restoreStoryChanges,
       aiWork.undoBibleChanges,
       aiWork.undoCreatedAiEntry,
+    ],
+  );
+
+  const wave2Adopt = useMemo<AiAdoptAdapter>(
+    () => ({
+      sessionId: project?.sessionId ?? sessionIdRef.current,
+      scenes: project?.summary.scenes ?? [],
+      chapters: project?.files ?? [],
+      savedVersion,
+      textVersion: savedVersion,
+      findingFix: findingFixAi,
+      onWriteDraft: aiWork.adoptDraftWithUndo,
+      onAdoptSummary: aiWork.adoptSummaryWithUndo,
+      onUndoSummary: aiWork.undoSummaryAdoption,
+      onWriteSkeleton: aiWork.adoptSkeletonWithUndo,
+      onAddIdeas: async (params) => {
+        const res = await aiWork.addIdeasWithSession(params);
+        if (res.ok) onIdeasWritten();
+        return res;
+      },
+      onGoToFinding: (f) => {
+        if (f.file === null || f.span === null) return;
+        navigateMain({
+          kind: "location",
+          file: f.file,
+          offset: f.span[0],
+          lineId: f.line,
+        });
+      },
+      onOpenScene: (sceneId) => navigateMain({ kind: "scene", sceneId }),
+      onImportFindings: (records, replaceKeys) => {
+        aiWork.importFindings(records, replaceKeys);
+        const sid = project?.sessionId ?? sessionIdRef.current;
+        if (sid !== null) {
+          notifyMutation({
+            kind: "findings",
+            session_id: sid,
+            records,
+            replace_keys: replaceKeys,
+          });
+        }
+      },
+    }),
+    [
+      project?.sessionId,
+      project?.summary.scenes,
+      project?.files,
+      savedVersion,
+      findingFixAi,
+      aiWork.adoptDraftWithUndo,
+      aiWork.adoptSummaryWithUndo,
+      aiWork.undoSummaryAdoption,
+      aiWork.adoptSkeletonWithUndo,
+      aiWork.addIdeasWithSession,
+      aiWork.importFindings,
+      onIdeasWritten,
+      navigateMain,
+      notifyMutation,
     ],
   );
 
@@ -823,6 +911,14 @@ export function AiWindow() {
             stubSnapshots={aiWork.stubSnapshots}
             onReplaceDraft={aiWork.replaceDraft}
             onUndoStoryChanges={aiWork.restoreStoryChanges}
+            wave2={{
+              roles: aiConn.aiRoles,
+              hasActiveRoles: aiConn.aiHasActiveRoles,
+              history: aiHistory,
+              compare: aiCompare,
+              batch: aiBatch,
+              adopt: wave2Adopt,
+            }}
           />
         )}
       </section>

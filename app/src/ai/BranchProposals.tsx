@@ -17,6 +17,10 @@ interface Props {
   readonly scenes: readonly SceneSummary[];
   /** 採用・却下した案（`resultKey`）。 */
   readonly hidden: ReadonlySet<string>;
+  /** 比較・履歴で通常実行とキー衝突しないための接頭辞（省略時は `result.run`）。 */
+  readonly keyPrefix?: string;
+  /** 他スロット採用済み等で操作を抑止する場合 true。 */
+  readonly readOnly?: boolean;
   /** 採用する。結果の文を返す。 */
   readonly onAdopt: (
     proposal: BranchProposal,
@@ -30,6 +34,8 @@ export function BranchProposals({
   result,
   scenes,
   hidden,
+  keyPrefix,
+  readOnly = false,
   onAdopt,
   onReject,
 }: Props) {
@@ -38,8 +44,9 @@ export function BranchProposals({
   );
   const [busy, setBusy] = useState(false);
   if (result === undefined || result.kind !== "ok") return null;
+  const runId = keyPrefix ?? result.run;
   const items = result.branches
-    .map((p, i) => ({ p, i, key: resultKey(result.run, i) }))
+    .map((p, i) => ({ p, i, key: resultKey(runId, i) }))
     .filter(({ key }) => !hidden.has(key));
   const done = [...messages.entries()].filter(([key]) => hidden.has(key));
   if (items.length === 0 && done.length === 0) {
@@ -89,7 +96,7 @@ export function BranchProposals({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || p.problems.length > 0}
+              disabled={busy || readOnly || p.problems.length > 0}
               onClick={() => {
                 setBusy(true);
                 onAdopt(p, key, result.model)
@@ -104,7 +111,7 @@ export function BranchProposals({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={busy}
+              disabled={busy || readOnly}
               onClick={() => onReject(key)}
             >
               却下

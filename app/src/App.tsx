@@ -11,8 +11,13 @@ import {
   useState,
 } from "react";
 import { AiScreen } from "./ai/AiScreen.tsx";
+import type { AiAdoptAdapter } from "./ai/adoptTypes.ts";
 import { buildAiWindowContext } from "./ai/aiWindowSync.ts";
+import type { CompareRequest } from "./ai/compare.ts";
 import { findingsForScene } from "./ai/model.ts";
+import { useAiBatch } from "./ai/useAiBatch.ts";
+import { useAiCompare } from "./ai/useAiCompare.ts";
+import { useAiHistory } from "./ai/useAiHistory.ts";
 import { buildCommands } from "./app/commands.ts";
 import { EditorWorkspace } from "./app/EditorWorkspace.tsx";
 import {
@@ -626,6 +631,45 @@ export function App() {
   });
   onProposalsChangedRef.current = aiWork.bumpProposalsVersion;
 
+  const aiHistory = useAiHistory({
+    projectRoot,
+    sessionId: project?.sessionId ?? null,
+    openSeq,
+  });
+
+  const aiCompare = useAiCompare({
+    sessionId: project?.sessionId ?? null,
+    openSeq,
+    aiRun,
+  });
+
+  const aiBatch = useAiBatch({
+    projectRoot,
+    sessionId: project?.sessionId ?? null,
+    openSeq,
+    savedVersion,
+    textVersion: savedVersion + session.textVersion,
+    settingsVersion,
+    aiRun,
+    onBatchDone: aiWork.bumpDrift,
+  });
+
+  const [compareLaunchRequest, setCompareLaunchRequest] = useState<{
+    readonly request: CompareRequest;
+    readonly seq: number;
+    readonly sessionId: number | null;
+  } | null>(null);
+  const compareLaunchSeq = useRef(0);
+  const launchCompare = useCallback((req: CompareRequest) => {
+    compareLaunchSeq.current += 1;
+    setCompareLaunchRequest({
+      request: req,
+      seq: compareLaunchSeq.current,
+      sessionId: latest.current.project?.sessionId ?? null,
+    });
+    setScreen("ai");
+  }, []);
+
   const aiAdapters = useAiAdapters({
     hasProject: project !== null,
     projectRoot: project?.root ?? null,
@@ -634,7 +678,11 @@ export function App() {
     aiTests: aiConn.aiTests,
     aiTasks: aiConn.aiTasks,
     aiTaskConnections: aiConn.aiTaskConnections,
+    aiRoles: aiConn.aiRoles,
+    aiHasActiveRoles: aiConn.aiHasActiveRoles,
     aiActiveConnection: aiConn.aiActiveConnection,
+    extraActiveRuns: aiCompare.runningCount + (aiBatch.running ? 1 : 0),
+    onLaunchCompare: launchCompare,
     aiRunState: aiWork.aiRunState,
     aiAutoRun: aiWork.aiAutoRun,
     summarizeRun: aiWork.summarizeRun,
@@ -770,6 +818,7 @@ export function App() {
     void openSeq;
     adoptedSkeletonRef.current = null;
     setAdoptedSkeleton(null);
+    setCompareLaunchRequest(null);
   }, [projectRoot, openSeq]);
 
   const markAdoptedSkeleton = useCallback(
@@ -969,6 +1018,12 @@ export function App() {
         aiWork.bumpBranchesVersion();
         return;
       }
+      if (event.kind === "findings") {
+        if (event.session_id === latest.current.project?.sessionId) {
+          aiWork.importFindings(event.records, event.replace_keys);
+        }
+        return;
+      }
       const seq = ++mutationSnapshotSeq.current;
       const expectedRoot = latest.current.project?.root ?? null;
       const expectedOpenSeq = openSeqRef.current;
@@ -1115,7 +1170,11 @@ export function App() {
       void unlistenMutated.then((f) => f());
       void unlistenNavigate.then((f) => f());
     };
-  }, [aiConn.bumpProvenance, aiWork.bumpBranchesVersion]);
+  }, [
+    aiConn.bumpProvenance,
+    aiWork.bumpBranchesVersion,
+    aiWork.importFindings,
+  ]);
 
   const goTo = useCallback(
     (file: string, byteOffset: number | null, stay = false) => {
@@ -2048,7 +2107,7 @@ export function App() {
                             onGoToFinding={aiWork.goToFinding}
                             onDismissFinding={aiWork.dismissFinding}
                             proposalFiles={aiWork.aiProposalFiles}
-                            textVersion={savedVersion}
+                            textVersion={savedVersion + session.textVersion}
                             onAdopt={aiWork.adopt}
                             onGoToProposal={aiWork.goToProposal}
                             rejected={aiWork.rejectedProposals}
@@ -2165,6 +2224,56 @@ export function App() {
                             stubSnapshots={aiWork.stubSnapshots}
                             onReplaceDraft={aiWork.replaceDraft}
                             onUndoStoryChanges={aiWork.restoreStoryChanges}
+                            wave2={{
+                              roles: aiConn.aiRoles,
+                              hasActiveRoles: aiConn.aiHasActiveRoles,
+                              history: aiHistory,
+                              compare: aiCompare,
+                              batch: aiBatch,
+                              externalCompareRequest: compareLaunchRequest,
+                              adopt: {
+                                sessionId: project.sessionId ?? null,
+                                scenes: project.summary.scenes,
+                                chapters: project.files,
+                                savedVersion,
+                                textVersion: savedVersion + session.textVersion,
+                                findingFix: findingFixAi,
+                                onWriteDraft: aiWork.adoptDraftWithUndo,
+                                onAdoptSummary: aiWork.adoptSummaryWithUndo,
+                                onUndoSummary: aiWork.undoSummaryAdoption,
+                                onWriteSkeleton: aiWork.adoptSkeletonWithUndo,
+                                onAddIdeas: async (params) => {
+                                  const res =
+                                    await aiWork.addIdeasWithSession(params);
+                                  if (res.ok) {
+                                    setIdeasVersion((v) => v + 1);
+                                    aiConn.bumpProvenance();
+                                  }
+                                  return res;
+                                },
+                                onGoToFinding: (f) =>
+                                  aiWork.goToFinding({
+                                    id: `jump-${f.line ?? f.scene ?? "0"}`,
+                                    run: 0,
+                                    task: "",
+                                    taskName: "",
+                                    target: f.scene,
+                                    source: "",
+                                    finding: f,
+                                  }),
+                                onOpenScene: (sceneId) => {
+                                  const sc = project.summary.scenes.find(
+                                    (s) => s.id === sceneId,
+                                  );
+                                  if (sc !== undefined) {
+                                    session.leaveSettings(() =>
+                                      selectScene(sc),
+                                    );
+                                  }
+                                },
+                                onImportFindings: aiWork.importFindings,
+                              } satisfies AiAdoptAdapter,
+                            }}
                           />
                         </KeepAlive>
                       </section>
@@ -2206,6 +2315,7 @@ export function App() {
                                 await aiConn.aiChanged([name]);
                               }
                             }}
+                            onRoleProfile={aiConn.saveRoleProfile}
                             onActiveConnection={aiConn.chooseActiveConnection}
                             onClearTaskConnections={aiConn.clearTaskConnections}
                             onCloudConfirm={aiConn.changeCloudConfirm}

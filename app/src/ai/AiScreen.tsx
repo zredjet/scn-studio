@@ -13,9 +13,11 @@ import {
 import type {
   AiBranches,
   AiConnectionChoice,
+  AiModelRole,
   AiPrepared,
   AiProposalFile,
   AiProposalView,
+  AiRoleStatus,
   AiTaskInfo,
   AutoResult,
   AutoStages,
@@ -35,8 +37,12 @@ import type { PlotAi as PlotPanelAi } from "../graph/PlotAiPanel.tsx";
 import { AiMark } from "../shell/AiMark.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { AutoPanel } from "./AutoPanel.tsx";
+import type { AiAdoptAdapter } from "./adoptTypes.ts";
+import { BatchInspectPanel } from "./BatchInspectPanel.tsx";
 import { BranchProposals } from "./BranchProposals.tsx";
 import { CharacterWorkbench } from "./CharacterWorkbench.tsx";
+import { ComparePanel } from "./ComparePanel.tsx";
+import { type CompareRequest, isStandaloneCompareTask } from "./compare.ts";
 import {
   type FieldDecision,
   FieldProposals,
@@ -44,6 +50,8 @@ import {
 } from "./FieldProposals.tsx";
 import { type FindingFixAi, FindingFixDrawer } from "./FindingFixDrawer.tsx";
 import { optionsForAiFinding } from "./findingFix.ts";
+import { HistoryView } from "./HistoryView.tsx";
+import { formatHistoryTime } from "./history.ts";
 import {
   AUTO_REPAIR_CONFIRM_NOTE,
   type AutoRun,
@@ -54,6 +62,7 @@ import {
   estimateText,
   type FindingRecord,
   fileProposalSet,
+  formatTaskTargetValue,
   globalConnectionOptions,
   groupTasks,
   type HistoryEntry,
@@ -64,9 +73,11 @@ import {
   needsScene,
   type PlotAi,
   type ProposalSet,
+  parseTaskTargetValue,
   placeText,
   preparedFor,
   progressText,
+  ROLE_LABEL,
   type RunResult,
   type RunState,
   routeNames,
@@ -88,6 +99,9 @@ import {
 } from "./refineFormat.ts";
 import { StreamingPreview } from "./StreamingPreview.tsx";
 import { SyncPanel } from "./SyncPanel.tsx";
+import type { useAiBatch } from "./useAiBatch.ts";
+import type { useAiCompare } from "./useAiCompare.ts";
+import type { useAiHistory } from "./useAiHistory.ts";
 import {
   type BoundWorkbenchTasks,
   standaloneTaskGuide,
@@ -100,6 +114,23 @@ const NEW_CHAPTER = "\u0000new";
 
 /** 却下が無いとき。 */
 const NO_REJECTED: ReadonlySet<number> = new Set();
+
+/** Phase 6 Wave 2（役割プロファイル・永続履歴・並列比較・一括バッチ点検）のプロップ束（T6-07〜T6-10）。 */
+export interface AiScreenWave2Props {
+  readonly roles: readonly AiRoleStatus[];
+  readonly hasActiveRoles: boolean;
+  readonly history: ReturnType<typeof useAiHistory>;
+  readonly compare: ReturnType<typeof useAiCompare>;
+  readonly batch: ReturnType<typeof useAiBatch>;
+  readonly adopt: AiAdoptAdapter;
+  readonly externalCompareRequest?: {
+    readonly request: CompareRequest;
+    readonly seq: number;
+    readonly sessionId?: number | null;
+  } | null;
+}
+
+type AiViewMode = "task" | "compare" | "batch" | "history";
 
 interface Props {
   readonly tasks: readonly AiTaskInfo[] | null;
@@ -116,10 +147,11 @@ interface Props {
   readonly onActiveConnection: (connection: string | null) => Promise<void>;
   /** タスク個別の接続先上書きをすべて解除する（D093）。 */
   readonly onClearTaskConnections: () => Promise<void>;
-  /** この端末で、タスクに使う接続先を選ぶ（null なら一括または定義のまま。T4-1）。 */
+  /** この端末で、タスクに使う接続先または役割を選ぶ（どちらも null なら一括・役割・定義のまま。T4-1・T6-07）。 */
   readonly onChooseConnection: (
     task: string,
     connection: string | null,
+    role?: AiModelRole | null,
   ) => Promise<void>;
   readonly scenes: readonly SceneSummary[];
   /** エディタの今のシーン（対象のシーンの初めの値）。 */
@@ -278,6 +310,8 @@ interface Props {
       readonly restoreStubSnapshot?: StubDraftSnapshot;
     },
   ) => Promise<string | null>;
+  /** Wave 2：役割プロファイル・永続履歴・複数モデル並列比較・一括バッチ点検（T6-07〜T6-10）。 */
+  readonly wave2?: AiScreenWave2Props;
 }
 
 export function AiScreen({
@@ -332,7 +366,14 @@ export function AiScreen({
   stubSnapshots,
   onReplaceDraft,
   onUndoStoryChanges,
+  wave2,
 }: Props) {
+  const [mode, setMode] = useState<AiViewMode>("task");
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(
+    null,
+  );
+  const [contextCompareReq, setContextCompareReq] =
+    useState<CompareRequest | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   /** 開いている提案ファイル（選んでいればタスクの代わりに出す）。 */
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -366,24 +407,43 @@ export function AiScreen({
   const prepareSeq = useRef(0);
   const info = tasks?.find((t) => t.task.id === selected) ?? tasks?.[0] ?? null;
   const currentDestination = info?.connection?.destination ?? null;
+  const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
   // ほかの画面から頼まれたタスクを選ぶ。
   useEffect(() => {
     if (request === null) return;
+    setMode("task");
     setSelected(request.task);
     setSelectedFile(null);
   }, [request]);
+  // エディタ等からコンテキスト比較の起動要求を受けたら比較モードへ切り替える（T6-09）。
+  const externalCompareReq = wave2?.externalCompareRequest;
+  const adoptSessionId = wave2?.adopt.sessionId ?? null;
+  useEffect(() => {
+    if (externalCompareReq == null) return;
+    if (
+      externalCompareReq.sessionId != null &&
+      adoptSessionId !== null &&
+      externalCompareReq.sessionId !== adoptSessionId
+    ) {
+      return;
+    }
+    setMode("compare");
+    setSelectedFile(null);
+    setContextCompareReq(externalCompareReq.request);
+  }, [externalCompareReq, adoptSessionId]);
   // 別ウィンドウの連動 ON 時は、メイン画面のシーン選択変化へ自動追従する（T5-17）。
   useEffect(() => {
     if (!followCurrentScene || currentScene === null) return;
     setScene(currentScene);
   }, [followCurrentScene, currentScene]);
-  // タスク・対象（シーン、骨格のルート）・接続先・確認設定が変わったら、見た中身は古い。
+  // タスク・対象（シーン、骨格のルート）・接続先・実行条件（考える量等）・確認設定が変わったら、見た中身は古い。
   useEffect(() => {
     void info?.task.id;
     void scene;
     void route;
     void currentDestination;
+    void currentExecSig;
     void currentMustConfirm;
     prepareSeq.current += 1;
     setPrepared(null);
@@ -392,7 +452,14 @@ export function AiScreen({
     setPreparing(false);
     setDraftFeedback(null);
     setDraftUndo(null);
-  }, [info?.task.id, scene, route, currentDestination, currentMustConfirm]);
+  }, [
+    info?.task.id,
+    scene,
+    route,
+    currentDestination,
+    currentExecSig,
+    currentMustConfirm,
+  ]);
 
   if (tasks === null) {
     return (
@@ -431,8 +498,14 @@ export function AiScreen({
     (skeletonTarget.route === null ||
       (skeletonTarget.file === null &&
         (skeletonTarget.newChapter ?? "") === ""));
-  current.current = `${task.id}\n${target ?? ""}\n${skeletonTarget?.route ?? ""}\n${currentDestination ?? ""}`;
-  const shown = preparedFor(prepared, task.id, target, currentDestination)
+  current.current = `${task.id}\n${target ?? ""}\n${skeletonTarget?.route ?? ""}\n${currentDestination ?? ""}\n${currentExecSig ?? ""}`;
+  const shown = preparedFor(
+    prepared,
+    task.id,
+    target,
+    currentDestination,
+    currentExecSig,
+  )
     ? prepared
     : null;
   const blocked = blocker(info);
@@ -488,6 +561,7 @@ export function AiScreen({
     info,
     running: thisRunning ? running : null,
     connections,
+    roles: wave2?.roles ?? [],
     activeConnection,
     onChooseConnection,
     onPrepare: (taskId, sc, extra) =>
@@ -520,8 +594,55 @@ export function AiScreen({
     <div className="ai-screen-body">
       <aside className="ai-task-list list-column" aria-label="AIタスク">
         <div className="panel-head">
-          <h2 className="h-label">AIタスク</h2>
+          <h2 className="h-label">AIワークスペース</h2>
         </div>
+        {wave2 !== undefined && (
+          <nav className="ai-mode-nav" aria-label="AI 機能切替">
+            <button
+              type="button"
+              className={mode === "task" ? "lrow is-selected" : "lrow"}
+              aria-current={mode === "task" ? "page" : undefined}
+              onClick={() => setMode("task")}
+            >
+              <span className="name">タスク実行</span>
+            </button>
+            <button
+              type="button"
+              className={mode === "compare" ? "lrow is-selected" : "lrow"}
+              aria-current={mode === "compare" ? "page" : undefined}
+              onClick={() => setMode("compare")}
+            >
+              <span className="name">モデル比較</span>
+              {wave2.compare.runningCount > 0 && (
+                <span className="meta">
+                  実行中 {wave2.compare.runningCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={mode === "batch" ? "lrow is-selected" : "lrow"}
+              aria-current={mode === "batch" ? "page" : undefined}
+              onClick={() => setMode("batch")}
+            >
+              <span className="name">一括点検</span>
+              {wave2.batch.running && <span className="meta">実行中</span>}
+            </button>
+            <button
+              type="button"
+              className={mode === "history" ? "lrow is-selected" : "lrow"}
+              aria-current={mode === "history" ? "page" : undefined}
+              onClick={() => setMode("history")}
+            >
+              <span className="name">実行履歴</span>
+              {(wave2.history.list?.entries.length ?? 0) > 0 && (
+                <span className="meta">
+                  {wave2.history.list?.entries.length}件
+                </span>
+              )}
+            </button>
+          </nav>
+        )}
         <div className="ai-global-sidebar">
           <label className="ai-global-sidebar-field">
             <span className="menu-label">すべてのタスクの接続先</span>
@@ -542,13 +663,15 @@ export function AiScreen({
                   .finally(() => setChoosing(false));
               }}
             >
-              {globalConnectionOptions(connections, activeConnection).map(
-                (o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ),
-              )}
+              {globalConnectionOptions(
+                connections,
+                activeConnection,
+                wave2?.hasActiveRoles === true,
+              ).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
             </select>
           </label>
           {taskOverrideCount > 0 && (
@@ -576,7 +699,10 @@ export function AiScreen({
           <div key={group.level} className="ai-task-group">
             <span className="menu-label">{group.label}</span>
             {group.tasks.map((t) => {
-              const isSelected = selectedFile === null && t.task.id === task.id;
+              const isSelected =
+                mode === "task" &&
+                selectedFile === null &&
+                t.task.id === task.id;
               // まだ使えない接続先（クラウドを許可していない、キーが無い）は鍵の印で示す（見本 07）。
               const locked = connectionBlocker(t);
               return (
@@ -593,6 +719,7 @@ export function AiScreen({
                   aria-pressed={isSelected}
                   title={locked ?? undefined}
                   onClick={() => {
+                    setMode("task");
                     setSelected(t.task.id);
                     setSelectedFile(null);
                   }}
@@ -620,10 +747,15 @@ export function AiScreen({
                   key={f.path}
                   type="button"
                   className={
-                    selectedFile === f.path ? "lrow is-selected" : "lrow"
+                    mode === "task" && selectedFile === f.path
+                      ? "lrow is-selected"
+                      : "lrow"
                   }
-                  aria-pressed={selectedFile === f.path}
-                  onClick={() => setSelectedFile(f.path)}
+                  aria-pressed={mode === "task" && selectedFile === f.path}
+                  onClick={() => {
+                    setMode("task");
+                    setSelectedFile(f.path);
+                  }}
                 >
                   <span className="name">
                     {f.path.replace(/^ai\/proposals\//, "")}
@@ -635,9 +767,30 @@ export function AiScreen({
           </>
         )}
         <div className="panel-head ai-list-sep">
-          <h2 className="h-label">実行の履歴</h2>
+          <h2 className="h-label">最近の実行履歴</h2>
         </div>
-        {history.length === 0 ? (
+        {wave2 !== undefined &&
+        (wave2.history.list?.entries.length ?? 0) > 0 ? (
+          <ul className="ai-history">
+            {wave2.history.list?.entries.slice(0, 8).map((h) => (
+              <li key={h.id}>
+                <button
+                  type="button"
+                  className="ai-history-side-btn"
+                  onClick={() => {
+                    setSelectedHistoryId(h.id);
+                    setMode("history");
+                  }}
+                >
+                  <span className="name">{h.task_name}</span>
+                  <span className="t-caption t-3">
+                    {formatHistoryTime(h.at)} · {h.status}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : history.length === 0 ? (
           <p className="empty">まだ実行していません。</p>
         ) : (
           <ul className="ai-history">
@@ -652,7 +805,156 @@ export function AiScreen({
           </ul>
         )}
       </aside>
-      {openFile !== null ? (
+      {wave2 !== undefined && mode === "compare" ? (
+        <main className="ai-run-main" aria-label="複数モデル並列比較">
+          <header className="work-head ai-run-head">
+            <div className="ai-run-title">
+              <span className="ai-run-title-row">
+                <span className="tag tag-ai">比較</span>
+                <h1 className="h1">複数モデル並列比較</h1>
+              </span>
+              <span className="t-small t-2">
+                同一条件で 2〜3 モデルを並列実行し、結果を並べて比較・採用します
+              </span>
+            </div>
+            <span className="grow" />
+            {onOpenWindow !== null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenWindow}
+              >
+                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+              </button>
+            )}
+          </header>
+          <div className="ai-run-scroll">
+            <ComparePanel
+              tasks={tasks}
+              connections={connections}
+              roles={wave2.roles}
+              scenes={scenes}
+              currentScene={scene}
+              contextRequest={contextCompareReq}
+              onClearContextRequest={() => setContextCompareReq(null)}
+              preparing={wave2.compare.preparing}
+              prepareError={wave2.compare.prepareError}
+              pendingConfirm={wave2.compare.pendingConfirm}
+              activeRequest={wave2.compare.activeRequest}
+              activeOutput={wave2.compare.activeOutput}
+              activeGroupId={wave2.compare.activeGroupId}
+              historyWarning={wave2.compare.historyWarning}
+              slots={wave2.compare.slots}
+              runningCount={wave2.compare.runningCount}
+              adoption={wave2.compare.adoption}
+              onAdoptionChange={wave2.compare.setAdoption}
+              onStartCompare={(req, cfgs, out, forceConfirm, conns) =>
+                void wave2.compare.startCompare(
+                  req,
+                  cfgs,
+                  out,
+                  forceConfirm,
+                  conns ?? connections,
+                )
+              }
+              onConfirmRun={wave2.compare.confirmAndRun}
+              onDismissConfirm={wave2.compare.dismissConfirm}
+              onCancelSlot={wave2.compare.cancelSlot}
+              onCancelAll={wave2.compare.cancelAll}
+              adopt={wave2.adopt}
+            />
+          </div>
+        </main>
+      ) : wave2 !== undefined && mode === "batch" ? (
+        <main className="ai-run-main" aria-label="一括バッチ AI 点検">
+          <header className="work-head ai-run-head">
+            <div className="ai-run-title">
+              <span className="ai-run-title-row">
+                <span className="tag tag-ai">一括点検</span>
+                <h1 className="h1">一括バッチ AI 点検</h1>
+              </span>
+              <span className="t-small t-2">
+                章・ルート・作品全体へ固定プレフィックス＋キャッシュ活用で一括点検し、集約指摘から
+                1 クリック修正へ進めます
+              </span>
+            </div>
+            <span className="grow" />
+            {onOpenWindow !== null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenWindow}
+              >
+                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+              </button>
+            )}
+          </header>
+          <div className="ai-run-scroll">
+            <BatchInspectPanel
+              tasks={tasks}
+              chapters={plot.chapters}
+              scenes={scenes}
+              loading={wave2.batch.loading}
+              planning={wave2.batch.planning}
+              running={wave2.batch.running}
+              error={wave2.batch.error}
+              notice={wave2.batch.notice}
+              checkpoint={wave2.batch.checkpoint}
+              findings={wave2.batch.findings}
+              problem={wave2.batch.problem}
+              gitignoreWarning={wave2.batch.gitignoreWarning}
+              activeElsewhere={wave2.batch.activeElsewhere}
+              pendingPlan={wave2.batch.pendingPlan}
+              progress={wave2.batch.progress}
+              onPlanAndRun={(params) =>
+                void wave2.batch.planAndMaybeRun(params)
+              }
+              onConfirmPlan={wave2.batch.confirmPendingPlan}
+              onDismissPlan={wave2.batch.dismissPendingPlan}
+              onCancel={wave2.batch.cancel}
+              onClear={() => void wave2.batch.clear()}
+              onReload={() => void wave2.batch.loadState()}
+              adopt={wave2.adopt}
+            />
+          </div>
+        </main>
+      ) : wave2 !== undefined && mode === "history" ? (
+        <main className="ai-run-main" aria-label="AI 実行履歴">
+          <header className="work-head ai-run-head">
+            <div className="ai-run-title">
+              <span className="ai-run-title-row">
+                <span className="tag tag-ai">履歴</span>
+                <h1 className="h1">AI 実行履歴</h1>
+              </span>
+              <span className="t-small t-2">
+                作品フォルダの .cache/ai-history.json
+                に保存された過去の提案・トークン・キャッシュ効率を再確認・再採用できます
+              </span>
+            </div>
+            <span className="grow" />
+            {onOpenWindow !== null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenWindow}
+              >
+                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+              </button>
+            )}
+          </header>
+          <div className="ai-run-scroll">
+            <HistoryView
+              list={wave2.history.list}
+              loading={wave2.history.loading}
+              error={wave2.history.error}
+              selectedId={selectedHistoryId}
+              onSelectId={setSelectedHistoryId}
+              onReload={wave2.history.reload}
+              adopt={wave2.adopt}
+            />
+          </div>
+        </main>
+      ) : openFile !== null ? (
         <main className="ai-run-main" aria-label="提案ファイル">
           <header className="work-head ai-run-head">
             <div className="ai-run-title">
@@ -701,37 +1003,63 @@ export function AiScreen({
               <span className="t-small t-2">
                 {info.connection === null
                   ? "接続先未設定"
-                  : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.source === "fallback" ? "・自動切替" : info.source === "global" ? "・一括" : info.source === "machine" ? "・個別" : ""}）`}
+                  : `${info.connection.name} · ${info.connection.model}（${cloud ? "クラウド" : "ローカル"}${info.source === "role" && info.effective_role ? `・役割：${ROLE_LABEL[info.effective_role]}` : info.source === "fallback" ? "・自動切替" : info.source === "global" ? "・一括" : info.source === "machine" ? (info.role_override != null ? `・個別（役割：${ROLE_LABEL[info.role_override]}）` : "・個別") : ""}）`}
               </span>
             </div>
             <span className="grow" />
+            {wave2 !== undefined && isStandaloneCompareTask(task) && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                title="このタスクを 2〜3 モデルで並列実行して比較します"
+                onClick={() => {
+                  setContextCompareReq({
+                    taskId: task.id,
+                    taskName: task.name,
+                    scene: sceneNeeded ? scene : null,
+                    route: skeleton
+                      ? route.trim() === ""
+                        ? null
+                        : route.trim()
+                      : null,
+                    label: task.name,
+                  });
+                  setMode("compare");
+                }}
+              >
+                モデル比較
+              </button>
+            )}
             <label className="ai-connection-choice">
               <span>このタスクの接続先</span>
               <select
                 className="select"
-                value={info.override ?? ""}
+                value={formatTaskTargetValue(info)}
                 disabled={
                   choosing || preparing || running !== null || autoRun !== null
                 }
                 onChange={(e) => {
-                  const value = e.target.value;
+                  const next = parseTaskTargetValue(e.target.value);
                   setChoosing(true);
                   setChooseError(null);
                   // 送る中身の確かめは、接続先ごと（選び直したら見直す）。
                   setPrepared(null);
                   setConfirming(false);
-                  onChooseConnection(task.id, value === "" ? null : value)
+                  onChooseConnection(task.id, next.connection, next.role)
                     .catch((err: unknown) => setChooseError(String(err)))
                     .finally(() => setChoosing(false));
                 }}
               >
-                {connectionOptions(info, connections, activeConnection).map(
-                  (o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ),
-                )}
+                {connectionOptions(
+                  info,
+                  connections,
+                  activeConnection,
+                  wave2?.roles ?? [],
+                ).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
             </label>
             <button
