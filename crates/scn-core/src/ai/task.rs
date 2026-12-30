@@ -1,11 +1,11 @@
 //! AIタスクの定義（`ai/*.yaml`。T3-6、D067）：形を読み、誤りは設定ファイルの診断（E802）にして続ける。
 //! 接続先の名前（`model`）と `checks` の名前は、使うときに確かめる。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
 
 /// 関わり方の段階。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskLevel {
     Review,
@@ -41,7 +41,7 @@ impl TaskLevel {
 }
 
 /// 出力の形。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskOutput {
     /// 行IDつきの指摘（指摘の段階）。
@@ -239,7 +239,8 @@ impl ContextItem {
 pub const SCOPE_EMPTY_ONLY: &str = "empty_only";
 
 /// `output: diff` タスクで提案を受け入れる範囲の制約（定義のファイルには書かない。T5-05・T5-07）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "lines", rename_all = "snake_case")]
 pub enum DiffScope {
     /// 指定した行ID（対象シーン内）だけを提案対象とする。
     LineIds(Vec<String>),

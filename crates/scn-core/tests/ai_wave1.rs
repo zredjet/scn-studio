@@ -555,6 +555,7 @@ fn run_task_with_progress_emits_repair_phase_and_rejects_foreign_scene_on_repair
         RunOptions {
             prefix_mode: PrefixMode::Compact,
             repair: RepairPolicy::Once,
+            ..RunOptions::default()
         },
         &cancel,
         &mut |p| {
@@ -626,6 +627,7 @@ fn run_task_with_progress_emits_repair_phase_and_rejects_foreign_scene_on_repair
         RunOptions {
             prefix_mode: PrefixMode::Compact,
             repair: RepairPolicy::Once,
+            ..RunOptions::default()
         },
         &cancel,
         &mut |_| {},
@@ -658,6 +660,7 @@ fn run_task_with_progress_emits_repair_phase_and_rejects_foreign_scene_on_repair
         RunOptions {
             prefix_mode: PrefixMode::Compact,
             repair: RepairPolicy::Once,
+            ..RunOptions::default()
         },
         &cancel,
         &mut |_| {},

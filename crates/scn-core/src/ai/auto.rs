@@ -126,6 +126,9 @@ pub struct AutoOutcome {
     pub tokens: u64,
     #[serde(default)]
     pub cached_tokens: u64,
+    /// 内訳付きの累積トークン使用量（履歴記録用。T6-08、D104）。
+    #[serde(default)]
+    pub usage: Usage,
     pub budget: Option<u64>,
     /// 途中で止めたわけ（上限、取り消し、呼び出しの失敗）。
     pub stopped: Option<String>,
@@ -281,6 +284,8 @@ struct Meter<'a> {
     cached: u64,
     /// キャッシュ読取を除いた実質消費トークン数（`budget.tokens` 上限判定用。T6-02、D102）。
     billable: u64,
+    /// 累積の使用量内訳（input / output / cached / cache_creation）。
+    usage: Usage,
     budget: Option<u64>,
     /// 章の点検で数えない診断（章の後に設定を作る段があれば、未登録の話者 W202 はその段で拾う。T4-6）。
     skip_codes: &'static [&'static str],
@@ -302,6 +307,7 @@ impl Meter<'_> {
 
     fn record_usage(&mut self, usage: Usage) {
         let clamped_cached = usage.cached_input_tokens.min(usage.input_tokens);
+        self.usage.accumulate(usage);
         self.used = self
             .used
             .saturating_add(usage.input_tokens)
@@ -798,6 +804,7 @@ pub fn run_auto(
         scenes: Vec::new(),
         tokens: 0,
         cached_tokens: 0,
+        usage: Usage::default(),
         budget: task.budget_tokens,
         stopped: None,
         stages: Vec::new(),
@@ -807,12 +814,14 @@ pub fn run_auto(
         used: 0,
         cached: 0,
         billable: 0,
+        usage: Usage::default(),
         budget: task.budget_tokens,
         skip_codes: if stages.entries_after { &["W202"] } else { &[] },
     };
     let finalize = |mut outcome: AutoOutcome, meter: &Meter<'_>| {
         outcome.tokens = meter.used;
         outcome.cached_tokens = meter.cached;
+        outcome.usage = meter.usage;
         outcome
     };
     // 前段（T4-6）：企画書の空欄 → 足りない設定。上から下へ降りる。

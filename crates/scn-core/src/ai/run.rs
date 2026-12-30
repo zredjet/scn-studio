@@ -489,13 +489,23 @@ pub struct RunOutcome {
     /// JSON 自動修復リトライを試行したか（失敗して初回へ戻した場合も `true`。T6-04、D102）。
     #[serde(default)]
     pub repair_attempted: bool,
+    /// 実行時に実際に適用された固定プレフィックスの有無（T6-10、D104）。
+    #[serde(default)]
+    pub fixed_prefix: bool,
+    /// 組み立て済み文脈＋実行設定のダイジェスト（比較・バッチの再開照合用。T6-09・T6-10、D104）。
+    #[serde(default)]
+    pub input_digest: String,
 }
 
-/// タスク実行オプション（プレフィックス方針・JSON 自動修復方針。T6-01・T6-04、D102）。
+/// タスク実行オプション（プレフィックス方針・JSON 自動修復方針・バッチキャッシュ・ローカル含むダイジェスト強制。T6-01・T6-04・T6-09・T6-10）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunOptions {
     pub prefix_mode: PrefixMode,
     pub repair: RepairPolicy,
+    /// 連続・バッチ実行として `Compact` フォールバック時も Anthropic `cache_control` を維持する（T6-10、D104）。
+    pub cache_prefix: bool,
+    /// ローカル接続先でも `confirmed` ダイジェスト一致を厳格検証する（比較・バッチのスナップショット固定用。T6-09・T6-10、D104）。
+    pub enforce_digest: bool,
 }
 
 /// 実行できなかった。
@@ -708,19 +718,27 @@ pub fn content_digest(conn: &Connection, assembled: &Assembled) -> String {
     let cli = conn.via.is_cli().then(|| conn.cli.as_deref().unwrap_or(""));
     let structured = if assembled.structured { "1" } else { "0" };
     let effort = conn.effort.map_or("", super::connection::Effort::name);
+    let context_limit = conn.context_tokens.to_string();
     let output_limit = assembled.output_tokens.to_string();
+    let cloud = if conn.cloud { "1" } else { "0" };
     let fixed_prefix = if assembled.fixed_prefix { "1" } else { "0" };
     let prefix_bp = assembled
         .stable_prefix_bytes
         .map_or_else(String::new, |n| n.to_string());
     let cache_eligible = if assembled.cache_eligible { "1" } else { "0" };
     for part in [
+        conn.name.as_str(),
+        conn.provider.name(),
+        conn.via.name(),
+        conn.base_url.as_str(),
         conn.endpoint.as_str(),
         conn.model_label(),
+        cloud,
         assembled.system.as_str(),
         assembled.user.as_str(),
         structured,
         effort,
+        context_limit.as_str(),
         output_limit.as_str(),
         fixed_prefix,
         prefix_bp.as_str(),
@@ -1150,7 +1168,11 @@ pub fn run_task_with_progress(
     on_progress: &mut dyn FnMut(RunProgress<'_>),
 ) -> Result<RunOutcome, RunError> {
     runnable(task).map_err(RunError::Unsupported)?;
-    let assemble_opts = AssembleOptions::for_connection(conn, task, run_options.prefix_mode);
+    let assemble_opts = if run_options.cache_prefix {
+        AssembleOptions::for_connection_batch(conn, task, run_options.prefix_mode)
+    } else {
+        AssembleOptions::for_connection(conn, task, run_options.prefix_mode)
+    };
     let assembled = assemble_with_options(
         project,
         ir,
@@ -1163,10 +1185,10 @@ pub fn run_task_with_progress(
     if let Some(problem) = assembled.problem {
         return Err(RunError::Context(problem));
     }
-    if conn.cloud
-        && (conn.confirm_before_send || confirmed.is_some())
-        && confirmed != Some(content_digest(conn, &assembled).as_str())
-    {
+    let digest = content_digest(conn, &assembled);
+    let check_digest = (conn.cloud && (conn.confirm_before_send || confirmed.is_some()))
+        || run_options.enforce_digest;
+    if check_digest && confirmed != Some(digest.as_str()) {
         return Err(RunError::Unconfirmed);
     }
     let request = chat_request(task, &assembled);
@@ -1285,7 +1307,16 @@ pub fn run_task_with_progress(
                     );
                 }
             }
-            Err(AiError::Cancelled) => return Err(RunError::Ai(AiError::Cancelled)),
+            Err(
+                e @ (AiError::Cancelled
+                | AiError::Auth { .. }
+                | AiError::CloudNotAllowed(_)
+                | AiError::NoKey(_)
+                | AiError::Insecure),
+            ) => return Err(RunError::Ai(e)),
+            Err(AiError::Http { status, message }) if status == 401 || status == 403 => {
+                return Err(RunError::Ai(AiError::Http { status, message }));
+            }
             Err(_) => {
                 // ストリーム途中で失敗した場合も、受信済みの課金トークンは必ず合算する（T6-02・T6-04）。
                 if let Some(u) = observed_repair_usage {
@@ -1326,5 +1357,7 @@ pub fn run_task_with_progress(
         completion,
         repaired,
         repair_attempted,
+        fixed_prefix: assembled.fixed_prefix,
+        input_digest: digest,
     })
 }

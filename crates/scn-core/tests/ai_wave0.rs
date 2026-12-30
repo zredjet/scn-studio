@@ -855,6 +855,7 @@ fn t6_01_anthropic_cache_control_openai_cache_key_and_digest() {
         RunOptions {
             prefix_mode: PrefixMode::Compact,
             repair: RepairPolicy::Once,
+            ..RunOptions::default()
         },
         &AtomicBool::new(false),
         &mut |_| {},
@@ -875,6 +876,7 @@ fn t6_01_anthropic_cache_control_openai_cache_key_and_digest() {
         RunOptions {
             prefix_mode: PrefixMode::FixedPrefix,
             repair: RepairPolicy::Once,
+            ..RunOptions::default()
         },
         &AtomicBool::new(false),
         &mut |_| {},
@@ -1908,6 +1910,7 @@ fn t6_04_json_auto_repair_rescues_broken_and_malformed_outputs() {
         RunOptions {
             prefix_mode: PrefixMode::Compact,
             repair: RepairPolicy::default(),
+            ..RunOptions::default()
         },
         &AtomicBool::new(false),
         &mut |r| {
