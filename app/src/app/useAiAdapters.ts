@@ -1349,6 +1349,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
           aiHasActiveRoles || aiState.has_active_roles === true,
         );
 
+  const translateTask = findTask(aiTasks, "translate_scene", () => false);
+  const actingNotesTask = findTask(aiTasks, "acting_notes", () => false);
   const boundWorkbenchTasks: BoundWorkbenchTasks = {
     character: new Set(
       [
@@ -1371,6 +1373,14 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
       ].filter((id): id is string => id !== undefined),
     ),
     brainstorm: brainstormTask?.task.id ?? null,
+    translation:
+      translateTask?.task.output === "translations"
+        ? translateTask.task.id
+        : null,
+    actingNotes:
+      actingNotesTask?.task.output === "acting_notes"
+        ? actingNotesTask.task.id
+        : null,
   };
 
   return {

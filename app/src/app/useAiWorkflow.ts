@@ -46,6 +46,11 @@ import {
   tokensText,
   type WritePolicy,
 } from "../ai/model.ts";
+import {
+  extractRefineTargetLineId,
+  mergeRefinedActingNotes,
+  mergeRefinedTranslations,
+} from "../ai/production.ts";
 import { extractSceneSlice } from "../ai/refineFormat.ts";
 import {
   applyStreamProgress,
@@ -272,6 +277,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   const summarizing = useRef<number | null>(null);
   const [aiScreenRequest, setAiScreenRequest] = useState<{
     readonly task: string;
+    readonly scene?: string | null;
+    readonly lang?: string | null;
     readonly seq: number;
   } | null>(null);
   /** 企画書・エントリの下書きの案の決め方（採用・却下。画面の中だけ。T4-4）。 */
@@ -1138,6 +1145,73 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               refineError: result.message,
             });
           }
+          // 単一行リファイン（翻訳・演技メモ）は元チャンクの他行・次チャンク情報を維持したまま該当行だけ差し替える（T6-11・T6-12）。
+          if (isRefine && result.kind === "ok" && prev?.kind === "ok") {
+            const refineLineId = extractRefineTargetLineId(
+              target?.refine?.target_label,
+            );
+            if (refineLineId !== null) {
+              if (
+                task.output === "translations" &&
+                prev.translations !== undefined &&
+                prev.translations.length > 0
+              ) {
+                const incoming = result.translations ?? [];
+                if (incoming.length === 0) {
+                  return new Map(prevMap).set(key, {
+                    ...prev,
+                    refineError:
+                      result.unread[0] ??
+                      result.nothingToDoReason ??
+                      `^${refineLineId} の翻訳リファイン結果を取得できませんでした`,
+                  });
+                }
+                const merged = mergeRefinedTranslations(
+                  prev.translations,
+                  incoming,
+                );
+                const incomingIds = new Set(incoming.map((it) => it.line));
+                const nextMissing = (prev.missingLineIds ?? []).filter(
+                  (id) => !incomingIds.has(id),
+                );
+                return new Map(prevMap).set(key, {
+                  ...result,
+                  translations: merged,
+                  missingLineIds: nextMissing,
+                  productionMeta: prev.productionMeta,
+                  request: prev.request,
+                  refineError: null,
+                });
+              }
+              if (
+                task.output === "acting_notes" &&
+                prev.actingNotes !== undefined &&
+                prev.actingNotes.length > 0
+              ) {
+                const incoming = result.actingNotes ?? [];
+                if (incoming.length === 0) {
+                  return new Map(prevMap).set(key, {
+                    ...prev,
+                    refineError:
+                      result.unread[0] ??
+                      result.nothingToDoReason ??
+                      `^${refineLineId} の演技メモリファイン結果を取得できませんでした`,
+                  });
+                }
+                const merged = mergeRefinedActingNotes(
+                  prev.actingNotes,
+                  incoming,
+                );
+                return new Map(prevMap).set(key, {
+                  ...result,
+                  actingNotes: merged,
+                  productionMeta: prev.productionMeta,
+                  request: prev.request,
+                  refineError: null,
+                });
+              }
+            }
+          }
           return new Map(prevMap).set(key, result);
         };
         if (origin.kind === "normal") {
@@ -1314,6 +1388,12 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
               dialogue: outcome.dialogue,
               impactFindings: outcome.impact_findings,
               continuationCandidates: outcome.continuation_candidates,
+              translations: outcome.translations,
+              missingLineIds: outcome.missing_line_ids,
+              actingNotes: outcome.acting_notes,
+              nothingToDo: outcome.nothing_to_do === true,
+              nothingToDoReason: outcome.nothing_to_do_reason ?? null,
+              productionMeta: outcome.production_meta ?? null,
               request: target?.route ?? null,
               preview: target?.preview === true,
               sessionKey: runSession,

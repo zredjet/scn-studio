@@ -21,6 +21,7 @@ import {
   SEVERITY_LABEL,
   type StubDraftSnapshot,
 } from "../ai/model.ts";
+import type { FieldOrigin } from "../bible/origin.ts";
 import { CheckList } from "../check/CheckList.tsx";
 import type {
   AssistData,
@@ -43,6 +44,7 @@ import {
 import {
   type CommentDraftEntry,
   LineNotesPanel,
+  type TranslationDraftEntry,
 } from "../editor/LineNotesPanel.tsx";
 import { MiniStage } from "../editor/MiniStage.tsx";
 import { collectSceneComments } from "../editor/production.ts";
@@ -144,6 +146,7 @@ interface Props {
   };
   /** T5-15：行メモ・多言語翻訳・収録ボイス再生タブ用。 */
   readonly lineNotes?: {
+    readonly sessionId?: number | null;
     readonly openSeq: number;
     readonly notesVersion: number;
     readonly savedVersion: number;
@@ -152,10 +155,18 @@ interface Props {
     readonly brackets: readonly Bracket[];
     readonly characters: AssistData["characters"];
     readonly commentsData: CommentsData;
+    readonly aiFieldMap?: ReadonlyMap<string, FieldOrigin>;
     readonly onCommentsUpdated: (next: CommentsData) => void;
     readonly onNotesMutated?: () => void;
+    readonly onOpenAiProduction?: (req: {
+      readonly task: "translate_scene" | "acting_notes";
+      readonly scene: string | null;
+      readonly lang?: string | null;
+    }) => void;
     readonly commentDraftsRef?: RefObject<Map<string, CommentDraftEntry>>;
-    readonly translationDraftsRef?: RefObject<Map<string, string>>;
+    readonly translationDraftsRef?: RefObject<
+      Map<string, TranslationDraftEntry>
+    >;
     readonly stopVoiceRef?: RefObject<(() => void) | null>;
     readonly onGoTo: (file: string, byteOffset: number) => void;
   };
@@ -554,6 +565,7 @@ export function ContextPanel({
                 {activeTab === "notes" && (
                   <LineNotesPanel
                     visible={visible && activeTab === "notes"}
+                    sessionId={lineNotes.sessionId}
                     openSeq={lineNotes.openSeq}
                     notesVersion={lineNotes.notesVersion}
                     savedVersion={lineNotes.savedVersion}
@@ -564,8 +576,10 @@ export function ContextPanel({
                     brackets={lineNotes.brackets}
                     characters={lineNotes.characters}
                     commentsData={lineNotes.commentsData}
+                    aiFieldMap={lineNotes.aiFieldMap}
                     onCommentsUpdated={lineNotes.onCommentsUpdated}
                     onNotesMutated={lineNotes.onNotesMutated}
+                    onOpenAiProduction={lineNotes.onOpenAiProduction}
                     commentDraftsRef={lineNotes.commentDraftsRef}
                     translationDraftsRef={lineNotes.translationDraftsRef}
                     stopVoiceRef={lineNotes.stopVoiceRef}

@@ -39,14 +39,22 @@ export interface UseAiConnectionsOptions {
   readonly openSeq: number;
   readonly savedVersion: number;
   readonly settingsVersion: number;
+  readonly notesVersion?: number;
   readonly latest: LatestRef;
   readonly aiRun: RefObject<number>;
 }
 
 /** AI の接続先・タスク一覧・出自マップ・接続テスト（T3-4・T3-5・T3-7・D093）。 */
 export function useAiConnections(opts: UseAiConnectionsOptions) {
-  const { projectRoot, openSeq, savedVersion, settingsVersion, latest, aiRun } =
-    opts;
+  const {
+    projectRoot,
+    openSeq,
+    savedVersion,
+    settingsVersion,
+    notesVersion = 0,
+    latest,
+    aiRun,
+  } = opts;
   const openSeqRef = useRef(openSeq);
   openSeqRef.current = openSeq;
 
@@ -97,11 +105,12 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     [],
   );
 
-  // AIが書いた行と項目を取り直す（作品を開いたとき、保存・読み込み直し・設定ファイルが変わったたびに）。
+  // AIが書いた行と項目を取り直す（作品を開いたとき、保存・読み込み直し・設定・実制作ファイルが変わったたびに）。
   useEffect(() => {
     void openSeq;
     void savedVersion;
     void settingsVersion;
+    void notesVersion;
     void provenanceVersion;
     if (projectRoot === null) return;
     let live = true;
@@ -120,7 +129,14 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     return () => {
       live = false;
     };
-  }, [projectRoot, openSeq, savedVersion, settingsVersion, provenanceVersion]);
+  }, [
+    projectRoot,
+    openSeq,
+    savedVersion,
+    settingsVersion,
+    notesVersion,
+    provenanceVersion,
+  ]);
 
   /** AI の接続先とタスク一覧をまとめて取り直す（古い応答は連番で捨て、設定変更の完了と同期する。D093）。 */
   const refreshAi = useCallback(async () => {

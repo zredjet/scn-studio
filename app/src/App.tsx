@@ -18,6 +18,7 @@ import { findingsForScene } from "./ai/model.ts";
 import { useAiBatch } from "./ai/useAiBatch.ts";
 import { useAiCompare } from "./ai/useAiCompare.ts";
 import { useAiHistory } from "./ai/useAiHistory.ts";
+import { useAiTranslateBatch } from "./ai/useAiTranslateBatch.ts";
 import { buildCommands } from "./app/commands.ts";
 import { EditorWorkspace } from "./app/EditorWorkspace.tsx";
 import {
@@ -508,6 +509,12 @@ export function App() {
     };
   }, [projectRoot, openSeq, notesVersion]);
 
+  const [aiWindowRequest, setAiWindowRequest] = useState<{
+    readonly task: string;
+    readonly scene: string | null;
+    readonly lang: string | null;
+    readonly seq: number;
+  } | null>(null);
   const aiWindowContext = useMemo(
     () =>
       buildAiWindowContext({
@@ -520,6 +527,11 @@ export function App() {
         settingsVersion,
         ideasVersion,
         plotVersion,
+        notesVersion,
+        requestedTask: aiWindowRequest?.task ?? null,
+        requestedScene: aiWindowRequest?.scene ?? null,
+        requestedLang: aiWindowRequest?.lang ?? null,
+        requestedSeq: aiWindowRequest?.seq,
       }),
     [
       projectRoot,
@@ -531,6 +543,8 @@ export function App() {
       settingsVersion,
       ideasVersion,
       plotVersion,
+      notesVersion,
+      aiWindowRequest,
     ],
   );
   const aiWindowContextRef = useRef(aiWindowContext);
@@ -554,6 +568,7 @@ export function App() {
     openSeq,
     savedVersion,
     settingsVersion,
+    notesVersion,
     latest,
     aiRun,
   });
@@ -654,6 +669,16 @@ export function App() {
     onBatchDone: aiWork.bumpDrift,
   });
 
+  const aiTranslateBatch = useAiTranslateBatch({
+    projectRoot,
+    sessionId: project?.sessionId ?? null,
+    openSeq,
+    savedVersion,
+    notesVersion,
+    settingsVersion,
+    aiRun,
+  });
+
   const [compareLaunchRequest, setCompareLaunchRequest] = useState<{
     readonly request: CompareRequest;
     readonly seq: number;
@@ -681,7 +706,10 @@ export function App() {
     aiRoles: aiConn.aiRoles,
     aiHasActiveRoles: aiConn.aiHasActiveRoles,
     aiActiveConnection: aiConn.aiActiveConnection,
-    extraActiveRuns: aiCompare.runningCount + (aiBatch.running ? 1 : 0),
+    extraActiveRuns:
+      aiCompare.runningCount +
+      (aiBatch.running ? 1 : 0) +
+      (aiTranslateBatch.running ? 1 : 0),
     onLaunchCompare: launchCompare,
     aiRunState: aiWork.aiRunState,
     aiAutoRun: aiWork.aiAutoRun,
@@ -913,6 +941,7 @@ export function App() {
     setBibleRequest(null);
     setVariableRequest(null);
     setAssetRequest(null);
+    setAiWindowRequest(null);
     search.resetSearch();
     previewCtrl.resetPreview();
   };
@@ -1003,7 +1032,10 @@ export function App() {
   });
 
   useEffect(() => {
-    const unlistenClosed = onAiWindowClosed(() => setAiWindowOpen(false));
+    const unlistenClosed = onAiWindowClosed(() => {
+      setAiWindowOpen(false);
+      setAiWindowRequest(null);
+    });
     const unlistenMutated = onAiWindowMutated((event) => {
       if (event.kind === "ideas") {
         setIdeasVersion((v) => v + 1);
@@ -1021,6 +1053,16 @@ export function App() {
       if (event.kind === "findings") {
         if (event.session_id === latest.current.project?.sessionId) {
           aiWork.importFindings(event.records, event.replace_keys);
+        }
+        return;
+      }
+      if (event.kind === "notes") {
+        if (
+          event.session_id === undefined ||
+          event.session_id === latest.current.project?.sessionId
+        ) {
+          setNotesVersion((v) => v + 1);
+          aiConn.bumpProvenance();
         }
         return;
       }
@@ -1612,8 +1654,53 @@ export function App() {
                       savedVersion={savedVersion}
                       notesVersion={notesVersion}
                       commentsData={commentsData}
+                      aiFieldMap={aiConn.aiFieldMap}
                       onCommentsUpdated={setCommentsData}
-                      onNotesMutated={() => setNotesVersion((v) => v + 1)}
+                      onNotesMutated={() => {
+                        setNotesVersion((v) => v + 1);
+                        aiConn.bumpProvenance();
+                      }}
+                      onOpenAiProduction={(req) => {
+                        const nextSeq =
+                          (aiWork.aiScreenRequest?.seq ?? 0) +
+                          (aiWindowRequest?.seq ?? 0) +
+                          1;
+                        if (aiWindowOpen) {
+                          const nextReq = {
+                            task: req.task,
+                            scene: req.scene,
+                            lang: req.lang ?? null,
+                            seq: nextSeq,
+                          };
+                          setAiWindowRequest(nextReq);
+                          openAiWindow(
+                            buildAiWindowContext({
+                              projectRoot,
+                              screen,
+                              currentScene,
+                              dirty,
+                              openSeq,
+                              savedVersion,
+                              settingsVersion,
+                              ideasVersion,
+                              plotVersion,
+                              notesVersion,
+                              requestedTask: nextReq.task,
+                              requestedScene: nextReq.scene,
+                              requestedLang: nextReq.lang,
+                              requestedSeq: nextReq.seq,
+                            }),
+                          ).catch((e: unknown) => setError(String(e)));
+                        } else {
+                          aiWork.setAiScreenRequest({
+                            task: req.task,
+                            scene: req.scene,
+                            lang: req.lang ?? null,
+                            seq: nextSeq,
+                          });
+                          session.selectScreen("ai");
+                        }
+                      }}
                       stopVoiceRef={editorStopVoiceRef}
                       currentFile={currentFile}
                       currentText={currentText}
@@ -2172,6 +2259,9 @@ export function App() {
                             workbench={{
                               summary: project.summary,
                               sessionId: project.sessionId,
+                              openSeq,
+                              savedVersion,
+                              notesVersion,
                               dirtyChapters: dirty,
                               settingsVersion,
                               plotVersion,
@@ -2185,6 +2275,10 @@ export function App() {
                               onIdeasWritten: () =>
                                 setIdeasVersion((v) => v + 1),
                               onPlotWritten: () => setPlotVersion((v) => v + 1),
+                              onProductionMutated: () => {
+                                setNotesVersion((v) => v + 1);
+                                aiConn.bumpProvenance();
+                              },
                               onStoryWritten: (result) => {
                                 session.onStoryWritten(
                                   result.file,
@@ -2230,6 +2324,7 @@ export function App() {
                               history: aiHistory,
                               compare: aiCompare,
                               batch: aiBatch,
+                              translateBatch: aiTranslateBatch,
                               externalCompareRequest: compareLaunchRequest,
                               adopt: {
                                 sessionId: project.sessionId ?? null,
@@ -2237,7 +2332,12 @@ export function App() {
                                 chapters: project.files,
                                 savedVersion,
                                 textVersion: savedVersion + session.textVersion,
+                                notesVersion,
                                 findingFix: findingFixAi,
+                                onProductionMutated: () => {
+                                  setNotesVersion((v) => v + 1);
+                                  aiConn.bumpProvenance();
+                                },
                                 onWriteDraft: aiWork.adoptDraftWithUndo,
                                 onAdoptSummary: aiWork.adoptSummaryWithUndo,
                                 onUndoSummary: aiWork.undoSummaryAdoption,

@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import type { FindingRecord, StubDraftSnapshot } from "../ai/model.ts";
+import type { FieldOrigin } from "../bible/origin.ts";
 import type {
   AssistData,
   CommentsData,
@@ -34,7 +35,10 @@ import {
 } from "../editor/Editor.tsx";
 import type { EditorAiAdapter } from "../editor/EditorAiPanel.tsx";
 import { LineBreakBar } from "../editor/LineBreakBar.tsx";
-import type { CommentDraftEntry } from "../editor/LineNotesPanel.tsx";
+import type {
+  CommentDraftEntry,
+  TranslationDraftEntry,
+} from "../editor/LineNotesPanel.tsx";
 import { MergePanel } from "../editor/MergePanel.tsx";
 import { ModeBar } from "../editor/ModeBar.tsx";
 import type { Definition } from "../editor/navigate.ts";
@@ -55,8 +59,14 @@ export interface EditorWorkspaceProps {
   readonly savedVersion?: number;
   readonly notesVersion?: number;
   readonly commentsData?: CommentsData;
+  readonly aiFieldMap?: ReadonlyMap<string, FieldOrigin>;
   readonly onCommentsUpdated?: (next: CommentsData) => void;
   readonly onNotesMutated?: () => void;
+  readonly onOpenAiProduction?: (req: {
+    readonly task: "translate_scene" | "acting_notes";
+    readonly scene: string | null;
+    readonly lang?: string | null;
+  }) => void;
   readonly stopVoiceRef?: RefObject<(() => void) | null>;
   readonly currentFile: string | null;
   readonly currentText: string;
@@ -172,8 +182,10 @@ export function EditorWorkspace({
   savedVersion = 0,
   notesVersion = 0,
   commentsData,
+  aiFieldMap,
   onCommentsUpdated,
   onNotesMutated,
+  onOpenAiProduction,
   stopVoiceRef,
   currentFile,
   currentText,
@@ -280,7 +292,9 @@ export function EditorWorkspace({
         : 0;
   // 行メモ・多言語翻訳の未保存下書き（タブ切替・カーソル移動でも失わない）。
   const commentDraftsRef = useRef<Map<string, CommentDraftEntry>>(new Map());
-  const translationDraftsRef = useRef<Map<string, string>>(new Map());
+  const translationDraftsRef = useRef<Map<string, TranslationDraftEntry>>(
+    new Map(),
+  );
   const [appliedInlineKeys, setAppliedInlineKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -571,6 +585,7 @@ export function EditorWorkspace({
           lineNotes={
             commentsData !== undefined && onCommentsUpdated !== undefined
               ? {
+                  sessionId: project.sessionId ?? null,
                   openSeq,
                   notesVersion,
                   savedVersion,
@@ -582,8 +597,10 @@ export function EditorWorkspace({
                   brackets: project.brackets,
                   characters: assist?.characters ?? [],
                   commentsData,
+                  aiFieldMap,
                   onCommentsUpdated,
                   onNotesMutated,
+                  onOpenAiProduction,
                   commentDraftsRef,
                   translationDraftsRef,
                   stopVoiceRef,

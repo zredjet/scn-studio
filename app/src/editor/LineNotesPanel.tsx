@@ -12,10 +12,12 @@ import {
   useState,
 } from "react";
 import { isComposingKey } from "../bible/fields.ts";
+import { type FieldOrigin, fieldKey, originMark } from "../bible/origin.ts";
 import {
   assetUrl,
   createLanguage,
   listI18nLanguages,
+  readComments,
   readTranslations,
   resolveVoice,
   setComment,
@@ -44,10 +46,18 @@ const COMMENT_KINDS = ["メモ", "演出", "収録", ""] as const;
 export interface CommentDraftEntry {
   readonly text: string;
   readonly kind: string;
+  readonly baseText: string | null;
+  readonly baseKind: string | null;
+}
+
+export interface TranslationDraftEntry {
+  readonly text: string;
+  readonly baseText: string | null;
 }
 
 export interface LineNotesPanelProps {
   readonly visible?: boolean;
+  readonly sessionId?: number | null;
   readonly openSeq: number;
   readonly notesVersion: number;
   readonly savedVersion: number;
@@ -58,18 +68,25 @@ export interface LineNotesPanelProps {
   readonly brackets: readonly Bracket[];
   readonly characters: AssistData["characters"];
   readonly commentsData: CommentsData;
+  readonly aiFieldMap?: ReadonlyMap<string, FieldOrigin>;
   readonly onCommentsUpdated: (next: CommentsData) => void;
   readonly onNotesMutated?: () => void;
+  readonly onOpenAiProduction?: (req: {
+    readonly task: "translate_scene" | "acting_notes";
+    readonly scene: string | null;
+    readonly lang?: string | null;
+  }) => void;
   readonly onGoTo: (file: string, byteOffset: number) => void;
   /** タブ切替・カーソル移動・IME 入力中も未保存下書きを保持するための外部マップ（openSeq で初期化）。 */
   readonly commentDraftsRef?: RefObject<Map<string, CommentDraftEntry>>;
-  readonly translationDraftsRef?: RefObject<Map<string, string>>;
+  readonly translationDraftsRef?: RefObject<Map<string, TranslationDraftEntry>>;
   /** 画面離脱時にメインから音声停止を呼ぶための ref。 */
   readonly stopVoiceRef?: RefObject<(() => void) | null>;
 }
 
 export function LineNotesPanel({
   visible = true,
+  sessionId = null,
   openSeq,
   notesVersion,
   savedVersion,
@@ -80,8 +97,10 @@ export function LineNotesPanel({
   brackets,
   characters,
   commentsData,
+  aiFieldMap,
   onCommentsUpdated,
   onNotesMutated,
+  onOpenAiProduction,
   onGoTo,
   commentDraftsRef,
   translationDraftsRef,
@@ -90,9 +109,14 @@ export function LineNotesPanel({
   const localCommentDraftsRef = useRef<Map<string, CommentDraftEntry>>(
     new Map(),
   );
-  const localTranslationDraftsRef = useRef<Map<string, string>>(new Map());
+  const localTranslationDraftsRef = useRef<Map<string, TranslationDraftEntry>>(
+    new Map(),
+  );
   const commentDrafts = commentDraftsRef ?? localCommentDraftsRef;
   const translationDrafts = translationDraftsRef ?? localTranslationDraftsRef;
+  // ref ベースの下書き Map 更新を確実に再描画へ反映するための世代カウンタ（最新取り込み後の競合バナー消去保証）。
+  const [, setDraftVersion] = useState(0);
+  const bumpDraftVersion = () => setDraftVersion((v) => v + 1);
   const openSeqRef = useRef(openSeq);
   openSeqRef.current = openSeq;
 
@@ -148,18 +172,44 @@ export function LineNotesPanel({
     setCommentDraft(nextText);
     setCommentKind(nextKind);
     if (commentDraftKey !== null) {
-      const baseText = existingComment?.text ?? "";
-      const baseKind = existingComment?.kind ?? "メモ";
-      if (nextText === baseText && nextKind === baseKind) {
+      const prev = commentDrafts.current.get(commentDraftKey);
+      const baseText =
+        prev !== undefined ? prev.baseText : (existingComment?.text ?? null);
+      const baseKind =
+        prev !== undefined ? prev.baseKind : (existingComment?.kind ?? null);
+      const diskText = existingComment?.text ?? "";
+      const diskKind = existingComment?.kind ?? "メモ";
+      const hasConflict =
+        prev !== undefined &&
+        (prev.baseText !== (existingComment?.text ?? null) ||
+          prev.baseKind !== (existingComment?.kind ?? null));
+      if (!hasConflict && nextText === diskText && nextKind === diskKind) {
         commentDrafts.current.delete(commentDraftKey);
       } else {
         commentDrafts.current.set(commentDraftKey, {
           text: nextText,
           kind: nextKind,
+          baseText,
+          baseKind,
         });
       }
     }
   };
+
+  const activeCommentDraft =
+    commentDraftKey !== null
+      ? commentDrafts.current.get(commentDraftKey)
+      : undefined;
+  const commentDiskText = existingComment?.text ?? null;
+  const commentDiskKind = existingComment?.kind ?? null;
+  const commentConflict =
+    activeCommentDraft !== undefined &&
+    (activeCommentDraft.baseText !== commentDiskText ||
+      activeCommentDraft.baseKind !== commentDiskKind);
+  const commentOrigin =
+    lineId !== null && aiFieldMap !== undefined
+      ? originMark(aiFieldMap.get(fieldKey("notes/comments.yaml", lineId)))
+      : null;
 
   const sceneComments = useMemo(
     () =>
@@ -341,10 +391,13 @@ export function LineNotesPanel({
 
   const translationReady =
     translationFile !== null && translationFile.lang === selectedLang;
-  const existingTranslation =
-    lineId !== null && translationReady
-      ? (translationFile.entries[lineId] ?? "")
-      : "";
+  const translationDiskText: string | null =
+    lineId !== null &&
+    translationReady &&
+    Object.hasOwn(translationFile.entries, lineId)
+      ? (translationFile.entries[lineId] ?? null)
+      : null;
+  const existingTranslation = translationDiskText ?? "";
   const translationDraftKey =
     lineId !== null && selectedLang !== ""
       ? `${openSeq}:${selectedLang}:${lineId}`
@@ -357,7 +410,7 @@ export function LineNotesPanel({
         ? translationDrafts.current.get(translationDraftKey)
         : undefined;
     setTranslationDraft(
-      savedDraft !== undefined ? savedDraft : existingTranslation,
+      savedDraft !== undefined ? savedDraft.text : existingTranslation,
     );
   }, [
     translationReady,
@@ -377,19 +430,60 @@ export function LineNotesPanel({
   const updateTranslationDraft = (nextText: string) => {
     setTranslationDraft(nextText);
     if (translationDraftKey !== null) {
-      if (nextText === existingTranslation) {
+      const prev = translationDrafts.current.get(translationDraftKey);
+      const baseText = prev !== undefined ? prev.baseText : translationDiskText;
+      const hasConflict =
+        prev !== undefined && prev.baseText !== translationDiskText;
+      if (!hasConflict && nextText === existingTranslation) {
         translationDrafts.current.delete(translationDraftKey);
       } else {
-        translationDrafts.current.set(translationDraftKey, nextText);
+        translationDrafts.current.set(translationDraftKey, {
+          text: nextText,
+          baseText,
+        });
       }
     }
   };
 
-  const saveComment = async (nextText: string) => {
+  const activeTranslationDraft =
+    translationDraftKey !== null
+      ? translationDrafts.current.get(translationDraftKey)
+      : undefined;
+  const translationConflict =
+    translationReady &&
+    activeTranslationDraft !== undefined &&
+    activeTranslationDraft.baseText !== translationDiskText;
+  const translationOrigin =
+    lineId !== null && selectedLang !== "" && aiFieldMap !== undefined
+      ? originMark(
+          aiFieldMap.get(fieldKey(`i18n/${selectedLang}.yaml`, lineId)),
+        )
+      : null;
+  const currentLineStale =
+    lineId !== null &&
+    status !== null &&
+    status.lang === selectedLang &&
+    (status.stale_ids?.includes(lineId) ?? false);
+
+  const saveComment = async (nextText: string, forceOverwrite = false) => {
     if (lineId === null || commentBusy || commentsData.problem !== null) return;
     const capturedOpenSeq = openSeqRef.current;
     const capturedLineId = lineId;
     const capturedDraftKey = commentDraftKey;
+    const draftAtSave =
+      capturedDraftKey !== null
+        ? commentDrafts.current.get(capturedDraftKey)
+        : undefined;
+    const expectedText = forceOverwrite
+      ? commentDiskText
+      : draftAtSave !== undefined
+        ? draftAtSave.baseText
+        : commentDiskText;
+    const expectedKind = forceOverwrite
+      ? commentDiskKind
+      : draftAtSave !== undefined
+        ? draftAtSave.baseKind
+        : commentDiskKind;
     const seq = ++commentSaveSeqRef.current;
     setCommentBusy(true);
     setCommentError(null);
@@ -399,6 +493,12 @@ export function LineNotesPanel({
         capturedLineId,
         nextText,
         commentKind === "" ? null : commentKind,
+        {
+          expectedSessionId: sessionId,
+          checkExpected: true,
+          expectedCurrentText: expectedText,
+          expectedCurrentKind: expectedKind,
+        },
       );
       if (
         openSeqRef.current !== capturedOpenSeq ||
@@ -408,6 +508,7 @@ export function LineNotesPanel({
       }
       if (capturedDraftKey !== null) {
         commentDrafts.current.delete(capturedDraftKey);
+        bumpDraftVersion();
       }
       onCommentsUpdated(updated);
       onNotesMutated?.();
@@ -422,6 +523,14 @@ export function LineNotesPanel({
         seq === commentSaveSeqRef.current
       ) {
         setCommentError(String(e));
+        // 競合等で保存が拒否された直後に最新のディスク内容を読み込み、競合バナーと解決ボタンを即表示する。
+        void readComments()
+          .then((fresh) => {
+            if (openSeqRef.current === capturedOpenSeq) {
+              onCommentsUpdated(fresh);
+            }
+          })
+          .catch(() => {});
       }
     } finally {
       if (seq === commentSaveSeqRef.current) {
@@ -438,7 +547,7 @@ export function LineNotesPanel({
     setTranslationBusy(true);
     setTranslationError(null);
     try {
-      const created = await createLanguage(code);
+      const created = await createLanguage(code, sessionId);
       const list = await listI18nLanguages();
       if (
         openSeqRef.current !== capturedOpenSeq ||
@@ -467,7 +576,7 @@ export function LineNotesPanel({
     }
   };
 
-  const saveTranslation = async (nextText: string) => {
+  const saveTranslation = async (nextText: string, forceOverwrite = false) => {
     if (
       lineId === null ||
       selectedLang === "" ||
@@ -481,6 +590,15 @@ export function LineNotesPanel({
     const capturedLang = selectedLang;
     const capturedLineId = lineId;
     const capturedDraftKey = translationDraftKey;
+    const draftAtSave =
+      capturedDraftKey !== null
+        ? translationDrafts.current.get(capturedDraftKey)
+        : undefined;
+    const expectedText = forceOverwrite
+      ? translationDiskText
+      : draftAtSave !== undefined
+        ? draftAtSave.baseText
+        : translationDiskText;
     const seq = ++trSaveSeqRef.current;
     setTranslationBusy(true);
     setTranslationError(null);
@@ -490,8 +608,12 @@ export function LineNotesPanel({
         capturedLang,
         capturedLineId,
         nextText,
+        {
+          expectedSessionId: sessionId,
+          checkExpected: true,
+          expectedCurrentText: expectedText,
+        },
       );
-      const nextStatus = await translationStatus(capturedLang);
       if (
         openSeqRef.current !== capturedOpenSeq ||
         seq !== trSaveSeqRef.current
@@ -500,19 +622,46 @@ export function LineNotesPanel({
       }
       if (capturedDraftKey !== null) {
         translationDrafts.current.delete(capturedDraftKey);
+        bumpDraftVersion();
       }
       setTranslationFile(updated);
-      setStatus(nextStatus);
       onNotesMutated?.();
       setTranslationNotice(
-        nextText.trim() === "" ? "訳文を削除しました" : "訳文を保存しました",
+        nextText.trim() === ""
+          ? "訳文を削除しました"
+          : updated.dirty_chapter === true
+            ? "訳文を保存しました（未保存の変更がある章のため、原文ハッシュ未計測として記録しました）"
+            : "訳文を保存しました",
       );
+      // 進捗サマリ再取得は保存成功と分離し、集計失敗で保存失敗と誤認させない。
+      try {
+        const nextStatus = await translationStatus(capturedLang);
+        if (
+          openSeqRef.current === capturedOpenSeq &&
+          seq === trSaveSeqRef.current
+        ) {
+          setStatus(nextStatus);
+        }
+      } catch {
+        // 次回リロード時に再取得される。
+      }
     } catch (e: unknown) {
       if (
         openSeqRef.current === capturedOpenSeq &&
         seq === trSaveSeqRef.current
       ) {
         setTranslationError(String(e));
+        // 競合等で保存が拒否された直後に最新のディスク訳文を読み込み、競合バナーと解決ボタンを即表示する。
+        void readTranslations(capturedLang)
+          .then((fresh) => {
+            if (
+              openSeqRef.current === capturedOpenSeq &&
+              fresh.lang === capturedLang
+            ) {
+              setTranslationFile(fresh);
+            }
+          })
+          .catch(() => {});
       }
     } finally {
       if (seq === trSaveSeqRef.current) {
@@ -611,7 +760,24 @@ export function LineNotesPanel({
       </section>
 
       <section className="section" aria-label="行メモ">
-        <h3 className="h-label">行メモ（notes/comments.yaml）</h3>
+        <div className="notes-section-head">
+          <h3 className="h-label">行メモ（notes/comments.yaml）</h3>
+          {onOpenAiProduction !== undefined && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={currentSceneSummary === null}
+              onClick={() =>
+                onOpenAiProduction({
+                  task: "acting_notes",
+                  scene: currentSceneSummary?.id ?? null,
+                })
+              }
+            >
+              AIで演技メモを提案
+            </button>
+          )}
+        </div>
         {commentsData.problem !== null && (
           <p className="notice notice-danger" role="alert">
             {commentsData.problem}
@@ -641,7 +807,49 @@ export function LineNotesPanel({
                     ) && <option value={commentKind}>{commentKind}</option>}
                 </select>
               </label>
+              {commentOrigin !== null && (
+                <span
+                  className={commentOrigin.className}
+                  title={commentOrigin.title}
+                >
+                  {commentOrigin.text}
+                </span>
+              )}
             </div>
+            {commentConflict && (
+              <div className="notice notice-warn notes-conflict-box">
+                <p className="t-caption">
+                  編集中にディスクの行メモが更新されました（最新：
+                  {existingComment?.text ?? "（削除）"}）。
+                </p>
+                <div className="notes-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={commentBusy}
+                    onClick={() => {
+                      if (commentDraftKey !== null) {
+                        commentDrafts.current.delete(commentDraftKey);
+                        bumpDraftVersion();
+                      }
+                      setCommentKind(existingComment?.kind ?? "メモ");
+                      setCommentDraft(existingComment?.text ?? "");
+                      setCommentError(null);
+                    }}
+                  >
+                    最新を取り込む
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={commentBusy}
+                    onClick={() => void saveComment(commentDraft, true)}
+                  >
+                    自分の下書きで上書き保存
+                  </button>
+                </div>
+              </div>
+            )}
             <textarea
               className="notes-textarea"
               rows={3}
@@ -725,13 +933,31 @@ export function LineNotesPanel({
       <section className="section" aria-label="多言語翻訳">
         <div className="notes-section-head">
           <h3 className="h-label">多言語翻訳（i18n/）</h3>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setAddingLang((v) => !v)}
-          >
-            {addingLang ? "閉じる" : "＋ 言語を追加"}
-          </button>
+          <div className="notes-head-actions">
+            {onOpenAiProduction !== undefined && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={currentSceneSummary === null}
+                onClick={() =>
+                  onOpenAiProduction({
+                    task: "translate_scene",
+                    scene: currentSceneSummary?.id ?? null,
+                    lang: selectedLang !== "" ? selectedLang : null,
+                  })
+                }
+              >
+                AIで翻訳
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setAddingLang((v) => !v)}
+            >
+              {addingLang ? "閉じる" : "＋ 言語を追加"}
+            </button>
+          </div>
         </div>
 
         {addingLang && (
@@ -794,6 +1020,11 @@ export function LineNotesPanel({
                     行（
                     {percent}%）
                   </span>
+                  {(status.stale_lines ?? 0) > 0 && (
+                    <span className="tag tag-warn">
+                      要再翻訳 {status.stale_lines}件
+                    </span>
+                  )}
                   {status.orphan_ids.length > 0 && (
                     <span className="tag tag-warn">
                       孤立ID {status.orphan_ids.length}件
@@ -811,6 +1042,60 @@ export function LineNotesPanel({
 
             {lineId !== null ? (
               <>
+                {(translationOrigin !== null || currentLineStale) && (
+                  <div className="notes-meta-badges">
+                    {translationOrigin !== null && (
+                      <span
+                        className={translationOrigin.className}
+                        title={translationOrigin.title}
+                      >
+                        {translationOrigin.text}
+                      </span>
+                    )}
+                    {currentLineStale && (
+                      <span className="tag tag-warn">
+                        原文が変更されています（要再翻訳）
+                      </span>
+                    )}
+                  </div>
+                )}
+                {translationConflict && (
+                  <div className="notice notice-warn notes-conflict-box">
+                    <p className="t-caption">
+                      編集中にディスクの訳文が更新されました（最新：
+                      {translationDiskText ?? "（削除）"}）。
+                    </p>
+                    <div className="notes-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={translationBusy}
+                        onClick={() => {
+                          if (translationDraftKey !== null) {
+                            translationDrafts.current.delete(
+                              translationDraftKey,
+                            );
+                            bumpDraftVersion();
+                          }
+                          setTranslationDraft(existingTranslation);
+                          setTranslationError(null);
+                        }}
+                      >
+                        最新を取り込む
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={translationBusy}
+                        onClick={() =>
+                          void saveTranslation(translationDraft, true)
+                        }
+                      >
+                        自分の下書きで上書き保存
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <textarea
                   className="notes-textarea"
                   rows={3}

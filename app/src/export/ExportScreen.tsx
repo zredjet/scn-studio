@@ -140,10 +140,12 @@ interface Props {
 /** AIの出自（T3-4、D065）：AIが書いた行の数と、一覧の書き出し（賞や公募の申告用）。 */
 function ProvenanceCard({
   summary,
+  notesVersion,
   load,
   write,
 }: {
   readonly summary: Summary;
+  readonly notesVersion: number;
   readonly load: () => Promise<AiLines>;
   readonly write: () => Promise<{
     readonly path: string;
@@ -156,6 +158,7 @@ function ProvenanceCard({
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     void summary;
+    void notesVersion;
     let live = true;
     load()
       .then((d) => {
@@ -167,7 +170,7 @@ function ProvenanceCard({
     return () => {
       live = false;
     };
-  }, [summary, load]);
+  }, [summary, notesVersion, load]);
   return (
     <section className="export-card" aria-label="AIの出自">
       <div className="export-card-head">
@@ -206,6 +209,11 @@ function ProvenanceCard({
             `。企画書と設定DBの、AIが書いた項目 ${
               data.field_counts.ai + data.field_counts.ai_edited
             }（ai ${data.field_counts.ai}、ai-edited ${data.field_counts.ai_edited}）`}
+          {data.production_counts !== undefined &&
+            data.production_counts.ai + data.production_counts.ai_edited > 0 &&
+            `。翻訳・行メモの、AIが書いた項目 ${
+              data.production_counts.ai + data.production_counts.ai_edited
+            }（ai ${data.production_counts.ai}、ai-edited ${data.production_counts.ai_edited}）`}
         </p>
       )}
       {data !== null && data.problems > 0 && (
@@ -1416,6 +1424,7 @@ export function ExportScreen({
         return (
           <ProvenanceCard
             summary={summary}
+            notesVersion={notesVersion ?? 0}
             load={loadProvenance}
             write={() => track("provenance", "AIの出自", writeProvenance())}
           />

@@ -9266,6 +9266,7 @@ button.sb-btn:hover {
 
 .notes-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
@@ -9308,6 +9309,26 @@ button.sb-btn:hover {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
+}
+
+.notes-head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.notes-meta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.notes-conflict-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
 }
 
 .export-char-filter {
@@ -10205,4 +10226,226 @@ button.sb-btn:hover {
   border-color: var(--accent-border);
   background: var(--accent-tint);
   color: var(--accent-strong);
+}
+
+/* Phase 6 Wave 3：AI 多言語翻訳・収録演技メモワークベンチ（T6-11・T6-12、D105） */
+.ai-prod-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.ai-prod-header-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--panel-bg-2);
+}
+
+.ai-prod-mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ai-prod-controls-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--sp-2);
+  align-items: end;
+}
+
+.ai-prod-lang-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ai-prod-lang-row > .select {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.ai-prod-add-lang {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--paper);
+}
+
+.ai-prod-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.ai-prod-speakers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.ai-prod-single,
+.ai-prod-batch,
+.ai-prod-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.ai-prod-batch-langs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.ai-prod-results-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ai-prod-missing-bar,
+.ai-prod-chunk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.ai-prod-scene-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--panel-bg-2);
+}
+
+.ai-prod-scene-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+
+.ai-prod-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ai-prod-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--panel-bg-2);
+}
+
+.ai-prod-skip-list {
+  margin: var(--sp-1) 0 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.ai-prod-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ai-prod-card {
+  background: var(--paper);
+}
+
+.ai-prod-card.is-protected {
+  border-color: var(--warn-border);
+  box-shadow: inset 3px 0 0 var(--warn-border);
+}
+
+.ai-prod-card.is-blocked {
+  opacity: 0.72;
+}
+
+.ai-prod-card.is-adopted {
+  border-color: var(--ai-border);
+  background: var(--ai-tint);
+}
+
+.ai-prod-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.ai-prod-card-head .tag,
+.ai-prod-card-head code {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ai-prod-source,
+.ai-prod-existing,
+.ai-prod-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.ai-prod-source > p,
+.ai-prod-existing > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-prod-existing {
+  padding: var(--sp-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm);
+  background: var(--panel-bg-2);
+}
+
+.ai-prod-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.ai-prod-warnings > p {
+  margin: 0;
+}
+
+.ai-prod-override-check {
+  padding-top: var(--sp-1);
+  border-top: 1px solid var(--border-soft);
+}
+
+.ai-prod-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
 }
