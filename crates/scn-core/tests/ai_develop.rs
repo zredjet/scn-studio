@@ -1942,8 +1942,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
                 file: akari.to_owned(),
                 key: "want".to_owned(),
                 origin: Some("bogus".to_owned()),
-                task: String::new(),
-                model: String::new(),
+                ..Default::default()
             }],
         )
         .is_err()
@@ -1957,6 +1956,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
                 origin: Some(AI.to_owned()),
                 task: "forged".to_owned(),
                 model: "forged".to_owned(),
+                value_hash: None,
             }],
         )
         .is_err()
@@ -1998,9 +1998,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
             &[scn_core::workspace::PriorFieldProvenance {
                 file: akari.to_owned(),
                 key: "want".to_owned(),
-                origin: None,
-                task: String::new(),
-                model: String::new(),
+                ..Default::default()
             }],
         );
         assert!(prov_err.is_err(), "read-only provenance must fail restore");
@@ -2021,6 +2019,7 @@ fn tri_review_regressions_workspace_atomicity_symlinks_and_keep_keys() {
             origin: None,
             task: String::new(),
             model: String::new(),
+            value_hash: None,
         }],
     )
     .unwrap();

@@ -1282,6 +1282,8 @@ fn t6_03_all_eleven_json_schemas_satisfy_strict_and_anthropic_invariants() {
         TaskOutput::EntryQuestions,
         TaskOutput::ImpactFindings,
         TaskOutput::ContinuationCandidates,
+        TaskOutput::Translations,
+        TaskOutput::ActingNotes,
     ];
     for output in all_json_outputs {
         let base = ai::output_schema(output).unwrap_or_else(|| panic!("missing schema {output:?}"));

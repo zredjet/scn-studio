@@ -254,6 +254,12 @@ enum AiCommand {
         /// 指定した 1 行（`--line`）のみに差分範囲を限定する（`finding_fix_scene` で使用）
         #[arg(long)]
         strict_line_scope: bool,
+        /// 多言語翻訳の対象言語コード（`translate_scene` で必須。例：`en`・`zh-CN`）
+        #[arg(long)]
+        lang: Option<String>,
+        /// 既存メモがある行も含めて収録演技メモの対象にする（`acting_notes` で使用）
+        #[arg(long)]
+        include_commented: bool,
         /// JSONで出す
         #[arg(long)]
         json: bool,
@@ -553,6 +559,8 @@ fn run(command: Command) -> Result<u8, CliError> {
                     code,
                     source,
                     strict_line_scope,
+                    lang,
+                    include_commented,
                     json,
                 },
         } => run_ai_context(
@@ -569,6 +577,8 @@ fn run(command: Command) -> Result<u8, CliError> {
                 code: code.as_deref(),
                 source: source.as_deref(),
                 strict_line_scope,
+                lang: lang.as_deref(),
+                include_commented,
                 tokens,
                 output_tokens,
                 json,
@@ -1714,6 +1724,8 @@ struct AiContextArgs<'a> {
     code: Option<&'a str>,
     source: Option<&'a str>,
     strict_line_scope: bool,
+    lang: Option<&'a str>,
+    include_commented: bool,
     tokens: Option<u64>,
     output_tokens: Option<u64>,
     json: bool,
@@ -1731,6 +1743,8 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         code,
         source,
         strict_line_scope,
+        lang,
+        include_commented,
         tokens,
         output_tokens,
         json,
@@ -1795,13 +1809,103 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         output_tokens: output_tokens.or(connection.and_then(|c| c.output_tokens)),
     };
     let ir = analyze(&project);
-    let sources = ai::read_sources(dir);
+    let mut sources = ai::read_sources(dir);
     let has_finding_flags = message.is_some()
         || line.is_some()
         || code.is_some()
         || source.is_some()
         || strict_line_scope;
-    let task = &if task.id == "finding_fix_scene" {
+    let task = &if task.output == ai::TaskOutput::Translations {
+        let Some(target_lang) = lang.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(CliError::Refused(
+                "translate_scene では --lang <言語コード> を指定してください（例：--lang en）"
+                    .to_owned(),
+            ));
+        };
+        let Some(sc) = scene.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(CliError::Refused(
+                "translate_scene では --scene <シーンID> を指定してください".to_owned(),
+            ));
+        };
+        sources.production = ai::ProductionSnapshot::load(dir, Some(target_lang), false);
+        let req = ai::TranslateRequest {
+            kind: "translate_scene".to_owned(),
+            lang: target_lang.to_owned(),
+            lang_label: None,
+            mode: ai::TranslateMode::UntranslatedAndStale,
+            line_ids: None,
+            instructions: change.map(str::to_owned),
+        };
+        match ai::plan_translation_task(
+            &project,
+            &ir,
+            &sources,
+            task,
+            sc,
+            &req,
+            budget.output() as usize,
+        )
+        .map_err(CliError::Refused)?
+        {
+            ai::ProductionPlanOutcome::NoTargets { reason } => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "nothing_to_do": true,
+                            "reason": reason,
+                        })
+                    );
+                } else {
+                    eprintln!("{reason}");
+                }
+                return Ok(SUCCESS);
+            }
+            ai::ProductionPlanOutcome::Ready(planned) => planned.task,
+        }
+    } else if task.output == ai::TaskOutput::ActingNotes {
+        let Some(sc) = scene.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(CliError::Refused(
+                "acting_notes では --scene <シーンID> を指定してください".to_owned(),
+            ));
+        };
+        sources.production = ai::ProductionSnapshot::load(dir, None, true);
+        let req = ai::ActingNotesRequest {
+            kind: "acting_notes".to_owned(),
+            scope: ai::ActingNotesScope::DialogueOnly,
+            only_uncommented: !include_commented,
+            speakers: None,
+            direction: change.map(str::to_owned),
+            line_ids: None,
+        };
+        match ai::plan_acting_notes_task(
+            &project,
+            &ir,
+            &sources,
+            task,
+            sc,
+            &req,
+            budget.output() as usize,
+        )
+        .map_err(CliError::Refused)?
+        {
+            ai::ProductionPlanOutcome::NoTargets { reason } => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "nothing_to_do": true,
+                            "reason": reason,
+                        })
+                    );
+                } else {
+                    eprintln!("{reason}");
+                }
+                return Ok(SUCCESS);
+            }
+            ai::ProductionPlanOutcome::Ready(planned) => planned.task,
+        }
+    } else if task.id == "finding_fix_scene" {
         if entry.is_some() {
             eprintln!("finding_fix_scene では --entry を使いません");
         }
@@ -2087,7 +2191,8 @@ fn run_provenance_record(
 /// AIが書いた行の一覧を出す（T3-4、D065）。`-o` で CSV に書き出す。出自の記録の読めない行と数を標準エラーに。
 fn run_provenance(dir: &Path, json: bool, output: Option<&Path>) -> Result<u8, CliError> {
     use scn_core::provenance::{
-        provenance_csv, provenance_field_rows, provenance_rows, read_provenance,
+        provenance_csv, provenance_field_rows, provenance_production_rows, provenance_rows,
+        read_provenance,
     };
     let project = load_project(dir).map_err(CliError::Project)?;
     let ir = analyze(&project);
@@ -2100,7 +2205,9 @@ fn run_provenance(dir: &Path, json: bool, output: Option<&Path>) -> Result<u8, C
     }
     let (mut rows, counts) = provenance_rows(&project, &ir, &provenance);
     let (field_rows, fields) = provenance_field_rows(dir, &project, &provenance);
+    let (prod_rows, prod_counts) = provenance_production_rows(dir, &provenance);
     rows.extend(field_rows);
+    rows.extend(prod_rows);
     eprintln!(
         "AIの行 {}（ai {}、ai-edited {}）／行IDのある行 {}",
         counts.ai + counts.ai_edited,
@@ -2114,6 +2221,14 @@ fn run_provenance(dir: &Path, json: bool, output: Option<&Path>) -> Result<u8, C
             fields.ai + fields.ai_edited,
             fields.ai,
             fields.ai_edited
+        );
+    }
+    if prod_counts.ai + prod_counts.ai_edited > 0 {
+        eprintln!(
+            "AIの翻訳・行メモ {}（ai {}、ai-edited {}）",
+            prod_counts.ai + prod_counts.ai_edited,
+            prod_counts.ai,
+            prod_counts.ai_edited
         );
     }
     let mut out = io::stdout().lock();

@@ -199,9 +199,9 @@ fn t6_07_role_profiles_overlay_priority_via_isolation_and_blocked_cloud_guards()
     let dir = temp_dir("roles");
     let toml_path = dir.join("ai.toml");
 
-    // 1. 全 29 組み込みタスクの既定役割分類が意図どおりに分かれる。
+    // 1. 全 31 組み込みタスクの既定役割分類が意図どおりに分かれる。
     let builtins = ai::builtin_tasks();
-    assert_eq!(builtins.len(), 29);
+    assert_eq!(builtins.len(), 31);
     let role_of = |id: &str| {
         let t = builtins.iter().find(|t| t.id == id).unwrap();
         default_role_for_task(t)
@@ -542,6 +542,7 @@ fn t6_08_cache_symlink_rejection_transactional_upsert_summary_and_history_lifecy
             target: HistoryTarget::Scene {
                 scene: "s010".to_owned(),
                 file: Some("story/chapter01.scn".to_owned()),
+                lang: None,
             },
             target_label: Some("導入（s010）".to_owned()),
             connection: "local".to_owned(),
@@ -872,6 +873,9 @@ fn t6_10_batch_plan_summary_first_resume_digest_unreadable_and_circuit_breaker()
         dialogue: None,
         impact_findings: vec![],
         continuation_candidates: vec![],
+        translations: vec![],
+        missing_line_ids: vec![],
+        acting_notes: vec![],
         unread: vec![],
         text: String::new(),
         completion: ai::Completion::default(),
@@ -944,9 +948,9 @@ fn t6_10_batch_plan_summary_first_resume_digest_unreadable_and_circuit_breaker()
 
 #[test]
 fn t6_07_tri_review_regressions_roles_signatures_and_enforce_digest() {
-    // 1. 全 29 組み込みタスクの既定役割分類を網羅検証する。
+    // 1. 全 31 組み込みタスクの既定役割分類を網羅検証する。
     let builtins = ai::builtin_tasks();
-    assert_eq!(builtins.len(), 29);
+    assert_eq!(builtins.len(), 31);
     let expected_fast = [
         "scene_summary",
         "wording_check",
@@ -981,10 +985,12 @@ fn t6_07_tri_review_regressions_roles_signatures_and_enforce_digest() {
         "character_dialogue_reflect",
         "draft_concept",
         "draft_entries",
+        "translate_scene",
+        "acting_notes",
     ];
     assert_eq!(
         expected_fast.len() + expected_precise.len() + expected_writing.len(),
-        29
+        31
     );
     for id in expected_fast {
         let t = builtins.iter().find(|t| t.id == id).unwrap();
