@@ -14,13 +14,17 @@ use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::ai::history::record_history_if_session_matches;
 use crate::ai::{
-    ai_settings_file, key_for, read_machine_settings_strict_at, register_ai_run, task_connection,
+    ai_settings_file, key_for, read_machine_settings_strict_at, register_ai_run,
+    task_connection_with_role,
 };
 use crate::settings::ai_field_list;
+use crate::state::refuse_during_batch;
 use crate::{
     Analyzed, AppState, AutoGuard, AutoTarget, analyze_summary, json_response, locked,
     open_workspace, refuse_during_auto, to_json, verify_workspace_session,
+    verify_workspace_session_required,
 };
 
 /// 自律の実行を、アプリの作品フォルダにつなぐ（T3-9）。LLM を呼ぶ間はワークスペースをロックせず、書き込むときだけ
@@ -75,12 +79,14 @@ impl ai::AutoHost for AppAutoHost<'_> {
     ) -> Result<(ai::Connection, Option<String>), String> {
         let machine = read_machine_settings_strict_at(&self.settings_path)?;
         let project = self.project()?;
-        let conn = task_connection(&project, &machine, task)?;
+        let (conn, _) = task_connection_with_role(&project, &machine, task)?;
         if conn.cloud && !conn.allowed {
             return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
         }
-        let pair = format!("{}\t{}", task.id, conn.destination());
-        if conn.cloud && conn.confirm_before_send && !self.confirmed_cloud.contains(&pair) {
+        let sig = conn.execution_signature();
+        let sig_pair = format!("{}\t{sig}", task.id);
+        let confirmed = self.confirmed_cloud.contains(&sig_pair);
+        if conn.cloud && conn.confirm_before_send && !confirmed {
             return Err(format!(
                 "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
                 task.name,
@@ -88,11 +94,9 @@ impl ai::AutoHost for AppAutoHost<'_> {
                 conn.model_label()
             ));
         }
-        if self.expected_destinations.get(&task.id).map(String::as_str)
-            != Some(conn.destination().as_str())
-        {
+        if self.expected_destinations.get(&task.id).map(String::as_str) != Some(sig.as_str()) {
             return Err(format!(
-                "{} の接続先（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
+                "{} の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
                 task.name,
                 conn.name,
                 conn.model_label()
@@ -286,6 +290,7 @@ pub(crate) async fn ai_auto(
     branch: bool,
     confirmed_cloud: Vec<String>,
     stages: Option<ai::AutoStages>,
+    expected_session_id: Option<u64>,
     window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
@@ -295,8 +300,9 @@ pub(crate) async fn ai_auto(
     if locked(&state.auto)?.is_some() {
         return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
     }
-    let (project, root, unsaved) = {
+    let (started_session, project, root, unsaved) = {
         let mut guard = locked(&state.workspace)?;
+        verify_workspace_session_required(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
         let unsaved: Vec<String> = workspace
             .project()
@@ -306,6 +312,7 @@ pub(crate) async fn ai_auto(
             .map(|f| f.path.clone())
             .collect();
         (
+            state.workspace_session.load(Ordering::Acquire),
             workspace.project().clone(),
             workspace.root().to_owned(),
             unsaved,
@@ -371,30 +378,49 @@ pub(crate) async fn ai_auto(
     let preflight_project = project.clone();
     let preflight_machine = machine.clone();
     let preflight_confirmed = confirmed_cloud.clone();
-    let (model, expected_destinations) = tauri::async_runtime::spawn_blocking(move || {
-        let mut expected = BTreeMap::new();
-        let mut main_model = String::new();
-        for (idx, t) in involved.iter().enumerate() {
-            let c = task_connection(&preflight_project, &preflight_machine, t)?;
-            if c.cloud && !c.allowed {
-                return Err(ai::AiError::CloudNotAllowed(c.name).to_string());
+    let (model, main_conn_name, main_role, main_via, main_effort, expected_destinations) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut expected = BTreeMap::new();
+            let mut main_model = String::new();
+            let mut main_conn_name = String::new();
+            let mut main_role = None;
+            let mut main_via = None;
+            let mut main_effort = None;
+            for (idx, t) in involved.iter().enumerate() {
+                let (c, role) =
+                    task_connection_with_role(&preflight_project, &preflight_machine, t)?;
+                if c.cloud && !c.allowed {
+                    return Err(ai::AiError::CloudNotAllowed(c.name).to_string());
+                }
+                let sig = c.execution_signature();
+                let sig_pair = format!("{}\t{sig}", t.id);
+                let ok_confirmed = preflight_confirmed.contains(&sig_pair);
+                if c.cloud && c.confirm_before_send && !ok_confirmed {
+                    return Err(format!(
+                        "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                        t.name, c.name
+                    ));
+                }
+                if idx == 0 {
+                    main_model = c.model_label().to_owned();
+                    main_conn_name = c.name.clone();
+                    main_role = role;
+                    main_via = Some(c.via);
+                    main_effort = c.effort;
+                }
+                expected.insert(t.id.clone(), sig);
             }
-            let pair = format!("{}\t{}", t.id, c.destination());
-            if c.cloud && c.confirm_before_send && !preflight_confirmed.contains(&pair) {
-                return Err(format!(
-                    "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
-                    t.name, c.name
-                ));
-            }
-            if idx == 0 {
-                main_model = c.model_label().to_owned();
-            }
-            expected.insert(t.id.clone(), c.destination());
-        }
-        Ok::<_, String>((main_model, expected))
-    })
-    .await
-    .map_err(|e| format!("自律の接続先を確かめられません：{e}"))??;
+            Ok::<_, String>((
+                main_model,
+                main_conn_name,
+                main_role,
+                main_via,
+                main_effort,
+                expected,
+            ))
+        })
+        .await
+        .map_err(|e| format!("自律の接続先を確かめられません：{e}"))??;
     let mut branch_info: Option<(String, String)> = None;
     if branch {
         if !scn_core::gitops::is_repo(&root) {
@@ -429,12 +455,13 @@ pub(crate) async fn ai_auto(
         );
         branch_info = Some((base, name));
     }
-    // 走っている間は、書く章（ブランチなら、どの章も）を人の保存から守る。
+    // 走っている間は、書く章（ブランチなら、どの章も）を人の保存から守る。固定ロック順（auto → batch）で一括点検とも相互排他（D104）。
     {
         let mut auto = locked(&state.auto)?;
         if auto.is_some() {
             return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
         }
+        refuse_during_batch(&state, &root)?;
         *auto = Some(AutoTarget {
             root: root.clone(),
             file: file.clone(),
@@ -450,6 +477,10 @@ pub(crate) async fn ai_auto(
     let task_id = definition.id.clone();
     let root_for_host = root.clone();
     let in_branch = branch_info.is_some();
+    let started_auto = std::time::Instant::now();
+    let task_name_for_history = definition.name.clone();
+    let model_for_history = model.clone();
+    let file_for_history = file.clone();
     let (outcome, written) = tauri::async_runtime::spawn_blocking(move || {
         let state = host_app.state::<AppState>();
         let mut host = AppAutoHost {
@@ -499,10 +530,43 @@ pub(crate) async fn ai_auto(
         })();
         settings_json = refreshed.unwrap_or(Value::Null);
     }
+    let elapsed_ms = started_auto.elapsed().as_millis() as u64;
+    let written_scenes = outcome
+        .scenes
+        .iter()
+        .filter(|s| s.status == "written")
+        .count();
+    let auto_record = ai::AiHistoryRecord {
+        id: ai::new_history_id(),
+        at: ai::now_utc_iso(),
+        group_id: None,
+        task_id: outcome.task.clone(),
+        task_name: task_name_for_history,
+        task_level: ai::TaskLevel::Auto,
+        task_output: ai::TaskOutput::Draft,
+        target: ai::HistoryTarget::Project,
+        target_label: Some(format!("章：{file_for_history}")),
+        connection: main_conn_name,
+        model: model_for_history,
+        role: main_role,
+        via: main_via,
+        effort: main_effort,
+        kind: ai::HistoryRecordKind::Auto,
+        status: format!("自律 {written_scenes}/{}シーン", outcome.scenes.len()),
+        usage: outcome.usage,
+        elapsed_ms,
+        repaired: false,
+        error: outcome.stopped.clone(),
+        payload_omitted: false,
+        payload: None,
+    };
+    let history_problem =
+        record_history_if_session_matches(&state, &app, started_session, &root, auto_record);
     json_response(&json!({
         "outcome": to_json(&outcome, "自律の結果")?,
         "branch": branch_json,
         "settings": settings_json,
+        "history_problem": history_problem,
     }))
 }
 

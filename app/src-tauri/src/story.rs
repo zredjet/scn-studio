@@ -55,28 +55,40 @@ pub(crate) fn open_project(
         summary, checks, ..
     } = analyze_summary(workspace.project(), true, None)?;
     let title = title_of(&workspace);
-    let session_id = state.workspace_session.fetch_add(1, Ordering::AcqRel) + 1;
+    let files_json = workspace
+        .project()
+        .files
+        .iter()
+        .map(|f| json!({ "path": f.path, "text": f.text }))
+        .collect::<Vec<_>>();
+    let brackets_json = brackets(workspace.project());
+    let editor_settings = workspace.project().settings.editor;
+    let assist_data = completion_data(workspace.project());
+    let watcher = watch(&app, &root)?;
+    // workspace と session_id を同一ロック内で原子的に差し替え、旧作品セッションの実行を全窓キャンセルする（D104）。
+    let session_id = {
+        let mut ws_guard = locked(&state.workspace)?;
+        let next_session = state.workspace_session.fetch_add(1, Ordering::AcqRel) + 1;
+        *ws_guard = Some(workspace);
+        next_session
+    };
+    *locked(&state.watcher)? = Some(watcher);
+    *locked(&state.ai_context)? = None;
+    *locked(&state.preview_request)? = None;
+    cancel_runs_for_window(&state, "main");
+    cancel_runs_for_window(&state, AI_WINDOW);
+    crate::state::clear_all_prepared(&state);
     let opened = json!({
         "session_id": session_id,
         "root": root.display().to_string(),
         "title": title,
-        "files": workspace
-            .project()
-            .files
-            .iter()
-            .map(|f| json!({ "path": f.path, "text": f.text }))
-            .collect::<Vec<_>>(),
-        "brackets": brackets(workspace.project()),
-        "editor": workspace.project().settings.editor,
-        "assist": completion_data(workspace.project()),
+        "files": files_json,
+        "brackets": brackets_json,
+        "editor": editor_settings,
+        "assist": assist_data,
         "summary": summary,
         "checks": checks,
     });
-    *locked(&state.watcher)? = Some(watch(&app, &root)?);
-    *locked(&state.workspace)? = Some(workspace);
-    *locked(&state.ai_context)? = None;
-    *locked(&state.preview_request)? = None;
-    cancel_runs_for_window(&state, AI_WINDOW);
     if app.get_webview_window(AI_WINDOW).is_some() {
         let _ = app.emit_to(
             AI_WINDOW,

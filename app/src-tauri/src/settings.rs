@@ -88,9 +88,11 @@ pub(crate) fn write_concept_draft(
     task: String,
     model: String,
     propose_only: Option<bool>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     if propose_only == Some(true) {
         let preview = workspace
@@ -109,15 +111,18 @@ pub(crate) fn write_concept_draft(
 /// 案にして返す（書くのはコア）。`only` があれば、そのエントリにだけ書く。
 /// `propose_only` が真のとき（JSON 自動修復の救済結果など。T6-04）は書き込まず、既存エントリの案と新規作成候補を返す。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_entries_draft(
     draft: ai::EntriesDraft,
     task: String,
     model: String,
     only: Option<String>,
     propose_only: Option<bool>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     if propose_only == Some(true) {
         let (preview, pending_entries) = workspace
@@ -506,9 +511,11 @@ pub(crate) fn add_ai_ideas(
     task: String,
     model: String,
     adopted: Option<bool>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     let (added, failed) =
         workspace.add_ai_ideas(&candidates, &task, &model, adopted.unwrap_or(false));

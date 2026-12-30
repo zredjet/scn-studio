@@ -7,7 +7,7 @@ use std::thread;
 use scn_core::ai;
 use scn_core::analyze;
 use scn_core::line_id::LineIdGenerator;
-use scn_core::workspace::{FileChange, Workspace};
+use scn_core::workspace::{FileChange, PriorLineProvenance, Workspace};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -68,21 +68,43 @@ pub(crate) fn adopt_proposals(
     task: String,
     model: String,
     expected_session_id: Option<u64>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    crate::state::refuse_stale_ai_window_story_write(
+        window.label(),
+        workspace,
+        &file,
+        disk.as_deref(),
+        Some(&text),
+    )?;
+    let prior_buffer = workspace.text(&file).map(str::to_owned);
     if !workspace.set_buffer(&file, &text) {
         return Err(format!("作品フォルダに無いファイルです：{file}"));
     }
     let adopted = {
         let mut generator = locked(&state.generator)?;
         let generator = generator.get_or_insert_with(LineIdGenerator::new);
-        workspace
-            .adopt_proposals(&file, &proposals, &task, &model, disk.as_deref(), generator)
-            .map_err(|e| e.to_string())?
+        match workspace.adopt_proposals(
+            &file,
+            &proposals,
+            &task,
+            &model,
+            disk.as_deref(),
+            generator,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                if let Some(prev) = prior_buffer {
+                    let _ = workspace.set_buffer(&file, &prev);
+                }
+                return Err(e.to_string());
+            }
+        }
     };
     let skipped: Vec<Value> = adopted
         .skipped
@@ -90,11 +112,17 @@ pub(crate) fn adopt_proposals(
         .map(|(line, reason)| json!({ "line": line, "reason": reason }))
         .collect();
     if let Some(deleted) = adopted.conflict {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(
             &json!({ "kind": "conflict", "deleted": deleted, "skipped": skipped }),
         );
     }
     let Some(saved) = adopted.saved else {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "none", "skipped": skipped }));
     };
     let Analyzed {
@@ -124,38 +152,79 @@ pub(crate) fn write_ai_draft(
     model: String,
     text: String,
     disk: Option<String>,
+    expected_session_id: Option<u64>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    crate::state::refuse_stale_ai_window_story_write(
+        window.label(),
+        workspace,
+        &file,
+        disk.as_deref(),
+        Some(&text),
+    )?;
+    let prior_buffer = workspace.text(&file).map(str::to_owned);
     if !workspace.set_buffer(&file, &text) {
         return Err(format!("作品フォルダに無いファイルです：{file}"));
     }
     let written = {
         let mut generator = locked(&state.generator)?;
         let generator = generator.get_or_insert_with(LineIdGenerator::new);
-        workspace
-            .write_draft(
-                &file,
-                &scene,
-                &body,
-                &task,
-                &model,
-                disk.as_deref(),
-                generator,
-            )
-            .map_err(|e| e.to_string())?
+        match workspace.write_draft(
+            &file,
+            &scene,
+            &body,
+            &task,
+            &model,
+            disk.as_deref(),
+            generator,
+        ) {
+            Ok(w) => w,
+            Err(e) => {
+                if let Some(prev) = prior_buffer {
+                    let _ = workspace.set_buffer(&file, &prev);
+                }
+                return Err(e.to_string());
+            }
+        }
     };
     if let Some(reason) = written.refused {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "refused", "reason": reason }));
     }
     if let Some(deleted) = written.conflict {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
     }
     let Some(saved) = written.saved else {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "refused", "reason": "書き込めませんでした" }));
     };
+    let changes = vec![FileChange {
+        path: file.clone(),
+        before: Some(text),
+        after: Some(saved.text.clone()),
+    }];
+    let prior_provenance: Vec<PriorLineProvenance> = written
+        .ids
+        .iter()
+        .map(|line| PriorLineProvenance {
+            line: line.clone(),
+            origin: None,
+            task: String::new(),
+            model: String::new(),
+        })
+        .collect();
     let Analyzed {
         summary, checks, ..
     } = analyze_summary(workspace.project(), true, None)?;
@@ -163,6 +232,8 @@ pub(crate) fn write_ai_draft(
         "kind": "saved",
         "text": saved.text,
         "ids": written.ids,
+        "changes": changes,
+        "prior_provenance": prior_provenance,
         "provenance_problem": saved.provenance_problem,
         "summary": summary,
         "checks": checks,
@@ -326,6 +397,7 @@ pub(crate) fn adopt_branch_proposal(
     task: String,
     model: String,
     expected_session_id: Option<u64>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -337,6 +409,9 @@ pub(crate) fn adopt_branch_proposal(
         .find(|s| s.id == proposal.from)
         .map(|s| s.file.clone());
     refuse_during_auto(&state, workspace.root(), file.as_deref())?;
+    if let Some(ref f) = file {
+        crate::state::refuse_stale_ai_window_story_write(window.label(), workspace, f, None, None)?;
+    }
     let written = {
         let mut generator = locked(&state.generator)?;
         let generator = generator.get_or_insert_with(LineIdGenerator::new);
@@ -367,11 +442,19 @@ pub(crate) fn write_ai_skeleton(
     task: String,
     model: String,
     adopted: Option<bool>,
+    expected_session_id: Option<u64>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), file.as_deref())?;
+    if new_chapter.is_none()
+        && let Some(ref f) = file
+    {
+        crate::state::refuse_stale_ai_window_story_write(window.label(), workspace, f, None, None)?;
+    }
     // プロット表示で選んだ候補だけを書く（T4-37）：採用しなかった候補へのジャンプは除く。
     let scenes = if adopted == Some(true) {
         let mut known: std::collections::BTreeSet<String> = analyze(workspace.project())
@@ -427,9 +510,11 @@ pub(crate) fn write_plot_draft(
     propose_only: bool,
     task: String,
     model: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     let draft = workspace
         .write_plot_draft(route.as_deref(), &body, propose_only, &task, &model)
@@ -497,81 +582,158 @@ pub(crate) fn summary_drift(state: State<'_, AppState>) -> Result<Response, Stri
     }))
 }
 
-/// シーンのメタ情報の summary を書く（同期のずれの採用。T3-10）：`text` を今の本文にして summary の1行を書き換え、
-/// 保存する。書く前のシーンの本文が要約を作った本文と同じなら、書いた後の本文で要約のキャッシュを書き直す（元の
-/// 要約のまま。summary を書いただけで、作り直す要約にならないように）。違えば書き直さない（作り直すよう知らせる）。
+/// シーンのメタ情報の summary を書く（同期のずれの採用・比較／履歴からの要約採用。T3-10 / T6-09）：
+/// `text` を今の本文にして summary の1行を書き換え、保存する。`cache_adopted_summary` が `true` のときは
+/// 採用した新しい要約で `.cache/summaries.json` を更新する（比較・履歴採用時のキャッシュ不整合を防ぐ）。
+/// それ以外（既存の同期ズレ採用）は、書く前の本文がキャッシュ済み要約の本文と同じならキャッシュのハッシュのみ書き直す。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn set_scene_summary(
     file: String,
     scene: String,
     summary: String,
     text: String,
     disk: Option<String>,
+    cache_adopted_summary: Option<bool>,
+    expected_session_id: Option<u64>,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
+    crate::state::refuse_stale_ai_window_story_write(
+        window.label(),
+        workspace,
+        &file,
+        disk.as_deref(),
+        Some(&text),
+    )?;
+    let prior_buffer = workspace.text(&file).map(str::to_owned);
     if !workspace.set_buffer(&file, &text) {
         return Err(format!("作品フォルダに無いファイルです：{file}"));
     }
     let root = workspace.root().to_owned();
+    let initial_summaries = ai::read_sources(&root).summaries;
     // 書く前の本文で作った要約か（キャッシュの要約と、その本文のハッシュ）。
     let fresh = ai::fresh_summary(
         workspace.project(),
         &analyze(workspace.project()),
-        &ai::read_sources(&root).summaries,
+        &initial_summaries,
         &scene,
     );
     let written = {
         let mut generator = locked(&state.generator)?;
         let generator = generator.get_or_insert_with(LineIdGenerator::new);
-        workspace
-            .set_scene_summary(&file, &scene, &summary, disk.as_deref(), generator)
-            .map_err(|e| e.to_string())?
+        match workspace.set_scene_summary(&file, &scene, &summary, disk.as_deref(), generator) {
+            Ok(w) => w,
+            Err(e) => {
+                if let Some(prev) = prior_buffer {
+                    let _ = workspace.set_buffer(&file, &prev);
+                }
+                return Err(e.to_string());
+            }
+        }
     };
     if let Some(reason) = written.refused {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "refused", "reason": reason }));
     }
     if let Some(deleted) = written.conflict {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "conflict", "deleted": deleted }));
     }
     let Some(saved) = written.saved else {
+        if let Some(prev) = prior_buffer {
+            let _ = workspace.set_buffer(&file, &prev);
+        }
         return json_response(&json!({ "kind": "refused", "reason": "書けませんでした" }));
     };
     let ir = analyze(workspace.project());
-    let cache_problem = match (fresh, ai::scene_source(workspace.project(), &ir, &scene)) {
-        (Some(cached), Some(source)) => {
-            let mut cache = ai::read_sources(&root).summaries;
-            ai::store_summary(&root, &mut cache, &scene, source, &cached).err()
-        }
-        _ => Some(
-            "要約を作った後に本文が変わっていたので、要約のキャッシュは書き直しません（要約を作り直します）"
-                .to_owned(),
-        ),
+    let cache_text = if cache_adopted_summary == Some(true) {
+        Some(scn_core::ideas::summary_line(&summary).unwrap_or(summary))
+    } else {
+        fresh
     };
+    let (prior_summary_cache, written_summary_cache, cache_problem) =
+        match (cache_text, ai::scene_source(workspace.project(), &ir, &scene)) {
+            (Some(cached), Some(source)) => {
+                match ai::upsert_summary_with_prior(&root, &scene, source, &cached) {
+                    Ok((_, prior, written_entry)) => (prior, Some(written_entry), None),
+                    Err(e) => (None, None, Some(e)),
+                }
+            }
+            _ => (
+                None,
+                None,
+                Some(
+                    "要約を作った後に本文が変わっていたので、要約のキャッシュは書き直しません（要約を作り直します）"
+                        .to_owned(),
+                ),
+            ),
+        };
+    let changes = vec![FileChange {
+        path: file.clone(),
+        before: Some(text),
+        after: Some(saved.text.clone()),
+    }];
     let Analyzed {
         summary, checks, ..
     } = analyze_summary(workspace.project(), true, None)?;
     json_response(&json!({
         "kind": "saved",
         "text": saved.text,
+        "changes": changes,
+        "prior_summary_cache": prior_summary_cache,
+        "written_summary_cache": written_summary_cache,
         "summary": summary,
         "checks": checks,
         "cache_problem": cache_problem,
     }))
 }
 
+/// シーン要約採用の Undo 時に `.cache/summaries.json` の 1 シーン分を安全に復元する（T6-09、D104）。
+/// `expected_current` が指定された場合は、現在のキャッシュ値が採用時と一致するときのみ復元する（別処理で更新済みなら上書きしない）。
+#[tauri::command]
+pub(crate) fn restore_scene_summary_cache(
+    scene: String,
+    prior: Option<ai::CachedSummary>,
+    expected_current: Option<ai::CachedSummary>,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let root = {
+        let mut guard = locked(&state.workspace)?;
+        crate::verify_workspace_session_required(&state, expected_session_id)?;
+        open_workspace(&mut guard)?.root().to_owned()
+    };
+    let restored = match expected_current {
+        Some(expected) => ai::restore_summary_entry_if_matches(&root, &scene, &expected, prior)?.0,
+        None => {
+            ai::restore_summary_entry(&root, &scene, prior)?;
+            true
+        }
+    };
+    json_response(&json!({ "ok": true, "restored": restored }))
+}
+
 /// 章のシーンの要約をまとめて作り直す（同期。T3-10）：要約のキャッシュが無いか、本文が変わったシーンを本文の順に、
 /// シーン要約のタスク（`task`）で要約してキャッシュに入れる。シーンごとに `ai-summarize-progress` で知らせる。
-/// クラウドの接続先では、`confirmed_cloud`（人が送る中身を確かめた送り先。`Connection::destination`）に、その
-/// 送り先が要る（確かめた後に接続先を選び直していれば断る。T4-1）。取り消しと端末設定の変更はシーンの合間で効く。
+/// クラウドの接続先では、`confirmed_cloud`（人が送る中身を確かめた実行条件 `Connection::execution_signature`）に
+/// 一致するトークンが要る（確かめた後に接続先・モデル・考える量・トークン上限が変わっていれば断る。T4-1・D104）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_summarize(
     task: String,
     file: String,
     run: u64,
     confirmed_cloud: Vec<String>,
+    expected_session_id: Option<u64>,
     window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
@@ -580,6 +742,7 @@ pub(crate) async fn ai_summarize(
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
     let (project, root) = {
         let mut guard = locked(&state.workspace)?;
+        crate::verify_workspace_session_required(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
         (workspace.project().clone(), workspace.root().to_owned())
     };
@@ -598,13 +761,13 @@ pub(crate) async fn ai_summarize(
         if conn.cloud && !conn.allowed {
             return Err(ai::AiError::CloudNotAllowed(conn.name).to_string());
         }
-        if conn.cloud && conn.confirm_before_send && !confirmed_cloud.contains(&conn.destination()) {
+        let expected_sig = conn.execution_signature();
+        if conn.cloud && conn.confirm_before_send && !confirmed_cloud.contains(&expected_sig) {
             return Err(format!(
                 "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
                 definition.name, conn.name
             ));
         }
-        let expected_dest = conn.destination();
         let key = key_for(&conn)?;
         thread::Builder::new()
             .name("ai-summarize".into())
@@ -658,7 +821,7 @@ pub(crate) async fn ai_summarize(
                     }
                     if cur_conn.cloud
                         && cur_conn.confirm_before_send
-                        && !confirmed_cloud.contains(&cur_conn.destination())
+                        && !confirmed_cloud.contains(&cur_conn.execution_signature())
                     {
                         stopped = Some(format!(
                             "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
@@ -667,9 +830,9 @@ pub(crate) async fn ai_summarize(
                         ));
                         break;
                     }
-                    if cur_conn.destination() != expected_dest {
+                    if cur_conn.execution_signature() != expected_sig {
                         stopped = Some(format!(
-                            "実行の途中で接続先が変わりました（{} · {}）。設定を確かめてからやり直します",
+                            "実行の途中で接続先・実行条件が変わりました（{} · {}）。設定を確かめてからやり直します",
                             cur_conn.name,
                             cur_conn.model_label()
                         ));
@@ -682,7 +845,7 @@ pub(crate) async fn ai_summarize(
                     );
                     // バッチ要約では `ai::run_task_with_options` と同じオプションでダイジェストを算出する（T6-01、D102）。
                     let assemble_opts =
-                        ai::AssembleOptions::for_connection(&conn, &definition, prefix_mode);
+                        ai::AssembleOptions::for_connection_batch(&conn, &definition, prefix_mode);
                     let assembled = ai::assemble_with_options(
                         &project,
                         &ir,
@@ -706,6 +869,8 @@ pub(crate) async fn ai_summarize(
                         ai::RunOptions {
                             prefix_mode,
                             repair: ai::RepairPolicy::Once,
+                            cache_prefix: true,
+                            enforce_digest: false,
                         },
                         &cancel,
                         &mut |_| {},
@@ -718,13 +883,10 @@ pub(crate) async fn ai_summarize(
                         Ok(outcome) => {
                             match (outcome.summary, ai::scene_source(&project, &ir, scene)) {
                                 (Some(summary), Some(source)) => {
-                                    let mut fresh = ai::read_sources(&root).summaries;
-                                    match ai::store_summary(
-                                        &root, &mut fresh, scene, source, &summary,
-                                    ) {
-                                        Ok(()) => {
+                                    match ai::upsert_summary(&root, scene, source, &summary) {
+                                        Ok(updated) => {
                                             if refresh_dynamic_summaries {
-                                                sources.summaries = fresh;
+                                                sources.summaries = updated;
                                             }
                                             done.push(scene.clone());
                                         }

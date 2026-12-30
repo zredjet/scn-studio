@@ -12,11 +12,15 @@ use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+use super::history::record_history_if_session_matches;
 use super::{
     ai_settings_file, ensure_known_connection, key_for, read_machine_settings_strict,
-    register_ai_run, task_connection, update_ai_settings,
+    register_ai_run, should_record_run_error, task_connection_with_role, update_ai_settings,
 };
-use crate::{ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json};
+use crate::{
+    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
+    verify_workspace_session,
+};
 
 /// AI実行の画面のタスクの一覧（T3-7、D093）：組み込みタスクを自動補完し、接続先の様子と実行できるかを返す。
 /// キーチェーンの参照を含むため、メインスレッドでは動かさない。
@@ -39,21 +43,45 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
         )
     };
     let eff_tasks = ai::effective_tasks_for(&project);
+    let (roles, _) = if settings_problem.is_some() {
+        (Vec::new(), None)
+    } else {
+        ai::role_statuses_for(&project.settings, &machine, &SystemKeys, &eff_tasks)
+    };
     let tasks: Vec<Value> = eff_tasks
         .iter()
         .map(|task| {
-            let (conn, source) = if let Some(problem) = &settings_problem {
-                (
-                    Err(format!("{problem}。設定を直すか消してから実行します")),
-                    None,
-                )
-            } else {
-                ai::task_connection_resolved_for(&project.settings, &machine, &ready, task)
-            };
+            let default_role = ai::default_role_for_task(task);
+            let (conn, source, effective_role, role_override) =
+                if let Some(problem) = &settings_problem {
+                    (
+                        Err(format!("{problem}。設定を直すか消してから実行します")),
+                        None,
+                        None,
+                        None,
+                    )
+                } else {
+                    let detailed = ai::task_connection_detailed_with_keys(
+                        &project.settings,
+                        &machine,
+                        &SystemKeys,
+                        Some(&ready),
+                        task,
+                    );
+                    (
+                        detailed.connection,
+                        detailed.source,
+                        detailed.effective_role,
+                        detailed.role_override,
+                    )
+                };
             json!({
                 "task": task,
-                // どこで決めた接続先か（個別・一括・自動・定義・既定。T4-1、D093）。
+                // どこで決めた接続先か（個別・一括・役割・自動・定義・既定。T4-1、D093、T6-07、D104）。
                 "source": source,
+                "default_role": default_role,
+                "effective_role": effective_role,
+                "role_override": if settings_problem.is_some() { None } else { role_override },
                 "override": if settings_problem.is_some() {
                     None
                 } else {
@@ -64,6 +92,8 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
                     "model": c.model_label(),
                     // 人がクラウドへ送ることを確かめる単位（行き先とモデル。T4-1）。
                     "destination": c.destination(),
+                    "execution_signature": c.execution_signature(),
+                    "effort": c.effort,
                     "cloud": c.cloud,
                     "allowed": c.allowed,
                     "confirm_before_send": c.confirm_before_send,
@@ -88,6 +118,8 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
             json!({
                 "name": decl.name,
                 "cloud": conn.as_ref().ok().map(|c| c.cloud),
+                "via": conn.as_ref().ok().map(|c| c.via),
+                "provider": conn.as_ref().ok().map(|c| c.provider),
                 "ready": ready.contains(&decl.name),
             })
         })
@@ -95,17 +127,21 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
     json_response(&json!({
         "tasks": tasks,
         "connections": connections,
+        "roles": to_json(&roles, "役割プロファイル")?,
+        "has_active_roles": settings_problem.is_none() && machine.has_active_roles(),
         "active_connection": if settings_problem.is_some() { None } else { machine.active_connection() },
         "task_override_count": if settings_problem.is_some() { 0 } else { machine.task_override_count() },
         "settings_problem": settings_problem,
     }))
 }
 
-/// この端末で、タスクに使う接続先を選ぶ（T4-1、D093）。`connection` が無ければ一括または定義のまま。
+/// この端末で、タスクに使う接続先または役割を選ぶ（T4-1・T6-07、D093・D104）。
+/// `connection` と `role` がどちらも無ければ一括・役割・定義のままに戻す。
 #[tauri::command]
 pub(crate) fn set_ai_task_connection(
     task: String,
     connection: Option<String>,
+    role: Option<ai::ModelRole>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -124,15 +160,22 @@ pub(crate) fn set_ai_task_connection(
     {
         return Err(format!("ai/{task}.yaml がありません"));
     }
-    if let Some(name) = connection
+    let clean_conn = connection
         .as_deref()
         .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
+        .filter(|n| !n.is_empty());
+    if clean_conn.is_some() && role.is_some() {
+        return Err("タスクの上書きに接続先と役割を同時指定できません".to_owned());
+    }
+    if let Some(name) = clean_conn {
         ensure_known_connection(&project.settings, name)?;
     }
     update_ai_settings(&state, &app, |m| {
-        m.set_task_connection(&task, connection.as_deref())
+        if role.is_some() {
+            m.set_task_role(&task, role);
+        } else {
+            m.set_task_connection(&task, clean_conn);
+        }
     })
 }
 
@@ -192,22 +235,28 @@ pub(super) fn task_for_with_ir(
     }
     // ネタ出しでは、方向性と数（JSON。T4-29）。書いていなければ既定の数で頼む。
     if definition.output == ai::TaskOutput::IdeaCandidates {
-        let request: ai::IdeaRequest = route
-            .and_then(|r| serde_json::from_str(r).ok())
-            .unwrap_or_default();
+        let request: ai::IdeaRequest = match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                serde_json::from_str(r).map_err(|e| format!("ネタ出しの依頼を読めません：{e}"))?
+            }
+            None => ai::IdeaRequest::default(),
+        };
         return Ok(ai::with_idea_request(definition, &request));
     }
     // あらすじ（T4-37）と箱の案（T4-38）では、対象のルートと方向性（箱の案では位置と数も。JSON。ルートの名前
-    // だけでもよい）。
+    // だけでもよい）。`{` で始まる破損 JSON は生ルート名へフォールバックせず拒否する。
     if matches!(
         definition.output,
         ai::TaskOutput::Plot | ai::TaskOutput::PlotCandidates
     ) {
-        let request: ai::PlotRequest = match route {
-            Some(r) => serde_json::from_str(r).unwrap_or_else(|_| ai::PlotRequest {
+        let request: ai::PlotRequest = match route.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) if r.starts_with('{') => {
+                serde_json::from_str(r).map_err(|e| format!("あらすじの依頼を読めません：{e}"))?
+            }
+            Some(r) => ai::PlotRequest {
                 route: Some(r.to_owned()),
                 ..Default::default()
-            }),
+            },
             None => ai::PlotRequest::default(),
         };
         return Ok(ai::with_plot_request(definition, &request));
@@ -234,11 +283,15 @@ pub(super) fn task_for_with_ir(
     if definition.output == ai::TaskOutput::EntryQuestions {
         return match route.map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => {
-                let request: ai::EntryQuestionsRequest =
-                    serde_json::from_str(r).unwrap_or_else(|_| ai::EntryQuestionsRequest {
+                let request: ai::EntryQuestionsRequest = if r.starts_with('{') {
+                    serde_json::from_str(r)
+                        .map_err(|e| format!("問い返しの依頼を読めません：{e}"))?
+                } else {
+                    ai::EntryQuestionsRequest {
                         entry: r.to_owned(),
                         ..Default::default()
-                    });
+                    }
+                };
                 ai::with_entry_questions_request(definition, project, &request)
             }
             None => Ok(definition.clone()),
@@ -331,7 +384,7 @@ pub(super) fn task_for_with_ir(
 }
 
 /// `ai_prepare` と `ai_run` で共通のタスク解決パイプライン（`task_for` → `apply_fix_hint` → `apply_refine`）。
-/// 常に同一順序・同一予算で組み立てることで `content_digest` を 100% 一致させる（T6-05・T6-06、D103）。
+/// 常に同一順序・同一予算で組み立てることで `content_digest` を 100% 一致させる（T6-05・T6-06・T6-07、D103・D104）。
 #[allow(clippy::too_many_arguments)]
 fn resolve_prepared_task(
     project: &Project,
@@ -342,10 +395,16 @@ fn resolve_prepared_task(
     scene: Option<&str>,
     fix_hint: Option<&ai::FindingFixHint>,
     refine: Option<&ai::RefineRequest>,
+    target_override: Option<&ai::RunTargetOverride>,
     machine: &ai::MachineSettings,
-) -> Result<(ai::AiTask, ai::Connection), String> {
+) -> Result<(ai::AiTask, ai::Connection, Option<ai::ModelRole>), String> {
     let base = task_for_with_ir(project, Some(ir), task, route, scene)?;
-    let conn = task_connection(project, machine, &base)?;
+    let (conn, role) = match target_override {
+        Some(target) => {
+            ai::resolve_target_override(&project.settings, machine, Some(&SystemKeys), target)?
+        }
+        None => task_connection_with_role(project, machine, &base)?,
+    };
     let budget = conn.budget();
     let input_limit = budget.context_tokens.saturating_sub(budget.output()) as usize;
     let mut prepared = base;
@@ -355,7 +414,7 @@ fn resolve_prepared_task(
     if let Some(ref_req) = refine {
         prepared = ai::apply_refine(&prepared, ref_req, input_limit)?;
     }
-    Ok((prepared, conn))
+    Ok((prepared, conn, role))
 }
 
 /// 実行する前に、組み立てた文脈（送る中身と見積もり）を見る。保存していない本文も含む。
@@ -367,23 +426,26 @@ pub(crate) fn ai_prepare(
     route: Option<String>,
     refine: Option<ai::RefineRequest>,
     fix_hint: Option<ai::FindingFixHint>,
+    target_override: Option<ai::RunTargetOverride>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
     let (project, root) = {
         let mut guard = locked(&state.workspace)?;
+        verify_workspace_session(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
         (workspace.project().clone(), workspace.root().to_owned())
     };
     let machine = read_machine_settings_strict(&app)?;
     let sources = ai::read_sources(&root);
-    let (definition, conn, assembled) = thread::scope(|scope| {
+    let (definition, conn, role, assembled) = thread::scope(|scope| {
         thread::Builder::new()
             .name("ai-context".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || -> Result<_, String> {
                 let ir = analyze(&project);
-                let (definition, conn) = resolve_prepared_task(
+                let (definition, conn, role) = resolve_prepared_task(
                     &project,
                     &ir,
                     &sources,
@@ -392,6 +454,7 @@ pub(crate) fn ai_prepare(
                     scene.as_deref(),
                     fix_hint.as_ref(),
                     refine.as_ref(),
+                    target_override.as_ref(),
                     &machine,
                 )?;
                 let opts = ai::AssembleOptions::for_connection(
@@ -408,7 +471,7 @@ pub(crate) fn ai_prepare(
                     conn.budget(),
                     opts,
                 );
-                Ok((definition, conn, assembled))
+                Ok((definition, conn, role, assembled))
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
             .join()
@@ -417,24 +480,26 @@ pub(crate) fn ai_prepare(
     json_response(&json!({
         "digest": ai::content_digest(&conn, &assembled),
         "assembled": to_json(&assembled, "文脈")?,
+        "role": to_json(&role, "役割")?,
         "connection": {
             "name": conn.name,
             "model": conn.model_label(),
             "destination": conn.destination(),
+            "execution_signature": conn.execution_signature(),
             "cloud": conn.cloud,
             "allowed": conn.allowed,
             "confirm_before_send": conn.confirm_before_send,
             // 構造化出力（返す形）を実際に付けて送るか（タスク単位で統一解決。T4-2・D094・D102）。
             "structured": conn.sends_structured_output_for_task(&definition),
-            // 考える量（T4-28。この端末の上書き。無ければ null）。
+            // 考える量（T4-28・T6-07。役割オーバーレイ含む。無ければ null）。
             "effort": conn.effort,
         },
     }))
 }
 
-/// AIタスクを実行する（T3-7。Wave 1 でリファイン・指摘修正・リアルタイム途中表示へ拡張。T6-05・T6-06、D103）。
+/// AIタスクを実行する（T3-7。Wave 1 でリファイン・指摘修正・リアルタイム途中表示、Wave 2 で役割・履歴永続化・副作用抑止へ拡張。D103・D104）。
 /// 受信テキスト・思考状態・自動修復遷移を 100ms 間隔（＋フェーズ切替・終端フラッシュ）で `ai-run-progress` へ送る。
-/// シーン要約の結果は `.cache/summaries.json` に入れる（リファイン・修正時は書き込まない）。
+/// シーン要約の結果は `.cache/summaries.json` に入れる（リファイン・修正・比較・`no_side_effects` 時は書き込まない）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_run(
@@ -445,20 +510,43 @@ pub(crate) async fn ai_run(
     digest: Option<String>,
     refine: Option<ai::RefineRequest>,
     fix_hint: Option<ai::FindingFixHint>,
+    target_override: Option<ai::RunTargetOverride>,
+    no_side_effects: Option<bool>,
+    history_kind: Option<ai::HistoryRecordKind>,
+    group_id: Option<String>,
+    expected_session_id: Option<u64>,
     window: WebviewWindow,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    let (project, root) = {
+    let (started_session, project, root) = {
         let mut guard = locked(&state.workspace)?;
+        verify_workspace_session(&state, expected_session_id)?;
         let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
+        (
+            state.workspace_session.load(Ordering::Acquire),
+            workspace.project().clone(),
+            workspace.root().to_owned(),
+        )
     };
     let machine = read_machine_settings_strict(&app)?;
     let emitter = app.clone();
-    let allow_summary_cache = refine.is_none() && fix_hint.is_none();
+    let suppress_side_effects = no_side_effects == Some(true) || target_override.is_some();
+    let allow_summary_cache = !suppress_side_effects && refine.is_none() && fix_hint.is_none();
+    let effective_kind = history_kind.unwrap_or_else(|| {
+        if target_override.is_some() {
+            ai::HistoryRecordKind::Compare
+        } else if refine.is_some() {
+            ai::HistoryRecordKind::Refine
+        } else if fix_hint.is_some() {
+            ai::HistoryRecordKind::FindingFix
+        } else {
+            ai::HistoryRecordKind::Normal
+        }
+    });
+    let root_for_history = root.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         thread::Builder::new()
             .name("ai-run".into())
@@ -466,7 +554,7 @@ pub(crate) async fn ai_run(
             .spawn(move || -> Result<_, String> {
                 let ir = analyze(&project);
                 let sources = ai::read_sources(&root);
-                let (definition, conn) = resolve_prepared_task(
+                let (definition, conn, role) = resolve_prepared_task(
                     &project,
                     &ir,
                     &sources,
@@ -475,9 +563,11 @@ pub(crate) async fn ai_run(
                     scene.as_deref(),
                     fix_hint.as_ref(),
                     refine.as_ref(),
+                    target_override.as_ref(),
                     &machine,
                 )?;
                 let key = key_for(&conn)?;
+                let started = std::time::Instant::now();
 
                 // ストリーミング途中表示のバッチ送出状態（100ms / 1,024 バイト / フェーズ切替 / 終端フラッシュ。D103）。
                 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
@@ -653,18 +743,44 @@ pub(crate) async fn ai_run(
                     );
                 }
 
-                // シーンの要約は、要約を作った本文のハッシュと一緒にキャッシュへ。取り消した回・リファイン／修正は書かない。
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                // シーンの要約は、要約を作った本文のハッシュと一緒にロック内トランザクション更新する（取り消し・リファイン・比較時は書かない）。
                 let mut stored = None;
                 if allow_summary_cache
                     && let Ok(outcome) = &outcome
                     && !cancel.load(Ordering::Relaxed)
-                    && let (Some(summary), Some(scene)) = (&outcome.summary, &outcome.scene)
-                    && let Some(source) = ai::scene_source(&project, &ir, scene)
+                    && let (Some(summary), Some(scene_id)) = (&outcome.summary, &outcome.scene)
+                    && let Some(source) = ai::scene_source(&project, &ir, scene_id)
                 {
-                    let mut fresh = ai::read_sources(&root).summaries;
-                    stored = Some(ai::store_summary(&root, &mut fresh, scene, source, summary));
+                    stored = Some(ai::upsert_summary(&root, scene_id, source, summary).map(|_| ()));
                 }
-                Ok((outcome, stored))
+                let hist_record = match &outcome {
+                    Ok(ok) if !cancel.load(Ordering::Relaxed) => Some(ai::build_history_record(
+                        &project,
+                        &ir,
+                        &definition,
+                        &conn,
+                        role,
+                        effective_kind,
+                        group_id.clone(),
+                        ok,
+                        elapsed_ms,
+                    )),
+                    Err(e) if should_record_run_error(e) => Some(ai::build_error_history_record(
+                        &ir,
+                        &definition,
+                        &conn,
+                        role,
+                        effective_kind,
+                        group_id.clone(),
+                        scene.as_deref(),
+                        ai::Usage::default(),
+                        elapsed_ms,
+                        &e.to_string(),
+                    )),
+                    _ => None,
+                };
+                Ok((outcome, stored, elapsed_ms, role, hist_record))
             })
             .map_err(|e| format!("実行のスレッドを作れません：{e}"))?
             .join()
@@ -672,7 +788,10 @@ pub(crate) async fn ai_run(
     })
     .await
     .map_err(|e| format!("AIタスクを実行できません：{e}"))??;
-    let (outcome, stored) = result;
+    let (outcome, stored, elapsed_ms, role, hist_record) = result;
+    let history_problem = hist_record.and_then(|rec| {
+        record_history_if_session_matches(&state, &app, started_session, &root_for_history, rec)
+    });
     let outcome = outcome.map_err(|e| e.to_string())?;
     let mut value = to_json(&outcome, "実行の結果")?;
     if let Value::Object(map) = &mut value {
@@ -680,6 +799,9 @@ pub(crate) async fn ai_run(
             "summary_problem".to_owned(),
             json!(stored.and_then(Result::err)),
         );
+        map.insert("elapsed_ms".to_owned(), json!(elapsed_ms));
+        map.insert("role".to_owned(), to_json(&role, "役割")?);
+        map.insert("history_problem".to_owned(), json!(history_problem));
     }
     json_response(&value)
 }

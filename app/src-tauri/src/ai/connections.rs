@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use super::{
     ai_settings_file, ensure_known_connection, key_for, known_endpoint, project_ai_settings,
-    read_machine_settings_strict, register_ai_run, update_ai_settings,
+    read_machine_settings_strict, register_ai_run, try_update_ai_settings, update_ai_settings,
 };
 use crate::{AppState, json_response, to_json};
 
@@ -20,17 +20,106 @@ pub(crate) fn ai_connections(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let settings = project_ai_settings(&state)?;
+    let project = {
+        let mut guard = crate::locked(&state.workspace)?;
+        crate::open_workspace(&mut guard)?.project().clone()
+    };
     let (machine, settings_problem) = ai::read_machine_settings(&ai_settings_file(&app)?);
-    let (connections, key_problem) = ai::connection_statuses_for(&settings, &machine, &SystemKeys);
+    let (connections, key_problem_conn) =
+        ai::connection_statuses_for(&project.settings, &machine, &SystemKeys);
+    let eff_tasks = ai::effective_tasks_for(&project);
+    let (roles, key_problem_roles) =
+        ai::role_statuses_for(&project.settings, &machine, &SystemKeys, &eff_tasks);
     json_response(&json!({
         "connections": to_json(&connections, "接続先")?,
+        "roles": to_json(&roles, "役割プロファイル")?,
+        "has_active_roles": machine.has_active_roles(),
         "active_connection": machine.active_connection(),
         "cloud_confirm": machine.cloud.confirm_before_send,
         "task_override_count": machine.task_override_count(),
         "settings_problem": settings_problem,
-        "key_problem": key_problem,
+        "key_problem": key_problem_conn.or(key_problem_roles),
     }))
+}
+
+/// 役割別モデルプロファイル（高速／執筆／精密）を設定・解除する（T6-07、D104）。
+/// `connection` が空・None なら解除する。`model` 指定時は対象接続先の現在の `via`・`provider` を紐づけて保存し、
+/// 後日 API⇔CLI 切替時のモデル誤送信を fail-closed 検知する。
+/// 考える量やトークン上限のみの変更でモデルを変更していない場合（`confirm_model != Some(true)`）は、
+/// 既存の `expected_via`・`expected_provider` を保持して不一致モデルの暗黙再承認を防ぐ。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_ai_role_profile(
+    role: ai::ModelRole,
+    connection: Option<String>,
+    model: Option<String>,
+    effort: Option<ai::EffortOverride>,
+    context_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    confirm_model: Option<bool>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let clean_conn = connection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let settings = project_ai_settings(&state)?;
+    if let Some(name) = clean_conn.as_deref() {
+        ensure_known_connection(&settings, name)?;
+    }
+    let clean_model = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    try_update_ai_settings(&state, &app, |m| {
+        let (expected_via, expected_provider) = if let (Some(name), Some(model_str)) =
+            (clean_conn.as_deref(), clean_model.as_deref())
+        {
+            let prev = m.roles.get(&role);
+            let same_conn_and_model = prev.and_then(|p| p.connection_name()) == Some(name)
+                && prev.and_then(|p| p.model_override()) == Some(model_str);
+            if confirm_model != Some(true)
+                && same_conn_and_model
+                && let Some(prev_prof) = prev
+                && prev_prof.expected_via.is_some()
+            {
+                (prev_prof.expected_via, prev_prof.expected_provider)
+            } else {
+                let decls = ai::effective_decls_for(&settings);
+                let decl = decls
+                    .iter()
+                    .find(|d| d.name == name)
+                    .ok_or_else(|| format!("接続先「{name}」が見つかりません"))?;
+                let resolved = ai::resolve_for_models(decl, m).map_err(|e| {
+                    format!(
+                        "接続先「{name}」の設定を解決できないため役割専用モデルを保存できません：{e}"
+                    )
+                })?;
+                (
+                    Some(resolved.via),
+                    (resolved.via == ai::Via::Api).then_some(resolved.provider),
+                )
+            }
+        } else {
+            (None, None)
+        };
+        m.set_role_profile(
+            role,
+            ai::RoleProfile {
+                connection: clean_conn,
+                model: clean_model,
+                expected_via,
+                expected_provider,
+                effort: effort.unwrap_or_default(),
+                context_tokens,
+                output_tokens,
+            },
+        );
+        Ok(())
+    })
 }
 
 /// この端末での、接続先の種類（D093）・URL・モデル・文脈の長さ（T4-1）・返す分の上限（T4-10）・構造化出力（T4-2）の上書き。
@@ -176,6 +265,7 @@ pub(crate) fn set_ai_key(
     }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.set(&endpoint, &key).map_err(|e| e.to_string())?;
+    crate::state::clear_all_prepared(&state);
     let _ = app.emit("ai-connections-changed", ());
     Ok(())
 }
@@ -191,6 +281,7 @@ pub(crate) fn delete_ai_key(
     }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.delete(&endpoint).map_err(|e| e.to_string())?;
+    crate::state::clear_all_prepared(&state);
     let _ = app.emit("ai-connections-changed", ());
     Ok(())
 }

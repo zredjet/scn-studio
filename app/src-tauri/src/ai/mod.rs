@@ -1,7 +1,9 @@
 //! AI の接続先・キー管理・タスク実行・提案・下書き・プロット支援・要約・取り消しの Tauri コマンド。
 
 pub(crate) mod adopt;
+pub(crate) mod compare;
 pub(crate) mod connections;
+pub(crate) mod history;
 pub(crate) mod tasks;
 
 use std::path::{Path, PathBuf};
@@ -83,10 +85,10 @@ pub(super) fn known_endpoint(
     }
 }
 
-pub(super) fn update_ai_settings(
+pub(super) fn try_update_ai_settings(
     state: &AppState,
     app: &AppHandle,
-    change: impl FnOnce(&mut MachineSettings),
+    change: impl FnOnce(&mut MachineSettings) -> Result<(), String>,
 ) -> Result<(), String> {
     let _guard = locked(&state.ai_settings_lock)?;
     let path = ai_settings_file(app)?;
@@ -97,14 +99,44 @@ pub(super) fn update_ai_settings(
             "{problem}。書き換えません（直すか消してから、もう一度行います）"
         ));
     }
-    change(&mut machine);
+    change(&mut machine)?;
     ai::write_machine_settings(&path, &machine)
         .map_err(|e| format!("AIの端末の設定を書けません：{e}"))?;
+    // 設定変更前の凍結比較スナップショット・バッチ計画を即時無効化する（D104）。
+    crate::state::clear_all_prepared(state);
     let _ = app.emit("ai-connections-changed", ());
     Ok(())
 }
 
+pub(super) fn update_ai_settings(
+    state: &AppState,
+    app: &AppHandle,
+    change: impl FnOnce(&mut MachineSettings),
+) -> Result<(), String> {
+    try_update_ai_settings(state, app, |m| {
+        change(m);
+        Ok(())
+    })
+}
+
+/// 実行エラーを `.cache/ai-history.json` へ失敗記録すべきか（送信前拒否・キャンセルは記録しない）。
+pub(crate) fn should_record_run_error(err: &ai::RunError) -> bool {
+    !matches!(
+        err,
+        ai::RunError::Unconfirmed
+            | ai::RunError::Context(_)
+            | ai::RunError::Unsupported(_)
+            | ai::RunError::Ai(
+                ai::AiError::Cancelled
+                    | ai::AiError::CloudNotAllowed(_)
+                    | ai::AiError::NoKey(_)
+                    | ai::AiError::Insecure
+            )
+    )
+}
+
 /// 走る回の取り消しの旗を登録する（外れるときに消す）。始まる前に届いた取り消しも拾う。
+/// 同一ウィンドウ内での重複 `run` ID 登録は拒否し、キャンセル取り違えを防ぐ（T6-09、D104）。
 pub(crate) fn register_ai_run<'a>(
     state: &'a AppState,
     owner: &str,
@@ -112,6 +144,11 @@ pub(crate) fn register_ai_run<'a>(
 ) -> Result<(Arc<AtomicBool>, AiRunGuard<'a>), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut slot = locked(&state.ai_cancel)?;
+    if slot.running.iter().any(|(o, r, _)| o == owner && *r == run) {
+        return Err(format!(
+            "同じ実行番号（{run}）がすでに実行中です（やり直してください）"
+        ));
+    }
     if let Some(at) = slot.early.iter().position(|(o, r)| o == owner && *r == run) {
         slot.early.remove(at);
         cancel.store(true, Ordering::Relaxed);
@@ -145,11 +182,24 @@ pub(crate) fn key_for(conn: &ai::Connection) -> Result<Option<String>, String> {
     }
 }
 
-/// タスクの接続先（個別上書き → 一括 → 定義の `model` → 既定、未設定なら自動フォールバック。D093）を解決する。
+/// タスクの接続先（個別上書き → 一括 → 役割プロファイル → 定義 → 既定 → 自動フォールバック。D093・D104）を解決する。
 pub(crate) fn task_connection(
     project: &Project,
     machine: &MachineSettings,
     task: &ai::AiTask,
 ) -> Result<ai::Connection, String> {
     ai::task_connection_for(&project.settings, machine, &SystemKeys, task).map(|(c, _)| c)
+}
+
+/// タスクの接続先と実効役割をまとめて解決する（履歴記録・比較・バッチ用。T6-07・T6-08、D104）。
+pub(crate) fn task_connection_with_role(
+    project: &Project,
+    machine: &MachineSettings,
+    task: &ai::AiTask,
+) -> Result<(ai::Connection, Option<ai::ModelRole>), String> {
+    let detailed =
+        ai::task_connection_detailed_with_keys(&project.settings, machine, &SystemKeys, None, task);
+    detailed
+        .connection
+        .map(|conn| (conn, detailed.effective_role))
 }

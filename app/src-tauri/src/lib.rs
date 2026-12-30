@@ -8,6 +8,7 @@
 
 mod ai;
 mod ai_auto;
+mod ai_batch;
 mod analyze;
 mod export;
 mod prefs;
@@ -48,6 +49,7 @@ pub fn run() {
                     let app = window.app_handle();
                     let state = app.state::<AppState>();
                     cancel_runs_for_window(&state, AI_WINDOW);
+                    state::clear_prepared_for_window(&state, AI_WINDOW);
                     if let Ok(mut ctx) = state.ai_context.lock() {
                         *ctx = None;
                     }
@@ -120,6 +122,7 @@ pub fn run() {
             export::export_provenance,
             ai::connections::ai_connections,
             ai::connections::set_ai_override,
+            ai::connections::set_ai_role_profile,
             ai::connections::set_ai_active_connection,
             ai::connections::clear_ai_task_connections,
             ai::tasks::set_ai_task_connection,
@@ -151,6 +154,16 @@ pub fn run() {
             ai::tasks::ai_tasks,
             ai::tasks::ai_prepare,
             ai::tasks::ai_run,
+            ai::history::ai_history_list,
+            ai::history::ai_history_get,
+            ai::history::ai_history_delete,
+            ai::history::ai_history_clear,
+            ai::compare::ai_compare_prepare,
+            ai::compare::ai_compare_run_slot,
+            ai_batch::ai_batch_plan,
+            ai_batch::ai_batch_run,
+            ai_batch::ai_batch_load,
+            ai_batch::ai_batch_clear,
             ai::adopt::proposal_files,
             ai::adopt::view_proposals,
             ai::adopt::adopt_proposals,
@@ -162,6 +175,7 @@ pub fn run() {
             ai::adopt::write_ai_skeleton,
             ai::adopt::summary_drift,
             ai::adopt::set_scene_summary,
+            ai::adopt::restore_scene_summary_cache,
             ai::adopt::ai_summarize,
             ai_auto::ai_auto,
             ai_auto::ai_branches,
