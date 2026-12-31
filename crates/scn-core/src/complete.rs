@@ -189,19 +189,11 @@ fn find_character<'p>(project: &'p Project, text: &str) -> Option<&'p crate::pro
 /// 補完の候補を作る。`text` は本文のファイルの今の中身、`offset` はカーソル（バイト位置）。
 pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec<Completion> {
     let offset = offset.min(text.len());
-    // CRLF（`\r\n`）の途中にカーソルがあるときは補完を出さない（`span.end == offset` の不変条件を保つ）。
-    if offset > 0
-        && text.as_bytes().get(offset - 1) == Some(&b'\r')
-        && text.as_bytes().get(offset) == Some(&b'\n')
-    {
-        return Vec::new();
-    }
     let Some(before_all) = text.get(..offset) else {
         return Vec::new();
     };
     let line_start = before_all.rfind('\n').map_or(0, |i| i + 1);
     let before = before_all.get(line_start..).unwrap_or_default();
-    let before = before.strip_suffix('\r').unwrap_or(before);
     let after_all = text.get(offset..).unwrap_or_default();
     let after = after_all
         .split('\n')
@@ -225,6 +217,7 @@ pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec
 
 /// 現在行のカーソル前後文字列（`before`・`after`）だけから補完の候補を作る（アプリのエディタの軽量 IPC と
 /// `complete_at` の共通実装。T5-02、X11）。`line_start` を 0 にすると `span` は行頭からのバイト位置になる。
+/// 候補の `span` の終わりは、いつもカーソルの位置（`line_start + before.len()`）になる。
 pub fn complete_line(
     project: &Project,
     scenes: &[(&str, &str)],
@@ -233,7 +226,12 @@ pub fn complete_line(
     line_start: usize,
     opts: CompleteOptions,
 ) -> Vec<Completion> {
-    let before = before.strip_suffix('\r').unwrap_or(before);
+    // カーソルの直前が `\r` のときは、補完を出さない。`\r\n` の途中でも、単独の `\r`（後ろに `\n` が無い）でも同じ。
+    // `\r` は改行の文字で、打っている語の一部ではない。`\r` を除いて前の語の候補を出すと、`span` の終わりが
+    // カーソルより1バイト手前になり、選んだときに `\r` が後ろに残る。
+    if before.ends_with('\r') {
+        return Vec::new();
+    }
     let after = after.strip_suffix('\r').unwrap_or(after);
     let offset = line_start + before.len();
     let mut out = Vec::new();
