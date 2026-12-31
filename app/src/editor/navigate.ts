@@ -7,7 +7,7 @@ import { editorDefinition } from "../core/api.ts";
 import { PositionMap } from "../core/position.ts";
 import type { DefinitionTarget } from "../core/types.ts";
 
-/** アプリ側が受け取る定義ジャンプ先（執筆表示のシーン札クリック・同一ファイルのライブ UTF-16 位置を含む）。 */
+/** アプリ側が受け取る定義ジャンプ先（執筆表示のシーンラベルクリック・同一ファイルのライブ UTF-16 位置を含む）。 */
 export type Definition =
   | (DefinitionTarget & {
       /** 送信した未保存バッファ自身へのシーン移動で、200ms デバウンス前の最新位置をそのまま使うための UTF-16 位置。 */

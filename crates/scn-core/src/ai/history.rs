@@ -36,7 +36,7 @@ use crate::project::Project;
 pub const HISTORY_FILE_NAME: &str = "ai-history.json";
 /// 作品フォルダからの相対パス。
 pub const HISTORY_FILE: &str = ".cache/ai-history.json";
-/// スキーマ版。
+/// スキーマバージョン。
 pub const HISTORY_SCHEMA_VERSION: u32 = 1;
 /// 保持件数上限。
 pub const MAX_HISTORY_ENTRIES: usize = 100;
@@ -1000,7 +1000,7 @@ fn summarize_outcome_status(task: &AiTask, outcome: &RunOutcome) -> String {
                 "あらすじ案なし".to_owned()
             }
         }
-        TaskOutput::PlotCandidates => format!("箱の案 {}件", outcome.plot_candidates.len()),
+        TaskOutput::PlotCandidates => format!("カード案 {}件", outcome.plot_candidates.len()),
         TaskOutput::FieldCandidates => format!("項目案 {}件", outcome.field_candidates.len()),
         TaskOutput::EntryQuestions => format!("問い返し {}件", outcome.entry_questions.len()),
         TaskOutput::Dialogue => {
@@ -1340,7 +1340,7 @@ pub fn build_error_history_record(
 fn validate_schema_version(file: &AiHistoryFile) -> Result<(), String> {
     if file.schema_version != HISTORY_SCHEMA_VERSION {
         return Err(format!(
-            "{HISTORY_FILE} は対応していない版（v{}）のため読み書きできません（履歴を消去するかアプリを更新します）",
+            "{HISTORY_FILE} は対応していないバージョン（v{}）のため読み書きできません（履歴を消去するかアプリを更新します）",
             file.schema_version
         ));
     }
@@ -1348,7 +1348,7 @@ fn validate_schema_version(file: &AiHistoryFile) -> Result<(), String> {
 }
 
 /// 履歴レコードを先頭へ追加し、100 件・4 MiB 上限で古い順にローテーションして原子的保存する。
-/// 壊れたファイル・未知の将来スキーマ版は上書きせず fail-closed でエラーを返す。
+/// 壊れたファイル・未知の将来スキーマバージョンは上書きせず fail-closed でエラーを返す。
 pub fn append_history_record(root: &Path, mut record: AiHistoryRecord) -> Result<String, String> {
     record.target_label = record
         .target_label

@@ -131,13 +131,13 @@ fn format_doc_rewrite() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// サンプルの `CLAUDE.template.md` は、共通のひな形（作品名「放課後の灯」）に、この作品のきまりを足したもの。
+/// サンプルの `CLAUDE.template.md` は、共通のひな形（作品名「放課後の灯」）に、この作品のルールを足したもの。
 #[test]
 fn sample_template_follows_common_template() {
     let sample =
         fs::read_to_string(repo_root().join("samples/houkago/CLAUDE.template.md")).unwrap();
     let common = claude_md("放課後の灯");
-    let marker = "## この作品のきまり\n";
+    let marker = "## この作品のルール\n";
     let common_head = &common[..common.find(marker).unwrap() + marker.len()];
     assert!(
         sample.starts_with(common_head),

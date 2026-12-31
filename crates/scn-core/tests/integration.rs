@@ -90,7 +90,7 @@ mod wording;
 mod workspace;
 
 /// `autotests = false` のため、`tests/*.rs` を足したのに `integration.rs` へ `mod` を書き忘れると
-/// 黙って実行されない。全テストファイルが登録されていることを確かめる。
+/// 通知なしに実行されない。全テストファイルが登録されていることを確認する。
 #[test]
 fn every_test_file_is_registered() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");

@@ -47,7 +47,7 @@ const DRAIN_WAIT: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginKind {
-    /// テンプレートのファイル（作品フォルダから数えたパス）。
+    /// テンプレートのファイル（作品フォルダからの相対パス）。
     Template { template: String },
     /// コマンドと引数（`{project}`・`{output}` などは実行のときに置き換える）。
     Command { argv: Vec<String> },
@@ -61,13 +61,13 @@ pub struct Plugin {
     pub profile: String,
     #[serde(flatten)]
     pub kind: PluginKind,
-    /// 書き出し先（作品フォルダから数えたパス）。テンプレートは書くファイル、外部コマンドは渡すフォルダ。
+    /// 書き出し先（作品フォルダからの相対パス）。テンプレートは書くファイル、外部コマンドは渡すフォルダ。
     pub output: String,
     /// 外部コマンドのタイムアウト（秒）。
     pub timeout: u64,
     /// 読み飛ばして既定を使った値。
     pub problems: Vec<String>,
-    /// プロファイルの中身（テンプレートに `profile` として渡す）。
+    /// プロファイルの内容（テンプレートに `profile` として渡す）。
     #[serde(skip)]
     pub settings: Yaml,
 }
@@ -200,7 +200,7 @@ fn load(root: &Path, name: &str) -> Result<Option<Plugin>, PluginError> {
     parse(name, &text)
 }
 
-/// プロファイルの中身を読む。
+/// プロファイルの内容を読む。
 fn parse(name: &str, text: &str) -> Result<Option<Plugin>, PluginError> {
     let profile = profile_path(name);
     let bad = |message: String| PluginError::Profile {
@@ -221,7 +221,7 @@ fn parse(name: &str, text: &str) -> Result<Option<Plugin>, PluginError> {
             Some(template) => PluginKind::Template { template },
             None => {
                 return Err(bad(
-                    "template は、作品フォルダの中のファイルを作品フォルダから数えたパスで書きます"
+                    "template は、作品フォルダの中のファイルを作品フォルダからの相対パスで書きます"
                         .to_owned(),
                 ));
             }
@@ -238,7 +238,7 @@ fn parse(name: &str, text: &str) -> Result<Option<Plugin>, PluginError> {
             Some(output) if allowed_output(&output, &kind) => output,
             _ => {
                 problems.push(format!(
-                    "output は、export/ の下を作品フォルダから数えたパスで書きます（出力プロファイルと\
+                    "output は、export/ の下を作品フォルダからの相対パスで書きます（出力プロファイルと\
                      テンプレートは指せません。既定の {default} にしました）"
                 ));
                 default
@@ -336,7 +336,7 @@ pub(crate) fn command_argv(value: &Yaml, key: &str) -> Result<Vec<String>, Strin
     }
 }
 
-/// コマンドの文字列を、空白（半角の空白・タブ・改行）で区切る。`"…"`・`'…'` で囲んだ所は1つの引数にする
+/// コマンドの文字列を、空白（半角の空白・タブ・改行）で区切る。`"…"`・`'…'` で囲んだ部分は1つの引数にする
 /// （囲みの中に `\` の特別な意味は無い。Windows のパスをそのまま書ける）。
 pub fn split_command(text: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
@@ -417,14 +417,14 @@ struct CharacterInfo<'a> {
     aliases: &'a [String],
 }
 
-/// 通読の道（`scn export text` で書く道）。
+/// 通読の経路（`scn export text` で書く経路）。
 #[derive(Serialize)]
 struct Road {
     name: String,
     target: ReadingTarget,
     stop: &'static str,
     items: Vec<ReadingItem>,
-    /// プレーンテキスト（`scn export text` と同じ中身。注記つき）。
+    /// プレーンテキスト（`scn export text` と同じ内容。注記つき）。
     text: String,
 }
 
@@ -696,7 +696,7 @@ fn substitute(arg: &str, vars: &[(&str, String)]) -> String {
 }
 
 /// コマンドの名前：区切り（`/`、Windows では `\` も）を含めば作品フォルダから数え、含まなければ `PATH` から探す
-/// （OS の決まりのとおり。Windows では `.exe` 以外は拡張子まで書く）。
+/// （OS の仕様のとおり。Windows では `.exe` 以外は拡張子まで書く）。
 fn program_path(root: &Path, program: &str) -> PathBuf {
     let path = Path::new(program);
     if path.is_absolute() || path.components().count() <= 1 {
@@ -853,7 +853,7 @@ pub fn run_command(invocation: &Invocation<'_>) -> Result<CommandOutput, PluginE
             let _ = child.kill();
             Err(PluginError::Failed {
                 program: program.clone(),
-                status: format!("終わりを確かめられません：{e}"),
+                status: format!("終わりを確認できません：{e}"),
                 output,
             })
         }
@@ -862,7 +862,7 @@ pub fn run_command(invocation: &Invocation<'_>) -> Result<CommandOutput, PluginE
 
 /// 外部コマンドのプラグインで書き出す：書き出し先のフォルダを作り（中は消さない）、IR の JSON を標準入力で
 /// 渡して実行する。環境変数は `SCN_PROJECT`（作品フォルダ）・`SCN_OUTPUT`（書き出し先）・`SCN_PROFILE`
-/// （プロファイル）・`SCN_NAME`（プロファイルの名前）・`SCN_VERSION`（ツールの版）。どれも引数の
+/// （プロファイル）・`SCN_NAME`（プロファイルの名前）・`SCN_VERSION`（ツールのバージョン）。どれも引数の
 /// `{project}` などでも渡せる。
 pub fn export_command(
     root: &Path,

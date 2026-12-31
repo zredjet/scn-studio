@@ -1,4 +1,4 @@
-//! Codex（CLI）で呼ぶ（D094）：模擬の CLI で確かめる。実際の CLI もログインも使わない。
+//! Codex（CLI）で呼ぶ（D094）：模擬の CLI で確認する。実際の CLI もログインも使わない。
 //!
 //! このテストの実行ファイルを `codex` という名前でつなぎ、その名前で起動されたときは模擬の CLI として動く
 //! （`harness = false`。Windows と macOS で同じに動く）。
@@ -444,7 +444,7 @@ fn streams_text_and_thinking(cli: &Path) {
     let (result, received) = call(&connection(cli), &request());
     let done = result.unwrap();
     assert_eq!(done.text, "はい");
-    // 考え中（3字）+ 前置き（3字）= 6字。item.updated と item.completed で重複しない。
+    // 思考中（3字）+ 前置き（3字）= 6字。item.updated と item.completed で重複しない。
     assert_eq!(done.thinking_chars, 6);
     // input_tokens は cached_input_tokens を二重加算しない。
     assert_eq!(

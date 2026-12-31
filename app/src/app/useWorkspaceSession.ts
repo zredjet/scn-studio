@@ -197,7 +197,7 @@ export function useWorkspaceSession({
   const [textVersion, setTextVersion] = useState(0);
   const saveWaiters = useRef(new Map<string, (ok: boolean) => void>());
 
-  /** 保存していない変更の確認のダイアログを出し、答えを待つ（T4-20）。 */
+  /** 保存していない変更の確認のダイアログを出し、回答を待つ（T4-20）。 */
   const askUnsaved = useCallback(
     (ask: UnsavedAsk) =>
       new Promise<UnsavedChoice>((resolve) => {
@@ -224,7 +224,7 @@ export function useWorkspaceSession({
       void askUnsaved(
         leaveSourceAsk(
           here as DraftScreen,
-          "ソース表示に保存していない変更があります。捨てて移りますか？",
+          "ソース表示に保存していない変更があります。破棄して移動しますか？",
         ),
       ).then((choice) => {
         if (choice !== "discard") return;
@@ -390,7 +390,7 @@ export function useWorkspaceSession({
     };
   }, [confirmDiscard]);
 
-  // 外部の変更の知らせ。
+  // 外部の変更の通知。
   useEffect(() => {
     const onChanged = (event: WorkspaceChanged) => {
       const prevCurrent = latest.current.currentFile;
@@ -669,7 +669,7 @@ export function useWorkspaceSession({
             })
           : (await onSave(file, buffers.current.get(file) ?? "")) !== null;
       if (!ok)
-        return `${file} を保存できませんでした。キャンセルして、本文の画面で確かめてください。`;
+        return `${file} を保存できませんでした。キャンセルして、本文の画面で確認してください。`;
     }
     return null;
   }, [buffers, latest, onSave]);

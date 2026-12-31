@@ -1,15 +1,15 @@
 //! EPUB と縦書きPDFの書き出し（T3-13、D074）：通読（`route::read`）の本文を、小説としての配布用の EPUB 3 と、
-//! 縦書きPDFを組むための印刷用の HTML（外部の組版の道具に渡す中間のファイル）にする。
+//! 縦書きPDFを組むための印刷用の HTML（外部の組版ツールに渡す中間のファイル）にする。
 //!
-//! - 道（共通・ルート・エンディング）ごとに1冊（プレーンテキストと同じ道。`scn export text` と同じ選び方）。
+//! - 経路（共通・ルート・エンディング）ごとに1冊（プレーンテキストと同じ経路。`scn export text` と同じ選び方）。
 //! - 縦書き（既定。`writing-mode: vertical-rl`、右から左へのページ送り）と横書きを選べる（`export/book.yaml` の
 //!   `writing`、CLI の `--horizontal`）。
 //! - 話者名は書かず、台詞は表示スタイルの括弧で囲む。シーンの見出し、段落の区切り、注記（選んだ選択肢と
 //!   エンディング）はプレーンテキストと同じ。ルビは `<ruby>`、傍点は `text-emphasis`、縦書きでは半角の数字の
 //!   3文字までと `!!`・`!?`・`?!`・`??` を縦中横にする。
 //! - EPUB の ZIP は台本と同じ書き手（`mimetype` を先頭に、圧縮しないで置く）。
-//! - 縦書きPDF はコアで組まない（D005：厳密な組版は書き出しで行う）。CSS の印刷の決まり（`@page`）を書いた
-//!   HTML を書き出し、外部の組版の道具（Vivliostyle など。T3-14 の外部コマンドでも呼べる）で PDF にする。
+//! - 縦書きPDF はコアで組まない（D005：厳密な組版は書き出しで行う）。CSS の印刷の仕様（`@page`）を書いた
+//!   HTML を書き出し、外部の組版ツール（Vivliostyle など。T3-14 の外部コマンドでも呼べる）で PDF にする。
 
 use std::fmt::Write as _;
 use std::fs;
@@ -267,7 +267,7 @@ fn inline_html(text: &[IrInline], vertical: bool) -> String {
     out
 }
 
-/// 本文（道の項目）を、見出しと段落の XHTML にする。目次の項目（見出しの id と題名）も返す。
+/// 本文（経路の項目）を、見出しと段落の XHTML にする。目次の項目（見出しの id と題名）も返す。
 fn body_html(
     project: &Project,
     reading: &Reading,
@@ -284,7 +284,7 @@ fn body_html(
     let vertical = profile.vertical;
     let mut out = String::new();
     let mut toc = Vec::new();
-    // 段落の区切りの後の段落に印を付ける（空行の代わりに、前を空ける）。
+    // 段落の区切りの後の段落にマークを付ける（空行の代わりに、前を空ける）。
     let mut gap = false;
     let paragraph = |out: &mut String, class: Option<&str>, html: String, gap: &mut bool| {
         let mut classes: Vec<&str> = Vec::new();
@@ -352,7 +352,7 @@ fn body_html(
     (out, toc)
 }
 
-/// 本の題名（`作品名（道の名前）`）。
+/// 本の題名（`作品名（経路の名前）`）。
 fn book_title(project: &Project, label: &str) -> String {
     match project.settings.title.as_deref().filter(|t| !t.is_empty()) {
         Some(title) => format!("{title}（{label}）"),
@@ -382,7 +382,7 @@ fn base_css(profile: &BookProfile) -> String {
     )
 }
 
-/// 道の EPUB の中のファイル（パスと中身。`mimetype` が先頭）。`modified` は更新日時（`2026-10-09T00:00:00Z`）。
+/// 経路の EPUB の中のファイル（パスと内容。`mimetype` が先頭）。`modified` は更新日時（`2026-10-09T00:00:00Z`）。
 pub fn epub_files(
     project: &Project,
     reading: &Reading,
@@ -393,7 +393,7 @@ pub fn epub_files(
     let title = book_title(project, label);
     let (body, toc) = body_html(project, reading, profile);
     let direction = if profile.vertical { "rtl" } else { "ltr" };
-    // 作品名と道の名前から決まる識別子（同じ本は同じ識別子）。
+    // 作品名と経路の名前から決まる識別子（同じ本は同じ識別子）。
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in title.bytes() {
         hash ^= u64::from(b);
@@ -507,7 +507,7 @@ pub fn epub_files(
 #[error("本が大きすぎて EPUB にできません（4GB まで）")]
 pub struct TooLarge;
 
-/// 道の EPUB のバイト列（ZIP。`mimetype` を先頭に、圧縮しないで置く）。
+/// 経路の EPUB のバイト列（ZIP。`mimetype` を先頭に、圧縮しないで置く）。
 pub fn epub(
     project: &Project,
     reading: &Reading,
@@ -523,7 +523,7 @@ pub fn epub(
 }
 
 /// 縦書きPDFを組むための、印刷用の HTML（1つのファイル。CSS の `@page` に紙の大きさと余白、柱は書かない）。
-/// Vivliostyle などの CSS 組版の道具で PDF にする。
+/// Vivliostyle などの CSS 組版ツールで PDF にする。
 pub fn print_html(
     project: &Project,
     reading: &Reading,
@@ -568,7 +568,7 @@ fn file_name(label: &str) -> String {
     }
 }
 
-/// 道の名前から、作品フォルダの中の書き出し先（`export/epub/<道の名前>.epub` など）。
+/// 経路の名前から、作品フォルダの中の書き出し先（`export/epub/<経路の名前>.epub` など）。
 pub fn book_path(root: &Path, dir: &str, label: &str, extension: &str) -> PathBuf {
     root.join(dir)
         .join(format!("{}.{extension}", file_name(label)))

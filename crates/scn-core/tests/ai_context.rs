@@ -1,4 +1,4 @@
-//! AIタスクの定義と文脈の組み立て（T3-6）：サンプルの各タスクの文脈（スナップショット）、削る順番、文体見本を
+//! AIタスクの定義と文脈の組み立て（T3-6）：サンプルの各タスクの文脈（スナップショット）、削る優先順位、文体見本を
 //! 削らないこと、シーンの要約のキャッシュ、設定DBのエントリが渡る内容。LLM は呼ばない。
 
 use std::fs;
@@ -22,7 +22,7 @@ fn houkago() -> (Project, ContextSources) {
     (project, sources)
 }
 
-/// 文脈に使える上限が `limit` 以上になる、いちばん短い文脈の長さ。
+/// 文脈に使える上限が `limit` 以上になる、いちばん短いコンテキスト長。
 fn tokens_for(limit: u64) -> u64 {
     let mut ct = limit;
     while ai::context_limit(ct) < limit {
@@ -31,10 +31,10 @@ fn tokens_for(limit: u64) -> u64 {
     ct
 }
 
-/// 組み立てた文脈を、あらましと中身の文にする。
+/// 組み立てた文脈を、あらましと内容の文にする。
 fn dump(a: &Assembled) -> String {
     let mut out = format!(
-        "タスク {}、シーン {}、文脈の長さ {}、上限 {}、見積もり {}\n",
+        "タスク {}、シーン {}、コンテキスト長 {}、上限 {}、見積もり {}\n",
         a.task,
         a.scene.as_deref().unwrap_or("なし"),
         a.context_tokens,
@@ -51,7 +51,7 @@ fn dump(a: &Assembled) -> String {
         ));
     }
     for n in &a.notes {
-        out.push_str(&format!("知らせ {n}\n"));
+        out.push_str(&format!("通知 {n}\n"));
     }
     if let Some(p) = &a.problem {
         out.push_str(&format!("実行できない {p}\n"));
@@ -179,7 +179,7 @@ fn trims_in_order() {
         .unwrap()
         .tokens;
     let mut previous: Vec<&str> = Vec::new();
-    // 上限を少しずつ下げて、削る順番が TRIM_ORDER に沿うことを見る。
+    // 上限を少しずつ下げて、削る優先順位が TRIM_ORDER に沿うことを見る。
     let mut limits: Vec<u64> = (1..40)
         .map(|i| full.tokens.saturating_sub(i * 60))
         .collect();
@@ -246,7 +246,7 @@ fn trims_in_order() {
     );
 }
 
-/// 生成のタスクでは文体（文体見本）を削らない。入りきらなければ実行せずに知らせる。指摘のタスクでは削れる。
+/// 生成のタスクでは文体（文体見本）を削らない。入りきらなければ実行せずに通知する。指摘のタスクでは削れる。
 #[test]
 fn style_is_kept_for_generation() {
     let (project, sources) = houkago();
@@ -328,7 +328,7 @@ fn needs_scene_and_prompt() {
     no_prompt.prompt = None;
     let a = ai::assemble(&project, &ir, &sources, &no_prompt, Some("s012"), 8192);
     assert!(a.problem.as_deref().unwrap().contains("prompt"));
-    // シーンを使わないタスクの前のシーンまでの要約は、知らせて入れない。
+    // シーンを使わないタスクの前のシーンまでの要約は、通知して入れない。
     let mut previous = tone.clone();
     previous.context = vec![ContextItem::PreviousSummaries];
     let a = ai::assemble(&project, &ir, &sources, &previous, None, 8192);
@@ -337,7 +337,7 @@ fn needs_scene_and_prompt() {
     assert!(a.notes.iter().any(|n| n.contains("前のシーンまでの要約")));
 }
 
-/// 返す分の上限（T4-10）：書けば、文脈の上限は「文脈の長さ − 返す分の上限」。文脈の長さ以上なら実行できない。
+/// 出力トークンの上限（T4-10）：書けば、文脈の上限は「コンテキスト長 − 出力トークンの上限」。コンテキスト長以上なら実行できない。
 /// 書かなければ今までと同じ（4分の1、多くて4096）。
 #[test]
 fn output_budget() {
@@ -376,7 +376,10 @@ fn output_budget() {
             budget(8192, Some(output)),
         );
         let problem = a.problem.unwrap();
-        assert!(problem.contains("文脈に使える分が残りません"), "{problem}");
+        assert!(
+            problem.contains("文脈に使えるトークンが残りません"),
+            "{problem}"
+        );
         assert!(a.sections.is_empty());
     }
 }
@@ -447,7 +450,7 @@ fn summary_cache() {
         ai::source_hash("灯「やあ」 ^aaaa\r\n地の文。\r\n"),
         ai::source_hash("灯「やあ」\r\n地の文。\r\n")
     );
-    // 本文が変わったら、キャッシュを使わずにメタ情報へ戻る（作り直す印を付ける）。
+    // 本文が変わったら、キャッシュを使わずにメタ情報へ戻る（作り直すマークを付ける）。
     fs::write(
         root.join("story/a.scn"),
         "## 始まり #s1\n---\nsummary: 二人が出会う\n---\n灯「やあ、湊」 ^aaaa\n-> s2\n\n## 続き #s2\n地の文。 ^bbbb\n",
@@ -461,7 +464,7 @@ fn summary_cache() {
         ("二人が出会う", SummarySource::Meta, true)
     );
 
-    // 前のシーンまでの要約と、作り直す知らせ。
+    // 前のシーンまでの要約と、作り直す通知。
     let mut task = project.ai_tasks.first().cloned().unwrap_or_else(|| {
         let root =
             yaml_serde::from_str("name: x\ncontext: [previous_summaries]\nprompt: p\n").unwrap();
@@ -536,7 +539,7 @@ fn entry_contexts() {
     assert_eq!(ai::entry_context(&project, "bible/entries/none.md"), None);
 }
 
-/// サンプルに置かれている組み込みタスクは、`scn new` のひな形と同じ中身にしておく。
+/// サンプルに置かれている組み込みタスクは、`scn new` のひな形と同じ内容にしておく。
 /// D093・D095 以降に足したタスクは自動補完で有効になるため、サンプルへ複製しなくてよい。
 #[test]
 fn builtin_tasks_match_templates() {
@@ -612,7 +615,7 @@ fn stub_characters_by_mention() {
     assert!(minato < akari, "{}", characters.text);
 }
 
-/// 短くする段は、書いた項目のうちの一人称と口調メモだけにする（頼んでいない項目を入れない）。
+/// 短くする段は、書いた項目のうちの一人称と口調メモだけにする（依頼していない項目を入れない）。
 #[test]
 fn shortening_respects_fields() {
     let (project, sources) = houkago();

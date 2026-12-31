@@ -548,7 +548,7 @@ export function ComparePanel({
                     />
                     <select
                       className="select"
-                      aria-label={`スロット ${idx + 1} の考える量`}
+                      aria-label={`スロット ${idx + 1} の思考量`}
                       value={cfg.effort}
                       disabled={runningCount > 0 || preparing}
                       onChange={(e) =>
@@ -560,7 +560,7 @@ export function ComparePanel({
                     >
                       {EFFORT_CHOICES.map((opt) => (
                         <option key={opt} value={opt}>
-                          考える量：{EFFORT_OVERRIDE_LABEL[opt]}
+                          思考量：{EFFORT_OVERRIDE_LABEL[opt]}
                         </option>
                       ))}
                     </select>
@@ -602,7 +602,7 @@ export function ComparePanel({
                 disabled={!canRun}
                 onClick={() => handleRun(true)}
               >
-                送る中身を確認してから実行
+                送信内容を確認してから実行
               </button>
             </>
           )}
@@ -899,7 +899,7 @@ function CompareSlotColumn({
           )}
           {role !== null && <span>役割：{ROLE_LABEL[role]}</span>}
           {connInfo?.effort != null && (
-            <span>考える量：{effortLabel(connInfo.effort)}</span>
+            <span>思考量：{effortLabel(connInfo.effort)}</span>
           )}
           {outcome?.elapsed_ms != null && (
             <span>{formatElapsedMs(outcome.elapsed_ms)}</span>
@@ -1562,7 +1562,7 @@ function CompareOutcomeBody({
     );
   }
 
-  // 7. 続き候補 / 掛け合い / アイデア候補 / 箱の案 / 項目候補 / 質問 / 企画書 / 設定DB / 骨格
+  // 7. 続き候補 / 掛け合い / アイデア候補 / カード案 / 項目候補 / 質問 / 企画書 / 設定DB / 骨格
   if (outcome.continuation_candidates.length > 0) {
     return (
       <div className="ai-history-cards">
@@ -1809,7 +1809,7 @@ function CompareOutcomeBody({
   if (outcome.concept !== null) {
     const runKey = `cmp-fld:${slotRunKey}`;
     return conceptPreview === null ? (
-      <p className="context-faint">企画書の差分を照らし合わせています…</p>
+      <p className="context-faint">企画書の差分を照合しています…</p>
     ) : (
       <FieldProposals
         written={conceptPreview}
@@ -1870,7 +1870,7 @@ function CompareOutcomeBody({
 
   if (outcome.entries !== null) {
     return entriesPreview === null ? (
-      <p className="context-faint">設定DBの差分を照らし合わせています…</p>
+      <p className="context-faint">設定DBの差分を照合しています…</p>
     ) : (
       <div className="ai-history-cards">
         {entriesPreview.notes.map((n) => (

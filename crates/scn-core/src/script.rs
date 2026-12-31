@@ -3,7 +3,7 @@
 //! 1行が1つの台詞（`@選択` の中や `@if` の枝の中も、IRの順＝ファイルのパスの順と、ファイルの中の順）。
 //! 地の文は読まないので行にせず、台詞の「直前の地の文」に入れる。列は、行ID、シーン、キャラ、台詞、
 //! 直前の地の文、ボイスファイル名、備考。CSV は Excel でそのまま開けるよう、UTF-8（BOM付き）と CRLF で書く。
-//! Excel 形式（.xlsx）でも書ける（T2-10、D061。欄はすべて文字列）。
+//! Excel 形式（.xlsx）でも書ける（T2-10、D061。セルはすべて文字列）。
 //!
 //! 再収録候補（T2-10、D061）：書き出した台本を「収録の基準」として記録しておくと（`export/script-baseline.json`。
 //! 行IDごとの、話者と台詞のハッシュ）、次からの台本で、基準の後に変わった台詞の備考に「再収録候補」と書く。
@@ -93,7 +93,7 @@ pub struct Retakes {
     pub removed_ids: Vec<String>,
 }
 
-/// 文中の記法を、台本の文字にする。ルビは `親文字（読み）`、傍点は中身、`{w}`・`{p}`・`{speed}` は
+/// 文中の記法を、台本の文字にする。ルビは `親文字（読み）`、傍点は内容、`{w}`・`{p}`・`{speed}` は
 /// 出さず、文中の効果音は備考に回し、変数の埋め込みは `{=式}` のまま、複数行の台詞の改行は改行にする。
 fn plain(text: &[IrInline], effects: &mut Vec<String>) -> String {
     let mut out = String::new();
@@ -211,8 +211,8 @@ impl Builder<'_> {
                 }
                 Op::Choice { options, .. } => {
                     for option in options {
-                        // 選択肢の中身は、選んだ後に続く。直前の地の文は、選択肢の前のものを引き継ぐ。
-                        // 中身の地の文は、ブロックの後ろへ持ち越さない（どの枝を通ったか分からないため）。
+                        // 選択肢の内容は、選んだ後に続く。直前の地の文は、選択肢の前のものを引き継ぐ。
+                        // 内容の地の文は、ブロックの後ろへ持ち越さない（どの枝を通ったか分からないため）。
                         let mut inner = narration.clone();
                         self.ops(&option.body, scene, ai_draft, &mut inner);
                     }
@@ -303,7 +303,7 @@ pub fn script(project: &Project, ir: &Ir) -> ScriptSheet {
     }
 }
 
-/// CSV の1つの欄（RFC 4180：`"`・`,`・改行を含めば `"` で囲み、`"` は2つにする）。改行は CRLF にそろえる。
+/// CSV の1つの列（RFC 4180：`"`・`,`・改行を含めば `"` で囲み、`"` は2つにする）。改行は CRLF にそろえる。
 fn field(value: &str) -> String {
     let value = value.replace("\r\n", "\n").replace('\n', "\r\n");
     if value.contains(['"', ',', '\r', '\n']) {
@@ -357,7 +357,7 @@ pub fn script_csv(sheet: &ScriptSheet) -> String {
 /// Excel 形式の列の幅（文字数の目安）。
 const XLSX_WIDTHS: [u32; 7] = [8, 22, 14, 50, 40, 18, 28];
 
-/// 台本の Excel 形式（.xlsx）。欄はすべて文字列にする（行IDが数や日付に変わらない）。見出しの行は固定。
+/// 台本の Excel 形式（.xlsx）。セルはすべて文字列にする（行IDが数や日付に変わらない）。見出しの行は固定。
 pub fn script_xlsx(sheet: &ScriptSheet) -> Result<Vec<u8>, ProjectError> {
     xlsx_table("台本", &SCRIPT_COLUMNS, &table(sheet), &XLSX_WIDTHS)
         .map_err(|e| ProjectError::Refused(e.to_string()))
@@ -473,7 +473,7 @@ pub fn baseline_of(sheet: &ScriptSheet) -> Baseline {
     }
 }
 
-/// 収録の基準を読む。無ければ `None`。読めなければ、そのわけ。
+/// 収録の基準を読む。無ければ `None`。読めなければ、その理由。
 pub fn read_baseline(root: &Path) -> Result<Option<Baseline>, String> {
     let path = root.join(BASELINE_FILE);
     ensure_inside_root(root, &path).map_err(|e| e.to_string())?;

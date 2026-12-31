@@ -11,7 +11,7 @@
 //! - 構造化出力：有効時は OpenAI strict JSON Schema（全 object に `additionalProperties: false`、全プロパティを
 //!   `required` 化し任意項目を nullable 化）へ変換し、`--output-schema <ファイル>` で渡す。`entries` のような
 //!   open object（`properties` の無い `object` や `additionalProperties: true`）を含むスキーマでは省略する。
-//! - 返す分の上限（`max_tokens`）と温度は CLI に渡せないため渡さない。
+//! - 出力トークンの上限（`max_tokens`）と温度は CLI に渡せないため渡さない。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
         AiError::Connect(
             match conn.cli.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
                 Some(path) => format!(
-                    "Codex の CLI（{path}）が見つかりません。環境設定で CLI の場所を確かめます"
+                    "Codex の CLI（{path}）が見つかりません。環境設定で CLI の場所を確認します"
                 ),
                 None => "Codex の CLI（codex）が見つかりません。インストールするか、環境設定で CLI の場所を書きます"
                     .to_owned(),
@@ -54,7 +54,7 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
     })
 }
 
-/// CLI の版（`codex --version`）。
+/// CLI のバージョン（`codex --version`）。
 pub fn cli_version(cli: &Path, timeout: Duration) -> Result<String, AiError> {
     run_version(cli, Via::Codex, LABEL, timeout)
 }
@@ -148,7 +148,7 @@ pub fn cli_args(
     args
 }
 
-/// 送る中身の見せ方（クラウドへ送る前の確かめ）。
+/// 送信内容の見せ方（クラウドへ送る前の確認）。
 pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
     let cli = conn.cli.as_deref().unwrap_or(CLI_NAME);
     let schema_placeholder = (conn.structured_output
@@ -168,7 +168,7 @@ pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
     .map(|a| preview_arg(a))
     .collect();
     format!(
-        "{cli} {}\n（Codex の CLI のログインで、CLI に設定された行き先へ送ります。送ることの許可は {} のもの。指示は標準入力へまとめて渡します。max_tokens・温度は渡しません）\n\n【標準入力】\n{}",
+        "{cli} {}\n（Codex の CLI のログインで、CLI に設定されたエンドポイントへ送ります。送ることの許可は {} のもの。指示は標準入力へまとめて渡します。max_tokens・温度は渡しません）\n\n【標準入力】\n{}",
         args.join(" "),
         conn.endpoint,
         combined_prompt(request)
@@ -466,7 +466,7 @@ impl Stream {
         }
     }
 
-    /// 前回スナップショットとの prefix 連続性を確かめたうえで `(増分, 書き直し有無)` を返す。
+    /// 前回スナップショットとの prefix 連続性を確認したうえで `(増分, 書き直し有無)` を返す。
     /// 途中書き換え・短縮時は `revised == true` とし、呼び出し側で正本全文の `Received::Replace` を通知する。
     fn next_delta(&mut self, id: &str, full: &str) -> (String, bool) {
         let (delta, revised) = match self.prev_text.get(id) {
@@ -509,7 +509,7 @@ impl Stream {
                 ))
             } else if is_unknown_flag(detail) {
                 AiError::Server(format!(
-                    "Codex の CLI が知らない引数がありました。CLI を新しくします：{detail}"
+                    "Codex の CLI が知らない引数がありました。CLI を更新します：{detail}"
                 ))
             } else {
                 login_or_server(format!("Codex の CLI が止まりました（{status}）：{detail}"))
@@ -617,9 +617,9 @@ fn format_codex_error(conn: &Connection, schema_sent: bool, message: String) -> 
     let mut text = format!("Codex が誤りを返しました：{message}");
     let lower = message.to_ascii_lowercase();
     if schema_sent && (lower.contains("schema") || lower.contains("response_format")) {
-        text.push_str("。環境設定で、この接続先の「構造化出力」を切ります");
+        text.push_str("。環境設定で、この接続先の「構造化出力」をオフにします");
     } else if conn.effort.is_some() && lower.contains("effort") {
-        text.push_str("。環境設定で、この接続先の「考える量」を既定にします");
+        text.push_str("。環境設定で、この接続先の「思考量」を既定にします");
     }
     login_or_server(text)
 }

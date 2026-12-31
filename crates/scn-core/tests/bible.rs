@@ -2,7 +2,7 @@
 //! 逆引き、変数の一覧。
 //!
 //! 完了条件「フォームで値を直しても、直した項目以外（本文と、ほかの項目）が変わらない」は、
-//! `editing_changes_only_that_key` と `random_values_round_trip` で確かめる。
+//! `editing_changes_only_that_key` と `random_values_round_trip` で確認する。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ fn sample() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago")
 }
 
-/// サンプルのエントリ（パスと中身）。
+/// サンプルのエントリ（パスと内容）。
 fn sample_entries() -> Vec<(String, String)> {
     let root = sample().join("bible/entries");
     let mut out = Vec::new();
@@ -211,7 +211,7 @@ fn comments_order_and_style_are_kept() {
 }
 
 /// 直したキーの近くのコメントも残す。値の途中の引用符でコメントを見落とさない。値の途中にコメントがあって
-/// 残せないときは、書かずに知らせる。
+/// 残せないときは、書かずに通知する。
 #[test]
 fn comments_near_the_key_are_kept() {
     let after = set_field(
@@ -256,7 +256,7 @@ fn comments_near_the_key_are_kept() {
         // ほかのキーは直せる。
         assert!(set_field(text, "name", &json!("x")).is_ok());
     }
-    // `|` のブロックの中の `#` は中身なので、直せる。
+    // `|` のブロックの中の `#` は内容なので、直せる。
     let text = "---\nspeech: |\n  # 見出し\n  本文\nvoice: \"\"\n---\n";
     assert_eq!(
         set_field(text, "speech", &json!("短く")).unwrap(),
@@ -341,7 +341,7 @@ fn body_only_replaces_after_front_matter() {
     assert_eq!(set_body("\u{feff}古い", "新しい"), "\u{feff}新しい");
 }
 
-/// ほかの行を変えずには書き換えられない書き方は、書かずに知らせる。
+/// ほかの行を変えずには書き換えられない書き方は、書かずに通知する。
 #[test]
 fn unsupported_shapes_are_refused() {
     // ルートが flow 形式の対応表。

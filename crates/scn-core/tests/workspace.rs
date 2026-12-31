@@ -23,7 +23,7 @@ fn generator() -> LineIdGenerator {
     LineIdGenerator::with_seed(1)
 }
 
-/// ディスクの中身を知っているものとして保存し、書いた本文を返す（衝突なら失敗させる）。
+/// ディスクの内容を知っているものとして保存し、書いた本文を返す（衝突なら失敗させる）。
 fn save(ws: &mut Workspace, file: &str) -> Saved {
     let seen = disk_of(ws, file);
     match ws.save(file, seen.as_deref(), &mut generator()).unwrap() {
@@ -123,7 +123,7 @@ fn save_assigns_line_ids_when_only_title_is_broken() {
 }
 
 /// 「読み込み直す」「自分の変更を残す」「保存」は、開いているファイルだけを受け付ける。
-/// 作品フォルダの外や、開いていないファイルのパスは断り、読みも書きもしない（フロントに任意のパスを読ませない）。
+/// 作品フォルダの外や、開いていないファイルのパスは拒否し、読みも書きもしない（フロントに任意のパスを読ませない）。
 #[test]
 fn only_open_files_are_read_or_written() {
     let dir = temp_project(
@@ -138,7 +138,7 @@ fn only_open_files_are_read_or_written() {
     let outside = dir.with_file_name(format!("{name}-outside.txt"));
     fs::write(&outside, "外のファイル").unwrap();
     let mut ws = Workspace::open(&dir).unwrap();
-    // 開いた後に外で足された章は、知らせを受けるまで開いていない。
+    // 開いた後に外部で足された章は、通知を受けるまで開いていない。
     write(&dir, "story/c.scn", "## c #s3\n");
     let relative = format!("../{name}-outside.txt");
     let absolute = outside.to_string_lossy().into_owned();
@@ -165,7 +165,7 @@ fn only_open_files_are_read_or_written() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 外で消された章を、コアが閉じた後でも（アプリにまだ送っていない編集があったとき）、
+/// 外部で消された章を、コアが閉じた後でも（アプリにまだ送っていない編集があったとき）、
 /// 「自分の変更を残す」で開き直し、保存でファイルを作り直せる。「閉じる」（読み込み直す）は閉じたままにする。
 #[test]
 fn keep_mine_reopens_removed_file() {
@@ -204,7 +204,7 @@ fn keep_mine_reopens_removed_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 読めない本文のファイル（UTF-8でない、書いている途中など）は、消されたとは扱わない。取り込まずに知らせる。
+/// 読めない本文のファイル（UTF-8でない、書いている途中など）は、消されたとは扱わない。取り込まずに通知する。
 #[test]
 fn unreadable_file_is_not_removed() {
     let dir = temp_project(
@@ -225,8 +225,8 @@ fn unreadable_file_is_not_removed() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// まだ取り込んでいない外部の変更（監視の知らせが届く前）の上には書かない。衝突にして外の中身を退避し、
-/// 後から届く知らせでは、もう聞かない。「自分の変更を残す」の後なら書ける。
+/// まだ取り込んでいない外部の変更（監視の通知が届く前）の上には書かない。衝突にして外部の内容を退避し、
+/// 後から届く通知では、もう聞かない。「自分の変更を残す」の後なら書ける。
 #[test]
 fn save_does_not_overwrite_unseen_external_change() {
     let dir = temp_project(
@@ -239,7 +239,7 @@ fn save_does_not_overwrite_unseen_external_change() {
     );
     let mut ws = Workspace::open(&dir).unwrap();
     ws.set_buffer("story/a.scn", "## a #s1\n自分の編集 ^aaaa\n");
-    write(&dir, "story/a.scn", "## a #s1\n外の編集 ^aaab\n");
+    write(&dir, "story/a.scn", "## a #s1\n外部の編集 ^aaab\n");
     assert_eq!(
         ws.save("story/a.scn", Some("## a #s1\n"), &mut generator())
             .unwrap(),
@@ -247,9 +247,9 @@ fn save_does_not_overwrite_unseen_external_change() {
     );
     assert_eq!(
         fs::read_to_string(dir.join("story/a.scn")).unwrap(),
-        "## a #s1\n外の編集 ^aaab\n"
+        "## a #s1\n外部の編集 ^aaab\n"
     );
-    // 後から届いた知らせでは、もう聞かない。選ぶまでは、何度保存しても書かない。
+    // 後から届いた通知では、もう聞かない。選ぶまでは、何度保存しても書かない。
     assert_eq!(ws.external_change(&dir.join("story/a.scn")), Change::None);
     assert_eq!(
         ws.save("story/a.scn", Some("## a #s1\n"), &mut generator())
@@ -264,7 +264,7 @@ fn save_does_not_overwrite_unseen_external_change() {
         "## a #s1\n自分の編集 ^aaaa\n"
     );
 
-    // 外で消されたのに、まだ知らせが届いていない。
+    // 外部で消されたのに、まだ通知が届いていない。
     ws.set_buffer("story/b.scn", "## b #s2\n編集 ^aaac\n");
     fs::remove_file(dir.join("story/b.scn")).unwrap();
     assert_eq!(
@@ -276,12 +276,12 @@ fn save_does_not_overwrite_unseen_external_change() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// コアが知っているディスクの中身（アプリの画面が受け取っているはずのもの）。
+/// コアが知っているディスクの内容（アプリの画面が受け取っているはずのもの）。
 fn disk_of(ws: &Workspace, file: &str) -> Option<String> {
     ws.disk_text(file).map(str::to_owned)
 }
 
-/// コアが外部の変更を取り込んだのに、画面がまだその知らせを受け取っていない（古いディスクの中身を知っている）
+/// コアが外部の変更を取り込んだのに、画面がまだその通知を受け取っていない（古いディスクの内容を知っている）
 /// ときの保存は、書かずに衝突にする。
 #[test]
 fn save_with_stale_view_of_disk_is_a_conflict() {
@@ -290,7 +290,7 @@ fn save_with_stale_view_of_disk_is_a_conflict() {
         &[("project.toml", TOML), ("story/a.scn", b"## a #s1\n")],
     );
     let mut ws = Workspace::open(&dir).unwrap();
-    write(&dir, "story/a.scn", "## a #s1\n外の編集 ^aaab\n");
+    write(&dir, "story/a.scn", "## a #s1\n外部の編集 ^aaab\n");
     assert!(matches!(
         ws.external_change(&dir.join("story/a.scn")),
         Change::Reloaded { .. }
@@ -303,9 +303,9 @@ fn save_with_stale_view_of_disk_is_a_conflict() {
     );
     assert_eq!(
         fs::read_to_string(dir.join("story/a.scn")).unwrap(),
-        "## a #s1\n外の編集 ^aaab\n"
+        "## a #s1\n外部の編集 ^aaab\n"
     );
-    // 知らせを受け取った後（今のディスクの中身を知っている）なら書ける。
+    // 通知を受け取った後（今のディスクの内容を知っている）なら書ける。
     assert_eq!(
         save(&mut ws, "story/a.scn").text,
         "## a #s1\n古い本文の編集 ^aaaa\n"
@@ -314,7 +314,7 @@ fn save_with_stale_view_of_disk_is_a_conflict() {
 }
 
 /// 未登録の話者を、設定DBのキャラクターとして登録する（D047）。IDは英数字と `_` だけで、
-/// 同じIDがあれば断る。登録すると、話者として解決できるようになる。
+/// 同じIDがあれば拒否する。登録すると、話者として解決できるようになる。
 #[test]
 fn register_character() {
     let dir = temp_project(
@@ -359,17 +359,20 @@ fn external_change_without_unsaved_edits() {
         &[("project.toml", TOML), ("story/a.scn", b"## a #s1\n")],
     );
     let mut ws = Workspace::open(&dir).unwrap();
-    write(&dir, "story/a.scn", "## a #s1\n外で書いた ^aaaa\n");
+    write(&dir, "story/a.scn", "## a #s1\n外部で書いた ^aaaa\n");
     assert_eq!(
         ws.external_change(&dir.join("story/a.scn")),
         Change::Reloaded {
             file: "story/a.scn".into(),
-            text: "## a #s1\n外で書いた ^aaaa\n".into()
+            text: "## a #s1\n外部で書いた ^aaaa\n".into()
         }
     );
-    assert_eq!(ws.text("story/a.scn"), Some("## a #s1\n外で書いた ^aaaa\n"));
+    assert_eq!(
+        ws.text("story/a.scn"),
+        Some("## a #s1\n外部で書いた ^aaaa\n")
+    );
     assert!(!ws.is_dirty("story/a.scn"));
-    // 同じ中身の知らせ（同じ変更の2回目）は無視する。
+    // 同じ内容の通知（同じ変更の2回目）は無視する。
     assert_eq!(ws.external_change(&dir.join("story/a.scn")), Change::None);
 
     // 自分で保存した変更は無視する。
@@ -380,7 +383,7 @@ fn external_change_without_unsaved_edits() {
 }
 
 /// 完了条件：保存していない変更があれば、読み込み直さずに、選ばせる（衝突）。
-/// 「読み込み直す」は外の中身にし、「自分の変更を残す」は保存していない変更を残す（同じ外の中身ではもう聞かない）。
+/// 「読み込み直す」は外部の内容にし、「自分の変更を残す」は保存していない変更を残す（同じ外部の内容ではもう聞かない）。
 #[test]
 fn external_change_with_unsaved_edits() {
     let dir = temp_project(
@@ -389,7 +392,7 @@ fn external_change_with_unsaved_edits() {
     );
     let mut ws = Workspace::open(&dir).unwrap();
     ws.set_buffer("story/a.scn", "## a #s1\n自分の編集 ^aaaa\n");
-    write(&dir, "story/a.scn", "## a #s1\n外の編集 ^aaab\n");
+    write(&dir, "story/a.scn", "## a #s1\n外部の編集 ^aaab\n");
     assert_eq!(
         ws.external_change(&dir.join("story/a.scn")),
         Change::Conflict {
@@ -400,32 +403,32 @@ fn external_change_with_unsaved_edits() {
     // まだ決めていないので、本文は自分の編集のまま。
     assert_eq!(ws.text("story/a.scn"), Some("## a #s1\n自分の編集 ^aaaa\n"));
 
-    // 自分の変更を残す：保存していない変更のまま。同じ外の中身では、もう聞かない。
-    // ディスクの中身（外の中身）を返す。
+    // 自分の変更を残す：保存していない変更のまま。同じ外部の内容では、もう聞かない。
+    // ディスクの内容（外部の内容）を返す。
     assert_eq!(
         ws.keep_mine("story/a.scn", "## a #s1\n自分の編集 ^aaaa\n")
             .unwrap()
             .as_deref(),
-        Some("## a #s1\n外の編集 ^aaab\n")
+        Some("## a #s1\n外部の編集 ^aaab\n")
     );
     assert!(ws.is_dirty("story/a.scn"));
     assert_eq!(ws.external_change(&dir.join("story/a.scn")), Change::None);
 
-    // また外で変わったら、また聞く。読み込み直すと、外の中身になる。
-    write(&dir, "story/a.scn", "## a #s1\n外の2回目 ^aaac\n");
+    // また外部で変わったら、また聞く。読み込み直すと、外部の内容になる。
+    write(&dir, "story/a.scn", "## a #s1\n外部の2回目 ^aaac\n");
     assert!(matches!(
         ws.external_change(&dir.join("story/a.scn")),
         Change::Conflict { .. }
     ));
     assert_eq!(
         ws.reload_from_disk("story/a.scn").unwrap().as_deref(),
-        Some("## a #s1\n外の2回目 ^aaac\n")
+        Some("## a #s1\n外部の2回目 ^aaac\n")
     );
     assert!(!ws.is_dirty("story/a.scn"));
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 外で足された章は加え、消された章は（保存していない変更が無ければ）除く。変更があれば選ばせる。
+/// 外部で足された章は加え、消された章は（保存していない変更が無ければ）除く。変更があれば選ばせる。
 #[test]
 fn external_added_and_removed_files() {
     let dir = temp_project(
@@ -516,7 +519,7 @@ fn external_settings_change() {
     assert_eq!(ws.project().ai_tasks.len(), 1);
     assert_eq!(ws.text("story/a.scn"), Some("## a #s1\n編集\n"));
     write(&dir, "ai/proposals/x.yaml", "a: 1\n");
-    // 提案のファイル（T3-8）は、提案の一覧を読み直す知らせ。
+    // 提案のファイル（T3-8）は、提案の一覧を読み直す通知。
     write(&dir, "ai/proposals/x.md", "## ^aaaa\n");
     assert_eq!(
         ws.external_change(&dir.join("ai/proposals/x.md")),
@@ -536,7 +539,7 @@ fn external_settings_change() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 章を足す。名前に `.scn` を補い、あるファイルや、フォルダを含む名前は断る。
+/// 章を足す。名前に `.scn` を補い、あるファイルや、フォルダを含む名前は拒否する。
 #[test]
 fn add_chapter() {
     let dir = temp_project(
@@ -578,7 +581,7 @@ fn bible_project(name: &str) -> PathBuf {
 
 const AKARI_FILE: &str = "bible/entries/character/akari.md";
 
-/// 項目を直すと、その項目の値だけが変わり、設定を読み直す。自分で書いた変更の知らせは無視する。
+/// 項目を直すと、その項目の値だけが変わり、設定を読み直す。自分で書いた変更の通知は無視する。
 #[test]
 fn set_entry_field_writes_only_that_key() {
     let dir = bible_project("entry-field");
@@ -602,7 +605,7 @@ fn set_entry_field_writes_only_that_key() {
     let akari = &ws.project().characters[0];
     assert_eq!(akari.aliases, ["あかり", "灯ちゃん"]);
     assert_eq!(ws.external_change(&dir.join(AKARI_FILE)), Change::None);
-    // その後の外の変更は拾う。外で自分の書いた中身に戻されたとき（取り消し）も拾う。
+    // その後の外部の変更は検出する。外部で自分の書いた内容に戻されたとき（取り消し）も検出する。
     write(&dir, AKARI_FILE, AKARI);
     assert_eq!(ws.external_change(&dir.join(AKARI_FILE)), Change::Settings);
     write(&dir, AKARI_FILE, &written);
@@ -610,13 +613,13 @@ fn set_entry_field_writes_only_that_key() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 外で変わっていても、直した項目が外で変わっていなければ、外の中身に重ねて書く。直した項目も外で
-/// 変わっていれば、書かずに今の中身を返す。
+/// 外部で変わっていても、直した項目が外部で変わっていなければ、外部の内容に重ねて書く。直した項目も外で
+/// 変わっていれば、書かずに今の内容を返す。
 #[test]
 fn set_entry_field_merges_or_conflicts() {
     let dir = bible_project("entry-merge");
     let mut ws = Workspace::open(&dir).unwrap();
-    let outside = AKARI.replace("speech: 明るい", "speech: 外で直した");
+    let outside = AKARI.replace("speech: 明るい", "speech: 外部で直した");
     write(&dir, AKARI_FILE, &outside);
     let edit = ws
         .set_entry_field(AKARI_FILE, "name", &serde_json::json!("あかり"), AKARI)
@@ -641,7 +644,7 @@ fn set_entry_field_merges_or_conflicts() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// フォームで書き換えられない書き方なら、書かずに知らせる。エントリでないパスは読み書きしない。
+/// フォームで書き換えられない書き方なら、書かずに通知する。エントリでないパスは読み書きしない。
 #[test]
 fn entry_edits_refuse_unsupported_and_other_paths() {
     let dir = bible_project("entry-refuse");
@@ -674,7 +677,7 @@ fn entry_edits_refuse_unsupported_and_other_paths() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 本文とソースの書き換え。本文は外で本文が変わっていなければ重ねて書き、ソースは外で変わっていれば
+/// 本文とソースの書き換え。本文は外部で本文が変わっていなければ重ねて書き、ソースは外部で変わっていれば
 /// 書かない（上書きを選べば書く）。改行は今のファイルにそろえる。
 #[test]
 fn entry_body_and_source() {
@@ -690,7 +693,7 @@ fn entry_body_and_source() {
     };
     assert!(text.ends_with("---\r\n新しい本文\r\n"));
     assert!(text.starts_with("---\r\n# 主人公の幼なじみ\r\n"));
-    // 古い中身を知っているまま本文を直すと、本文が外（今）と違うので衝突。
+    // 古い内容を知っているまま本文を直すと、本文が外（今）と違うので衝突。
     assert!(matches!(
         ws.set_entry_body(AKARI_FILE, "別の本文", &crlf).unwrap(),
         EntryEdit::Conflict { .. }
@@ -712,7 +715,7 @@ fn entry_body_and_source() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// エントリを新しく作る。型の定義のある型だけ。IDは英数字と `_`。同じIDは断る。
+/// エントリを新しく作る。型の定義のある型だけ。IDは英数字と `_`。同じIDは拒否する。
 #[test]
 fn create_entry() {
     let dir = bible_project("entry-create");
@@ -744,7 +747,7 @@ fn create_entry() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `variables.yaml` をテキストで直す。外で変わっていれば書かない。設定を読み直す。
+/// `variables.yaml` をテキストで直す。外部で変わっていれば書かない。設定を読み直す。
 #[test]
 fn write_variables() {
     let dir = bible_project("variables");
@@ -792,7 +795,7 @@ fn entry_files_include_unreadable_entries() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 素材カタログ（T2-3、D054）：意味名を足し、ファイルを割り当てる。書いた中身の監視の知らせは無視し、
+/// 素材カタログ（T2-3、D054）：意味名を足し、ファイルを割り当てる。書いた内容の監視の通知は無視し、
 /// 設定を読み直す（I403 が消える）。`assets/` の外のファイルは割り当てない。
 #[test]
 fn catalog_edits() {
@@ -857,7 +860,7 @@ fn catalog_edits() {
         ws.add_catalog_entries(&[sprite]).unwrap(),
         CatalogEdit::Unsupported { .. }
     ));
-    // 外で変わった中身にも、足すだけなので重ねて書く。
+    // 外部で変わった内容にも、足すだけなので重ねて書く。
     write(
         &dir,
         "assets/catalog.yaml",
@@ -874,7 +877,7 @@ fn catalog_edits() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `story/` の下のフォルダ（T2-10、D061）：章を足す、外で足された章を取り込む、同じフォルダの中で名前を変える。
+/// `story/` の下のフォルダ（T2-10、D061）：章を足す、外部で足された章を取り込む、同じフォルダの中で名前を変える。
 /// 隠しフォルダの中は取り込まない。
 #[test]
 fn story_subfolders() {
@@ -909,7 +912,7 @@ fn story_subfolders() {
     let to = ws.rename_chapter("story/part2/ch02.scn", "ch03").unwrap();
     assert_eq!(to, "story/part2/ch03.scn");
     assert!(ws.rename_chapter("story/part2/ch03.scn", "x/y").is_err());
-    // フォルダごとの変更（中のファイルの知らせが来ないことがある）：フォルダの知らせで、下の章をまとめて調べる。
+    // フォルダごとの変更（中のファイルの通知が来ないことがある）：フォルダの通知で、下の章をまとめて調べる。
     fs::rename(dir.join("story/part2"), dir.join("story/part3")).unwrap();
     assert_eq!(
         ws.external_changes(&dir.join("story/part2")),
@@ -924,7 +927,7 @@ fn story_subfolders() {
             text: "## b #s2\n".to_owned()
         }]
     );
-    // ファイルの知らせは今までどおり。隠しフォルダは見ない。
+    // ファイルの通知は今までどおり。隠しフォルダは見ない。
     assert!(ws.external_changes(&dir.join("story/.trash")).is_empty());
     assert!(
         ws.external_changes(&dir.join("story/part3/ch03.scn"))
@@ -933,7 +936,7 @@ fn story_subfolders() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 読めない下のフォルダは、E801 で知らせて読み飛ばす（T2-10、D061）。
+/// 読めない下のフォルダは、E801 で通知して読み飛ばす（T2-10、D061）。
 #[cfg(unix)]
 #[test]
 fn unreadable_story_subfolder() {
@@ -948,7 +951,7 @@ fn unreadable_story_subfolder() {
     );
     let locked = dir.join("story/locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    // 権限を無視できる（root など）環境では確かめられない。
+    // 権限を無視できる（root など）環境では確認できない。
     if fs::read_dir(&locked).is_ok() {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&dir);

@@ -25,9 +25,9 @@ test("ソース表示の書きかけがあれば、保存するは出さない",
 });
 
 test("ソース表示から移るとき：捨てるかキャンセルだけ", () => {
-  const ask = leaveSourceAsk("bible", "捨てて移りますか？");
+  const ask = leaveSourceAsk("bible", "破棄して移動しますか？");
   assert.equal(ask.canSave, false);
   assert.deepEqual(ask.files, []);
   assert.deepEqual(ask.drafts, ["設定DBのソース表示"]);
-  assert.equal(ask.message, "捨てて移りますか？");
+  assert.equal(ask.message, "破棄して移動しますか？");
 });

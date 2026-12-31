@@ -1,4 +1,4 @@
-// 書き出しのプラグインと PDF の組版の画面の判断（export/plugin.ts、T3-14、D075）のテスト：実行の前の確かめ方、
+// 書き出しのプラグインと PDF の組版の画面の判断（export/plugin.ts、T3-14、D075）のテスト：実行の前の確認方法、
 // 結果の見せ方。
 
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import {
   runApproved,
 } from "../src/export/plugin.ts";
 
-test("確かめが要らなければ、1回だけ呼ぶ", async () => {
+test("確認が要らなければ、1回だけ呼ぶ", async () => {
   const calls: (string | null)[] = [];
   const result = await runApproved(
     async (approved) => {
@@ -27,7 +27,7 @@ test("確かめが要らなければ、1回だけ呼ぶ", async () => {
   assert.equal(result?.path, "export/a/a.txt");
 });
 
-test("確かめが要れば、コマンドを見せて聞き、はいなら見せたコマンドを添えて呼び直す", async () => {
+test("確認が要れば、コマンドを見せて聞き、はいなら見せたコマンドを添えて呼び直す", async () => {
   const calls: (string | null)[] = [];
   const asked: string[] = [];
   const run = async (approved: string | null): Promise<PluginRun> => {
@@ -68,7 +68,7 @@ test("見せている間にコマンドが変われば、新しいコマンド�
   assert.equal(result?.path, "export/list");
 });
 
-test("断れば実行しない", async () => {
+test("拒否すれば実行しない", async () => {
   const calls: (string | null)[] = [];
   const result = await runApproved(
     async (approved) => {
@@ -81,7 +81,7 @@ test("断れば実行しない", async () => {
   assert.equal(result, null);
 });
 
-test("知らせと出力の見せ方", () => {
+test("通知と出力の見せ方", () => {
   assert.equal(
     pluginRunText({ path: "export/a/a.md" }),
     "export/a/a.md に書き出しました",
@@ -97,6 +97,6 @@ test("知らせと出力の見せ方", () => {
   assert.equal(pluginKindLabel("command"), "外部コマンド");
   assert.match(
     approvalMessage("export/book.yaml", "npx vivliostyle"),
-    /次からは確かめません/,
+    /次からは確認しません/,
   );
 });

@@ -12,7 +12,7 @@ fn sample() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago")
 }
 
-/// サンプルの台本。CSV の BOM と CRLF は、読みやすさのためにスナップショットでは外す（別のテストで確かめる）。
+/// サンプルの台本。CSV の BOM と CRLF は、読みやすさのためにスナップショットでは外す（別のテストで確認する）。
 #[test]
 fn sample_script() {
     let project = load_project(&sample()).unwrap();
@@ -57,7 +57,7 @@ fn csv_quoting() {
 }
 
 /// 台詞の中の記法：ルビは `親文字（読み）`、文中の効果音は備考、表示名は名前に添えて備考にも書く。選択肢の
-/// 中身と `@if` の枝の台詞も、直前の地の文を引き継いで出す。
+/// 内容と `@if` の枝の台詞も、直前の地の文を引き継いで出す。
 #[test]
 fn inline_markup_and_blocks() {
     let dir = std::env::temp_dir().join(format!("scn-core-script-{}", std::process::id()));
@@ -90,7 +90,7 @@ fn inline_markup_and_blocks() {
     assert_eq!(sheet.rows[1].line_id, "aaae");
     // ブロックの後ろへは、中の地の文を持ち越さない（どの枝を通ったか分からない）。
     assert_eq!(sheet.rows[2].narration, "地の文。");
-    // 行IDが重なっていれば、備考で知らせる。
+    // 行IDが重なっていれば、備考で通知する。
     assert!(sheet.rows[2].note.contains("E301"));
     assert!(sheet.rows[3].note.contains("E301"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -122,7 +122,7 @@ fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// Excel 形式（T2-10、D061）：最小のブックの部品がそろい、欄はすべてインライン文字列。同じ台本からは同じ
+/// Excel 形式（T2-10、D061）：最小のブックの部品がそろい、セルはすべてインライン文字列。同じ台本からは同じ
 /// バイト列になる。サンプルのシートの行は、CSV と同じ数。
 #[test]
 fn sample_xlsx() {
@@ -228,7 +228,7 @@ fn retakes_against_baseline() {
     );
 }
 
-/// 収録の基準の読み書き：無ければ None、書いたものは読み戻せる、壊れていればわけを返す。
+/// 収録の基準の読み書き：無ければ None、書いたものは読み戻せる、壊れていれば理由を返す。
 #[test]
 fn baseline_file() {
     let dir = std::env::temp_dir().join(format!("scn-core-baseline-{}", std::process::id()));

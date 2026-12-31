@@ -1,6 +1,6 @@
 //! あらすじ（`plot/*.md`。T4-36、D092。`docs/spec/project-files.md` の16節）：ルートごとの散文の筋。スタブより上の
 //! 下書きの層で、本文の流れには関わらない。フロントマターの `route` でプロット表示の列と結ぶ（無ければ `route` の
-//! 無いシーンの列）。ここは読み方と、新しく作るときの名前と中身だけ。書くのは `workspace`。
+//! 無いシーンの列）。ここは読み方と、新しく作るときの名前と内容だけ。書くのは `workspace`。
 
 use std::fs;
 use std::path::Path;
@@ -21,11 +21,11 @@ pub struct Synopsis {
     pub route: Option<String>,
     /// フロントマターの後ろの本文。
     pub body: String,
-    /// ファイルの中身（書くときに、読んだときの中身と比べる）。
+    /// ファイルの内容（書くときに、読んだときの内容と比べる）。
     pub text: String,
 }
 
-/// 作品のあらすじと、読み飛ばしたもの（知らせる文）。
+/// 作品のあらすじと、読み飛ばしたもの（通知する文）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Synopses {
     pub synopses: Vec<Synopsis>,
@@ -47,7 +47,7 @@ pub fn is_plot_path(file: &str) -> bool {
     }
 }
 
-/// 1つのあらすじを読む。読めなければ、そのわけ。
+/// 1つのあらすじを読む。読めなければ、その理由。
 fn read_synopsis(file: &str, text: &str) -> Result<Synopsis, String> {
     let fields =
         front_fields(text).map_err(|e| format!("フロントマターをYAMLとして読めません（{e}）"))?;
@@ -100,7 +100,7 @@ pub fn read_synopses(root: &Path) -> Synopses {
                 .push(format!("{file} はUTF-8で読めないので、読み飛ばしました"));
             continue;
         };
-        // 中身はそのまま持つ（先頭の BOM も。書くときにディスクの中身と比べるため。フロントマターと本文の読み方は
+        // 内容はそのまま持つ（先頭の BOM も。書くときにディスクの内容と比べるため。フロントマターと本文の読み方は
         // BOM を読み飛ばす）。
         match read_synopsis(&file, &text) {
             Ok(synopsis) => {
@@ -148,7 +148,7 @@ pub fn new_synopsis_file(root: &Path, route: Option<&str>) -> String {
     }
 }
 
-/// 新しいあらすじの中身：`route` があればフロントマターに書き、本文（終わりに改行）を続ける。
+/// 新しいあらすじの内容：`route` があればフロントマターに書き、本文（終わりに改行）を続ける。
 pub fn new_synopsis_text(route: Option<&str>, body: &str) -> String {
     let body = body.trim_end_matches(['\n', '\r']);
     let body = if body.is_empty() {

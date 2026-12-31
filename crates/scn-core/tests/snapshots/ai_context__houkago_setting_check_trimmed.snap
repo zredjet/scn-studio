@@ -2,11 +2,11 @@
 source: crates/scn-core/tests/ai_context.rs
 expression: "dump(&ai::assemble(&project, &ir, &sources, task, Some(\"s012\"),\ntokens_for(scene + 600)))"
 ---
-タスク setting_check、シーン s012、文脈の長さ 1274、上限 956、見積もり 935
+タスク setting_check、シーン s012、コンテキスト長 1274、上限 956、見積もり 935
 節 characters（キャラクター）68
 節 variables（変数）59
 節 scene（今のシーン）356
-削った previous_summaries（前のシーンまでの要約）removed 89
+削った previous_summaries（前のシーンまでの要約）removed 90
 削った characters（キャラクター）shortened 125
 
 === system ===
@@ -78,7 +78,7 @@ route: 共通
 # 依頼
 
 シーンの本文が、キャラクターと用語の設定、変数の意味、前のシーンまでの流れと
-食い違っていないか確かめ、食い違っている行を行IDつきで指摘してください。
+食い違っていないか確認し、食い違っている行を行IDつきで指摘してください。
 設定に書かれていないことは、食い違いとして扱わないでください。
 
 対象：シーン s012「放課後の屋上」

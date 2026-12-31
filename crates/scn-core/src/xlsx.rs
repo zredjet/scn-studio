@@ -1,6 +1,6 @@
 //! 表を Excel 形式（.xlsx、Office Open XML）にする（台本の Excel 形式。T2-10、D061）。
 //!
-//! 依存を足さずに、最小のブックを作る：シートは1枚（宴への書き出しは複数。T3-12）、欄はすべて文字列（インライン文字列。行IDが数や日付に
+//! 依存を足さずに、最小のブックを作る：シートは1枚（宴への書き出しは複数。T3-12）、セルはすべて文字列（インライン文字列。行IDが数や日付に
 //! 変わらない）、見出しの行は太字で固定、列の幅は呼び手が決める。ZIP は圧縮しない（stored）。時刻は固定
 //! （1980-01-01）にして、同じ表からは同じバイト列を作る。
 
@@ -43,7 +43,7 @@ impl Zip {
         let size = u32::try_from(data.len()).map_err(|_| TooLarge)?;
         let offset = u32::try_from(self.out.len()).map_err(|_| TooLarge)?;
         let name_len = u16::try_from(name.len()).map_err(|_| TooLarge)?;
-        // 版 2.0、フラグなし、stored、時刻 00:00:00、日付 1980-01-01。
+        // バージョン 2.0、フラグなし、stored、時刻 00:00:00、日付 1980-01-01。
         let fixed = |buf: &mut Vec<u8>| {
             buf.extend_from_slice(&20u16.to_le_bytes());
             buf.extend_from_slice(&0u16.to_le_bytes());

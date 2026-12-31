@@ -1,5 +1,5 @@
 // 見た目の直書きのテスト（T4-16、D086）。CSS と CodeMirror のテーマが、色・文字の大きさ・太さ・角丸・影を
-// デザイントークン（app/src/styles/tokens.css。値の正は docs/ui/mockups/scn-ui.css）から取っていることを確かめる。
+// デザイントークン（app/src/styles/tokens.css。値の正は docs/ui/mockups/scn-ui.css）から取っていることを確認する。
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -62,7 +62,7 @@ const COLOR_NAME =
   /\b(?:white|black|red|green|blue|gr[ae]y|silver|yellow|orange|purple|pink|navy|teal|maroon|olive|lime|aqua|fuchsia)\b/i;
 const COLOR_PROP =
   /color|background|border|outline|fill|stroke|shadow|decoration/;
-/** 白の文字（塗った札やボタンの上の文字）だけは直書きを認める（見本 v1 も同じ）。 */
+/** 白の文字（塗ったラベルやボタンの上の文字）だけは直書きを認める（モック v1 も同じ）。 */
 const WHITE_TEXT = /^#fff(?:fff)?$/i;
 
 /** トークンを通らない値を探す。決めた例外は通す。 */
@@ -118,7 +118,7 @@ function problems(decls: readonly Decl[]): string[] {
 
 test("画面の CSS は、色・文字の大きさ・太さ・角丸・影をトークンから取る", () => {
   const decls = CSS_FILES.flatMap(cssDecls);
-  // 読み取りが壊れて何も拾わなくなったら気づけるように、数を確かめる。
+  // 読み取りが壊れて何も検出しなくなったら気づけるように、数を確認する。
   assert.ok(decls.filter((d) => d.prop === "font-size").length > 200);
   assert.deepEqual(problems(decls), []);
 });

@@ -1,5 +1,5 @@
 // エディタの残り（T2-8、D059）の判断のテスト：W406 のクイックフィックス、コマンドパレットの絞り込み、
-// ステータスバーの道の文字数。
+// ステータスバーの経路の文字数。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -58,7 +58,7 @@ test("コマンドの絞り込み：名前かほかの言い方に、語がす�
   assert.deepEqual(filterCommands(commands, "なし"), []);
 });
 
-test("ステータスバーの道の文字数と、読み終えるまでの目安", () => {
+test("ステータスバーの経路の文字数と、読み終えるまでの目安", () => {
   assert.equal(
     routeStatText({ label: "灯ルート", chars: 12345, minutes: 31 }),
     "灯ルート 12,345字・約31分",
@@ -77,7 +77,7 @@ test("ステータスバーの道の文字数と、読み終えるまでの目�
   assert.equal(statOfRoute([], "灯"), null);
 });
 
-test("AIが書いた行の印（T3-4）：行末の行IDで出自を引く", () => {
+test("AIが書いた行のマーク（T3-4）：行末の行IDで出自を引く", () => {
   const origins = new Map([
     ["aaaa", "ai"],
     ["bbbb", "ai-edited"],

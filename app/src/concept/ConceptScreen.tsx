@@ -3,7 +3,7 @@
 // 右にAIの問い返しと分類案（T3-10。`AiAside`）。
 //
 // 書き換えはすべてコアが行う（項目は直したキーの行だけ、本文はフロントマターの後ろだけ。D049）。書く時点の
-// ファイルの中身を添え、外で同じところが変わっていれば、コアが書かずに知らせる。
+// ファイルの内容を添え、外部で同じ箇所が変わっていれば、コアが書かずに通知する。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
@@ -85,12 +85,12 @@ interface Props {
   readonly chapters: readonly string[];
   /** 保存していない変更のある章（スタブのシーンを足さない）。 */
   readonly dirtyChapters: ReadonlySet<string>;
-  /** 設定ファイルが外で変わった回数。 */
+  /** 設定ファイルが外部で変わった回数。 */
   readonly settingsVersion: number;
-  /** アイデアメモが外で変わった回数。 */
+  /** アイデアメモが外部で変わった回数。 */
   readonly ideasVersion: number;
   readonly onWritten: (result: Written) => void;
-  /** 章にスタブのシーンを足した（エディタの中身を差し替える）。 */
+  /** 章にスタブのシーンを足した（エディタの内容を差し替える）。 */
   readonly onStoryWritten: (file: string, text: string) => void;
   readonly onOpenLocation: (file: string, offset: number) => void;
   /** 設定DBのエントリを開く。 */
@@ -226,12 +226,12 @@ export function ConceptScreen({
   /** 企画書のソースに保存していない変更があれば、フォームへ切り替える前に聞く（T4-12、U1）。 */
   const { onSourceUnsaved, guard } = useSourceGuard(
     onUnsaved,
-    `${CONCEPT_FILE} に保存していない変更があります。捨てて移りますか？`,
+    `${CONCEPT_FILE} に保存していない変更があります。破棄して移動しますか？`,
     "concept",
   );
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [draft, setDraft] = useState("");
-  /** 書く時点の最新の中身（メモと企画書）。 */
+  /** 書く時点の最新の内容（メモと企画書）。 */
   const latest = useRef<{
     ideas: readonly Idea[] | null;
     concept: ConceptData | null;
@@ -243,8 +243,8 @@ export function ConceptScreen({
   const appliedSeq = useRef(0);
 
   /**
-   * メモ・企画書・設定DBを読み直す。すでに入れた読み直しより前に頼んだものの結果は捨てる（書く前の古い中身で
-   * 戻さないため）。書いた後に頼んだ読み直しは、どれが先に終わっても入る。
+   * メモ・企画書・設定DBを読み直す。すでに入れた読み直しより前に依頼したものの結果は捨てる（書く前の古い内容で
+   * 戻さないため）。書いた後に依頼した読み直しは、どれが先に終わっても入る。
    */
   const reload = useCallback(async () => {
     readSeq.current += 1;
@@ -292,7 +292,7 @@ export function ConceptScreen({
               setStatus({
                 kind: "error",
                 message:
-                  "外で同じところが変わっていたので、書いていません。今の中身を読み込みました。もう一度直してください",
+                  "外部で同じ箇所が変わっていたので、書いていません。今の内容を読み込みました。もう一度直してください",
               });
             } else if (edit.kind === "unsupported") {
               setStatus({ kind: "error", message: edit.message });
@@ -309,7 +309,7 @@ export function ConceptScreen({
     [onWritten, reload],
   );
 
-  /** 文書（メモか企画書）の1つの項目を直す。`read` は書く時点の中身と値を返す。 */
+  /** 文書（メモか企画書）の1つの項目を直す。`read` は書く時点の内容と値を返す。 */
   const commitField = (
     path: string,
     key: string,
@@ -349,7 +349,7 @@ export function ConceptScreen({
             setStatus({ kind: "saving" });
             const result = await promoteIdea(file, idea.text, promotion);
             const edit = result.edit;
-            // 本文を差し替えてから、表示に要る分を渡す（外部の変更の取り込みと同じ順）。
+            // 本文を差し替えてから、表示に必要なデータを渡す（外部の変更の取り込みと同じ順）。
             if (
               (edit.kind === "saved" || edit.kind === "memo_unwritten") &&
               edit.scene !== null
@@ -367,7 +367,7 @@ export function ConceptScreen({
             } else if (edit.kind === "conflict") {
               setStatus({ kind: "idle" });
               resolve(
-                "メモが外で変わっていたので、昇格していません。今の中身を読み込みました",
+                "メモが外部で変わっていたので、昇格していません。今の内容を読み込みました",
               );
             } else if (edit.kind === "unsupported") {
               setStatus({ kind: "idle" });
@@ -419,7 +419,7 @@ export function ConceptScreen({
       });
     });
 
-  /** 分類案を当てる：メモの状態を書き、タグを足す（直したキーの行だけ。コアが書く）。 */
+  /** 分類案を適用する：メモの状態を書き、タグを足す（直したキーの行だけ。コアが書く）。 */
   const applySuggestion = async (s: IdeaSuggestion): Promise<string | null> => {
     const status = s.status;
     if (status !== null) {

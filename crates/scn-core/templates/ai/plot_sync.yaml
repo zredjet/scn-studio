@@ -1,4 +1,4 @@
-name: 箱からあらすじへ
+name: カードからあらすじへ
 level: propose
 model: cloud
 context: [concept, plot, route_summaries]

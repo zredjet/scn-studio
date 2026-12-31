@@ -1,5 +1,5 @@
-// 出力の画面のカード（docs/ui/decisions-v1.md の U18、見本 10-export.html。T4-19）：「制作に渡す」と「ほかの形」の
-// 2群、収録の台本を先頭。カードの説明は1行で、形式は題の横に小さく。選んだカードの設定は右の欄に出す。
+// 出力の画面のカード（docs/ui/decisions-v1.md の U18、モック 10-export.html。T4-19）：「制作に渡す」と「ほかの形」の
+// 2群、収録の台本を先頭。カードの説明は1行で、形式は題の横に小さく。選んだカードの設定は右パネルに出す。
 
 export type ExportKind =
   | "script"
@@ -100,7 +100,7 @@ export function tilesOf(group: ExportGroup): ExportTile[] {
   return EXPORT_TILES.filter((t) => t.group === group);
 }
 
-/** カードの下の1行（この窓で最後に書き出した時刻）。 */
+/** カードの下の1行（このウィンドウで最後に書き出した時刻）。 */
 export function tileFoot(last: string | undefined): string {
   return last === undefined ? "まだ書き出していません" : `前回 ${last}`;
 }

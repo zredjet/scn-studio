@@ -1,4 +1,4 @@
-// 表示の好みのテスト（T4-30・T5-08）：覚えた文字の読み方、画面の倍率、テーマの解決。
+// 表示設定のテスト（T4-30・T5-08）：覚えた文字の読み方、画面の倍率、テーマの解決。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -43,7 +43,7 @@ test("テーマ：4 択と system の OS 追従解決、不正値はライトへ
   assert.equal(resolveTheme("system", true), "dark");
 });
 
-test("覚えた文字：前の版（倍率やテーマが無い）は既定、壊れていれば既定", () => {
+test("覚えた文字：前のバージョン（倍率やテーマが無い）は既定、壊れていれば既定", () => {
   assert.deepEqual(
     parseViewPrefs('{"focus":true,"typewriter":false,"gothic":true}'),
     {

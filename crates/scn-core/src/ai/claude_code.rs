@@ -4,11 +4,11 @@
 //! - ツールは使わせない（`--tools ""`）。人の Claude Code の設定（`~/.claude/CLAUDE.md`、フック、プラグイン、MCP
 //!   など）を読まない（`--safe-mode`・`--strict-mcp-config`。ログインとモデルの選び方はそのまま）。会話を残さない
 //!   （`--no-session-persistence`）。作品フォルダの外の、呼び出しごとに新規作成する空の非公開フォルダで動かす。
-//!   始まりの行（`system`・`init`）にツールか MCP のサーバーがあれば、送る中身が見せたものと違いうるので止める。
+//!   始まりの行（`system`・`init`）にツールか MCP のサーバーがあれば、送信内容が見せたものと違いうるので止める。
 //! - 指示はファイル（`--system-prompt-file`）、依頼は標準入力で渡す（長さと文字の引数の制限を避ける）。
 //! - 応答は `--output-format stream-json --verbose --include-partial-messages` で行ごとに読み、届いた文字と考えた
-//!   中身を順に渡す（今の呼び出しにそろえる）。取り消しと、次のデータが届くまでの時間の区切りで CLI を止める。
-//! - 返す分の上限（`max_tokens`）・温度・構造化出力は CLI に渡さない。
+//!   内容を順に渡す（今の呼び出しにそろえる）。取り消しと、次のデータが届くまでの時間の区切りで CLI を止める。
+//! - 出力トークンの上限（`max_tokens`）・温度・構造化出力は CLI に渡さない。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +41,7 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
         AiError::Connect(
             match conn.cli.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
                 Some(path) => format!(
-                    "Claude Code の CLI（{path}）が見つかりません。環境設定で CLI の場所を確かめます"
+                    "Claude Code の CLI（{path}）が見つかりません。環境設定で CLI の場所を確認します"
                 ),
                 None => "Claude Code の CLI（claude）が見つかりません。インストールするか、環境設定で CLI の場所を書きます"
                     .to_owned(),
@@ -50,13 +50,13 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
     })
 }
 
-/// CLI の版（`claude --version`）。見つかるか・動くかを確かめる（ログインは [`cli_logged_in`]）。
+/// CLI のバージョン（`claude --version`）。見つかるか・動くかを確認する（ログインは [`cli_logged_in`]）。
 pub fn cli_version(cli: &Path, timeout: Duration) -> Result<String, AiError> {
     run_version(cli, Via::ClaudeCode, LABEL, timeout)
 }
 
 /// ログインしているか（`claude auth status --json` の `loggedIn`。LLM は呼ばない）。分からなければ `None`
-/// （古い CLI など。そのときは「接続を試す」で確かめる）。
+/// （古い CLI など。そのときは「接続を試す」で確認する）。
 pub fn cli_logged_in(cli: &Path, timeout: Duration) -> Option<bool> {
     let output = run_output(
         cli,
@@ -95,7 +95,7 @@ pub fn cli_args(model: &str, effort: Option<Effort>) -> Vec<String> {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
-    // 考える量（T4-28）。
+    // 思考量（T4-28）。
     if let Some(effort) = effort {
         args.push("--effort".to_owned());
         args.push(effort.name().to_owned());
@@ -103,7 +103,7 @@ pub fn cli_args(model: &str, effort: Option<Effort>) -> Vec<String> {
     args
 }
 
-/// 送る中身の見せ方（クラウドへ送る前の確かめ）。
+/// 送信内容の見せ方（クラウドへ送る前の確認）。
 pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
     let cli = conn.cli.as_deref().unwrap_or(CLI_NAME);
     let args: Vec<String> = cli_args(&conn.model, conn.effort)
@@ -111,7 +111,7 @@ pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
         .map(|a| preview_arg(a))
         .collect();
     format!(
-        "{cli} {} --system-prompt-file （指示のファイル）\n（Claude Code の CLI のログインで、CLI に設定された行き先へ送ります。送ることの許可は {} のもの。max_tokens・温度・構造化出力は渡しません）\n\n【指示】\n{}\n\n【依頼（標準入力）】\n{}",
+        "{cli} {} --system-prompt-file （指示のファイル）\n（Claude Code の CLI のログインで、CLI に設定されたエンドポイントへ送ります。送ることの許可は {} のもの。max_tokens・温度・構造化出力は渡しません）\n\n【指示】\n{}\n\n【依頼（標準入力）】\n{}",
         args.join(" "),
         conn.endpoint,
         request.system.as_deref().unwrap_or("（なし）"),
@@ -199,7 +199,7 @@ impl Stream {
                 // `mcp_servers` で、フックは `--safe-mode` で止まる。
                 if let Some(key) = ["tools", "mcp_servers"].into_iter().find(|k| present(k)) {
                     return LineAction::Refuse(format!(
-                        "Claude Code の CLI が {key} を使える状態で始まったので、止めました（送る中身が見せたものと違いうるため）。CLI を新しくします（claude update）"
+                        "Claude Code の CLI が {key} を使える状態で始まったので、止めました（送信内容が見せたものと違いうるため）。CLI を更新します（claude update）"
                     ));
                 }
             }
@@ -296,7 +296,7 @@ impl Stream {
                 ))
             } else if detail.to_ascii_lowercase().contains("unknown option") {
                 AiError::Server(format!(
-                    "Claude Code の CLI が知らない引数がありました。CLI を新しくします（claude update）：{detail}"
+                    "Claude Code の CLI が知らない引数がありました。CLI を更新します（claude update）：{detail}"
                 ))
             } else {
                 login_or_server(format!(
@@ -370,7 +370,7 @@ impl Stream {
                 estimated: true,
             };
         }
-        // 考えた中身（`<think>`）を除く（今の呼び出しにそろえる）。
+        // 思考内容（`<think>`）を除く（今の呼び出しにそろえる）。
         let (text, thought) = strip_thinking(&self.out.text);
         self.out.text = text;
         self.out.thinking_chars = self.out.thinking_chars.saturating_add(thought);

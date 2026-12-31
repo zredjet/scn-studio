@@ -1,6 +1,6 @@
 //! カーソル位置から再生（`route`、T2-4、D055）：サンプルの各シーンのすべての命令について、開始シーンからの
 //! 最短経路と変数を求めたスナップショット（完了条件）。プレビューのランタイム（TS）のテスト
-//! （`app/test/route.test.ts`）が、このスナップショットの道を速送りして、同じ変数になることを確かめる。
+//! （`app/test/route.test.ts`）が、このスナップショットの経路を速送りして、同じ変数になることを確認する。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ fn sample(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// IR のすべての命令（文書の順。選択肢の中身と条件の枝の中も）と、そのシーンとファイル。
+/// IR のすべての命令（文書の順。選択肢の内容と条件の枝の中も）と、そのシーンとファイル。
 fn all_ops(ir: &Ir) -> Vec<(String, String, &Op)> {
     fn walk<'a>(ops: &'a [Op], scene: &str, file: &str, out: &mut Vec<(String, String, &'a Op)>) {
         for op in ops {
@@ -50,7 +50,7 @@ fn all_ops(ir: &Ir) -> Vec<(String, String, &Op)> {
     out
 }
 
-/// TS のテストが読む形（命令ごとの道）。
+/// TS のテストが読む形（命令ごとの経路）。
 #[derive(Serialize)]
 struct Case {
     /// 命令の種類（読みやすさのため）。
@@ -105,7 +105,7 @@ fn houkago() {
         s013a.route.variables.get("akari.好感度"),
         Some(&Value::Int(3))
     );
-    // 紬の好感度が0のまま s030 に着く道が無いので、s061（bad_end）には着けない。s060 には着ける。
+    // 紬の好感度が0のまま s030 に着く経路が無いので、s061（bad_end）には着けない。s060 には着ける。
     let reachable = |scene: &str| {
         cases
             .iter()
@@ -151,7 +151,7 @@ fn temp_project(name: &str, story: &str, variables: &str) -> PathBuf {
 }
 
 /// カーソルの位置から始める命令：見出しの行は最初の命令、空行は次の命令、選択肢の行はその `@選択`、
-/// `@else` の行はその中身、シーンの最後の命令より後ろやシーンの外は始められない。
+/// `@else` の行はその内容、シーンの最後の命令より後ろやシーンの外は始められない。
 #[test]
 fn targets() {
     let story = "地の文の前\n## a #s1\n\n地の文1。\n@選択 どうする\n- 行く\n  中の地の文。\n- 待つ -> s2\n@end\n@if flag.x\n地の文2。\n@else\n地の文3。\n@end\n\n## b #s2\n地の文4。\n";
@@ -193,7 +193,7 @@ fn targets() {
 
 /// 評価と実行の規則（プレビューと同じ）：割り算は0の向きへ切り捨て、宣言の無い変数は書かれるまで無い、
 /// 誤りのある `@設定` は書かない、宣言の型に合わない値は書かない、`@呼出` と `@戻る`、循環しても止まる、
-/// 選択肢の少ない道を選ぶ。
+/// 選択肢の少ない経路を選ぶ。
 #[test]
 fn evaluation() {
     let story = "## 始まり #s1\n\

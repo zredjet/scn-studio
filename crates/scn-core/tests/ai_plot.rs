@@ -1,6 +1,6 @@
 //! プロットとフローへの AI 支援（T3-10）：模擬のサーバーで、発散（提案ノードの採用でスタブと選択肢が書き足され、
 //! 出自が記録される）、生成（ルートの骨格のスタブが足され、人の行が変わらない）、レビュー（文脈にコアの計算結果が
-//! 入る）、同期（要約のずれが差分の形で出る）、問い返し（質問と分類案を読める）を確かめる。実際の LLM は呼ばない。
+//! 入る）、同期（要約のずれが差分の形で出る）、問い返し（質問と分類案を読める）を確認する。実際の LLM は呼ばない。
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,7 +17,7 @@ use scn_core::provenance::read_provenance;
 use scn_core::workspace::{PlotDraft, SynopsisWritten, Workspace};
 use scn_core::{Project, analyze, load_project};
 
-/// 1回だけ応答する模擬の OpenAI 互換サーバー。受け取った頼み（本文）を覚える。
+/// 1回だけ応答する模擬の OpenAI 互換サーバー。受け取った依頼（本文）を覚える。
 fn serve(body: &str) -> (String, Arc<Mutex<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -153,7 +153,7 @@ fn keeps_lines(before: &str, after: &str, except: &dyn Fn(&str, &str) -> bool) {
 }
 
 /// 発散：分岐案の応答を提案ノードとして読み、採用するとスタブ（`ai-draft`）と選択肢が書き足され、選択肢の行の
-/// 出自が `ai` と記録される。採用した後に検証する。採用できない案は断る。
+/// 出自が `ai` と記録される。採用した後に検証する。採用できない案は拒否する。
 #[test]
 fn branch_proposals_are_adopted() {
     let root = houkago_copy("branch");
@@ -279,7 +279,7 @@ summary: 紬と図書室で会う
     );
     assert!(after.contains(&option), "{after}");
 
-    // 採用できない案、もう使われたシーンIDのスタブは断る（書かない）。
+    // 採用できない案、もう使われたシーンIDのスタブは拒否する（書かない）。
     let refused = ws
         .adopt_branch(third, "branch_ideas", "test-model", &mut generator)
         .unwrap();
@@ -332,7 +332,7 @@ route: 紬
 @背景 図書室
 @選択 どうする
 - 約束する -> s071
-- 断る
+- 拒否する
   @設定 紬.好感度 -= 1
   -> s060
 @end
@@ -355,7 +355,7 @@ summary: 約束の日、紬が待っている
         [
             "@選択 どうする",
             "- 約束する -> s071",
-            "- 断る",
+            "- 拒否する",
             "  @設定 紬.好感度 -= 1",
             "  -> s060",
             "@end"
@@ -874,7 +874,7 @@ fn idea_request_defaults() {
     assert_eq!(found.len(), 2);
 }
 
-/// 前に作った作品に、組み込みのタスクの定義をひな形から足す（T4-29）。あれば断る。
+/// 前に作った作品に、組み込みのタスクの定義をひな形から足す（T4-29）。あれば拒否する。
 #[test]
 fn add_task_template_to_older_work() {
     let root = houkago_copy("template");
@@ -905,7 +905,7 @@ fn add_task_template_to_older_work() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// メモを足す途中で失敗したら、そこで止め、足した分と、わけを返す（T4-29。足した分を画面に出して二重に足さない）。
+/// メモを足す途中で失敗したら、そこで止め、追加した項目と、理由を返す（T4-29。追加した項目を画面に出して二重に足さない）。
 #[test]
 fn add_ai_ideas_stops_at_failure() {
     let root = houkago_copy("partial");
@@ -978,7 +978,7 @@ fn draft_plot_writes_empty_and_proposes_otherwise() {
     };
     assert_eq!(origin("plot/紬.md"), "ai");
 
-    // 本文がある（灯）ので案にする。提案の段階（箱からあらすじへ）はいつも案。
+    // 本文がある（灯）ので案にする。提案の段階（カードからあらすじへ）はいつも案。
     let proposed = ws
         .write_plot_draft(
             Some("灯"),
@@ -1009,7 +1009,7 @@ fn draft_plot_writes_empty_and_proposes_otherwise() {
         PlotDraft::Proposed { file: None, .. }
     ));
 
-    // 採用（人の操作）：本文を置き換え、出自を ai。見せた後に外で変わっていたら書かない。
+    // 採用（人の操作）：本文を置き換え、出自を ai。見せた後に外部で変わっていたら書かない。
     let adopted = ws
         .adopt_plot_draft(
             Some("灯"),
@@ -1040,7 +1040,7 @@ fn draft_plot_writes_empty_and_proposes_otherwise() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 箱からあらすじへ（T4-37）：提案の段階で実行でき、応答をあらすじとして読む。空の応答は読めなかった文にする。
+/// カードからあらすじへ（T4-37）：提案の段階で実行でき、応答をあらすじとして読む。空の応答は読めなかった文にする。
 #[test]
 fn plot_sync_reads_plot() {
     let root = houkago_copy("plot-sync");
@@ -1068,7 +1068,7 @@ fn plot_sync_reads_plot() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// あらすじから箱に割る（T4-37）：採用しなかった候補へのジャンプは除き、選択肢は行き先を除いて残す。
+/// あらすじをカードに分割する（T4-37）：採用しなかった候補へのジャンプは除き、選択肢は行き先を除いて残す。
 #[test]
 fn adopted_skeleton_drops_jumps_to_unadopted() {
     let scene = |id: &str, lines: &[&str]| ai::SkeletonScene {
@@ -1135,7 +1135,7 @@ fn draft_plot_fills_empty_synopsis_file() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 箱の案（T4-38）：対象のルートの列だけをプロットの並びに入れ、案を出す位置に印を付け、位置と数を依頼に書く。
+/// カード案（T4-38）：対象のルートの列だけをプロットの並びに入れ、案を出す位置にマークを付け、位置と数を依頼に書く。
 /// 応答から題名と要約を読む（複数行の要約は1行に、題名か要約の無い案は読まない）。
 #[test]
 fn plot_alternatives_mark_position_and_read_candidates() {
@@ -1165,7 +1165,7 @@ fn plot_alternatives_mark_position_and_read_candidates() {
         "```json\n{\"candidates\": [{\"title\": \"鍵を預ける\", \"summary\": \"灯が屋上の鍵を\\n主人公に預ける\", \"reason\": \"あらすじの残りの筋\"}, {\"title\": \"\", \"summary\": \"題名が無い\"}, {\"title\": \"夕立\", \"summary\": \"夕立の屋上で、二人が黙って雨宿りする\"}]}\n```",
     );
     assert!(
-        request.contains("案を出す位置：s021 の箱の直後"),
+        request.contains("案を出す位置：s021 のカードの直後"),
         "{request}"
     );
     assert!(request.contains("案の数：2"), "{request}");
@@ -1214,7 +1214,7 @@ fn plot_alternatives_mark_position_and_read_candidates() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// プロットの並び（T4-38）：差し替える箱と直前の印、ルートの無いシーンの列、まだ箱の無いルート、同じ列で回収が
+/// プロットの並び（T4-38）：差し替えるカードと直前のマーク、ルートの無いシーンの列、まだカードの無いルート、同じ列で回収が
 /// 仕込みより前の伏線。
 #[test]
 fn plot_order_marks_and_facts() {
@@ -1231,12 +1231,12 @@ fn plot_order_marks_and_facts() {
     );
     assert!(
         replace.contains(
-            "（出口：なし）\n   ★ 差し替える箱（この箱の代わりに入る筋の案を出す）\n3. s020"
+            "（出口：なし）\n   ★ 差し替えるカード（このカードの代わりに入る筋の案を出す）\n3. s020"
         ),
         "{replace}"
     );
     assert!(
-        replace.contains("箱 6（スタブ 2・AI下書き 1）、本文 109字"),
+        replace.contains("カード 6（スタブ 2・AI下書き 1）、本文 109字"),
         "{replace}"
     );
     let before = ai::plot_order_text(
@@ -1248,13 +1248,13 @@ fn plot_order_marks_and_facts() {
         }),
     );
     assert!(
-        before.contains("### 灯\n箱 6（スタブ 2・AI下書き 1）、本文 109字\n   ★ ここに入る筋の案を出す（s013a の直前）\n1. s013a"),
+        before.contains("### 灯\nカード 6（スタブ 2・AI下書き 1）、本文 109字\n   ★ ここに入る筋の案を出す（s013a の直前）\n1. s013a"),
         "{before}"
     );
     // 開始シーンのルート（共通）の列。伏線はこの列に無い。
     let common = ai::plot_order_text(&project, &ir, Some(Some("共通")), None);
     assert!(
-        common.contains("### 共通（開始シーンの列）\n箱 4"),
+        common.contains("### 共通（開始シーンの列）\nカード 4"),
         "{common}"
     );
     assert!(!common.contains("### 灯"), "{common}");
@@ -1262,11 +1262,14 @@ fn plot_order_marks_and_facts() {
     // 開始シーンにルートがあるので、ルートの無いシーンの列は「ルート未設定」（houkago には無い）。
     let none = ai::plot_order_text(&project, &ir, Some(None), None);
     assert!(
-        none.contains("### ルート未設定\n（まだ箱がありません）"),
+        none.contains("### ルート未設定\n（まだカードがありません）"),
         "{none}"
     );
     let empty = ai::plot_order_text(&project, &ir, Some(Some("湊")), None);
-    assert!(empty.contains("### 湊\n（まだ箱がありません）"), "{empty}");
+    assert!(
+        empty.contains("### 湊\n（まだカードがありません）"),
+        "{empty}"
+    );
     // 全部の列（開始シーンの列が先、ほかは本文に初めて現れた順）。
     let all = ai::plot_order_text(&project, &ir, None, None);
     let at = |s: &str| all.find(s).unwrap();
@@ -1301,7 +1304,7 @@ fn plot_order_marks_and_facts() {
     );
 }
 
-/// 箱の案を溝へ足す（T4-38）：位置とルートつきのスタブを `status: ai-draft` で書く。書く前に見せる行も同じ。
+/// カード案を挿入位置へ足す（T4-38）：位置とルートつきのスタブを `status: ai-draft` で書く。書く前に見せる行も同じ。
 #[test]
 fn candidate_becomes_ai_draft_stub() {
     let root = houkago_copy("candidate-stub");
@@ -1343,9 +1346,12 @@ fn candidate_becomes_ai_draft_stub() {
     let added = ir.scenes.iter().find(|s| s.id == "s021b").unwrap();
     assert!(added.is_stub);
     assert_eq!(added.meta.status.as_deref(), Some("ai-draft"));
-    // プロットの並びでは、本文の無い AI下書きを「AI下書き」に数え、スタブに数えない（内訳と行の札がそろう）。
+    // プロットの並びでは、本文の無い AI下書きを「AI下書き」に数え、スタブに数えない（内訳と行のラベルがそろう）。
     let order = ai::plot_order_text(ws.project(), &ir, Some(Some("灯")), None);
-    assert!(order.contains("箱 7（スタブ 2・AI下書き 2）"), "{order}");
+    assert!(
+        order.contains("カード 7（スタブ 2・AI下書き 2）"),
+        "{order}"
+    );
     assert!(
         order.contains("5. s021b「鍵を預ける」［AI下書き］灯が屋上の鍵を主人公に預ける"),
         "{order}"
@@ -1368,11 +1374,11 @@ fn plot_review_findings_point_to_scenes() {
         &project,
         &task,
         None,
-        "{\"scene\": \"s030\", \"severity\": \"warning\", \"message\": \"紬の列は箱が3つで、灯の半分しかない\"}\n{\"scene\": \"s999\", \"severity\": \"info\", \"message\": \"無い箱\"}",
+        "{\"scene\": \"s030\", \"severity\": \"warning\", \"message\": \"紬の列はカードが3つで、灯の半分しかない\"}\n{\"scene\": \"s999\", \"severity\": \"info\", \"message\": \"無いカード\"}",
     );
     assert!(request.contains("### 共通（開始シーンの列）"), "{request}");
     assert!(request.contains("### 灯"), "{request}");
-    assert!(request.contains("### 紬\\n箱"), "{request}");
+    assert!(request.contains("### 紬\\nカード"), "{request}");
     assert!(
         request.contains("### 伏線（仕込みと回収の、並びでの位置）"),
         "{request}"

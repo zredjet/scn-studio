@@ -1,10 +1,10 @@
-// 本文の検索と置換の欄（見本 02b-editor-source.html の findbar。T4-20、U9）：CodeMirror の検索の欄を自前にする。
+// 本文の検索と置換の欄（モック 02b-editor-source.html の findbar。T4-20、U9）：CodeMirror の検索の欄を自前にする。
 // 探す文字（件数「2 / 4」）・前へ・次へ・正規表現・大文字と小文字・語として・すべて選ぶ・本文だけ・探す範囲・閉じる、
 // 置き換える文字・置換・すべて置換、名前の変更（F2）への案内。置き換えは `@codemirror/search` のコマンドで行い、
 // 行IDにかかる変更は `lineid.ts` の `replaceFilter` が除く。変換中の Enter・Esc では動かない
 // （.claude/rules/frontend.md）。
 // 探す範囲（T4-22、N1）：このファイル・このシーン（問い合わせの `test` で今のシーンの範囲に絞る）・すべての章（この章は
-// 同じに光らせ、すべての章の一致は App が右の欄に並べる。`findContext` の `onFindAll`）。「本文だけ」は、コアの本文の
+// 同じに光らせ、すべての章の一致は App が右パネルに並べる。`findContext` の `onFindAll`）。「本文だけ」は、コアの本文の
 // 範囲（台詞と地の文）に入る一致だけ。範囲は App が `findContext` で渡す（エディタの位置）。
 
 import {
@@ -38,13 +38,13 @@ import { type FindSpec, insideRanges } from "./projectSearch.ts";
 /** 探す範囲。 */
 export type FindScope = "file" | "scene" | "chapters";
 
-/** 検索の欄が App へ知らせること（T4-22）。 */
+/** 検索の欄が App へ通知すること（T4-22）。 */
 export interface FindContext {
   /** すべての章を探す（null で探すのをやめる）。 */
   readonly onFindAll: (spec: FindSpec | null) => void;
   /** 本文の範囲が要る（「本文だけ」か「すべての章」を選んだ）。 */
   readonly onNeedRanges: () => void;
-  /** 検索の欄を閉じた（章の切り替えで開き直すときは知らせない）。 */
+  /** 検索の欄を閉じた（章の切り替えで開き直すときは通知しない）。 */
   readonly onClosed: () => void;
 }
 
@@ -92,7 +92,7 @@ export const findRanges = StateField.define<FindRanges>({
   },
 });
 
-/** 検索の欄を閉じたことを App へ知らせる（章の切り替えの `setState` では呼ばれない）。 */
+/** 検索の欄を閉じたことを App へ通知する（章の切り替えの `setState` では呼ばれない）。 */
 export const findPanelWatch = EditorView.updateListener.of((update) => {
   if (searchPanelOpen(update.startState) && !searchPanelOpen(update.state))
     update.state.facet(findContext).onClosed();
@@ -157,7 +157,7 @@ export interface MatchCount {
   readonly capped: boolean;
 }
 
-/** 一致を数える（問い合わせの `test`（執筆表示で行IDを除く）も当てる）。 */
+/** 一致を数える（問い合わせの `test`（執筆表示で行IDを除く）も適用する）。 */
 export function countMatches(
   state: EditorState,
   query: SearchQuery,
@@ -379,7 +379,7 @@ export function createFindPanel(view: EditorView): Panel {
 
   const pressed = (b: HTMLButtonElement) =>
     b.getAttribute("aria-pressed") === "true";
-  /** すべての章を探す頼み（すべての章でなければ、やめる）。 */
+  /** すべての章を探す依頼（すべての章でなければ、やめる）。 */
   const findAll = () => {
     const context = view.state.facet(findContext);
     context.onFindAll(
@@ -475,7 +475,7 @@ export function createFindPanel(view: EditorView): Panel {
   selectAll.addEventListener("click", () => selectMatches(view));
   prev.addEventListener("click", () => findPrevious(view));
   next.addEventListener("click", () => findNext(view));
-  // 閉じたことは `findPanelWatch` が App へ知らせる（すべての章の結果も消す。Esc がエディタにあっても同じ）。
+  // 閉じたことは `findPanelWatch` が App へ通知する（すべての章の結果も消す。Esc がエディタにあっても同じ）。
   const closePanel = () => {
     closeSearchPanel(view);
   };
@@ -507,7 +507,7 @@ export function createFindPanel(view: EditorView): Panel {
   });
   showCount(view.state);
   needRanges();
-  // 章を切り替えて開き直した欄は、覚えた範囲で光らせ直すだけ（すべての章は頼み直さない）。新しく開いた欄は、
+  // 章を切り替えて開き直した欄は、覚えた範囲で光らせ直すだけ（すべての章は再依頼しない）。新しく開いた欄は、
   // すべての章を覚えていれば探し直す（CodeMirror は作ったときの更新で `update` を呼ばないため）。
   if (
     !reopening.has(view) &&

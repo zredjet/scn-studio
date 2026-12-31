@@ -1,5 +1,5 @@
-// 本文の画面のシーン一覧の判断のテスト（T4-18、U14）：状態の印、絞り込み、章の名前、アウトラインの行番号、
-// シーンの範囲と右の欄の問題。
+// 本文の画面のシーン一覧の判断のテスト（T4-18、U14）：状態のマーク、絞り込み、章の名前、アウトラインの行番号、
+// シーンの範囲と右パネルの問題。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -33,7 +33,7 @@ function scene(
   };
 }
 
-test("状態の印：AI下書き・スタブ・執筆中・完成、ほかは下書き", () => {
+test("状態のマーク：AI下書き・スタブ・執筆中・完成、ほかは下書き", () => {
   assert.equal(sceneMark(scene("a", "a", { status: "ai-draft" })), "ai");
   assert.equal(
     sceneMark(scene("a", "a", { status: "ai-draft", is_stub: true })),
@@ -90,7 +90,7 @@ test("アウトラインの行番号は、バイト位置から数える（全�
   );
 });
 
-test("シーンの範囲と、右の欄の問題（シーンの中だけ、シーンの外ならファイル全体）", () => {
+test("シーンの範囲と、右パネルの問題（シーンの中だけ、シーンの外ならファイル全体）", () => {
   const scenes = [
     scene("s1", "一", { span: [10, 20] }),
     scene("s2", "二", { span: [100, 110] }),

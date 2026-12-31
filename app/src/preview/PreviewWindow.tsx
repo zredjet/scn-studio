@@ -1,9 +1,9 @@
 // プレビューの別ウィンドウ（T2-4、D055）：メインウィンドウと並べて使う。プレビューのデータは自分で取り、
 // メインウィンドウとは Tauri のイベントでつなぐ。
 //
-// - メインウィンドウから：再生の頼み（`preview-request`。開いたときの頼みは `take_preview_request`）、
+// - メインウィンドウから：再生の依頼（`preview-request`。開いたときの依頼は `take_preview_request`）、
 //   本文が変わった（`text-changed`。少し待ってからデータを取り直す）。
-// - メインウィンドウへ：プレビュー中の行（`preview-line`。エディタの印）、その行をエディタで見せる
+// - メインウィンドウへ：プレビュー中の行（`preview-line`。エディタのマーク）、その行をエディタで見せる
 //   （`preview-show-in-editor`）。
 
 import { useCallback, useEffect, useState } from "react";
@@ -38,7 +38,7 @@ export function PreviewWindow() {
   const [version, setVersion] = useState(0);
   const [theme, setTheme] = useState<ThemeChoice>(() => loadViewPrefs().theme);
 
-  // メインウィンドウでのテーマ切替（T5-08）を即座にプレビュー別窓へ同期する。
+  // メインウィンドウでのテーマ切替（T5-08）を即座にプレビュー別ウィンドウへ同期する。
   useEffect(() => observeTheme(theme), [theme]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -52,7 +52,7 @@ export function PreviewWindow() {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  /** 頼みを受けたら、データを取り直してから一緒に渡す（本文を直した直後の頼みが、古いデータで動かないように）。 */
+  /** 依頼を受けたら、データを取り直してから一緒に渡す（本文を直した直後の依頼が、古いデータで動かないように）。 */
   const accept = useCallback((r: PreviewRequest) => {
     previewData()
       .then((d) => {
@@ -63,7 +63,7 @@ export function PreviewWindow() {
       .catch((e: unknown) => setError(String(e)));
   }, []);
 
-  // 再生の頼み：開いたときの頼み（預けてある）と、開いた後の頼み（知らせ。預けたものも受け取って消す）。
+  // 再生の依頼：開いたときの依頼（預けてある）と、開いた後の依頼（通知。預けたものも受け取って消す）。
   // 受け取ると消えるので、描き直しの片付けで捨てない（開発の StrictMode では、副作用が2回動く）。
   useEffect(() => {
     void takePreviewRequest().then((r) => {

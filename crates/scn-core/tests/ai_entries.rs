@@ -1,4 +1,4 @@
-//! 設定の下書き（T4-5、D080）：足りない設定の求め方、文脈の節（設定DBの型・足りない設定）、応答の読み方、
+//! 設定の下書き（T4-5、D080）：不足している設定の求め方、文脈の節（設定DBの型・不足している設定）、応答の読み方、
 //! 新しいエントリ（`status: ai-draft`、型の順、出自）、今あるエントリの空欄と案、対象のエントリだけに書くこと、
 //! 模擬のサーバーでの実行。
 
@@ -59,7 +59,7 @@ fn project(name: &str) -> PathBuf {
     )
 }
 
-/// 足りない設定：本文の未登録の話者（回数）、企画書の主要キャラにあってエントリの無いキャラ、参照先の無い参照。
+/// 不足している設定：本文の未登録の話者（回数）、企画書の主要キャラにあってエントリの無いキャラ、参照先の無い参照。
 /// 今あるエントリの空いている項目。
 #[test]
 fn missing_entries_and_empty_fields() {
@@ -89,10 +89,10 @@ fn missing_entries_and_empty_fields() {
 }
 
 fn entries_task() -> &'static str {
-    "name: 設定の下書き\nlevel: generate\nmodel: local\ncontext: [concept, ideas, characters, terms, types, missing_entries]\noutput: entries\nprompt: 足りない設定を作る\n"
+    "name: 設定の下書き\nlevel: generate\nmodel: local\ncontext: [concept, ideas, characters, terms, types, missing_entries]\noutput: entries\nprompt: 不足している設定を作る\n"
 }
 
-/// 文脈の節：設定DBの型と足りない設定。文体（style.md）は要らない（本文を書かない生成）。
+/// 文脈の節：設定DBの型と不足している設定。文体（style.md）は要らない（本文を書かない生成）。
 #[test]
 fn context_sections() {
     let dir = project("context");
@@ -121,7 +121,7 @@ fn context_sections() {
         assembled.user
     );
     assert!(
-        assembled.user.contains("## 足りない設定"),
+        assembled.user.contains("## 不足している設定"),
         "{}",
         assembled.user
     );
@@ -162,7 +162,7 @@ const DRAFT: &str = r#"```json
 ]}
 ```"#;
 
-/// 応答の読み方：読まないもの（型の無い型、IDの形、同じIDの2つ目、型に無い項目、`status`、型に合わない値）は知らせる。
+/// 応答の読み方：読まないもの（型の無い型、IDの形、同じIDの2つ目、型に無い項目、`status`、型に合わない値）は通知する。
 #[test]
 fn parse_entries_draft() {
     let dir = project("parse");
@@ -295,7 +295,7 @@ fn write_only_target() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 模擬の OpenAI 互換サーバー：頼みを1つ受け取り、決めた本文をまとめて返す。
+/// 模擬の OpenAI 互換サーバー：依頼を1つ受け取り、決めた本文をまとめて返す。
 fn serve(body: &str) -> (String, Arc<Mutex<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -455,7 +455,7 @@ fn jsonl_payoff_and_overlap() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// エントリの案の採用（人の操作）：値を案で置き換え、出自 `ai`。外でその項目が変わっていれば書かない。
+/// エントリの案の採用（人の操作）：値を案で置き換え、出自 `ai`。外部でその項目が変わっていれば書かない。
 #[test]
 fn adopt_entry_proposal() {
     let dir = project("adopt");
@@ -485,7 +485,7 @@ fn adopt_entry_proposal() {
         read_provenance(&dir).unwrap().latest_fields()[&(AKARI, "first_person")].origin,
         AI
     );
-    // 外で一人称が変わっていた。
+    // 外部で一人称が変わっていた。
     let now = fs::read_to_string(dir.join(AKARI)).unwrap();
     fs::write(dir.join(AKARI), now.replace("あたし", "うち")).unwrap();
     let edit = ws

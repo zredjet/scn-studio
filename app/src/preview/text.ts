@@ -2,7 +2,7 @@
 // `{se}`、変数の埋め込み、複数行の台詞の改行）を、ページごとの部品にする。
 //
 // ページは `{p}` で改め、ウィンドウ（`lines` 行×`chars_per_line` 字）に収まらなければ、はみ出し（W203）と
-// 同じ数え方（全角1、半角0.5。ルビは親文字、傍点は中身、変数の埋め込みは0。話者名と括弧は数えない）で分ける。
+// 同じ数え方（全角1、半角0.5。ルビは親文字、傍点は内容、変数の埋め込みは0。話者名と括弧は数えない）で分ける。
 
 import type { IrInline } from "../core/ir.ts";
 import { evaluate, show, type Variables } from "./expr.ts";
@@ -31,7 +31,7 @@ export function charWidth(c: string): number {
   return 1;
 }
 
-/** 文中の記法を部品にする（変数の埋め込みは今の値で。読めなければ `{=式}` のまま見せて知らせる）。 */
+/** 文中の記法を部品にする（変数の埋め込みは今の値で。読めなければ `{=式}` のまま見せて通知する）。 */
 export function piecesOf(
   inlines: readonly IrInline[],
   vars: Variables,
@@ -66,7 +66,7 @@ export function piecesOf(
         pieces.push({ kind: "newline" });
         break;
       case "page_break":
-        // ページの区切りの印（負の秒数の待ち）。ページに分けるときに使う。
+        // ページの区切りのマーク（負の秒数の待ち）。ページに分けるときに使う。
         pieces.push({ kind: "wait", seconds: -1 });
         break;
       case "interpolation": {
@@ -165,11 +165,11 @@ function splitLine(line: Line, max: number): Line[] {
 }
 
 /**
- * 部品をページに分ける。数え方は W203 と同じ（`check::max_page_lines`）：`{p}`（`wait` の -1 秒の印）でページを
+ * 部品をページに分ける。数え方は W203 と同じ（`check::max_page_lines`）：`{p}`（`wait` の -1 秒のマーク）でページを
  * 改め、複数行の台詞の改行で行を改め、1行は幅（全角2・半角1）を `chars_per_line` の2倍で割って切り上げた
  * 行数と数える（空の行も1行）。各ページの最初と最後の空の行を1つずつ数えない（描かない。中の待ちや効果音は
  * 隣の行へ移す）。`lines` 行を超えるページは、行の単位で次のページへ送り（1行だけで超えれば、その行を文字で
- * 分け）、はみ出しとして知らせる。行の中の折り返しは、描くときにブラウザに任せる。
+ * 分け）、はみ出しとして通知する。行の中の折り返しは、描くときにブラウザに任せる。
  */
 export function paginate(
   pieces: readonly Piece[],

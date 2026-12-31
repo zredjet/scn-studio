@@ -2,9 +2,9 @@
 //!
 //! - 節は「上から下へ」の順に並べる：企画書、文体、ルート・章・シーンの要約、前のシーンまでの要約、キャラクター、
 //!   用語、変数、今のシーン。
-//! - 文脈の長さ（接続先の `context_tokens` から、返す分を除いた上限）に入らなければ、決めた順に削る
+//! - コンテキスト長（接続先の `context_tokens` から、出力トークンの上限を除いた上限）に入らなければ、決めた順に削る
 //!   （[`TRIM_ORDER`]）。今のシーンと依頼は削らない。生成と自律では文体（文体見本）を削らない。それでも入らなければ
-//!   実行せずに知らせる（`problem`）。
+//!   実行せずに通知する（`problem`）。
 //! - シーンの要約は `.cache/summaries.json` にシーンの本文のハッシュと一緒に置き、本文が変わったら使わない
 //!   （メタ情報の `summary`、無ければ題名にする）。
 
@@ -44,9 +44,9 @@ pub struct CachedSummary {
 /// 文脈に使う、本文以外のファイル。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextSources {
-    /// `concept.md` の中身。
+    /// `concept.md` の内容。
     pub concept: Option<String>,
-    /// `style.md` の中身。
+    /// `style.md` の内容。
     pub style: Option<String>,
     pub summaries: SummaryCache,
     /// アイデアメモ（T3-10。文脈の `ideas`）。
@@ -55,7 +55,7 @@ pub struct ContextSources {
     pub synopses: crate::synopsis::Synopses,
     /// 実制作ファイル（翻訳・行コメント・出自）の凍結スナップショット（T6-11・T6-12、D105）。
     pub production: super::production::ProductionSnapshot,
-    /// 読めなかったもの（知らせる文）。
+    /// 読めなかったもの（通知する文）。
     pub problems: Vec<String>,
 }
 
@@ -336,7 +336,7 @@ pub struct Section {
 pub struct Trimmed {
     pub item: &'static str,
     pub title: String,
-    /// 削った分のトークン数（見積もり）。
+    /// 削った部分のトークン数（見積もり）。
     pub tokens: u64,
     /// `removed`（節ごと）か `shortened`（キャラクターを一人称と口調メモだけにした）。
     pub how: &'static str,
@@ -399,17 +399,17 @@ impl AssembleOptions {
 pub struct Assembled {
     pub task: String,
     pub scene: Option<String>,
-    /// 接続先の文脈の長さ。
+    /// 接続先のコンテキスト長。
     pub context_tokens: u64,
-    /// 返す分の上限（`max_tokens`。[`TokenBudget::output`]。T4-10）。
+    /// 出力トークンの上限（`max_tokens`。[`TokenBudget::output`]。T4-10）。
     pub output_tokens: u64,
-    /// 文脈に使える上限（文脈の長さから返す分を除いたもの）。
+    /// 文脈に使える上限（コンテキスト長から出力トークンの上限を除いたもの）。
     pub limit: u64,
     /// 残した節（並べた順）。
     pub sections: Vec<Section>,
     /// 削った節（削った順）。
     pub trimmed: Vec<Trimmed>,
-    /// 知らせ（無い企画書、作り直す要約など）。
+    /// 通知（無い企画書、作り直す要約など）。
     pub notes: Vec<String>,
     pub system: String,
     pub user: String,
@@ -431,17 +431,17 @@ pub struct Assembled {
     pub problem: Option<String>,
 }
 
-/// 文脈の長さと返す分の上限（接続先の `context_tokens`・`output_tokens`。T4-10）。文脈の長さだけからも作れる
-/// （返す分は既定）。
+/// コンテキスト長と出力トークンの上限（接続先の `context_tokens`・`output_tokens`。T4-10）。コンテキスト長だけからも作れる
+/// （出力トークンの上限は既定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenBudget {
     pub context_tokens: u64,
-    /// 返す分の上限。無ければ [`default_output_tokens`]。
+    /// 出力トークンの上限。無ければ [`default_output_tokens`]。
     pub output_tokens: Option<u64>,
 }
 
 impl TokenBudget {
-    /// 返す分の上限。
+    /// 出力トークンの上限。
     pub fn output(&self) -> u64 {
         self.output_tokens
             .unwrap_or_else(|| default_output_tokens(self.context_tokens))
@@ -457,12 +457,12 @@ impl From<u64> for TokenBudget {
     }
 }
 
-/// 返す分の上限の既定：文脈の長さの4分の1、多くて4096。
+/// 出力トークンの上限の既定：コンテキスト長の4分の1、多くて4096。
 pub fn default_output_tokens(context_tokens: u64) -> u64 {
     (context_tokens / 4).min(4096)
 }
 
-/// 返す分の上限が既定のときの、文脈に使える上限：文脈の長さから、返す分（4分の1、多くて4096）を除く。
+/// 出力トークンの上限が既定のときの、文脈に使える上限：コンテキスト長から、出力トークンの上限（4分の1、多くて4096）を除く。
 pub fn context_limit(context_tokens: u64) -> u64 {
     context_tokens.saturating_sub(default_output_tokens(context_tokens))
 }
@@ -470,9 +470,9 @@ pub fn context_limit(context_tokens: u64) -> u64 {
 /// ルートの無いあらすじに付けるラベル（`plot_text` と `impact::resolve_synopsis` で共有する）。
 pub(super) const NO_ROUTE_LABEL: &str = "ルートの無いシーン";
 
-/// 削る順番。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`impact_scope` は1度目で一覧のみ、
+/// 削る優先順位。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`impact_scope` は1度目で一覧のみ、
 /// 2度目で最小見出しに短くし、節ごとは削らない（根拠ゼロのままスキャンしない。T4-41）。`style` は指摘と提案のタスクだけ。
-/// `plot_order`（プロットの並び。T4-38）は入れない：箱の数と順番はコアが計算したものだけを渡すので削らない（入らなけ
+/// `plot_order`（プロットの並び。T4-38）は入れない：カードの数と順番はコアが計算したものだけを渡すので削らない（入らなけ
 /// れば実行しない）。
 pub const TRIM_ORDER: [&str; 23] = [
     "scene_existing_translations",
@@ -497,7 +497,7 @@ pub const TRIM_ORDER: [&str; 23] = [
     "impact_scope",
     "missing_entries",
     "style",
-    // 今のシーンは削らない（印として置く）。
+    // 今のシーンは削らない（マークとして置く）。
     "scene",
 ];
 
@@ -590,7 +590,7 @@ fn output_instruction_structured(output: TaskOutput) -> &'static str {
         }
         TaskOutput::Diff => {
             "指定の JSON スキーマ（トップレベル proposals 配列：各要素 line・before・after・reason）に従って返してください。
-行IDのある行だけを対象にし（`^` は除く）、行IDは変えないでください。before と after は行頭の字下げと行末の ^行ID を除いた中身（段落頭の全角空白は含める）にし、行を分ける・消す・種類を変える案は出さないでください。案が無ければ proposals を空配列 [] にしてください。"
+行IDのある行だけを対象にし（`^` は除く）、行IDは変えないでください。before と after は行頭の字下げと行末の ^行ID を除いた内容（段落頭の全角空白は含める）にし、行を分ける・消す・種類を変える案は出さないでください。案が無ければ proposals を空配列 [] にしてください。"
         }
         TaskOutput::Concept => {
             "指定の JSON スキーマ（logline・theme・tone・volume・main_characters・endings・body）に従って返してください。
@@ -598,15 +598,15 @@ fn output_instruction_structured(output: TaskOutput) -> &'static str {
         }
         TaskOutput::Entries => {
             "指定の JSON スキーマ（トップレベル entries 配列：各要素 type・id・name・fields［{key, value} の配列］・body）に従って返してください。
-fields の key と value の型は「設定DBの型」に合わせ（参照は相手のID）、足りない設定のエントリや既存エントリの空いている項目だけを書きます。決めていない項目は含めず、該当が無ければ entries を空配列 [] にしてください。"
+fields の key と value の型は「設定DBの型」に合わせ（参照は相手のID）、不足している設定のエントリや既存エントリの空いている項目だけを書きます。決めていない項目は含めず、該当が無ければ entries を空配列 [] にしてください。"
         }
         TaskOutput::IdeaCandidates => {
             "指定の JSON スキーマ（トップレベル ideas 配列：各要素 title・body・tags）に従って返してください。
-頼まれた数だけ互いに違う方向の新しい候補にし（body は 2〜5 行）、タグは今あるメモのタグを優先してください。"
+依頼された数だけ互いに違う方向の新しい候補にし（body は 2〜5 行）、タグは今あるメモのタグを優先してください。"
         }
         TaskOutput::PlotCandidates => {
             "指定の JSON スキーマ（トップレベル candidates 配列：各要素 title・summary・reason）に従って返してください。
-頼まれた数だけ互いに違う筋にし、summary はメタ情報に書ける 1 行の筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。"
+依頼された数だけ互いに違う筋にし、summary はメタ情報に書ける 1 行の筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。"
         }
         TaskOutput::Ideas => {
             "指定の JSON スキーマ（トップレベル ideas 配列：各要素 file・status・tags・reason）に従って返してください。
@@ -679,7 +679,7 @@ fn output_instruction(output: TaskOutput) -> &'static str {
         TaskOutput::Diff => {
             "案は1行に1つの JSON で返してください：{\"line\": \"行ID（^ を除く）\", \"before\": \"今の文\", \"after\": \"案\", \"reason\": \"理由\"}。
 行IDのある行だけを対象にし、行IDは変えないでください。
-before と after は、行頭の字下げと行末の ^行ID を除いた行の中身にしてください（段落頭の全角空白は含めます）。行を分ける・消す・種類を変える案は出さないでください。"
+before と after は、行頭の字下げと行末の ^行ID を除いた行の内容にしてください（段落頭の全角空白は含めます）。行を分ける・消す・種類を変える案は出さないでください。"
         }
         TaskOutput::Proposals => {
             "提案ごとに `### 提案 1：案の名前` の見出しを置き、その下に .scn の形で、対象のシーンに足す選択肢を1つ（`- 表示文` の行と、その下に字下げした `@設定` の行と `-> 行き先`）書いてください。
@@ -695,19 +695,19 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
         }
         TaskOutput::Entries => {
             "設定DBのエントリの下書きを、1つの JSON で返してください：{\"entries\": [{\"type\": \"型ID\", \"id\": \"英数字と_のID\", \"name\": \"名前\", \"fields\": {\"項目のキー\": 値}, \"body\": \"本文（Markdown。人物像や説明）\"}]}。
-項目は「設定DBの型」に書かれたキーと型に合わせてください（参照は相手のIDを書きます）。足りない設定のエントリを作り、今あるエントリは空いている項目だけを書きます。決めていない項目は書かないでください。人が書いた項目は書き換えられず、案として人に見せます。"
+項目は「設定DBの型」に書かれたキーと型に合わせてください（参照は相手のIDを書きます）。不足している設定のエントリを作り、今あるエントリは空いている項目だけを書きます。決めていない項目は書かないでください。人が書いた項目は書き換えられず、案として人に見せます。"
         }
         TaskOutput::IdeaCandidates => {
             "アイデアの候補を、1つの JSON で返してください：{\"ideas\": [{\"title\": \"一言の題\", \"body\": \"メモの本文（2〜5行。何が起きるか、なぜ面白いか）\", \"tags\": [\"タグ\"]}]}。
-頼まれた数だけ、互いに違う方向の候補にしてください。企画書と今のメモと重ならない、新しいものにしてください。タグは今あるメモのタグを優先してください。"
+依頼された数だけ、互いに違う方向の候補にしてください。企画書と今のメモと重ならない、新しいものにしてください。タグは今あるメモのタグを優先してください。"
         }
         TaskOutput::Plot => {
             "対象のルートのあらすじ（散文の筋）の本文だけを、Markdown で返してください。見出しや前置き、説明は付けないでください。
 シーンの割り方（見出しやシーンID）は書かず、出来事の流れと人物の気持ちの動きを、時間の順に書きます。今のあらすじがあれば、それを直した全文を返します。"
         }
         TaskOutput::PlotCandidates => {
-            "箱の案を、1つの JSON で返してください：{\"candidates\": [{\"title\": \"箱（シーン）の題名\", \"summary\": \"筋を1行で（メタ情報の summary に書く）\", \"reason\": \"前後の箱とのつながり\"}]}。
-頼まれた数だけ、互いに違う筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。案は作者に見せ、作者が選んだものだけを使います。"
+            "カード案を、1つの JSON で返してください：{\"candidates\": [{\"title\": \"カード（シーン）の題名\", \"summary\": \"筋を1行で（メタ情報の summary に書く）\", \"reason\": \"前後のカードとのつながり\"}]}。
+依頼された数だけ、互いに違う筋にしてください。シーンIDや本文（台詞・地の文）は書かないでください。案は作者に見せ、作者が選んだものだけを使います。"
         }
         TaskOutput::Ideas => {
             "メモごとの分類案を、1行に1つの JSON で返してください：{\"file\": \"ideas/…（メモのファイル）\", \"status\": \"未整理か採用か保留か没\", \"tags\": [\"タグ\"], \"reason\": \"理由\"}。
@@ -726,7 +726,7 @@ before と after は、行頭の字下げと行末の ^行ID を除いた行の�
 見出し・メタ情報・行ID・前置き・解説は書かないでください。"
         }
         TaskOutput::ImpactFindings => {
-            "影響範囲スキャンの指摘を、1つの JSON で返してください：{\"findings\": [{\"target_kind\": \"scene|synopsis|character|relationship|foreshadow|entry\", \"target\": \"シーンID・あらすじファイル／ルート名・エントリのパスまたはID\", \"line\": \"該当する行ID（^ を除く。シーン内の特定行があるときだけ）\", \"severity\": \"error|warning|info\", \"message\": \"どの変更とどこが矛盾・食い違っているか\", \"suggestion\": \"整合を取るための直し方のヒント\"}]}。
+            "影響範囲スキャンの指摘を、1つの JSON で返してください：{\"findings\": [{\"target_kind\": \"scene|synopsis|character|relationship|foreshadow|entry\", \"target\": \"シーンID・あらすじファイル／ルート名・エントリのパスまたはID\", \"line\": \"該当する行ID（^ を除く。シーン内の特定行があるときだけ）\", \"severity\": \"error|warning|info\", \"message\": \"どの変更とどこが矛盾・食い違っているか\", \"suggestion\": \"整合を取るための修正方法のヒント\"}]}。
 文脈にある実在のシーン・行ID・あらすじ・エントリだけを対象にしてください。問題が無ければ {\"findings\": []} を返してください。"
         }
         TaskOutput::ContinuationCandidates => {
@@ -853,7 +853,7 @@ enum EntryShape<'a> {
     Fields(&'a [String]),
 }
 
-/// エントリの渡す部分（ラベルと中身）。
+/// エントリの渡す部分（ラベルと内容）。
 fn entry_parts(project: &Project, entry: &Entry, shape: &EntryShape<'_>) -> Vec<(String, String)> {
     let wanted = |key: &str| match shape {
         EntryShape::Full => true,
@@ -920,7 +920,7 @@ fn variable_line(project: &Project, key: &str) -> String {
     format!("- {key}（{}）{desc}", facts.join("、"))
 }
 
-/// 開始シーンから `scene` までの、シーンの辺の上の最短の道（`scene` を含まない）。着けなければ `None`。
+/// 開始シーンから `scene` までの、シーンの辺の上の最短の経路（`scene` を含まない）。着けなければ `None`。
 fn previous_scenes(ir: &Ir, scene: &str) -> Option<Vec<String>> {
     let start = ir
         .start_scene
@@ -994,7 +994,7 @@ impl Builder<'_> {
 
     /// あらすじの節（T4-36）：対象のルート（無ければ今のシーンのルート）のあらすじ。どちらも無ければ、すべての
     /// あらすじをプロット表示の列の順（開始シーンのルートが先、ほかは本文に初めて現れた順、シーンの無いルートは
-    /// ファイル名の順で後ろ）に。読み飛ばしたあらすじは知らせる。
+    /// ファイル名の順で後ろ）に。読み飛ばしたあらすじは通知する。
     fn plot_text(&mut self) -> Option<String> {
         let synopses = &self.sources.synopses;
         self.notes.extend(synopses.problems.iter().cloned());
@@ -1287,9 +1287,9 @@ impl Builder<'_> {
                 );
                 if text.is_none() {
                     self.notes
-                        .push("足りない設定も、空いている項目もありません".to_owned());
+                        .push("不足している設定も、空いている項目もありません".to_owned());
                 }
-                Some(section("missing_entries", "足りない設定", text?))
+                Some(section("missing_entries", "不足している設定", text?))
             }
             "ideas" => {
                 let text = super::plot::ideas_text(&self.sources.ideas);
@@ -1319,7 +1319,7 @@ impl Builder<'_> {
                 };
                 let Some(path) = previous_scenes(self.ir, scene) else {
                     self.notes.push(format!(
-                        "開始シーンから {scene} への道が見つからないので、前のシーンまでの要約を入れません"
+                        "開始シーンから {scene} への経路が見つからないので、前のシーンまでの要約を入れません"
                     ));
                     return None;
                 };
@@ -1336,7 +1336,7 @@ impl Builder<'_> {
                     "previous_summaries",
                     "前のシーンまでの要約",
                     format!(
-                        "## 前のシーンまでの要約（開始シーンからの道）\n\n{}",
+                        "## 前のシーンまでの要約（開始シーンからの経路）\n\n{}",
                         lines.join("\n")
                     ),
                 ))
@@ -1789,7 +1789,7 @@ fn assemble_inner(
     };
     if budget.output_tokens.is_some() && output_tokens >= context_tokens {
         out.problem = Some(format!(
-            "返す分の上限（{output_tokens}）が文脈の長さ（{context_tokens}）以上で、文脈に使える分が残りません。接続先の返す分の上限を減らすか、文脈の長さを増やします"
+            "出力トークンの上限（{output_tokens}）がコンテキスト長（{context_tokens}）以上で、文脈に使えるトークンが残りません。接続先の出力トークンの上限を減らすか、コンテキスト長を増やします"
         ));
         return (out, false);
     }
@@ -2030,7 +2030,7 @@ fn assemble_inner(
         });
     }
     // 長大シーンの翻訳・演技メモでは、他節を削っても予算超過する場合のみ `# 今のシーン` を
-    // 対象チャンク前後の窓へ短縮（さらに超過すれば省略。対象行一覧は `# 依頼` に保持済み。T6-11・T6-12）。
+    // 対象チャンク前後の範囲へ短縮（さらに超過すれば省略。対象行一覧は `# 依頼` に保持済み。T6-11・T6-12）。
     if measure(&sections) > limit
         && let Some(prod) = task.production_context.as_deref()
         && let Some(at) = sections.iter().position(|s| s.item == "scene")
@@ -2120,9 +2120,9 @@ fn assemble_inner(
         let style_kept = writes_body(task) && sections.iter().any(|s| s.item == "style");
         let impact_kept = sections.iter().any(|s| s.item == "impact_scope") && this.is_none();
         let entry_kept = sections.iter().any(|s| s.item == "target_entry") && this.is_none();
-        // 返す分の上限を減らせば本当に収まる場合だけ案内を添える（T4-10・T4-39）。
+        // 出力トークンの上限を減らせば本当に収まる場合だけ案内を添える（T4-10・T4-39）。
         let output_hint = if budget.output_tokens.is_some() && out.tokens < context_tokens {
-            format!("（返す分の上限 {output_tokens} を減らしても入ります）")
+            format!("（出力トークンの上限 {output_tokens} を減らしても入ります）")
         } else {
             String::new()
         };
@@ -2213,7 +2213,7 @@ fn parts_of(parts: &[(String, String)]) -> Vec<EntryPart> {
         .collect()
 }
 
-/// エントリ（`path` はプロジェクトの根からの相対パス）が、どのタスクにどの部分で渡るか。
+/// エントリ（`path` はプロジェクトのフォルダからの相対パス）が、どのタスクにどの部分で渡るか。
 pub fn entry_context(project: &Project, path: &str) -> Option<EntryContext> {
     let entry = project.bible.entries.iter().find(|e| e.path == path)?;
     let character = entry.type_id == project.bible.character_type();

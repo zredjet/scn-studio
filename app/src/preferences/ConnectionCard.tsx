@@ -81,7 +81,7 @@ export function ConnectionCard({
   onTest,
   onCancel,
 }: ConnectionCardProps) {
-  // 外部 CLI（Claude Code・Codex・AGY）の場所と、確かめた様子（T4-26、D094）。
+  // 外部 CLI（Claude Code・Codex・AGY）の場所と、確認した様子（T4-26、D094）。
   const [cli, setCli] = useState(c.cli ?? "");
   const [cliCheckRecord, setCliCheckRecord] = useState<CliCheckRecord | null>(
     null,
@@ -207,14 +207,14 @@ export function ConnectionCard({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const target = testTarget(c);
-  // 接続先の行き先・種類・呼び方が変わったら、入力中の未保存 API キーを別先へ誤保存しないよう消す（D093）。
+  // 接続先のエンドポイント・種類・呼び方が変わったら、入力中の未保存 API キーを別先へ誤保存しないよう消す（D093）。
   useEffect(() => {
     void c.endpoint;
     void c.provider;
     void c.via;
     setKey("");
   }, [c.endpoint, c.provider, c.via]);
-  // 送り先やクラウド確認・許可が変わったら、古い確認パネルを閉じる（D093）。
+  // 送信先やクラウド確認・許可が変わったら、古い確認パネルを閉じる（D093）。
   useEffect(() => {
     void target;
     void c.confirm_before_send;
@@ -222,7 +222,7 @@ export function ConnectionCard({
     void c.allowed;
     setConfirming(false);
   }, [target, c.confirm_before_send, c.cloud, c.allowed]);
-  /** 最後に保存を頼んだ上書きの値（接続先を取り直す前の比べ先）。 */
+  /** 最後に保存を依頼した上書きの値（接続先を取り直す前の比べ先）。 */
   const sent = useRef<OverrideValues | null>(null);
   // 接続先に入っているモデルの一覧（T4-23、N4）。URL が変わったら前の一覧は見せない。
   const [modelList, setModelList] = useState<ModelList | null>(null);
@@ -259,7 +259,7 @@ export function ConnectionCard({
     c.override_structured_output !== null ||
     c.effort !== null;
   // 欄を離れたとき（変換中でない Enter、選んだとき）に保存する（T4-12、Z1）。正しくない欄があれば保存せずに
-  // そう知らせる。ほかのボタン（接続を試す、上書きをやめる）を止めないよう、`busy` は立てない。
+  // そう通知する。ほかのボタン（接続を試す、上書きをやめる）を止めないよう、`busy` は立てない。
   const commit = (next: OverrideDraft = draft) => {
     const decision = overrideSave(c, next, sent.current);
     if (decision.kind === "invalid") {
@@ -411,14 +411,14 @@ export function ConnectionCard({
             </dd>
           </>
         )}
-        <dt>考える量</dt>
+        <dt>思考量</dt>
         <dd>
           <code>{effortLabel(c.effort)}</code>
           {c.effort !== null && (
             <span className="ai-note">この端末で上書き</span>
           )}
         </dd>
-        <dt>文脈の長さ</dt>
+        <dt>コンテキスト長</dt>
         <dd>
           <code>
             {c.context_tokens === null
@@ -433,7 +433,7 @@ export function ConnectionCard({
             </span>
           )}
         </dd>
-        <dt>返す分の上限</dt>
+        <dt>出力トークンの上限</dt>
         <dd>
           <code>
             {c.output_tokens === null
@@ -449,7 +449,7 @@ export function ConnectionCard({
           ) : (
             (!inheritsBudget || c.project_output_tokens === null) && (
               <span className="ai-note">
-                既定（文脈の長さの4分の1、多くて4,096）
+                既定（コンテキスト長の4分の1、多くて4,096）
               </span>
             )
           )}
@@ -576,14 +576,14 @@ export function ConnectionCard({
               act(
                 () => onAllow(endpoint, allowed),
                 allowed
-                  ? "この行き先へ送ることを許可しました"
+                  ? "このエンドポイントへ送ることを許可しました"
                   : "許可をやめました",
               );
             }}
           />
           <span>
-            この端末から、この行き先（<code>{c.endpoint}</code>
-            ）へ作品の中身を送ることを許可する（既定で有効）
+            この端末から、このエンドポイント（<code>{c.endpoint}</code>
+            ）へ作品の内容を送ることを許可する（既定で有効）
           </span>
         </label>
       )}
@@ -630,9 +630,9 @@ export function ConnectionCard({
         c.confirm_before_send &&
         missing === null &&
         c.test_preview !== null && (
-          <section className="ai-confirm" aria-label="送る中身の確認">
+          <section className="ai-confirm" aria-label="送信内容の確認">
             <p>
-              クラウドへ次の中身を送ります（作品の中身は入りません。キーは表示しません）。
+              クラウドへ次の内容を送ります（作品の内容は入りません。キーは表示しません）。
             </p>
             <pre className="ai-preview">{c.test_preview}</pre>
             <div className="ai-actions">
@@ -656,7 +656,7 @@ export function ConnectionCard({
         )}
       {!confirming && c.test_preview !== null && (
         <details className="ai-preview-details">
-          <summary>「接続を試す」で送る中身</summary>
+          <summary>「接続を試す」で送る内容</summary>
           <pre className="ai-preview">{c.test_preview}</pre>
         </details>
       )}

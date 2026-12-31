@@ -553,8 +553,8 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     let entries_bp = entries_asm
         .stable_prefix_bytes
         .expect("draft_entries has static prefix");
-    assert!(!entries_asm.user[..entries_bp].contains("## 足りない設定"));
-    assert!(entries_asm.user[entries_bp..].contains("## 足りない設定"));
+    assert!(!entries_asm.user[..entries_bp].contains("## 不足している設定"));
+    assert!(entries_asm.user[entries_bp..].contains("## 不足している設定"));
 
     // plot_alternatives の plot_order は動的サフィックス側（ブレークポイント後）に置かれる。
     let plot_alt = project
@@ -1798,7 +1798,7 @@ fn t6_03_entries_strict_array_legacy_object_null_duplicate_and_prompts() {
             .any(|n| n.contains("重なる") && n.contains("first_person")),
         "expected duplicate key note: {notes:?}"
     );
-    // 先頭が空値でもキー重複として 2 つ目を弾く（first-wins 一貫性）。
+    // 先頭が空値でもキー重複として 2 つ目を除外する（first-wins 一貫性）。
     let empty_dup = draft.entries.iter().find(|e| e.id == "empty_dup").unwrap();
     assert!(!empty_dup.fields.contains_key("first_person"));
     assert!(
@@ -2343,7 +2343,7 @@ fn t6_04_fail_closed_and_non_trigger_guards() {
     assert!(!out_domain.repair_attempted);
     assert_eq!(m_domain.requests().len(), 1);
 
-    // 4. 元の壊れた応答が予算に収まらない場合は黙って切り詰めず修復を見送る。
+    // 4. 元の壊れた応答が予算に収まらない場合は通知なしに切り詰めず修復を見送る。
     let huge_broken = format!("{{broken {}", "あ".repeat(12_000));
     let m_huge = MultiMock::start(vec![openai_ok(&huge_broken, 200, 1000)]);
     let mut c_huge = local_conn(Provider::OpenaiCompatible, m_huge.base_url.clone());
@@ -2462,7 +2462,7 @@ fn t6_04_auto_mode_unreadable_inspect_and_repaired_stage_skip_autowrite() {
     task.max_iterations = Some(2);
 
     // beats -> draft 成功 -> tone_check 壊れた応答 -> 修復も壊れた応答（fail-closed）-> setting_check は空配列。
-    // max_iterations == 2 でも点検不能の知らせで fix ループを回さず（全 5 呼び出しのまま）、
+    // max_iterations == 2 でも点検不能の通知で fix ループを回さず（全 5 呼び出しのまま）、
     // tone_check の読めなかった指摘が issues に明示記録され、消費トークンも合算される。
     let mock = MultiMock::start(vec![
         openai_ok("- 屋上で話す", 200, 20),
@@ -2490,7 +2490,7 @@ fn t6_04_auto_mode_unreadable_inspect_and_repaired_stage_skip_autowrite() {
         .unwrap()
         .to_owned();
     assert!(beats_sys.contains("各段階の依頼に従って"), "{beats_sys}");
-    // 読めなかった点検を黙って「問題なし」にしない。
+    // 読めなかった点検を通知なしに「問題なし」にしない。
     assert!(
         outcome.scenes[0]
             .issues

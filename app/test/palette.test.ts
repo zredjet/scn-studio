@@ -1,5 +1,5 @@
 // コマンドパレット（⌘K）で何でも探すテスト（T4-20）：種類ごとのまとめ方、件数の上限、`>` でコマンドだけ、
-// シーン・設定・素材の行の中身。
+// シーン・設定・素材の行の内容。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -103,7 +103,7 @@ test("種類ごとに、シーン・設定・素材・コマンドの順", () =>
   );
 });
 
-test("行の中身：シーンはID・ルートと章・AI下書きの札、設定は型、素材は種類と仮素材の札", () => {
+test("行の内容：シーンはID・ルートと章・AI下書きのラベル、設定は型、素材は種類と仮素材のラベル", () => {
   const [scenes, entries, assets, cmds] = findGroups(items, "屋上");
   const ai = scenes?.items[1];
   assert.equal(ai?.lead, "s021");

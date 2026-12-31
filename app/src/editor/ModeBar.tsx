@@ -1,4 +1,4 @@
-// 本文の作業領域の見出しの帯（docs/ui/decisions-v1.md の U13、見本 02-editor.html。T4-18）：章とシーンの道しるべ、
+// 本文の作業領域のヘッダーバー（docs/ui/decisions-v1.md の U13、モック 02-editor.html。T4-18）：章とシーンの道しるべ、
 // 表示の切り替え（執筆表示｜ソース表示）、検索と置換、表示のメニュー（集中モード・タイプライタースクロール・本文の書体）。
 
 import { type RefObject, useRef, useState } from "react";

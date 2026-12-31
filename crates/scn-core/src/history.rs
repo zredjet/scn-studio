@@ -208,7 +208,7 @@ pub fn extract_snapshot_from_idea(
     }
     let open_fence = format!("{}markdown", "`".repeat(fence_len));
 
-    // 外側コードブロックに対応する見出し＋開始フェンスを後ろから探す（中身の擬似見出しは外側より短いフェンスになるため
+    // 外側コードブロックに対応する見出し＋開始フェンスを後ろから探す（内容の擬似見出しは外側より短いフェンスになるため
     // 同じフェンス長の開始フェンスと直前の専用見出しの組は一意に定まる）。
     let mut open_idx = None;
     let mut no_trailing_nl = false;
@@ -435,10 +435,10 @@ pub fn diff_entry_fields(
     if has_unterminated_front(old_text) || has_unterminated_front(current_text) {
         return Err("フロントマター（---）が閉じていないため項目比較できません".to_owned());
     }
-    let old_fields =
-        front_fields(old_text).map_err(|e| format!("過去版のフロントマターを読めません：{e}"))?;
+    let old_fields = front_fields(old_text)
+        .map_err(|e| format!("過去のバージョンのフロントマターを読めません：{e}"))?;
     let cur_fields = front_fields(current_text)
-        .map_err(|e| format!("現在版のフロントマターを読めません：{e}"))?;
+        .map_err(|e| format!("現在のバージョンのフロントマターを読めません：{e}"))?;
 
     let type_def = if safe == CONCEPT_FILE {
         None

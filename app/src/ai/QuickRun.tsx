@@ -1,6 +1,6 @@
 // ほかの画面（フロー図、企画の画面）から1つのAIタスクを実行するボタン（T3-10、D071）。実行はAI実行の画面と
-// 同じく App が持つ（`TaskRunner`）。クラウドの接続先では、送る中身（節と見積もり）を見せて「送る」で送る
-// （コアは確かめた中身の要約値と同じときだけ送る）。
+// 同じく App が持つ（`TaskRunner`）。クラウドの接続先では、送信内容（節と見積もり）を見せて「送る」で送る
+// （コアは確認した内容の要約値と同じときだけ送る）。
 
 import { useEffect, useRef, useState } from "react";
 import type { AiPrepared } from "../core/types.ts";
@@ -33,9 +33,9 @@ interface Props {
   /** 対象のシーン（文脈に今のシーンを入れるタスク）。 */
   readonly scene: string | null;
   readonly label: string;
-  /** ほかの実行が走っているなど、押せないわけ。 */
+  /** ほかの実行が走っているなど、押せない理由。 */
   readonly disabledReason?: string | null;
-  /** 依頼の中身（方向性・対象など）が変わったら、下見したクラウド確認を捨てる（T4-39）。 */
+  /** 依頼の内容（方向性・対象など）が変わったら、事前確認したクラウド確認を捨てる（T4-39）。 */
   readonly requestKey?: string;
   /** この実行ボタンの発生元（通常実行と指摘・診断修正ドロワーの実行中表示を分離する。T6-06）。 */
   readonly origin?: RunOrigin;
@@ -83,7 +83,7 @@ export function QuickRun({
   const currentDestination = info?.connection?.destination ?? null;
   const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // タスク・シーン・接続先・実行条件（考える量等）・確認設定・依頼内容が変わったら、見た中身・進行中の下見・古い誤りを捨てる（D093・T4-39・T6-07）。
+  // タスク・シーン・接続先・実行条件（思考量等）・確認設定・依頼内容が変わったら、見た内容・進行中の事前確認・古い誤りを捨てる（D093・T4-39・T6-07）。
   useEffect(() => {
     void info?.task.id;
     void scene;
@@ -123,7 +123,7 @@ export function QuickRun({
     runner.connections !== undefined &&
     runner.connections.length > 0 &&
     runner.onChooseConnection !== undefined;
-  // 対象・接続先・実行条件・依頼内容が変わった後の見た中身は同期的に無効化する（1フレーム残り防止）。
+  // 対象・接続先・実行条件・依頼内容が変わった後の見た内容は同期的に無効化する（1フレーム残り防止）。
   const shown =
     prepared !== null &&
     prepared.requestKey === requestKey &&
@@ -255,7 +255,7 @@ export function QuickRun({
         <div className="ai-confirm">
           <p>
             クラウド（{shown.connection.name} · {shown.connection.model}
-            ）へ次の中身を送ります：
+            ）へ次の内容を送ります：
             {shown.assembled.sections.map((s) => s.title).join("、")}
           </p>
           {supportsJsonRepair(info.task.output) && (

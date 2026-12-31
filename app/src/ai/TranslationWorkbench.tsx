@@ -316,7 +316,7 @@ export function TranslationWorkbench({
     }
   }, [chapters, batchChapter]);
 
-  // 条件変更時に古い下見と明示行指定をリセット。
+  // 条件変更時に古い事前確認と明示行指定をリセット。
   const effectiveScene = selectedScene ?? scenes[0]?.id ?? null;
   const currentSceneObj = useMemo(
     () => scenes.find((s) => s.id === effectiveScene) ?? null,
@@ -1021,7 +1021,7 @@ export function TranslationWorkbench({
                     triggerSinglePrepare();
                   }}
                 >
-                  送る中身を見る
+                  送信内容を見る
                 </button>
                 {onLaunchCompare !== undefined && (
                   <button
@@ -1081,7 +1081,7 @@ export function TranslationWorkbench({
                 <strong>
                   {confirming
                     ? `クラウド（${shown.connection.name} · ${shown.connection.model}${sanitizeDestinationLabel(shown.connection.destination) !== "" ? ` · ${sanitizeDestinationLabel(shown.connection.destination)}` : ""}）へ翻訳依頼を送ります`
-                    : `送る中身（${shown.connection.name} · ${shown.connection.model}）`}
+                    : `送信内容（${shown.connection.name} · ${shown.connection.model}）`}
                 </strong>
               </p>
               {shown.production_meta != null && (

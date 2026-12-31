@@ -1,9 +1,9 @@
 // 打った後の入力補助（T1-8、D047）：括弧の補い、三点リーダとダッシュの正規化、段落頭の字下げ、
-// 補完の窓を開く。
+// 補完ウィンドウを開く。
 //
 // どれも、変換を確定した後か、変換を使わずに打った後、または Enter のときにだけ動く。変換中は何もしない
 // （.claude/rules/frontend.md）。正規化と字下げは `project.toml` の `[editor]` で入れたときだけ動く
-// （無ければ切。本文を黙って変えない）。
+// （無ければ切。本文を通知なしに変えない）。
 
 import { startCompletion } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
@@ -111,7 +111,7 @@ function closableBefore(after: string, brackets: readonly Bracket[]): boolean {
 
 /**
  * 正規化してよい位置か：本文（地の文、台詞、選択肢の表示文、`@選択` の問いかけ文）だけ。メタ情報、
- * `@raw` の中身、コメント、ほかのディレクティブ、見出しでは動かさない。行の中身が `-` だけ（メタ情報の
+ * `@raw` の内容、コメント、ほかのディレクティブ、見出しでは動かさない。行の内容が `-` だけ（メタ情報の
  * 区切り `---` を打っている途中）のときも動かさない（D047）。
  */
 export function normalizableAt(state: EditorState, pos: number): boolean {
@@ -137,7 +137,7 @@ export function normalizableAt(state: EditorState, pos: number): boolean {
 
 /**
  * 確定した文字（`[from, to)`）の後の入力補助（正規化と括弧の補い）を、1つの変更にする。変換中なら、
- * 何もしない（null）。`complete` は、補完の窓を開いてよいか。テストから直接使う。
+ * 何もしない（null）。`complete` は、補完ウィンドウを開いてよいか。テストから直接使う。
  */
 export function afterCommit(
   state: EditorState,
@@ -188,7 +188,7 @@ export function afterCommit(
 /**
  * Enter で行を離れるとき、その行が地の文で、段落頭に全角空白が無ければ足す変更（`indent_narration`）。
  * 足さないなら null。行頭の半角空白とタブ（整形用）の後ろに足す。`\` で始まる行には足さない
- * （`\` が行頭でなくなると、エスケープでなくなるため）。カーソルが中身の頭より前なら足さない
+ * （`\` が行頭でなくなると、エスケープでなくなるため）。カーソルが内容の頭より前なら足さない
  * （行の頭の Enter は、上に行を足す操作なので）。地の文かどうかは Lezer の構文木で見る（控えめに判断し、
  * 台詞の形の行には足さない）。
  */
@@ -251,7 +251,7 @@ export function deleteBracketPair(options: () => TypingOptions) {
   };
 }
 
-/** 確定の後の入力補助を行い、補完の窓を開く。変換中は何もしない。 */
+/** 確定の後の入力補助を行い、補完ウィンドウを開く。変換中は何もしない。 */
 export function runAfterCommit(
   view: EditorView,
   from: number,

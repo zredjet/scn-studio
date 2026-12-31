@@ -402,7 +402,7 @@ impl AppTranslateBatchHost<'_> {
         let sig = live_conn.execution_signature();
         if sig != self.expected_signature {
             return Err(ai::RunError::Unsupported(format!(
-                "一括翻訳の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
+                "一括翻訳の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確認してからやり直します",
                 live_conn.name,
                 live_conn.model_label()
             )));
@@ -774,7 +774,7 @@ pub(crate) fn ai_translate_batch_clear(
     Ok(())
 }
 
-/// チェックポイント内の指定行 ID の採用／却下状態を更新する（実行中は拒否・CAS 検証・全窓通知）。
+/// チェックポイント内の指定行 ID の採用／却下状態を更新する（実行中は拒否・CAS 検証・全ウィンドウ通知）。
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ai_translate_batch_mark(

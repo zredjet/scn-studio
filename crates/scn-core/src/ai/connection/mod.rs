@@ -36,11 +36,11 @@ pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 pub const ANTHROPIC: &str = "anthropic";
 /// `provider = "anthropic"` で `base_url` を書かないときの URL。
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
-/// 文脈の長さ（`context_tokens`）を書かないときの既定（OpenAI 互換。ローカルの LLM の短い文脈でも動くように）。
+/// コンテキスト長（`context_tokens`）を書かないときの既定（OpenAI 互換。ローカルの LLM の短い文脈でも動くように）。
 pub const DEFAULT_CONTEXT_TOKENS: u64 = 8192;
-/// 文脈の長さを書かないときの既定（Messages API）。
+/// コンテキスト長を書かないときの既定（Messages API）。
 pub const ANTHROPIC_CONTEXT_TOKENS: u64 = 200_000;
-/// 文脈の長さを書かないときの既定（外部 CLI：Claude Code・Codex・AGY。D094）。
+/// コンテキスト長を書かないときの既定（外部 CLI：Claude Code・Codex・AGY。D094）。
 pub const CLI_CONTEXT_TOKENS: u64 = 200_000;
 /// 既定の接続先の名前（設計検討書「接続」：既定はローカル）。
 pub const DEFAULT_CONNECTION: &str = "local";
@@ -76,7 +76,7 @@ impl Provider {
     }
 }
 
-/// 考える量（T4-28、D088）。送り方は接続先ごとに変わる（OpenAI 互換は `reasoning_effort`、Messages API は
+/// 思考量（T4-28、D088）。送り方は接続先ごとに変わる（OpenAI 互換は `reasoning_effort`、Messages API は
 /// `output_config.effort`、Claude Code は `--effort`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -137,7 +137,7 @@ impl ModelRole {
     }
 }
 
-/// 役割・比較スロットにおける考える量の上書き（非推論モデル向けに親接続先の `effort` を明示無効化できる。T6-07・T6-09、D104）。
+/// 役割・比較スロットにおける思考量の上書き（非推論モデル向けに親接続先の `effort` を明示無効化できる。T6-07・T6-09、D104）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffortOverride {
@@ -213,7 +213,7 @@ impl Via {
         !matches!(self, Self::Api)
     }
 
-    /// 設定・送り先で使う識別子。
+    /// 設定・送信先で使う識別子。
     pub fn name(self) -> &'static str {
         match self {
             Self::Api => "api",

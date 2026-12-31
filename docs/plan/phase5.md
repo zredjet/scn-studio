@@ -8,7 +8,7 @@
 
 ## 共通方針・制約
 
-1. **scn-studio の原則を守る**：テキストが正（重い独自 DB は持たない）、AI は共作者（人が書いた行・値を黙って上書きせず提案として出す）、ローカル LLM／クラウド API／外部 CLI（`claude`・`codex`・`agy`）の全対応、定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要（D093・D094）。
+1. **scn-studio の原則を守る**：テキストを正式なデータとする（重い独自 DB は持たない）、AI は共作者（人が書いた行・値を通知なしに上書きせず提案として出す）、ローカル LLM／クラウド API／外部 CLI（`claude`・`codex`・`agy`）の全対応、定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要（D093・D094）。
 2. **サンプル作品は一切変更しない**：`samples/houkago/` と `samples/amayadori/` には手を付けない。
 3. **計画と決定記録の整備**：各 Wave の着手前に詳細仕様と設計判断を整理し、合意後に `docs/decisions.md`（D097 以降）へ記録してから実装に入る。
 4. **検証とレビューの運用**：
@@ -50,7 +50,7 @@ Wave 3（長編・分岐の可視化）
   T5-14 キャラクター相関図（@xyflow/react 自動描画・設定DB双方向ジャンプ） [6]
         │
         ▼
-Wave 4（実制作・外部連携・別窓）
+Wave 4（実制作・外部連携・別ウィンドウ）
   T5-15 行コメント・多言語翻訳・収録ボイス再生・台本絞り込み [11 / X9, N7]
   T5-16 作品専用 MCP サーバー（scn mcp）＋ scn provenance --record [12 / X5, Y7]
   T5-17 AI パネルの別ウィンドウ切り出し [AI-4]
@@ -90,7 +90,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 
 1. **`app/src/App.tsx`（2,560 行 → 1,871 行、関連フックと共有ストアを分離）**
    - `app/src/app/useWorkspaceSession.ts`：作品を開く・作る・最近開いた作品・ファイル監視（`workspace-changed`）・章バッファ／保存／外部変更マージ・閉じる前の未保存確認
-   - `app/src/app/usePanelLayout.ts`：窓幅監視（`isNarrow`）・右パネル開閉／ドロワー・画面別リサイズ幅・AI フォーカスモード（T5-03 の土台）
+   - `app/src/app/usePanelLayout.ts`：ウィンドウ幅監視（`isNarrow`）・右パネル開閉／ドロワー・画面別リサイズ幅・AI フォーカスモード（T5-03 の土台）
    - `app/src/app/useGlobalShortcuts.ts`：グローバルキーボードショートカット（`⌘K`・`⌘P`・`⌘⇧F`・`⌥⌘B`・`⌥⌘A`・`⌘1〜9`・`⌘,`・`⌘O`・`⌘N`・IME 変換中ガード）
    - `app/src/app/EditorWorkspace.tsx`：本文画面（左 `SceneList`・中央 `ModeBar`/`ConflictBar`/`Editor`/`MergePanel`・右 `ContextPanel`）のレンダリング切り出し
    - `app/src/app/useCharacterDevStore.ts`（T5-04 で共有抽出）：設定DB と AI ワークベンチ間で共有するキャラ深掘り状態・採用キュー・Undo・差分
@@ -111,7 +111,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
    - `status.rs`（`ConnectionStatus`・`connection_statuses*`）
 4. **`app/src/preferences/PreferencesScreen.tsx`（1,237 行 → 353 行）**
    - `app/src/preferences/ConnectionCard.tsx`（接続先 1 件分の編集カード：API / 外部 CLI 切替、キーチェーン、CLI 確認・接続テスト）
-   - `app/src/preferences/ConnectionOverrideFields.tsx`（端末上書き詳細：接続の種類、URL、モデル一覧取得、文脈・出力上限、考える量、構造化出力）
+   - `app/src/preferences/ConnectionOverrideFields.tsx`（端末上書き詳細：接続の種類、URL、モデル一覧取得、文脈・出力上限、思考量、構造化出力）
    - `PreferencesScreen.tsx` 本体はページ構成・表示設定・作品設定・キー一覧と状態調停のみ（353 行）
 
 **完了条件**
@@ -157,7 +157,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 1. **右パネルのドラッグリサイズ ＋ 幅の記憶（AI-1）**
    - 共通コンテキスト・部品 `app/src/shell/PanelLayoutContext.tsx`（`<PanelResizeHandle />`・`<PanelWidthBar />`）と状態管理 `app/src/shell/layout.ts` 拡張を導入。
    - 対象：`CONTEXT_SCREENS` の全画面の `.ctx-column`。
-   - **リサイズハンドル**：`.ctx-column` 左端に `6px` 幅の操作帯（視覚的には `1px` 境界線、ホバー／ドラッグ時に `--accent` ハイライト、`role="separator"`・`aria-orientation="vertical"`・キーボード左右矢印 `±24px`、`Home`/`End` で標準／最大にも対応）。
+   - **リサイズハンドル**：`.ctx-column` 左端に `6px` 幅の操作バー（視覚的には `1px` 境界線、ホバー／ドラッグ時に `--accent` ハイライト、`role="separator"`・`aria-orientation="vertical"`・キーボード左右矢印 `±24px`、`Home`/`End` で標準／最大にも対応）。
    - **幅の範囲とクランプ**：最小 `300px`、最大は `min(ウィンドウ幅 × 0.65, ウィンドウ幅 - レール幅 - 左一覧幅 - 中央最小幅 340px)`。ウィンドウリサイズ時も安全にクランプし、中央ペインが潰れないようにする。
    - **記憶**：画面ごと（`Record<Screen, number>`）に `localStorage`（`scn-studio.panel-widths`）へ保存。
    - **CSS 変数**：`tokens.css` に `--ctx-width: var(--w-context);` を追加（`styles.test.ts` 準拠）し、`.app .ctx-column` の幅を `var(--ctx-width)` で制御。
@@ -168,7 +168,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
      - **ワイド**（作業領域の `62%`）
    - `.ctx-column` に `container-type: inline-size; container-name: ctx-panel;` を設定。
    - **`@container ctx-panel (min-width: 520px)` 以降の自動広幅化**：
-     - 複数案カード（`CharacterDevPanel` の案出し・`IdeaBrainstorm`・`PlotAiPanel` の箱の案）：2 列グリッド（`grid-template-columns: repeat(2, minmax(0, 1fr))`）
+     - 複数案カード（`CharacterDevPanel` の案出し・`IdeaBrainstorm`・`PlotAiPanel` のカード案）：2 列グリッド（`grid-template-columns: repeat(2, minmax(0, 1fr))`）
      - 変更前後の差分表示（`CharacterOverhaulTab`・`FieldProposals`・`ProposalPanel`・`SyncPanel`）：縦積みから「変更前（左）｜変更後（右）」の 2 カラム比較へ自動切替
      - `CharacterImpactTab` の影響サマリカード（4 列）と指摘カードのアクション配置・逆引きリストの横並び最適化
      - `720px` 以上では項目キー選択チップやフォーム上部コントロールの 2〜3 列配置を適用
@@ -192,7 +192,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 
 ### T5-04 「AI」画面（`AiScreen`）のワークベンチ化（AI-3）
 
-**目的**：現在の「AI」画面でキャラ深掘り・見直し・影響確認・プロット AI タスクを選んだときに「設定DB／プロット画面で実行してください」という案内止まり（`AiScreen.tsx:565-578`）になっている制約を解消し、広い中央領域で全種類の AI タスクをそのまま実行・比較・採用・Undo できる統合ワークベンチへ進化させる。
+**目的**：現在の「AI」画面でキャラ深掘り・見直し・影響確認・プロット AI タスクを選んだときに「設定DB／プロット画面で実行してください」という案内だけの状態（`AiScreen.tsx:565-578`）になっている制約を解消し、広い中央領域で全種類の AI タスクをそのまま実行・比較・採用・Undo できる統合ワークベンチへ進化させる。
 
 **設計**
 1. **対象セレクタバー（中央ワークベンチ上部）**
@@ -204,7 +204,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 2. **中央領域での直接実行・比較・採用（二重実装しない共有設計）**
    - 中央領域 `.ai-run-main` にも `container-type: inline-size; container-name: ctx-panel;` を付与し、T5-03 の Container Queries（2 列案カード・左右比較差分）をそのまま共有する。
    - **キャラ深掘り系タスク**：`CharacterDevPanel` を「単一サブタブ表示（タスクに連動）または 5 タブ切替」できる共有コンポーネントとして `AiScreen` へ組み込み、状態（`useAiAdapters`・採用・Undo・スナップショット・影響スキャン）を `BibleScreen` と同一ソースで共有する（`AiScreen` で採用した内容や Undo スタックが `BibleScreen` とも整合する）。
-   - **プロット AI 系タスク**：`PlotAiPanel` のセクション（あらすじ／箱割り／箱の案／点検／ネタ出し）を `AiScreen` の中央領域でそのまま実行・採用・差し替えできるように接続する。
+   - **プロット AI 系タスク**：`PlotAiPanel` のセクション（あらすじ／カードへの分割／カード案／点検／ネタ出し）を `AiScreen` の中央領域でそのまま実行・採用・差し替えできるように接続する。
    - **本文・企画・設定下書き・自律**：既存の実行・差分採用・フィールド採用・自律パネルも Container Queries で左右比較対応にし、1 画面で全 AI ワークフローが完結するようにする。
 3. **右カラム（「実行の設定」）の整理（D097 確定）**
    - 「実行の設定」は常設の右 300px カラムから外し、中央ヘッダ内の折りたたみ詳細へ移して、AI 画面を常に **2 カラム（左タスク一覧 ＋ 最大幅の中央ワークベンチ）** とする。`CONTEXT_SCREENS` からも `ai` を外し、中央ワークベンチを最大限広く使う。
@@ -220,7 +220,7 @@ Wave 0 は今後の Wave 1〜4 を小さな変更単位と快適な AI 駆動レ
 
 以下の 4 点はすべて推奨案で合意し、`docs/decisions.md`（D097）へ記録済み：
 
-1. **「AI フォーカス」モード**：ショートカットは `⌥⌘A`（`Alt-Mod-A`、右パネル開閉 `⌥⌘B` と対）。狭い窓（1280px 未満）でもドロワーにせず左一覧非表示の 2 ペイン（対象 40% ： AI パネル 60%）へ切り替え、`Esc`（IME 変換中・ダイアログ表示中を除く）／再クリック／画面遷移で復帰。
+1. **「AI フォーカス」モード**：ショートカットは `⌥⌘A`（`Alt-Mod-A`、右パネル開閉 `⌥⌘B` と対）。狭いウィンドウ（1280px 未満）でもドロワーにせず左一覧非表示の 2 ペイン（対象 40% ： AI パネル 60%）へ切り替え、`Esc`（IME 変換中・ダイアログ表示中を除く）／再クリック／画面遷移で復帰。
 2. **「AI」画面（`AiScreen`）の右カラム「実行の設定」**：ヘッダ内の折りたたみ詳細へ移し、AI 画面を常に **2 カラム（左タスク一覧 ＋ 最大幅の中央ワークベンチ）** にする。
 3. **補完の `scn-core` 一本化（T5-02 / X11）**：補完は現在行のカーソル前後文字列（`before` / `after`）のみを送る軽量 IPC（`editor_complete`）で 1〜2ms 応答と IME 安全性を両立。定義へ移動（`editor_definition`）のみ現在章の最新テキストと `PositionMap` 変換済み UTF-8 バイト位置を送る。
 4. **T5-01 巨大ファイル分割の対象範囲**：指定 4 ファイル（`App.tsx`・`lib.rs`・`connection.rs`・`PreferencesScreen.tsx`）に加え、1,385 行に肥大化している `app/src-tauri/src/ai.rs` も同時にモジュール分割する。
@@ -259,7 +259,7 @@ Wave 0 で整えた広幅右パネル・AI フォーカス・2 カラム統合�
 
 ### T5-05 影響確認（T4-41）の指摘カードから修正案生成へ直接接続（`[2]`）
 
-**目的**：影響範囲スキャン（`character_impact_scan`）が出した指摘カードから「直しに行く」手作業を減らし、指摘の対象種別に応じた修正案（シーン行差分 `diff`・他エントリ項目案 `field_candidates`・あらすじ案 `plot`）をカードから 1 クリック生成→比較→採用→Undo まで完結させる。
+**目的**：影響範囲スキャン（`character_impact_scan`）が出した指摘カードから「修正に進む」手作業を減らし、指摘の対象種別に応じた修正案（シーン行差分 `diff`・他エントリ項目案 `field_candidates`・あらすじ案 `plot`）をカードから 1 クリック生成→比較→採用→Undo まで完結させる。
 
 **設計**
 1. **3 ルートの修正案生成（`crates/scn-core`・`app/src-tauri`）**
@@ -391,7 +391,7 @@ Wave 2 では執筆時の目と手の快適さ・可視性・安全性を高め�
    - `gitops.rs` に安全な読み取りコマンドを追加：
      - `file_history(root, rel_path, limit)`：`git log -n <limit> --format=... -- <rel_path>`（`--` 分離・相対パス検証・パストラバーサル／シンボリックリンク脱出拒否）
      - `file_at_commit(root, rev, rel_path)`：コミットハッシュ（hex 検証）＋ `git show <rev>:<rel_path>`（改行や非 UTF-8 を安全処理）
-   - `history.rs` に設定DB退避スナップショット一覧の抽出（`ideas/*.md` のうちタグ「設定スナップショット」かつ対象パス・エントリに紐づくメモからスナップショット本文をパース）と、設定DBの項目単位差分（`EntryFieldDiff`）および本文の行ハンク差分（`LineHunk`：LCS ベースのコンテキストつき変更塊）を追加。
+   - `history.rs` に設定DB退避スナップショット一覧の抽出（`ideas/*.md` のうちタグ「設定スナップショット」かつ対象パス・エントリに紐づくメモからスナップショット本文をパース）と、設定DBの項目単位差分（`EntryFieldDiff`）および本文の行ハンク差分（`LineHunk`：LCS ベースのコンテキストつき変更ブロック）を追加。
    - Tauri IPC：`file_history(path, limit)`・`history_entry_diff(path, source)`（Git コミットまたはスナップショット ID → 項目単位の前後差分）・`restore_entry_fields_from_history(path, items, seen)`（既存の衝突検知＋人手出自での項目部分復元）・`history_story_diff(path, rev, current_text)`（現在エディタ本文とのハンク差分）。
 3. **履歴比較＆部分復元 UI（`app/src/history/HistoryModal.tsx`・`EditorWorkspace.tsx`・`BibleScreen.tsx`）**
    - **本文画面**：作業領域ヘッダに「履歴」ボタンを追加。モーダルで過去コミットを選び、変更ハンクごとに「過去（左）｜現在（右）」を並べてチェック選択 →「選んだ箇所を本文へ反映」（CodeMirror トランザクション経由でエディタバッファへ適用するため `⌘Z` で即 Undo 可能、未保存変更と安全に共存）。
@@ -412,8 +412,8 @@ Wave 2 では執筆時の目と手の快適さ・可視性・安全性を高め�
 **設計**
 1. **サムネイル一覧・立ち絵グリッド表示（`app/src/assets/AssetsScreen.tsx`・`app/src/assets/model.ts`・`app/src/styles/app.css`）**
    - 素材画面のツールバーに「一覧」／「サムネイル」表示切替を追加（背景・立ち絵・すべて・BGM・SE に対応）。
-   - 背景タブのサムネイル表示は 16:9 縮小カード（実ファイルは `assetUrl` で `loading="lazy"` 表示、仮素材／未登録はプレースホルダ矩形＋状態札）。
-   - 立ち絵の「キャラ×差分」マトリクスでも各マスに縮小立ち絵サムネイル（または仮素材札）を表示し、カード／マスをクリックで詳細選択・編集。
+   - 背景タブのサムネイル表示は 16:9 縮小カード（実ファイルは `assetUrl` で `loading="lazy"` 表示、仮素材／未登録はプレースホルダ矩形＋状態ラベル）。
+   - 立ち絵の「キャラ×差分」マトリクスでも各マスに縮小立ち絵サムネイル（または仮素材ラベル）を表示し、カード／マスをクリックで詳細選択・編集。
 2. **Tauri ネイティブ D&D 割り当て＋安全な外部ファイルコピー（`crates/scn-core/src/assets.rs`・`crates/scn-core/src/workspace.rs`・`app/src-tauri/src/settings.rs`・`app/src/assets/AssetsScreen.tsx`）**
    - `assets.rs` / `workspace.rs` に `import_and_assign_asset_file(item, source_path)` を追加：
       - 許可拡張子のみ受け入れ（背景・立ち絵：ラスター画像 `png`/`jpg`/`jpeg`/`webp`/`gif`/`avif`、BGM・SE：`ogg`/`mp3`/`wav`/`m4a`/`flac`/`opus`；大文字小文字無視。SVG・ディレクトリ・シンボリックリンク・256 MiB 超は拒否）。
@@ -461,7 +461,7 @@ Wave 3 では長編・多分岐作品の構造と人間関係を一望できる 
        - `Searcher` 実行器（状態上限 20,000・ステップ上限 100,000・再帰深さ 64 で安全に打ち切り）で、開始シーンから各エンディングおよび各ルートの代表到達シーン（ルート内最終到達シーン）への最短到達経路を探索・リプレイし、経路上のシーン列と全 `@設定` の変化履歴（シーン ID・題名・ファイル・スパン・変数キー・変更前後の値）＋最終値を算出。
        - 宣言済み変数メタ情報（型・初期値・`range`・`desc`）と併せて返す。
 2. **UI 統合（フロー画面 3 択切替：`グラフ｜プロット｜俯瞰`、`app/src/overview/`・`app/src/graph/SceneGraph.tsx`）**
-   - 左バー（9 画面・`⌘1〜⌘9`）は増やさず、`FlowView = "graph" | "plot" | "overview"` とし、フロー画面の見出し帯から 1 クリック（およびコマンドパレット `⌘K`）で開ける。
+   - 左バー（9 画面・`⌘1〜⌘9`）は増やさず、`FlowView = "graph" | "plot" | "overview"` とし、フロー画面のヘッダーバーから 1 クリック（およびコマンドパレット `⌘K`）で開ける。
    - 中央領域に 3 セクション切替タブまたはスクロール見出し（**出番マトリクス**／**伏線タイムライン**／**変数推移**）を配置：
      - **出番マトリクス**：ルートフィルタ・0 出番キャラ非表示トグル・ヒートマップ色（`tokens.css` 準拠のアクセント透過段階）。セル選択で右パネルに該当章の登場シーン一覧と本文ジャンプ・キャラ設定ジャンプを表示。
      - **伏線タイムライン**：状態フィルタ（すべて／要確認／未回収／回収済）＋キャラ絞り込み。各行に仕込みピン（●）→回収ピン（◆）と接続線を表示し、ピンクリックで該当シーンへ、行タイトルで設定DBへジャンプ。
@@ -489,7 +489,7 @@ Wave 3 では長編・多分岐作品の構造と人間関係を一望できる 
        - `kind: "co_appearance"`（点線・既定オフのトグル）：同一シーンで共に話者または `@立ち絵` として登場したキャラペアの共演シーン数と代表シーン一覧を集計。
      - `relationship` 型の有無・型 ID（`relationship_type_exists`）と標準 `kind` 選択肢一覧を併せて返す。
 2. **UI 統合（設定DB画面 2 択切替：`一覧・フォーム｜相関図`、`app/src/relations/`・`app/src/bible/BibleScreen.tsx`）**
-   - 設定DB画面の見出し帯に「一覧・フォーム」／「相関図」切替を配置（コマンドパレット `⌘K` からも直接開ける）。
+   - 設定DB画面のヘッダーバーに「一覧・フォーム」／「相関図」切替を配置（コマンドパレット `⌘K` からも直接開ける）。
    - `@xyflow/react` による相関図キャンバス（ライト／セピア／ダーク全テーマ対応・`data-theme` 監視で矢印マーカー色追従）：
      - 同一ペア間の複数・双方向エッジはベジェ曲率オフセットで重なりを回避。
      - ツールバー：関係の種類（`kind`）フィルタ・参照エッジ（点線）切替・共演エッジ（点線）切替・名前検索ハイライト・「＋ 関係を追加」・「自動整列」（円形／接続次数順クラスタ配置で `layout.json` の `relation` を更新）・拡大率コントロール。
@@ -516,7 +516,7 @@ Wave 3 では長編・多分岐作品の構造と人間関係を一望できる 
 
 ---
 
-## Wave 4 詳細仕様（実制作・外部連携・別窓：`T5-15`〜`T5-17`・D101）
+## Wave 4 詳細仕様（実制作・外部連携・別ウィンドウ：`T5-15`〜`T5-17`・D101）
 
 Wave 4 では収録・ローカライズの実制作機能（T5-15）、外部 AI エージェント連携の MCP サーバーと設定項目出自記録 CLI（T5-16）、および AI ワークベンチの別ウィンドウ切り出し（T5-17）を実装し、フェーズ5（Wave 0〜4）を完結させる。
 
@@ -527,7 +527,7 @@ Wave 4 では収録・ローカライズの実制作機能（T5-15）、外部 A
 **設計**
 1. **行IDベース行コメント（`crates/scn-core/src/comments.rs`、`notes/comments.yaml`）**
    - 置き場所：`notes/comments.yaml`（YAML マップ：行ID → `{ text, kind?, updated_at? }`。`kind` は任意の短い分類、例：`演出`・`収録`・`メモ`）。存在しない場合は空として扱う。
-   - コア API：`read_comments(root)`・`write_comment(root, line_id, text, kind)`（空文字指定時はその行IDのエントリを削除）・`remove_comment(root, line_id)`。書き込み時は必ずパス境界検証（`ensure_inside_root`）・ソート済みキー・アトミック書き換え（`write_source`）を行い、壊れた YAML がある場合は黙って上書きせずエラーを返す。
+   - コア API：`read_comments(root)`・`write_comment(root, line_id, text, kind)`（空文字指定時はその行IDのエントリを削除）・`remove_comment(root, line_id)`。書き込み時は必ずパス境界検証（`ensure_inside_root`）・ソート済みキー・アトミック書き換え（`write_source`）を行い、壊れた YAML がある場合は通知なしに上書きせずエラーを返す。
    - UI：本文エディタの行マーク（コメント有無の視覚表示）＋右パネル「このシーン」内の「行メモ・翻訳・ボイス」セクション（カーソル行または選択行の行IDに対してコメント閲覧・編集・削除。行ID未付与の未保存行では「保存して行IDを付けてからメモを追加」と案内）。
 2. **多言語翻訳（`crates/scn-core/src/i18n.rs`、`i18n/<lang>.yaml`）**
    - 置き場所：`i18n/<lang>.yaml`（`<lang>` は `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$` に厳密検証、例：`en`・`zh-CN`・`ko`）。フラットな YAML マップ（行ID → 訳文文字列。`text` と `source_hash?` あるいはシンプルに `line_id: "訳文"` の文字列マップ。可読性・手編集のしやすさを最優先し、文字列値に加えて将来の `{ text, source_hash }` 形式も読み込み互換とする）。
@@ -602,7 +602,7 @@ Wave 4 では収録・ローカライズの実制作機能（T5-15）、外部 A
 **設計**
 1. **Tauri マルチウィンドウ管理（`app/src-tauri/src/{state,export,lib}.rs`）**
    - `state.rs` に `pub const AI_WINDOW: &str = "ai";` と `ai_context: Mutex<Option<Value>>`（メイン画面の最新コンテキスト：現在画面・作品ルート・シーンID・設定DBエントリパス・ルート名・バージョン番号等）を追加。
-   - `lib.rs` の `.on_window_event` で `AI_WINDOW` 破棄時にメインウィンドウへ `ai-window-closed` を通知、メインウィンドウ破棄時は既存の `exit(0)` で全別窓ごと終了。
+   - `lib.rs` の `.on_window_event` で `AI_WINDOW` 破棄時にメインウィンドウへ `ai-window-closed` を通知、メインウィンドウ破棄時は既存の `exit(0)` で全別ウィンドウごと終了。
    - 新規 Tauri コマンド：
      - `open_ai_window(context)`：すでに `ai` ウィンドウがあればフォーカス＋`ai-context-sync` イベント送信、無ければ `WebviewWindowBuilder::new(&app, AI_WINDOW, ...)` で独立ウィンドウ（`1040×760`、最小 `720×520`、タイトル「AI ワークスペース — scn-studio」）を作成。
      - `take_ai_context()`：別ウィンドウ起動時に預けた最新コンテキストを取得。

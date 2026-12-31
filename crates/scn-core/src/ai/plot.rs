@@ -38,7 +38,7 @@ fn heading_of(line: &str) -> Option<(String, Option<String>)> {
     }
 }
 
-/// コードブロックがあれば、すべてのブロックの中身と、ブロックの外の `keep` に合う行（案ごとの見出しなど）。
+/// コードブロックがあれば、すべてのブロックの内容と、ブロックの外の `keep` に合う行（案ごとの見出しなど）。
 /// 無ければ全体。
 fn fenced_or_all<'a>(text: &'a str, keep: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
     let lines: Vec<&str> = text.lines().collect();
@@ -109,7 +109,7 @@ pub struct BranchProposal {
     /// 足すスタブのシーン。
     pub stubs: Vec<StubPlan>,
     pub reason: Option<String>,
-    /// 採用できないわけ（無ければ採用できる）。
+    /// 採用できない理由（無ければ採用できる）。
     pub problems: Vec<String>,
 }
 
@@ -326,7 +326,7 @@ fn is_skeleton_line(t: &str) -> bool {
 
 /// ルートの骨格の応答（生成の段階で、文脈に今のシーンの無いタスク）から、スタブのシーンを読む。コードブロックが
 /// あればその中だけ。見出しとメタ情報の `summary`・`route`、流れの行だけを読み、本文・演出・コメント・行IDの
-/// 付いた行は読まない。シーンIDの無い見出しのシーンは読まずに知らせる。
+/// 付いた行は読まない。シーンIDの無い見出しのシーンは読まずに通知する。
 pub fn parse_skeleton(text: &str) -> (Vec<SkeletonScene>, Vec<String>) {
     let mut scenes: Vec<SkeletonScene> = Vec::new();
     let mut unread = Vec::new();
@@ -442,29 +442,29 @@ pub fn with_route(task: &AiTask, route: &str) -> AiTask {
 
 // ---- あらすじ（T4-37） ----
 
-/// あらすじと箱の案の頼み（アプリはタスクの実行の `route` の引数に JSON で渡す）：対象のルート（`None` はルートの
-/// 無いシーンの列）と方向性。箱の案（T4-38）では、案を出す位置と数も。
+/// あらすじとカード案の依頼（アプリはタスクの実行の `route` の引数に JSON で渡す）：対象のルート（`None` はルートの
+/// 無いシーンの列）と方向性。カード案（T4-38）では、案を出す位置と数も。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct PlotRequest {
     #[serde(default)]
     pub route: Option<String>,
     #[serde(default)]
     pub direction: String,
-    /// 案を出す位置（箱の案だけ）。
+    /// 案を出す位置（カード案だけ）。
     #[serde(default)]
     pub at: Option<PlotAt>,
-    /// 案の数（箱の案だけ。1〜[`MAX_PLOT_CANDIDATES`]。0 や書かなければ [`DEFAULT_PLOT_CANDIDATES`]）。
+    /// 案の数（カード案だけ。1〜[`MAX_PLOT_CANDIDATES`]。0 や書かなければ [`DEFAULT_PLOT_CANDIDATES`]）。
     #[serde(default)]
     pub count: u32,
 }
 
-/// 1回に頼める箱の案の数の上限（T4-38）。
+/// 1回に依頼できるカード案の数の上限（T4-38）。
 pub const MAX_PLOT_CANDIDATES: u32 = 5;
-/// 箱の案の数を書かなかったときの数。
+/// カード案の数を書かなかったときの数。
 pub const DEFAULT_PLOT_CANDIDATES: u32 = 3;
 
 impl PlotRequest {
-    /// 頼む案の数（1〜上限に収める）。
+    /// 依頼する案の数（1〜上限に収める）。
     pub fn count(&self) -> u32 {
         match self.count {
             0 => DEFAULT_PLOT_CANDIDATES,
@@ -473,15 +473,15 @@ impl PlotRequest {
     }
 }
 
-/// 箱の案を出す位置（プロット表示で選んだカードと、その前後。T4-38）。
+/// カード案を出す位置（プロット表示で選んだカードと、その前後。T4-38）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlotAt {
-    /// この箱の代わりに入る筋（要約の案）。
+    /// このカードの代わりに入る筋（要約の案）。
     Replace { scene: String },
-    /// この箱の直前に入る筋。
+    /// このカードの直前に入る筋。
     Before { scene: String },
-    /// この箱の直後に入る筋。
+    /// このカードの直後に入る筋。
     After { scene: String },
 }
 
@@ -497,17 +497,21 @@ impl PlotAt {
     fn describe(&self) -> String {
         match self {
             Self::Replace { scene } => {
-                format!("{scene} の箱の差し替え（この箱の代わりに入る筋。プロットの並びの ★）")
+                format!(
+                    "{scene} のカードの差し替え（このカードの代わりに入る筋。プロットの並びの ★）"
+                )
             }
             Self::Before { scene } => {
-                format!("{scene} の箱の直前に入る筋（プロットの並びの ★）")
+                format!("{scene} のカードの直前に入る筋（プロットの並びの ★）")
             }
-            Self::After { scene } => format!("{scene} の箱の直後に入る筋（プロットの並びの ★）"),
+            Self::After { scene } => {
+                format!("{scene} のカードの直後に入る筋（プロットの並びの ★）")
+            }
         }
     }
 }
 
-/// あらすじと箱の案の依頼に、対象のルートと方向性（箱の案では位置と数）を書き足したタスク（文脈の `plot` と
+/// あらすじとカード案の依頼に、対象のルートと方向性（カード案では位置と数）を書き足したタスク（文脈の `plot` と
 /// `plot_order` もそのルートのものにする）。
 pub fn with_plot_request(task: &AiTask, request: &PlotRequest) -> AiTask {
     let mut t = task.clone();
@@ -595,9 +599,9 @@ pub fn adopted_skeleton(
         .collect()
 }
 
-// ---- 箱の案とプロットの並び（T4-38） ----
+// ---- カード案とプロットの並び（T4-38） ----
 
-/// 箱の案（題名と要約）。
+/// カード案（題名と要約）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlotCandidate {
     pub title: String,
@@ -628,13 +632,13 @@ fn plot_candidate_of(value: &Value) -> Option<PlotCandidate> {
     })
 }
 
-/// 箱の案の応答を読む（`{"candidates": [...]}`、配列、1行に1つの JSON のどれでも）。読めなかった行も返す。
+/// カード案の応答を読む（`{"candidates": [...]}`、配列、1行に1つの JSON のどれでも）。読めなかった行も返す。
 pub fn parse_plot_candidates(text: &str) -> (Vec<PlotCandidate>, Vec<String>) {
     let (found, unread, _) = parse_plot_candidates_report(text);
     (found, unread)
 }
 
-/// 箱の案のパースと [`ParseKind`] を返す（T6-04、D102）。
+/// カード案のパースと [`ParseKind`] を返す（T6-04、D102）。
 pub(super) fn parse_plot_candidates_report(
     text: &str,
 ) -> (Vec<PlotCandidate>, Vec<String>, ParseKind) {
@@ -650,7 +654,7 @@ fn column_label(route: Option<&str>, start_route: Option<Option<&str>>) -> Strin
     }
 }
 
-/// カードの状態の印（プロット表示と同じ。`ai-draft`、本文の無いシーン、`writing`、`done`、ほかは下書き）。
+/// カードの状態のマーク（プロット表示と同じ。`ai-draft`、本文の無いシーン、`writing`、`done`、ほかは下書き）。
 fn mark_label(scene: &crate::ir::IrScene) -> &'static str {
     match scene.meta.status.as_deref() {
         Some("ai-draft") => "AI下書き",
@@ -676,10 +680,10 @@ fn foreshadow_scenes(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-/// プロットの並び（文脈の `plot_order`。T4-38）：プロット表示の列（ルート）ごとに、箱（シーン）の並び（章の順、
-/// その中はファイルの順）と、状態・字数・要約・出口、箱の数と分量。伏線の仕込みと回収の、並びでの位置。どれも
+/// プロットの並び（文脈の `plot_order`。T4-38）：プロット表示の列（ルート）ごとに、カード（シーン）の並び（章の順、
+/// その中はファイルの順）と、状態・字数・要約・出口、カードの数と分量。伏線の仕込みと回収の、並びでの位置。どれも
 /// コアが計算したもの。`target` があればその列だけ（`Some(None)` はルートの無いシーンの列）、`at` があれば案を
-/// 出す位置に印（★）を付ける。
+/// 出す位置にマーク（★）を付ける。
 pub fn plot_order_text(
     project: &Project,
     ir: &Ir,
@@ -723,7 +727,7 @@ pub fn plot_order_text(
         Some((route, n + 1))
     };
     let mut out = String::from(
-        "## プロットの並び（ツールが計算したもの。列はルート、上から章の順、章の中はファイルの順。箱の数・順番・字数はこれを正とします）\n",
+        "## プロットの並び（ツールが計算したもの。列はルート、上から章の順、章の中はファイルの順。カードの数・順番・字数はこれを正とします）\n",
     );
     for route in &shown {
         let label = column_label(*route, start_route);
@@ -742,10 +746,10 @@ pub fn plot_order_text(
             }
         ));
         if scenes.is_empty() {
-            out.push_str("（まだ箱がありません）\n");
+            out.push_str("（まだカードがありません）\n");
             continue;
         }
-        // 内訳は行の札と同じ決め方で数える（本文の無い AI下書きは「AI下書き」に数え、スタブに数えない）。
+        // 内訳は行のラベルと同じ決め方で数える（本文の無い AI下書きは「AI下書き」に数え、スタブに数えない）。
         let stubs = scenes.iter().filter(|s| mark_label(s) == "スタブ").count();
         let drafts = scenes
             .iter()
@@ -756,7 +760,7 @@ pub fn plot_order_text(
             .map(|s| crate::assist::scene_chars(&s.ops))
             .sum();
         out.push_str(&format!(
-            "箱 {}（スタブ {stubs}・AI下書き {drafts}）、本文 {chars}字\n",
+            "カード {}（スタブ {stubs}・AI下書き {drafts}）、本文 {chars}字\n",
             scenes.len()
         ));
         for (i, scene) in scenes.iter().enumerate() {
@@ -823,7 +827,7 @@ pub fn plot_order_text(
                 scene.title
             ));
             if marked(|a| matches!(a, PlotAt::Replace { .. })) {
-                out.push_str("   ★ 差し替える箱（この箱の代わりに入る筋の案を出す）\n");
+                out.push_str("   ★ 差し替えるカード（このカードの代わりに入る筋の案を出す）\n");
             }
             if marked(|a| matches!(a, PlotAt::After { .. })) {
                 out.push_str(&format!(
@@ -985,7 +989,7 @@ pub fn structure_text(project: &Project, ir: &Ir) -> String {
     let mut out = String::from(
         "## 構造の検証の結果（ツールが計算したもの。到達できるか、変数が整合するかは、これを正とします）\n",
     );
-    out.push_str("\n### ルートごとの分量（道に沿って読む台詞と地の文の文字数）\n");
+    out.push_str("\n### ルートごとの分量（経路に沿って読む台詞と地の文の文字数）\n");
     let stats = crate::route::route_stats(project, ir);
     if stats.is_empty() {
         out.push_str("（なし）\n");
@@ -1233,7 +1237,7 @@ pub fn summaries_to_refresh(
 }
 
 /// シーンの本文（見出しから）のメタ情報の `key` の値を `value` にする（無ければ足し、メタ情報が無ければ作る）。
-/// ほかの行は1バイトも変えない。メタ情報が閉じていない（E102）なら、そのわけ。
+/// ほかの行は1バイトも変えない。メタ情報が閉じていない（E102）なら、その理由。
 pub fn set_meta_line(scene_text: &str, key: &str, value: &str) -> Result<String, String> {
     let nl = if scene_text.contains("\r\n") {
         "\r\n"
@@ -1341,7 +1345,7 @@ fn suggestion_of(value: &Value) -> Option<IdeaSuggestion> {
     })
 }
 
-/// メモの分類案の応答を読む（1行に1つの JSON。崩れていても読めた分）。`ideas` に無いメモへの案は読まない。
+/// メモの分類案の応答を読む（1行に1つの JSON。崩れていても読み取れた部分）。`ideas` に無いメモへの案は読まない。
 pub fn parse_idea_suggestions(
     text: &str,
     ideas: &[IdeaNote],

@@ -70,7 +70,7 @@ export function useOutsideClose(
         return;
       close.current();
     };
-    // フローの図などが押した知らせを止めるので、捕捉の段階で受ける。
+    // フローの図などが押した通知を止めるので、捕捉の段階で受ける。
     document.addEventListener("mousedown", onDown, true);
     return () => document.removeEventListener("mousedown", onDown, true);
   }, [ref, anchor]);

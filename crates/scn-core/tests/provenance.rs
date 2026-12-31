@@ -47,7 +47,7 @@ fn field_record(file: &str, key: &str, origin: &str) -> Record {
     }
 }
 
-/// 完了条件：書き足しで、今の中身は1バイトも変わらない（終わりに改行が無ければ足し、改行は今のファイルに
+/// 完了条件：書き足しで、今の内容は1バイトも変わらない（終わりに改行が無ければ足し、改行は今のファイルに
 /// そろえる）。ファイルもフォルダも無ければ作る。
 #[test]
 fn append_keeps_existing_lines() {
@@ -151,7 +151,7 @@ fn rows_and_csv() {
     assert!(csv.matches("\r\n").count() > rows.len());
 }
 
-/// 外で変わって「自分の変更を残す」をした後に保存しても、外で変わっただけの AI の行は数えない（人が直した
+/// 外部で変わって「自分の変更を残す」をした後に保存しても、外部で変わっただけの AI の行は数えない（人が直した
 /// 行だけ）。名前の変更（F2）で保存していない変更ごと書くときも、人が直した AI の行を記録する（名前の置き換え
 /// そのものは数えない）。
 #[test]
@@ -168,7 +168,7 @@ fn keep_mine_and_rename() {
         ],
     );
     let mut ws = Workspace::open(&dir).unwrap();
-    // 人は人の行だけを直す。外で AI の台詞が書き直される。自分の変更を残して保存する。
+    // 人は人の行だけを直す。外部で AI の台詞が書き直される。自分の変更を残して保存する。
     let mine = text.replace("人の行", "人が直した行");
     ws.set_buffer("story/a.scn", &mine);
     fs::write(
@@ -224,7 +224,7 @@ fn keep_mine_and_rename() {
 }
 
 /// コアが読み込み直した後に、アプリにまだ送っていない編集があった競合（アプリが元を覚えている）：その元を
-/// `remember_base` で渡せば、外で変わっただけの AI の行は数えない。
+/// `remember_base` で渡せば、外部で変わっただけの AI の行は数えない。
 #[test]
 fn remembered_base_after_reload() {
     let text = "## a #s1\n灯「AIの台詞」 ^aaaa\n　人の行。 ^aaac\n";
@@ -240,11 +240,11 @@ fn remembered_base_after_reload() {
         ],
     );
     let mut ws = Workspace::open(&dir).unwrap();
-    let external = text.replace("AIの台詞", "外で書き直した台詞");
+    let external = text.replace("AIの台詞", "外部で書き直した台詞");
     fs::write(dir.join("story/a.scn"), &external).unwrap();
     // コアには保存していない変更が無いので、読み込み直す。
     ws.external_change(&dir.join("story/a.scn"));
-    // アプリは、まだ送っていない編集（人の行だけを直した）を残す。元はアプリが覚えていた中身。
+    // アプリは、まだ送っていない編集（人の行だけを直した）を残す。元はアプリが覚えていた内容。
     let mine = text.replace("人の行", "人が直した行");
     ws.remember_base("story/a.scn", text);
     let disk = ws.keep_mine("story/a.scn", &mine).unwrap();
@@ -480,13 +480,13 @@ fn broken_front_matter_does_not_count() {
     let broken = seen.replace("status: ai-draft", "status: ai-draft\nnote: \"閉じない");
     ws.write_entry_source(SORA, &broken, Some(&seen)).unwrap();
     assert_eq!(read_provenance(&dir).unwrap().records.len(), 2);
-    // 直す（壊れた中身から読める中身へ）。
+    // 直す（壊れた内容から読める内容へ）。
     ws.write_entry_source(SORA, &seen, Some(&broken)).unwrap();
     assert_eq!(read_provenance(&dir).unwrap().records.len(), 2);
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 消したエントリと同じIDで作り直したら、古い AI の記録を新しいファイルの項目に当てない（人の記録で打ち消す。
+/// 消したエントリと同じIDで作り直したら、古い AI の記録を新しいファイルの項目に適用しない（人の記録で打ち消す。
 /// T4-3）。企画書を作り直したときも同じ。
 #[test]
 fn recreated_file_resets_records() {

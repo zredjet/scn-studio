@@ -93,7 +93,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
   >(null);
   /** タスク個別の接続先上書き件数（`ai_tasks` と同じスナップショットから取得。D093）。 */
   const [aiTaskOverrideCount, setAiTaskOverrideCount] = useState(0);
-  /** 端末の AI 設定（`ai.toml`）を読めなかったときの知らせ（D093）。 */
+  /** 端末の AI 設定（`ai.toml`）を読めなかったときの通知（D093）。 */
   const [aiTasksSettingsProblem, setAiTasksSettingsProblem] = useState<
     string | null
   >(null);
@@ -121,7 +121,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
         setAiFieldMap(fieldOrigins(result.fields));
       })
       .catch(() => {
-        // 読めなければ印を消す（前の作品の印を残さない）。
+        // 読めなければマークを消す（前の作品のマークを残さない）。
         if (!live) return;
         setAiLineMap(new Map());
         setAiFieldMap(new Map());
@@ -287,7 +287,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     [dropAiTests, refreshAi],
   );
 
-  /** 同じ行き先の接続先すべて（キーと許可は行き先ごとなので、どれの結果も古くなる）。 */
+  /** 同じ行き先の接続先すべて（キーと許可はエンドポイントごとなので、どれの結果も古くなる）。 */
   const namesOfEndpoint = (endpoint: string): string[] =>
     (aiState?.connections ?? [])
       .filter((c) => c.endpoint === endpoint)

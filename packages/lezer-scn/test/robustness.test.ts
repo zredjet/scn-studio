@@ -1,4 +1,4 @@
-// 閉じていないブロックや括弧を含む入力でも、後続の行のハイライトが崩れないことを確かめる。
+// 閉じていないブロックや括弧を含む入力でも、後続の行のハイライトが崩れないことを確認する。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -32,7 +32,7 @@ const cases: { name: string; source: string; expected: string[] }[] = [
   {
     name: "@raw は字下げの無い ## の行で閉じる",
     source:
-      "## a #s1\n@raw renpy\n  ## 字下げした行は中身\n  $ a = 1\n## b #s2\n灯「次のシーン」 ^aaaa\n",
+      "## a #s1\n@raw renpy\n  ## 字下げした行は内容\n  $ a = 1\n## b #s2\n灯「次のシーン」 ^aaaa\n",
     expected: [
       "SceneHeading",
       "RawStart",
@@ -44,7 +44,7 @@ const cases: { name: string; source: string; expected: string[] }[] = [
   },
   {
     name: "@raw の中の空行と、閉じていないままのファイルの終わり",
-    source: "@raw renpy\n  $ a\n\n  @選択 これも中身",
+    source: "@raw renpy\n  $ a\n\n  @選択 これも内容",
     expected: ["RawStart", "RawLine", "RawLine", "RawLine"],
   },
   {

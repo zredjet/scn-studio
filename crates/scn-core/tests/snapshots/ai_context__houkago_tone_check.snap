@@ -2,7 +2,7 @@
 source: crates/scn-core/tests/ai_context.rs
 expression: dump(&assembled)
 ---
-タスク tone_check、シーン s012、文脈の長さ 8192、上限 6144、見積もり 826
+タスク tone_check、シーン s012、コンテキスト長 8192、上限 6144、見積もり 826
 節 characters（キャラクター）68
 節 scene（今のシーン）356
 

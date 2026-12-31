@@ -14,7 +14,7 @@ export interface EndingDraft {
 export const ENDING_ID_RE = /^[A-Za-z0-9_]+$/;
 
 /**
- * 既存の `concept.fields.endings` がフォーム直接編集で安全に書き換えられる形か確かめる。
+ * 既存の `concept.fields.endings` がフォーム直接編集で安全に書き換えられる形か確認する。
  * 配列以外、不正/重複 ID、未知キー、オブジェクト/配列や改行を含む `name`/`intent` がある場合は
  * fail-closed としてソース表示での修正を促す。
  */

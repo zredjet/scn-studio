@@ -64,7 +64,7 @@ fn temp_dir(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-/// ディレクトリを丸ごと写す。
+/// ディレクトリを丸ごとコピーする。
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -100,7 +100,7 @@ fn ir_of_sample() {
     assert_eq!(codes.len(), 7);
 }
 
-/// `scn ir --compact`：整形しない1行のJSON（中身は整形したものと同じ。T2-10）。
+/// `scn ir --compact`：整形しない1行のJSON（内容は整形したものと同じ。T2-10）。
 #[test]
 fn ir_compact() {
     let pretty = scn(&["ir", "samples/houkago"], &repo_root());
@@ -363,7 +363,7 @@ fn check_stage2() {
         "{}",
         out.stderr
     );
-    // 変数ごとの、調べた道で出た値（T4-24）。
+    // 変数ごとの、調べた経路で出た値（T4-24）。
     assert!(
         out.stderr.contains("変数 akari.好感度：0 | 1 | 2 | 3\n"),
         "{}",
@@ -632,7 +632,7 @@ fn new_project() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// `format-doc --check` は、`FORMAT.md` が今の版と同じなら0、違えば（無ければ）1。`format-doc` で書き直す。
+/// `format-doc --check` は、`FORMAT.md` が今のバージョンと同じなら0、違えば（無ければ）1。`format-doc` で書き直す。
 #[test]
 fn format_doc() {
     let base = temp_dir("format-doc", &[]);
@@ -656,10 +656,11 @@ fn format_doc() {
     let out = scn(&["format-doc", "--check"], &dir);
     assert_eq!(out.code, HAS_ERRORS);
     assert!(
-        out.stderr.contains("SCN.md は、今のツールの版と違います")
+        out.stderr
+            .contains("SCN.md は、今のツールのバージョンと違います")
             && out
                 .stderr
-                .contains("FORMAT.md は、今のツールの版と同じです"),
+                .contains("FORMAT.md は、今のツールのバージョンと同じです"),
         "{}",
         out.stderr
     );
@@ -697,7 +698,7 @@ fn fmt_lines(stdout: &str) -> Vec<FmtLine> {
         .collect()
 }
 
-/// ディレクトリの中のファイルと中身（バイト列）。
+/// ディレクトリの中のファイルと内容（バイト列）。
 fn snapshot_dir(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -817,7 +818,7 @@ fn fmt_provenance_and_listing() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 完了条件：サンプルの写しに `scn fmt` を実行すると、I302 の5行にだけ行IDが付き、
+/// 完了条件：サンプルのコピーに `scn fmt` を実行すると、I302 の5行にだけ行IDが付き、
 /// ほかのバイトは変わらない。2回目は何も変えない。
 #[test]
 fn fmt_sample_copy() {
@@ -1052,7 +1053,7 @@ fn usage_and_io_errors() {
 
 /// 壊れた設定ファイルは、読み込みのエラーで止めずに診断（E801）にして解析を続ける（D042）。
 /// エラー（E）の診断なので終了コード1。`parse` は、そのファイルの診断に加えて、設定ファイルの診断を出す。
-/// 位置は設定ファイルの中で数え、パスは引数と同じ書き方でプロジェクトの根からつなげる。
+/// 位置は設定ファイルの中で数え、パスは引数と同じ書き方でプロジェクトのフォルダからつなげる。
 #[test]
 fn broken_settings_are_diagnostics() {
     let dir = temp_dir(
@@ -1244,7 +1245,7 @@ fn export_script_xlsx_and_baseline() {
         csv.contains("k3f9,s012 放課後の屋上,灯,やっと来たね。遅いよ,,akari_k3f9,再収録候補（収録の基準の後に変わった）\r\n"),
         "{csv}"
     );
-    // 読めない基準は知らせて、再収録候補を付けずに書き出す。
+    // 読めない基準は通知して、再収録候補を付けずに書き出す。
     fs::write(dir.join("export/script-baseline.json"), "{").unwrap();
     let out = scn(&["export", "script"], &dir);
     assert_eq!(out.code, SUCCESS, "{}", out.stderr);
@@ -1278,7 +1279,7 @@ fn export_orders() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `scn export text`：共通とルートごとに export/text/ に書く。`--route`・`--ending` で1つの道、`-o -` で標準出力。
+/// `scn export text`：共通とルートごとに export/text/ に書く。`--route`・`--ending` で1つの経路、`-o -` で標準出力。
 #[test]
 fn export_text() {
     let dir = std::env::temp_dir().join(format!("scn-cli-text-{}", std::process::id()));
@@ -1311,7 +1312,7 @@ fn export_text() {
         &dir,
     );
     assert!(!bare.stdout.contains("〔選択"), "{}", bare.stdout);
-    // 指定した道が無い・着けないときは、知らせて書かずに2。
+    // 指定した経路が無い・着けないときは、通知して書かずに2。
     let bad = scn(&["export", "text", ".", "--ending", "bad_end"], &dir);
     assert_eq!(bad.code, 2, "{}", bad.stderr);
     assert!(bad.stderr.contains("bad_end"), "{}", bad.stderr);
@@ -1323,7 +1324,7 @@ fn export_text() {
         scn(&["export", "text", ".", "--route", "無い"], &dir).code,
         2
     );
-    // -o は1つの道だけ。
+    // -o は1つの経路だけ。
     assert_eq!(scn(&["export", "text", ".", "-o", "x.txt"], &dir).code, 2);
     let _ = fs::remove_dir_all(&dir);
     // ルートの無い作品は、通しで書く。
@@ -1343,7 +1344,7 @@ fn export_text() {
 }
 
 /// `scn export renpy`：書き出し先（既定はプロファイルの output）の game/scn/ を作り、書き出し先とファイルの
-/// 数を出す。知らせとプロファイルの誤りは標準エラー。終了コードはエラーの診断で決まる。
+/// 数を出す。通知とプロファイルの誤りは標準エラー。終了コードはエラーの診断で決まる。
 #[test]
 fn export_renpy() {
     let dir = std::env::temp_dir().join(format!("scn-cli-renpy-{}", std::process::id()));
@@ -1360,7 +1361,7 @@ fn export_renpy() {
     );
     let story = fs::read_to_string(dir.join("export/renpy/game/scn/story_chapter02.rpy")).unwrap();
     assert!(story.contains("label s07:"), "{story}");
-    // 書き出し先を指定する。プロファイルの誤りは知らせて、既定で書き出す。
+    // 書き出し先を指定する。プロファイルの誤りは通知して、既定で書き出す。
     fs::write(dir.join("export/renpy.yaml"), "output: ../x\n").unwrap();
     let out = scn(&["export", "renpy", ".", "-o", "out/rp"], &dir);
     assert_eq!(out.code, SUCCESS, "{}", out.stderr);
@@ -1418,7 +1419,7 @@ fn export_tyrano() {
 }
 
 /// `scn export utage`：書き出し先（既定はプロファイルの output）に、シナリオと設定のブックと素材を書き、
-/// 書き出し先とファイルの数を出す。印の無い、空でないフォルダは消さずに止める（2）。
+/// 書き出し先とファイルの数を出す。マークの無い、空でないフォルダは消さずに止める（2）。
 #[test]
 fn export_utage() {
     let dir = std::env::temp_dir().join(format!("scn-cli-utage-{}", std::process::id()));
@@ -1431,7 +1432,7 @@ fn export_utage() {
     assert!(out.stderr.contains("PNG"), "{}", out.stderr);
     assert!(dir.join("export/utage/scn.xlsx").is_file());
     assert!(dir.join("export/utage/scn_settings.xlsx").is_file());
-    // 印の無い、空でないフォルダは消さずに止める（2）。
+    // マークの無い、空でないフォルダは消さずに止める（2）。
     fs::create_dir_all(dir.join("mine")).unwrap();
     fs::write(dir.join("mine/a.xlsx"), "mine").unwrap();
     let out = scn(&["export", "utage", ".", "-o", "mine"], &dir);
@@ -1440,8 +1441,8 @@ fn export_utage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `scn export epub`・`scn export pdf`：道ごとに export/epub/<道>.epub と export/pdf/<道>.html を書く。
-/// `-o` は1つの道のときだけ。着けない道を指定したら2。
+/// `scn export epub`・`scn export pdf`：経路ごとに export/epub/<経路>.epub と export/pdf/<経路>.html を書く。
+/// `-o` は1つの経路のときだけ。着けない経路を指定したら2。
 #[test]
 fn export_epub_and_pdf() {
     let dir = std::env::temp_dir().join(format!("scn-cli-book-{}", std::process::id()));
@@ -1674,12 +1675,12 @@ fn ai_context() {
     );
     assert!(
         out.stderr
-            .contains("文脈の長さ 8192、返す分 2048、上限 6144"),
+            .contains("コンテキスト長 8192、出力トークンの上限 2048、上限 6144"),
         "{}",
         out.stderr
     );
 
-    // 返す分の上限（T4-10）：`--output-tokens` で上書きする。文脈の長さ以上なら実行できない（1）。
+    // 出力トークンの上限（T4-10）：`--output-tokens` で上書きする。コンテキスト長以上なら実行できない（1）。
     let out = scn(
         &[
             "ai",
@@ -1698,7 +1699,7 @@ fn ai_context() {
     assert_eq!(out.code, SUCCESS, "{}", out.stderr);
     assert!(
         out.stderr
-            .contains("文脈の長さ 32768、返す分 16384、上限 16384"),
+            .contains("コンテキスト長 32768、出力トークンの上限 16384、上限 16384"),
         "{}",
         out.stderr
     );
@@ -1717,7 +1718,7 @@ fn ai_context() {
     );
     assert_eq!(out.code, HAS_ERRORS, "{}", out.stderr);
     assert!(
-        out.stderr.contains("文脈に使える分が残りません"),
+        out.stderr.contains("文脈に使えるトークンが残りません"),
         "{}",
         out.stderr
     );
@@ -1868,7 +1869,7 @@ fn ai_context() {
             .any(|s| s["item"] == "impact_scope"),
         "{impact_ctx}"
     );
-    // `--change` を使わないタスク（draft_entries）に渡した場合は標準エラーで知らせる。
+    // `--change` を使わないタスク（draft_entries）に渡した場合は標準エラーで通知する。
     let unused_change = scn(
         &[
             "ai",
@@ -1888,7 +1889,7 @@ fn ai_context() {
         unused_change.stderr
     );
 
-    // 破損した ai/tone_check.yaml があるとき、組み込みタスクで黙って置き換えず失敗させる（D093）。
+    // 破損した ai/tone_check.yaml があるとき、組み込みタスクで通知なしに置き換えず失敗させる（D093）。
     let broken_dir = temp_dir("cli-broken-ai-task", &[]);
     let created = scn(&["new", broken_dir.to_str().unwrap()], &repo_root());
     assert_eq!(created.code, SUCCESS, "{}", created.stderr);
@@ -2017,7 +2018,7 @@ fn lsp_over_stdio() {
     assert_eq!(response["result"]["serverInfo"]["name"], "scn");
     send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
     send(serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }));
-    // amayadori は診断0件なので、知らせは来ずに shutdown の応答が来る。
+    // amayadori は診断0件なので、通知は来ずに shutdown の応答が来る。
     let response = receive();
     assert_eq!(response["id"], 2, "{response}");
     send(serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));

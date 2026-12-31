@@ -148,7 +148,7 @@ export function parseInput(kind: FieldKind, text: string): Parsed {
     }
     case "text":
     case "asset":
-      // 1行の入力欄。前後の空白は、書き手が入れたものとして残す（黙って変えない）。
+      // 1行の入力欄。前後の空白は、書き手が入れたものとして残す（通知なしに変えない）。
       return { ok: true, value: text };
     case "longtext":
       return { ok: true, value: text };
@@ -157,7 +157,7 @@ export function parseInput(kind: FieldKind, text: string): Parsed {
   }
 }
 
-/** リストの中身を文字列にする。 */
+/** リストの内容を文字列にする。 */
 export function listItems(value: JsonValue | undefined): string[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((v) => {
@@ -296,7 +296,7 @@ export function keyed<T>(
 }
 
 /**
- * 項目の直し方。`set` は値を決める（`seen` は直し始めたときのファイルの中身。null なら書く時点の中身）。
+ * 項目の修正方法。`set` は値を決める（`seen` は直し始めたときのファイルの内容。null なら書く時点の内容）。
  * `update` は、書く時点の値から新しい値を作る（リストの足し引きを、続けて押しても取りこぼさない）。
  */
 export type FieldChange =

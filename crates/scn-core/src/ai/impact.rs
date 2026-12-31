@@ -66,7 +66,7 @@ pub struct ImpactScanRequest {
     /// 明示的な変更差分（採用直後や採用前ドライランから渡す）。
     #[serde(default)]
     pub diffs: Vec<FieldDiffItem>,
-    /// 変更前のファイル全文（`diffs` が空のときに現在の中身との差分をコアで計算する）。
+    /// 変更前のファイル全文（`diffs` が空のときに現在の内容との差分をコアで計算する）。
     #[serde(default)]
     pub before_text: Option<String>,
     /// 自由記述の変更内容（手編集や方針検討中のスキャン用）。
@@ -95,7 +95,7 @@ pub struct ImpactFixSceneRequest {
     pub line: Option<String>,
     /// 指摘内容（必須）。
     pub message: String,
-    /// 直し方のヒント（任意）。
+    /// 修正方法のヒント（任意）。
     #[serde(default)]
     pub suggestion: Option<String>,
 }
@@ -640,7 +640,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
-/// あらすじ本文から `needles` が現れる行とその前後1行を優先的に窓抜き出しする。
+/// あらすじ本文から `needles` が現れる行とその前後1行を優先的に前後の抜き出しする。
 /// 直接言及が無い（ルート一致のみ）ときは先頭から `max_chars` 文字まで返す。
 fn synopsis_window(body: &str, needles: &[String], max_chars: usize) -> String {
     let non_empty: Vec<&str> = body
@@ -1037,7 +1037,7 @@ fn compute_impact_scope_detailed(
             *linked_scene_counts.entry(ref_id.clone()).or_insert(0) += 1;
         }
     }
-    // 2. 素材項目（背景・演出素材など）に紐づくシーン（種別一致で誤爆を防ぎつつ使用シーンを拾う。T5-06）。
+    // 2. 素材項目（背景・演出素材など）に紐づくシーン（種別一致で誤爆を防ぎつつ使用シーンを検出する。T5-06）。
     let asset_specs = entry_asset_specs_with_diffs(project, entry, &diffs);
     if !asset_specs.is_empty() {
         for asset in &index.assets {
@@ -1051,7 +1051,7 @@ fn compute_impact_scope_detailed(
             }
         }
     }
-    // 3. 関係エントリ（relationship）：各ペア `(A, B)` が共演または片方登場＋片方言及するシーンを拾う（T5-06）。
+    // 3. 関係エントリ（relationship）：各ペア `(A, B)` が共演または片方登場＋片方言及するシーンを検出する（T5-06）。
     let rel_pairs = relationship_char_pairs(project, entry, &diffs);
     let mut rel_char_ids: BTreeSet<String> = BTreeSet::new();
     let mut rel_needles_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1136,7 +1136,7 @@ fn compute_impact_scope_detailed(
                     }
                 }
             }
-            // 関係エントリで同じペアの片方が登場し、もう片方へ言及しているシーンも拾う。
+            // 関係エントリで同じペアの片方が登場し、もう片方へ言及しているシーンも検出する。
             if hit_count == 0 && !rel_pairs.is_empty() {
                 for (a, b) in &rel_pairs {
                     let a_in = rel_scenes_by_id
@@ -1283,7 +1283,7 @@ fn compute_impact_scope_detailed(
         }
     }
 
-    // 登場・言及シーンに仕込み・回収・大事なシーンが重なる伏線・関係も自動で拾う（related 未入力でも取りこぼさない）。
+    // 登場・言及シーンに仕込み・回収・大事なシーンが重なる伏線・関係も自動で検出する（related 未入力でも取りこぼさない）。
     let scene_ids: BTreeSet<&str> = scenes.iter().map(|s| s.scene.as_str()).collect();
     if !scene_ids.is_empty() {
         for other in &project.bible.entries {
@@ -1934,7 +1934,7 @@ fn build_scene_excerpts(
                 }
             }
         }
-        // 4. 本文および `summary:` 行の名前・呼び名・関係キャラ言及を拾う（メタ情報の `route:` 等は除外）。
+        // 4. 本文および `summary:` 行の名前・呼び名・関係キャラ言及を検出する（メタ情報の `route:` 等は除外）。
         let searchable = searchable_scene_lines(src);
         for &(i, line) in &searchable {
             if text_mentions_any(line, &detailed.needles)
@@ -2369,7 +2369,7 @@ pub(super) fn parse_and_resolve_impact_findings_report(
                             unresolved,
                         });
                     } else {
-                        // 明示されたシーン名が実在しない場合は、行IDで別シーンへ黙って付け替えない。
+                        // 明示されたシーン名が実在しない場合は、行IDで別シーンへ通知なしに付け替えない。
                         findings.push(ImpactFinding {
                             target_kind: ImpactTargetKind::Scene,
                             target_id: None,
@@ -2429,7 +2429,7 @@ pub(super) fn parse_and_resolve_impact_findings_report(
             ImpactTargetKind::Synopsis => {
                 if let Some(syn) = resolve_synopsis(sources, &raw.target) {
                     let route_label = syn.route.as_deref().unwrap_or("共通");
-                    // あらすじには `.scn` 行IDが存在しないため、行IDが添えられていれば未解決印を付ける。
+                    // あらすじには `.scn` 行IDが存在しないため、行IDが添えられていれば未解決マークを付ける。
                     let has_unexpected_line = raw.line.is_some();
                     findings.push(ImpactFinding {
                         target_kind: ImpactTargetKind::Synopsis,

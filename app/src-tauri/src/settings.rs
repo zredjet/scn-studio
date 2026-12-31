@@ -22,7 +22,7 @@ use crate::{
 
 // ---- 設定DBと変数（T1-10、D049） ----
 
-/// 設定DBの中身（設定DBの画面）。型、読めたエントリ、エントリのファイル（読めなかったものを含む。
+/// 設定DBの内容（設定DBの画面）。型、読めたエントリ、エントリのファイル（読めなかったものを含む。
 /// ソース表示で直せるように）、キャラクターの型、立ち絵の差分の名前。フロントの型は `BibleData`。
 fn bible_data(workspace: &Workspace) -> Value {
     let project = workspace.project();
@@ -44,7 +44,7 @@ fn bible_data(workspace: &Workspace) -> Value {
     })
 }
 
-/// 企画書と設定DBのエントリの、今の出自が `ai`・`ai-edited` の項目（画面の印。T4-3）。記録を読めなければ空。
+/// 企画書と設定DBのエントリの、今の出自が `ai`・`ai-edited` の項目（画面のマーク。T4-3）。記録を読めなければ空。
 pub(crate) fn ai_field_list(workspace: &Workspace) -> Vec<Value> {
     let Ok(provenance) = scn_core::provenance::read_provenance(workspace.root()) else {
         return Vec::new();
@@ -59,8 +59,8 @@ pub(crate) fn ai_field_list(workspace: &Workspace) -> Vec<Value> {
         .collect()
 }
 
-/// 設定DBか変数を書いた後に返すもの：書いた結果、設定DBの中身、補完の材料、表示に要る分、検証の段階1の診断、
-/// AI の項目と、その出自を書けなかったわけ（T4-3）。
+/// 設定DBか変数を書いた後に返すもの：書いた結果、設定DBの内容、補完の材料、表示に必要なデータ、検証の段階1の診断、
+/// AI の項目と、その出自を書けなかった理由（T4-3）。
 pub(crate) fn after_settings_write(
     workspace: &mut Workspace,
     edit: Value,
@@ -267,7 +267,7 @@ pub(crate) fn restore_bible_files(
     after_settings_write(workspace, json!({ "kind": "restored", "paths": paths }))
 }
 
-/// 設定DBエントリ・企画書の過去版（Git コミットまたは退避スナップショット）と現在内容の項目差分を返す（T5-11、D099）。
+/// 設定DBエントリ・企画書の過去のバージョン（Git コミットまたは退避スナップショット）と現在内容の項目差分を返す（T5-11、D099）。
 #[tauri::command(async)]
 pub(crate) fn history_entry_diff(
     file: String,
@@ -364,7 +364,7 @@ pub(crate) fn entry_impact_scope(
     json_response(&scope)
 }
 
-/// 設定DBの中身（設定DBの画面を開いたとき、設定が外で変わったとき）。
+/// 設定DBの内容（設定DBの画面を開いたとき、設定が外部で変わったとき）。
 #[tauri::command]
 pub(crate) fn read_bible(state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -391,7 +391,7 @@ pub(crate) fn entry_usage(path: String, state: State<'_, AppState>) -> Result<Re
 }
 
 /// エントリの1つの項目を直す（直したキーの値だけを差し替える。D049）。`seen` はフロントが知っている
-/// ファイルの中身。
+/// ファイルの内容。
 #[tauri::command]
 pub(crate) fn set_entry_field(
     path: String,
@@ -485,7 +485,7 @@ pub(crate) fn create_idea(
     let (file, text) = workspace
         .create_idea(&body, &tags)
         .map_err(|e| e.to_string())?;
-    // 同じ名前の古い AI の記録を打ち消せなかったわけ（T4-29。後の別の操作の知らせにしない）。
+    // 同じ名前の古い AI の記録を打ち消せなかった理由（T4-29。後の別の操作の通知にしない）。
     let provenance_problem = workspace.take_field_provenance_problem();
     json_response(&json!({ "file": file, "text": text, "provenance_problem": provenance_problem }))
 }
@@ -504,7 +504,7 @@ pub(crate) fn add_task_template(
 }
 
 /// ネタ出しの候補のうち選んだものを、アイデアメモ（未整理。プロット表示からは `adopted` で採用。T4-38）として
-/// 足す（本文の出自は ai。T4-29）。足したメモと、出自を書けなかったわけ。
+/// 足す（本文の出自は ai。T4-29）。足したメモと、出自を書けなかった理由。
 #[tauri::command]
 pub(crate) fn add_ai_ideas(
     candidates: Vec<ai::IdeaCandidate>,
@@ -519,8 +519,8 @@ pub(crate) fn add_ai_ideas(
     let workspace = open_workspace(&mut guard)?;
     let (added, failed) =
         workspace.add_ai_ideas(&candidates, &task, &model, adopted.unwrap_or(false));
-    // 途中で足せなかったら、足した分と一緒に、わけを返す（足した分を画面に出し、二重に足さないため）。
-    // 出自の記録の誤りはいつも受け取る（後の別の操作の知らせにしない）。
+    // 途中で足せなかったら、追加した項目と一緒に、理由を返す（追加した項目を画面に出し、二重に足さないため）。
+    // 出自の記録の誤りはいつも受け取る（後の別の操作の通知にしない）。
     let provenance = workspace.take_field_provenance_problem();
     let problem = match (failed, provenance) {
         (Some(f), Some(p)) => Some(format!("{f}。{p}")),
@@ -537,7 +537,7 @@ pub(crate) fn add_ai_ideas(
 }
 
 /// アイデアメモを昇格する（エントリかスタブのシーンを作り、メモに `promoted_to` を書く）。`seen` はフロントが
-/// 知っているメモの中身。設定と本文が変わるので、設定DBを書いた後と同じものを返す。
+/// 知っているメモの内容。設定と本文が変わるので、設定DBを書いた後と同じものを返す。
 #[tauri::command]
 pub(crate) fn promote_idea(
     path: String,
@@ -592,7 +592,7 @@ pub(crate) fn read_synopses(state: State<'_, AppState>) -> Result<Response, Stri
     json_response(&to_json(&workspace.synopses(), "あらすじ")?)
 }
 
-/// あらすじの本文を書く（`file` が無ければ `route` のあらすじを作る。`seen` は画面が読んだときの中身。T4-36）。
+/// あらすじの本文を書く（`file` が無ければ `route` のあらすじを作る。`seen` は画面が読んだときの内容。T4-36）。
 #[tauri::command]
 pub(crate) fn write_synopsis(
     file: Option<String>,
@@ -609,7 +609,7 @@ pub(crate) fn write_synopsis(
     json_response(&to_json(&written, "あらすじ")?)
 }
 
-/// 企画書の画面の中身（フロントマターの項目、主要キャラ、エンディングと本文の対応）。
+/// 企画書の画面の内容（フロントマターの項目、主要キャラ、エンディングと本文の対応）。
 #[tauri::command]
 pub(crate) fn read_concept(state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -632,7 +632,7 @@ pub(crate) fn create_concept(state: State<'_, AppState>) -> Result<Response, Str
     after_settings_write(workspace, json!({ "kind": "saved", "text": text }))
 }
 
-/// 型定義のファイルの中身（型の編集の画面。T2-10）。
+/// 型定義のファイルの内容（型の編集の画面。T2-10）。
 #[tauri::command]
 pub(crate) fn type_text(type_id: String, state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -715,7 +715,7 @@ pub(crate) fn type_templates() -> Vec<scn_core::scaffold::TypeTemplateRow> {
     scn_core::scaffold::type_template_rows()
 }
 
-/// 変数の画面の中身：`variables.yaml` の中身（無ければ null）と、変数の一覧（読み書きの位置を含む）。
+/// 変数の画面の内容：`variables.yaml` の内容（無ければ null）と、変数の一覧（読み書きの位置を含む）。
 fn variables_data(workspace: &Workspace) -> Result<Value, String> {
     let project = workspace.project();
     let text = workspace.variables_text().map_err(|e| e.to_string())?;
@@ -770,7 +770,7 @@ fn after_variables_write(workspace: &Workspace, edit: Value) -> Result<Response,
     }))
 }
 
-/// 環境設定の「この作品」の頁に出す `project.toml` の値（T4-25、N6）。読んだ設定（無いキーは既定の値か null）と、
+/// 環境設定の「この作品」のページに出す `project.toml` の値（T4-25、N6）。読んだ設定（無いキーは既定の値か null）と、
 /// `project.toml` の診断の文。
 fn project_settings_data(workspace: &Workspace) -> Value {
     let project = workspace.project();
@@ -797,7 +797,7 @@ fn project_settings_data(workspace: &Workspace) -> Value {
     })
 }
 
-/// `project.toml` の、環境設定の頁で直せる値（T4-25）。
+/// `project.toml` の、環境設定のページで直せる値（T4-25）。
 #[tauri::command]
 pub(crate) fn project_settings(state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -805,8 +805,8 @@ pub(crate) fn project_settings(state: State<'_, AppState>) -> Result<Response, S
     json_response(&project_settings_data(workspace))
 }
 
-/// `project.toml` のキーを直す（環境設定の「この作品」の頁。T4-25）。書いたら、読み直した設定と、作品名・台詞の
-/// 括弧・エディタの設定・補完の材料・解析の結果を返す（外で変わったときの知らせと同じもの）。
+/// `project.toml` のキーを直す（環境設定の「この作品」のページ。T4-25）。書いたら、読み直した設定と、作品名・台詞の
+/// 括弧・エディタの設定・補完の材料・解析の結果を返す（外部で変わったときの通知と同じもの）。
 #[tauri::command]
 pub(crate) fn set_project_settings(
     edits: Vec<scn_core::projectedit::SettingEdit>,
@@ -877,7 +877,7 @@ fn asset_list_of(workspace: &Workspace) -> Result<Value, String> {
     })
 }
 
-/// カタログを書いた後に返すもの：書いた結果、素材の一覧、補完の材料、表示に要る分、検証の段階1の診断。
+/// カタログを書いた後に返すもの：書いた結果、素材の一覧、補完の材料、表示に必要なデータ、検証の段階1の診断。
 fn after_catalog_write(workspace: &Workspace, edit: Value) -> Result<Response, String> {
     let Analyzed {
         summary, checks, ..
@@ -893,7 +893,7 @@ fn after_catalog_write(workspace: &Workspace, edit: Value) -> Result<Response, S
 
 /// 素材の場所（T3-1、R191）：作品フォルダの `assets/`（`file` が無いとき）か、素材のファイル（`assets/` から数えた
 /// パス。カタログの書き方）。場所の決め方はコア（`assets::asset_location`。無いファイルはいちばん近いある親のフォルダ、
-/// `assets/` の外は断る）。`reveal` なら OS のファイルの画面（Finder、エクスプローラー）で見せる（`assets/` が無ければ
+/// `assets/` の外は拒否する）。`reveal` なら OS のファイルの画面（Finder、エクスプローラー）で見せる（`assets/` が無ければ
 /// 作る）。返すのは絶対のパス（画面に見せて、コピーできるように）。
 #[tauri::command]
 pub(crate) fn asset_location(
@@ -930,7 +930,7 @@ pub(crate) fn reveal_project(state: State<'_, AppState>) -> Result<(), String> {
     reveal_in_file_manager(&root, true)
 }
 
-/// Windows の長いパスの印（`\\?\`）を外す（エクスプローラーと、人が写して使うパスのため）。ほかの OS ではそのまま。
+/// Windows の長いパスの接頭辞（`\\?\`）を外す（エクスプローラーと、人がコピーして使うパスのため）。ほかの OS ではそのまま。
 pub(crate) fn plain_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
@@ -943,7 +943,7 @@ pub(crate) fn plain_path(path: &Path) -> PathBuf {
 }
 
 /// OS のファイルの画面で見せる。素材のフォルダ（`folder`）はそのまま開き、ほかは親の中で選んだ状態で見せる
-/// （macOS の `open` にフォルダを渡すと、`.app` のような束はアプリとして起動してしまうため）。
+/// （macOS の `open` にフォルダを渡すと、`.app` のようなバンドルはアプリとして起動してしまうため）。
 fn reveal_in_file_manager(path: &Path, folder: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let spawned = {
@@ -1004,7 +1004,7 @@ pub(crate) fn add_catalog_entries(
     after_catalog_write(workspace, to_json(&edit, "書いた結果")?)
 }
 
-/// カタログの意味名にファイルを割り当てる。`path` は選んだファイル（`assets/` の中だけ。コアで確かめる）。
+/// カタログの意味名にファイルを割り当てる。`path` は選んだファイル（`assets/` の中だけ。コアで確認する）。
 #[tauri::command]
 pub(crate) fn assign_asset_file(
     item: AssetKey,

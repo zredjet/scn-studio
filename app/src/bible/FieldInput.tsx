@@ -45,7 +45,7 @@ interface Props {
   readonly hint?: string;
   /** 消せない項目（選択肢の欄に「（未設定）」を出さない。変数の型）。 */
   readonly required?: boolean;
-  /** エントリのファイルの今の中身（直し始めたときの中身を覚え、外の変更と照らすため）。 */
+  /** エントリのファイルの今の内容（直し始めたときの内容を覚え、外部の変更と照合するため）。 */
   readonly fileText: string;
   /** 直す。書いた結果（書かなければ null）を返す。 */
   readonly onCommit: (change: FieldChange) => Promise<EntryEdit | null>;
@@ -55,13 +55,13 @@ interface Props {
   readonly origin?: FieldOrigin | null;
 }
 
-/** 項目の欄の class（AI が書いた項目には印。T4-3）。 */
+/** 項目の欄の class（AI が書いた項目にはマーク。T4-3）。 */
 export function fieldClass(origin: FieldOrigin | null | undefined): string {
   const mark = originMark(origin);
   return mark === null ? "bible-field" : `bible-field ${mark.className}`;
 }
 
-/** 項目の出自の札（T4-3）。 */
+/** 項目の出自のラベル（T4-3）。 */
 export function OriginBadge({
   origin,
 }: {
@@ -76,7 +76,7 @@ export function OriginBadge({
   );
 }
 
-/** 値を決める（選ぶ、切り替える）。書く時点の中身と照らす。 */
+/** 値を決める（選ぶ、切り替える）。書く時点の内容と照合する。 */
 function set(value: JsonValue): FieldChange {
   return { kind: "set", value, seen: null };
 }
@@ -92,9 +92,9 @@ function update(
 }
 
 /**
- * 1行と複数行の入力欄。下書きを持ち、決まったときに値にして渡す。打ち始めたときのファイルの中身（`seen`）を
- * 添えるので、打っている間に外で同じ項目が変わっていれば、コアが書かずに知らせる。打っていない間は、
- * 下書きと `seen` を今の値と中身に合わせる。
+ * 1行と複数行の入力欄。下書きを持ち、決まったときに値にして渡す。打ち始めたときのファイルの内容（`seen`）を
+ * 添えるので、打っている間に外部で同じ項目が変わっていれば、コアが書かずに通知する。打っていない間は、
+ * 下書きと `seen` を今の値と内容に合わせる。
  */
 function TextBox({
   field,
@@ -116,12 +116,12 @@ function TextBox({
   const touched = useRef(false);
   /** 打った回数（渡した後に打ち直したかを見分ける）。 */
   const typed = useRef(0);
-  /** 下書きの元になったファイルの中身。 */
+  /** 下書きの元になったファイルの内容。 */
   const seen = useRef(fileText);
   /** 今の値（書いた結果が届いたときに、下書きを戻すため）。 */
   const current = useRef(text);
   current.current = text;
-  // 打っていなければ、下書きと元の中身を今のものにする（保存の後、外の変更、衝突の後）。
+  // 打っていなければ、下書きと元の内容を今のものにする（保存の後、外部の変更、衝突の後）。
   useEffect(() => {
     if (touched.current) return;
     seen.current = fileText;
@@ -154,18 +154,18 @@ function TextBox({
     }).then((edit) => {
       if (edit === null || edit.kind === "created") return;
       if (edit.kind === "saved") {
-        // 書いた中身を、次の元にする（書いた後に打ち直していても）。
+        // 書いた内容を、次の元にする（書いた後に打ち直していても）。
         seen.current = edit.text;
         return;
       }
       // 書いた後に打ち直していれば、その下書きを残す。
       if (typed.current !== stamp) return;
       if (edit.kind === "unsupported") {
-        // ソース表示へ写せるよう、下書きを残す（後の読み直しで消さない。Escape で戻す）。
+        // ソース表示へコピーできるよう、下書きを残す（後の読み直しで消さない。Escape で戻す）。
         touched.current = true;
         return;
       }
-      // 衝突：今の中身を出す（知らせのとおり）。もう一度決めれば、今の中身に対して書く。
+      // 衝突：今の内容を出す（通知のとおり）。もう一度決めれば、今の内容に対して書く。
       seen.current = edit.text;
       setDraft(current.current);
     });
@@ -241,7 +241,7 @@ function Chips({
   const items = listItems(value);
   const add = () => {
     if (draft.trim() === "") return;
-    // 型に合うかは今の値で先に確かめ、書く時点の値に足す。
+    // 型に合うかは今の値で先に確認し、書く時点の値に足す。
     const parsed = addItem(field.kind, value, draft);
     if (!parsed.ok) {
       setError(parsed.error);

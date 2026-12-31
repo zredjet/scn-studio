@@ -1,5 +1,5 @@
 //! 企画書の画面（`concept.md`、T2-6、D057）のデータ：フロントマターの項目、主要キャラの欲求と葛藤（設定DB
-//! から）、企画書のエンディングと本文の `@エンディング` の対応（W701・W702 と同じ照らし方）。
+//! から）、企画書のエンディングと本文の `@エンディング` の対応（W701・W702 と同じ照合方法）。
 //!
 //! 企画書の書き換えは、設定DBのエントリと同じ（`workspace::set_entry_field` など）。
 
@@ -67,9 +67,9 @@ pub struct UnplannedEnding {
 /// 企画書の画面のデータ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConceptData {
-    /// `concept.md` の中身。無ければ `None`（画面は「企画書を作る」を出す）。
+    /// `concept.md` の内容。無ければ `None`（画面は「企画書を作る」を出す）。
     pub text: Option<String>,
-    /// 読み方の知らせ（読めないフロントマター、形の違う項目）。
+    /// 読み方の通知（読めないフロントマター、形の違う項目）。
     pub problems: Vec<String>,
     /// フロントマターの値（キーごと。フォームの入力欄の値）。
     pub fields: BTreeMap<String, Value>,
@@ -80,7 +80,7 @@ pub struct ConceptData {
     pub volume_routes: Option<i64>,
     pub main_characters: Vec<MainCharacter>,
     pub endings: Vec<PlannedEnding>,
-    /// 企画書に `endings` が書いてあるか（無ければ、本文のエンディングと照らさない。W701・W702 と同じ）。
+    /// 企画書に `endings` が書いてあるか（無ければ、本文のエンディングと照合しない。W701・W702 と同じ）。
     pub endings_listed: bool,
     pub unplanned: Vec<UnplannedEnding>,
     /// フロントマターの後ろの本文（Markdown）。

@@ -668,7 +668,7 @@ export function FindingFixDrawer({
                             } else {
                               setFeedback({
                                 ok: false,
-                                text: "外であらすじが変わっていたため採用しませんでした",
+                                text: "外部であらすじが変わっていたため採用しませんでした",
                               });
                             }
                           } catch (e) {

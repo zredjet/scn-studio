@@ -109,7 +109,7 @@ pub fn is_repair_blocked_completion(completion: &Completion) -> bool {
 /// 軽量修復リクエストを組み立てる。
 ///
 /// 元の壊れた出力と送る構造化スキーマの合計が切り詰めなしで接続先の文脈上限（`limit`）に収まらない場合は
-/// `None` を返し、黙って後ろの項目を切り捨てない（T6-04、D102）。
+/// `None` を返し、通知なしに後ろの項目を切り捨てない（T6-04、D102）。
 pub fn build_repair_request(
     conn: &Connection,
     task: &AiTask,

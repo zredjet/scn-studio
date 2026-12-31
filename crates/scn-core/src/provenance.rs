@@ -2,9 +2,9 @@
 //! 行IDごとの今の出自（いちばん後ろの記録）を求める（`docs/spec/project-files.md` の9節、`docs/design.md` の
 //! 「出力の扱いと出自の記録」）。
 //!
-//! - 書き足すときは、今の中身の後ろに行を足すだけで、ほかの行は1バイトも変えない（終わりに改行が無ければ足す。
+//! - 書き足すときは、今の内容の後ろに行を足すだけで、ほかの行は1バイトも変えない（終わりに改行が無ければ足す。
 //!   改行は今のファイルにそろえる）。
-//! - 読めない行（JSON でない、`line`・`origin` が無い）は読み飛ばして、行の番号とわけを返す。
+//! - 読めない行（JSON でない、`line`・`origin` が無い）は読み飛ばして、行の番号と理由を返す。
 //! - 人が AI の行を直したかは、保存の前後の本文を、行IDごとの文字（台詞・地の文・選択肢の行の範囲）で比べて
 //!   決める（アプリの保存。外部のエディタの変更は、誰が直したか分からないので数えない）。
 //! - 記録のない行は人が書いた行とみなす（`human` の記録は書かなくてよい）。
@@ -36,7 +36,7 @@ pub const AI_EDITED: &str = "ai-edited";
 /// 人が書いた。
 pub const HUMAN: &str = "human";
 
-/// 項目の記録の、フロントマターの後ろの本文の項目（T4-3。`#` で始まるキーはフロントマターのキーとぶつからない）。
+/// 項目の記録の、フロントマターの後ろの本文の項目（T4-3。`#` で始まるキーはフロントマターのキーと重複しない）。
 pub const BODY_KEY: &str = "#body";
 
 /// 記録の1行。本文の行の記録（`line`）か、企画書と設定DBのエントリの項目の記録（`file` と `key`。T4-3）。
@@ -110,7 +110,7 @@ pub fn effective_production_origin(
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Provenance {
     pub records: Vec<Record>,
-    /// 読めなかった行（1から数えた行の番号と、わけ）。
+    /// 読めなかった行（1から数えた行の番号と、理由）。
     pub problems: Vec<(usize, String)>,
 }
 
@@ -157,7 +157,7 @@ pub fn read_provenance(root: &Path) -> Result<Provenance, ProjectError> {
     Ok(parse_provenance(&text))
 }
 
-/// 記録の中身を読む。
+/// 記録の内容を読む。
 pub fn parse_provenance(text: &str) -> Provenance {
     let mut out = Provenance::default();
     for (i, line) in text.lines().enumerate() {
@@ -245,7 +245,7 @@ fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> 
     }
 }
 
-/// 記録を書き足す（今の中身の後ろに足すだけ）。`ai/` が無ければ作る。
+/// 記録を書き足す（今の内容の後ろに足すだけ）。`ai/` が無ければ作る。
 /// 複数プロセスからの同時追記でも取りこぼしが起きないようロックで直列化する。
 pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectError> {
     if records.is_empty() {
@@ -765,7 +765,7 @@ fn parse_production_file_values(file: &str, text: &str) -> Option<BTreeMap<Strin
     )
 }
 
-/// 出自記録ファイル（`ai/provenance.jsonl`）が書き込み可能でシンボリックリンクでないことを事前に確かめる（T6-11・T6-12、D105）。
+/// 出自記録ファイル（`ai/provenance.jsonl`）が書き込み可能でシンボリックリンクでないことを事前に確認する（T6-11・T6-12、D105）。
 pub fn preflight_provenance_writable(root: &Path) -> Result<(), ProjectError> {
     let full = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
     if let Ok(meta) = fs::metadata(&full)
@@ -865,7 +865,7 @@ pub struct FieldCounts {
 }
 
 /// 今ある企画書とエントリの項目のうち、今の出自が `ai` か `ai-edited` の項目（ファイルとキーの順。T4-3）。
-/// 中身は作品フォルダのファイルから読む（書き換えは画面がすぐ書くので、保存していない中身は無い）。
+/// 内容は作品フォルダのファイルから読む（書き換えは画面がすぐ書くので、保存していない内容は無い）。
 pub fn provenance_field_rows(
     root: &Path,
     _project: &Project,
@@ -910,7 +910,7 @@ pub fn provenance_field_rows(
 }
 
 /// 人が企画書かエントリを書くとき（フォーム、本文の欄、ソース表示）、今の出自が `ai` の項目のうち値が変わった
-/// ものの記録（`ai-edited`。タスクとモデルは前の記録から。T4-3）。`before` は書く前のディスクの中身。
+/// ものの記録（`ai-edited`。タスクとモデルは前の記録から。T4-3）。`before` は書く前のディスクの内容。
 /// フロントマターの項目は、書く前と書いた後のフロントマターを両方読めたときだけ比べる（ソース表示で YAML を
 /// 壊した・直したときに、値の分からない項目を「変わった」と数えない）。
 pub fn edited_ai_fields(
@@ -943,7 +943,7 @@ pub fn edited_ai_fields(
 }
 
 /// 同じパスにファイルを作り直したとき（消したエントリと同じIDで作った、名前の変更の移り先など）、そのパスに
-/// 残っている AI の項目の記録を人の記録（`human`）で打ち消す（古い記録を新しいファイルの項目に当てない。T4-3）。
+/// 残っている AI の項目の記録を人の記録（`human`）で打ち消す（古い記録を新しいファイルの項目に適用しない。T4-3）。
 pub fn reset_field_records(provenance: &Provenance, file: &str, at: &str) -> Vec<Record> {
     provenance
         .latest_fields()
@@ -959,7 +959,7 @@ pub fn reset_field_records(provenance: &Provenance, file: &str, at: &str) -> Vec
         .collect()
 }
 
-/// ファイルの名前が変わったとき（エントリのIDを変えた）、そのファイルの項目の今の記録を、新しいパスで写したもの
+/// ファイルの名前が変わったとき（エントリのIDを変えた）、そのファイルの項目の今の記録を、新しいパスでコピーしたもの
 /// （出自と時刻はそのまま。T4-3）。
 pub fn moved_field_records(provenance: &Provenance, from: &str, to: &str) -> Vec<Record> {
     provenance
@@ -994,9 +994,9 @@ pub fn write_provenance_csv(root: &Path, rows: &[ProvenanceRow]) -> Result<PathB
 
 /// 保存の前後で文字が変わった行のうち、今の出自が `ai` の行IDの記録（`ai-edited`。タスクとモデルは前の記録から）。
 ///
-/// - `before` は人が直し始めた元の本文（読んだか、保存したか）、`external` は今のディスクの中身（外で変わって
-///   いて、自分の変更を残したときは外の中身）、`after` は保存する本文。元とも外の中身とも違う行だけを、人が
-///   直した行に数える（外で変わった行を、人が直したと数えない）。字下げと行IDの前後の空白の違いは数えない。
+/// - `before` は人が直し始めた元の本文（読んだか、保存したか）、`external` は今のディスクの内容（外部で変わって
+///   いて、自分の変更を残したときは外部の内容）、`after` は保存する本文。元とも外部の内容とも違う行だけを、人が
+///   直した行に数える（外部で変わった行を、人が直したと数えない）。字下げと行IDの前後の空白の違いは数えない。
 /// - 行をつないだとき：元にあった AI の行（`ai`・`ai-edited`）が無くなり、元でそのすぐ前にあった行が残って
 ///   文字が変わり、無くなった行の文字（字下げを除く）を含めば、つないだとみなし、残った行が人の行でも
 ///   `ai-edited` にする（AI の文を含むため）。

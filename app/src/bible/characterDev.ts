@@ -95,7 +95,7 @@ export const TYPE_ASPECTS: Readonly<
     {
       id: "core",
       label: "仕込みと真相",
-      description: "仕込む中身・明かすこと",
+      description: "仕込む内容・明かすこと",
       keys: ["hint", "truth"],
     },
     {
@@ -243,8 +243,8 @@ export const TYPE_ASPECTS: Readonly<
   culture: [
     {
       id: "content",
-      label: "中身と時期",
-      description: "種類・中身・時期・場所",
+      label: "内容と時期",
+      description: "種類・内容・時期・場所",
       keys: ["kind", "description", "when", "place"],
     },
     {
@@ -366,7 +366,7 @@ export interface PartnerRef {
 
 /**
  * キャラクター深掘りAI用の厳密なタスク照合（D093・T4-39）：
- * ID・output・level の3つが一致するときだけ返し、破損・欠損・別形式の上書き時は別タスクへ黙って
+ * ID・output・level の3つが一致するときだけ返し、破損・欠損・別形式の上書き時は別タスクへ通知なしに
  * フォールバックせず null（fail-closed）にする。
  */
 export function findExactCharacterTask(
@@ -616,7 +616,7 @@ export function candidateFieldKey(
 }
 
 /**
- * 同じ実行回の中で別候補の同項目を `replace` で採用したとき、先に採用済みだった他候補の印を外す。
+ * 同じ実行回の中で別候補の同項目を `replace` で採用したとき、先に採用済みだった他候補のマークを外す。
  */
 export function applyCandidateDecisions(
   prev: ReadonlyMap<string, "adopted" | "rejected">,
@@ -899,7 +899,7 @@ export function buildOverhaulRequest(params: {
   });
 }
 
-/** 採用モードを現在値へ当てたときの「変更後」の予測値（採用前ドライラン差分用。T4-40・T4-41）。 */
+/** 採用モードを現在値へ適用したときの「変更後」の予測値（採用前ドライラン差分用。T4-40・T4-41）。 */
 export function simulateAdoptValue(
   key: string,
   mode: FieldAdoptMode,
@@ -991,7 +991,7 @@ export interface EntryUndoRecord {
   readonly postText?: string | null;
   /** 見直しタブで採用時にチェック解除したスロットキー（Undo 時にチェックを戻す）。 */
   readonly overhaulSlotKeys?: readonly string[];
-  /** 第1段の案出し等で「採用済み」にした決定キー（Undo 時に印を戻す）。 */
+  /** 第1段の案出し等で「採用済み」にした決定キー（Undo 時にマークを戻す）。 */
   readonly decisionKeys?: readonly string[];
 }
 
@@ -1207,7 +1207,7 @@ export function impactFindingToIdea(
   }
   lines.push("", f.message);
   if (f.suggestion !== null && f.suggestion.trim() !== "") {
-    lines.push("", `直し方のヒント：${f.suggestion.trim()}`);
+    lines.push("", `修正方法のヒント：${f.suggestion.trim()}`);
   }
   return {
     title: `${characterName}変更の影響：${f.target_label}`,

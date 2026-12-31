@@ -236,7 +236,7 @@ fn reading(after_open: Piece<'_>) -> Option<(&str, usize)> {
     Some((reading, after_open.start + close + '》'.len_utf8()))
 }
 
-/// `{…}` の中身を、インライン命令として読む。読めなければ W405 を出して `None`。
+/// `{…}` の内容を、インライン命令として読む。読めなければ W405 を出して `None`。
 fn command(inner: Piece<'_>, whole: Span, diags: &mut Vec<Diagnostic>) -> Option<Inline> {
     if let Some(expr) = inner.strip_prefix("=") {
         return Some(Inline::Interpolation {

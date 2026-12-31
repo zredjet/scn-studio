@@ -1,16 +1,16 @@
-// プロット表示（フロー画面の切り替え。T4-34、D092）：ルートごとの列に、シーンのカードを章の帯ごとに時間の順に
+// プロット表示（フロー画面の切り替え。T4-34、D092）：ルートごとの列に、シーンのカードを章のレーンごとに時間の順に
 // 並べる。組み立ては `plot.ts`。
 //
 // - カードを押すと選ぶ（フロー図と本文でも同じシーンを選ぶ。App が合わせる）。ダブルクリックで本文を開く。
 // - 選んだカードの題名か要約を押すと、その場で直す欄になる。Enter（変換中でない）か欄を離れたときに書き、Esc で
 //   やめる（R232）。書くのはコア（`edit_scene_card`。見出しの題名と summary の行だけ）。
-// - 溝（「＋ ここにスタブ」）は、その位置とルートでスタブを足す欄を開く（書く前に、書き込む行を見せる）。
-// - 動かす（T4-35）：カードをドラッグして溝に落とす・選んだカードで Alt+↑↓・「動かす」の後に溝を選ぶ。どれも
+// - 挿入位置（「＋ ここにスタブ」）は、その位置とルートでスタブを足す欄を開く（書く前に、書き込む行を見せる）。
+// - 動かす（T4-35）：カードをドラッグして挿入位置に落とす・選んだカードで Alt+↑↓・「動かす」の後に挿入位置を選ぶ。どれも
 //   置き場所を決めたら、変わる行を見せてから書く（`MoveDialog`）。消す（スタブだけ）も見せてから。⌘Z で取り消す。
 // - 無いシーンへのジャンプの行き先は、仮のカード（赤の点線）で見せ、同じIDのスタブを作ってつなぎ直せる。
 // - あらすじ（T4-36）：列の見出しの下の欄で開いて書く（欄を離れたときと ⌘S で書く）。未配置の欄のメモは、
-//   ドラッグか「置く」の後に溝を選ぶと、その位置と列のルートでスタブに昇格する欄を開く。
-// - 保存していない変更のある章のカードは直せず、動かせず、溝も使えない（コアも断る）。
+//   ドラッグか「置く」の後に挿入位置を選ぶと、その位置と列のルートでスタブに昇格する欄を開く。
+// - 保存していない変更のある章のカードは直せず、動かせず、挿入位置も使えない（コアも拒否する）。
 
 import {
   type KeyboardEvent,
@@ -59,29 +59,29 @@ interface Props {
     field: CardField,
     value: string,
   ) => Promise<string | null>;
-  /** カードを溝へ動かす（確かめの欄を開く。T4-35）。 */
+  /** カードを挿入位置へ動かす（確認の欄を開く。T4-35）。 */
   readonly onMove: (card: PlotCard, slot: PlotSlot) => void;
-  /** スタブを消す（確かめの欄を開く。T4-35）。 */
+  /** スタブを消す（確認の欄を開く。T4-35）。 */
   readonly onDelete: (card: PlotCard) => void;
   /** 仮のカードの行き先に、同じIDのスタブを作る（T4-35）。 */
   readonly onGhost: (ghost: PlotGhost) => void;
   /** いちばん新しい操作を取り消す（⌘Z。無ければ null。T4-35）。 */
   readonly onUndo: (() => void) | null;
-  /** 列のあらすじを書く（`seen` は打ち始めたときの中身。T4-36）。 */
+  /** 列のあらすじを書く（`seen` は打ち始めたときの内容。T4-36）。 */
   readonly onSaveSynopsis: (
     column: PlotColumn,
     body: string,
     seen: string | null,
   ) => Promise<SynopsisSave>;
-  /** 未配置のメモ（T4-36）と、保留も見せるか。 */
+  /** 未配置のメモ（T4-36）と、保留も表示か。 */
   readonly unplaced: readonly Idea[];
   readonly withHold: boolean;
   readonly onWithHold: (withHold: boolean) => void;
-  /** メモを溝へ置く（スタブに昇格する欄を開く。T4-36）。 */
+  /** メモを挿入位置へ置く（スタブに昇格する欄を開く。T4-36）。 */
   readonly onPlaceMemo: (idea: Idea, slot: PlotSlot) => void;
-  /** あらすじを読み飛ばした知らせ（同じルートが2つなど）。 */
+  /** あらすじを読み飛ばした通知（同じルートが2つなど）。 */
   readonly notices: readonly string[];
-  /** AI の骨格の候補（あらすじから箱に割る。列に点線のカードで重ねる。T4-37）。 */
+  /** AI の骨格の候補（あらすじをカードに分割する。列に点線のカードで重ねる。T4-37）。 */
   readonly candidates: {
     readonly column: string;
     readonly scenes: readonly SkeletonScene[];
@@ -99,14 +99,14 @@ type Payload =
   | { readonly kind: "card"; readonly card: PlotCard }
   | { readonly kind: "memo"; readonly idea: Idea };
 
-/** 動かす・置くものの名前（知らせと札）。 */
+/** 動かす・置くものの名前（通知とラベル）。 */
 function payloadName(payload: Payload): string {
   return payload.kind === "card"
     ? payload.card.id
     : `メモ「${defaultTitle(payload.idea.body) || payload.idea.file}」`;
 }
 
-/** ドラッグしているものと、指している溝。 */
+/** ドラッグしているものと、指している挿入位置。 */
 interface Drag {
   readonly payload: Payload;
   readonly x: number;
@@ -135,7 +135,7 @@ export function PlotView({
   candidates,
   focusSynopsis = null,
 }: Props) {
-  /** 「動かす」「置く」を押して、置き場所の溝を選んでいるもの。 */
+  /** 「動かす」「置く」を押して、置き場所の挿入位置を選んでいるもの。 */
   const [moving, setMoving] = useState<Payload | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** ドラッグを落とした直後のクリックを、カードを選ぶ操作にしない。 */
@@ -148,7 +148,7 @@ export function PlotView({
   }
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
-  /** 動かす・置くものを溝へ落とした（カードは動かす欄、メモは昇格の欄を開く）。 */
+  /** 動かす・置くものを挿入位置へ落とした（カードは動かす欄、メモは昇格の欄を開く）。 */
   const drop = (payload: Payload, slot: PlotSlot) => {
     if (payload.kind === "card") onMove(payload.card, slot);
     else onPlaceMemo(payload.idea, slot);
@@ -237,7 +237,7 @@ export function PlotView({
   if (targeting) classes.push("is-moving");
   if (drag !== null) classes.push("is-dragging");
   return (
-    // 帯の何も無いところを押すと、選択を外す（フロー図の背景と同じ）。
+    // レーンの何も無い部分を押すと、選択を外す（フロー図の背景と同じ）。
     // biome-ignore lint/a11y/noStaticElementInteractions: 背景を押したときと、画面の中のキー（Esc・⌘Z）だけ
     <div
       className={classes.join(" ")}
@@ -415,7 +415,7 @@ export function PlotView({
                 className="plot-band-head plot-candidates-head"
               >
                 <b>AIの候補</b>
-                <span>未採用。右の欄で選んで、書く章を決めて足します</span>
+                <span>未採用。右パネルで選んで、書く章を決めて足します</span>
               </div>,
               ...plot.columns.map((c) => (
                 <div key={`candidates:${c.key}`} className="plot-cell">
@@ -557,7 +557,7 @@ function Card({
   readonly onEdit: Props["onEdit"];
   readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
   readonly onStartMove: () => void;
-  /** Alt+↑（-1）・Alt+↓（1）で、となりの溝へ動かす。 */
+  /** Alt+↑（-1）・Alt+↓（1）で、となりの挿入位置へ動かす。 */
   readonly onNeighbor: (dir: -1 | 1) => void;
   readonly onDelete: () => void;
 }) {
@@ -565,11 +565,11 @@ function Card({
   const [editing, setEditing] = useState<CardField | null>(null);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  /** 打ったか（Enter の後に欄を離れても、同じ中身を2回書かない）。 */
+  /** 打ったか（Enter の後に欄を離れても、同じ内容を2回書かない）。 */
   const touched = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 直す欄を開いたら、フォーカスを入れて中身を選ぶ（打てば置き換わる。矢印で一部だけ直せる）。
+  // 直す欄を開いたら、フォーカスを入れて内容を選ぶ（打てば置き換わる。矢印で一部だけ直せる）。
   useEffect(() => {
     if (editing === null) return;
     inputRef.current?.focus();
@@ -691,12 +691,12 @@ function Card({
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || isComposingKey(event))
           return;
-        // Enter で題名を直す（本文を開くのはダブルクリックか右の欄の「本文を開く」）。
+        // Enter で題名を直す（本文を開くのはダブルクリックか右パネルの「本文を開く」）。
         if (event.key === "Enter") {
           event.preventDefault();
           start("title");
         }
-        // Alt+↑↓ でとなりの溝へ動かす（確かめてから書く。T4-35）。
+        // Alt+↑↓ でとなりの挿入位置へ動かす（確認してから書く。T4-35）。
         if (
           event.altKey &&
           !locked &&
@@ -783,7 +783,7 @@ function Card({
           <button
             type="button"
             className="btn btn-sm"
-            title="置き場所の溝を選んで動かす（ドラッグ、Alt+↑↓ でも）"
+            title="置き場所の挿入位置を選んで動かす（ドラッグ、Alt+↑↓ でも）"
             onClick={(event) => {
               event.stopPropagation();
               onStartMove();
@@ -810,16 +810,16 @@ function Card({
   );
 }
 
-/** あらすじを書いた結果：書けた、ぶつかった（今の中身）、書けなかった（わけ）。 */
+/** あらすじを書いた結果：書けた、競合した（今の内容）、書けなかった（理由）。 */
 export type SynopsisSave =
   | { readonly kind: "saved" }
   | { readonly kind: "conflict"; readonly current: string | null }
   | { readonly kind: "failed"; readonly message: string };
 
 /**
- * 列のあらすじの欄（T4-36）：たたんでいれば初めの行、開けば書ける欄。欄を離れたときと ⌘S で書く。書く前の中身
- * （seen）は打ち始めたときのものを持ち、その後に読み直しが届いても変えない（外の変更を黙って上書きしない）。
- * ぶつかったら今の中身を見せ、下書きは残して、どちらにするかを選ばせる。
+ * 列のあらすじの欄（T4-36）：たたんでいれば初めの行、開けば書ける欄。欄を離れたときと ⌘S で書く。書く前の内容
+ * （seen）は打ち始めたときのものを持ち、その後に読み直しが届いても変えない（外部の変更を通知なしに上書きしない）。
+ * 競合したら今の内容を見せ、下書きは残して、どちらにするかを選ばせる。
  */
 function SynopsisBox({
   column,
@@ -835,13 +835,13 @@ function SynopsisBox({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(body);
   const [message, setMessage] = useState<string | null>(null);
-  /** ぶつかったときの今の中身（本文。無ければ null）。選ぶまで書かない。 */
+  /** 競合したときの今の内容（本文。無ければ null）。選ぶまで書かない。 */
   const [conflict, setConflict] = useState<{
     readonly body: string | null;
   } | null>(null);
-  /** 打ったか（打っていなければ、読み直した中身を出す）。 */
+  /** 打ったか（打っていなければ、読み直した内容を出す）。 */
   const touched = useRef(false);
-  /** 打ち始めたときの中身（書くときに seen として渡す）。 */
+  /** 打ち始めたときの内容（書くときに seen として渡す）。 */
   const seen = useRef<string | null>(text);
   const boxRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -893,7 +893,7 @@ function SynopsisBox({
             aria-label={`${column.label}のあらすじ`}
             value={draft}
             rows={8}
-            placeholder="このルートの筋を、散文で自由に書きます（箱と食い違っていてもかまいません）"
+            placeholder="このルートの筋を、散文で自由に書きます（カードと食い違っていてもかまいません）"
             onChange={(event) => {
               if (!touched.current) seen.current = text;
               touched.current = true;
@@ -919,7 +919,7 @@ function SynopsisBox({
               role="alert"
             >
               <span>
-                打っている間に、あらすじが外で変わりました（下書きはそのまま残しています）。今の中身：
+                入力中に、あらすじが外部で変わりました（下書きはそのまま残しています）。今の内容：
               </span>
               <pre className="code-box">
                 {conflict.body ?? "（ファイルがありません）"}
@@ -929,20 +929,20 @@ function SynopsisBox({
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    // 今の中身にする（下書きは捨てる）。
+                    // 今の内容にする（下書きは捨てる）。
                     touched.current = false;
                     setConflict(null);
                     setDraft(conflict.body ?? "");
                     seen.current = text;
                   }}
                 >
-                  今の中身にする
+                  今の内容にする
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    // 今の中身に対して、下書きで書く。
+                    // 今の内容に対して、下書きで書く。
                     seen.current = text;
                     setConflict(null);
                     save(true);
@@ -983,7 +983,7 @@ function SynopsisBox({
   );
 }
 
-/** 未配置の欄（T4-36）：採用で、まだ置いていないメモ。ドラッグか「置く」の後に溝を選ぶ。 */
+/** 未配置の欄（T4-36）：採用で、まだ置いていないメモ。ドラッグか「置く」の後に挿入位置を選ぶ。 */
 function Unplaced({
   ideas,
   withHold,
@@ -1022,7 +1022,7 @@ function Unplaced({
           checked={withHold}
           onChange={(event) => onWithHold(event.target.checked)}
         />
-        保留も見せる
+        保留も表示
       </label>
       {ideas.length === 0 ? (
         <p className="hint">
@@ -1051,7 +1051,7 @@ function Unplaced({
             <button
               type="button"
               className="btn btn-sm"
-              title="置き場所の溝を選んで、スタブにする（ドラッグでも）"
+              title="置き場所の挿入位置を選んで、スタブにする（ドラッグでも）"
               onClick={() => onPlace(idea)}
             >
               置く

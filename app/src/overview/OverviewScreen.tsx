@@ -743,7 +743,7 @@ export function OverviewWorkspace({
                               <span
                                 className="overview-status-badge"
                                 data-status="out_of_order"
-                                title="仕込みを通らずに回収へ着ける道があります"
+                                title="仕込みを通らずに回収へ着ける経路があります"
                               >
                                 未仕込み回収あり
                               </span>
@@ -944,7 +944,7 @@ export function OverviewWorkspace({
               ) : !activeTrack.reached ? (
                 <p className="overview-empty">
                   {overview.variables.complete
-                    ? `開始シーンからこの経路（${activeTrack.label}）へ到達する道が見つかりませんでした。`
+                    ? `開始シーンからこの経路（${activeTrack.label}）へ到達する経路が見つかりませんでした。`
                     : `探索上限に当たったため、この経路（${activeTrack.label}）への到達は未確認です。`}
                 </p>
               ) : (
@@ -1246,7 +1246,7 @@ export function OverviewWorkspace({
               </button>
               {resolvedForeshadow.hint !== "" && (
                 <div className="overview-detail-block">
-                  <h4>仕込む中身</h4>
+                  <h4>仕込む内容</h4>
                   <p>{resolvedForeshadow.hint}</p>
                 </div>
               )}
@@ -1259,7 +1259,7 @@ export function OverviewWorkspace({
               {resolvedForeshadow.bypassable &&
                 resolvedForeshadow.bypass_example !== null && (
                   <div className="overview-notice" role="status">
-                    仕込みを通らず回収へ着く道：
+                    仕込みを通らず回収へ着く経路：
                     {resolvedForeshadow.bypass_example.length === 0
                       ? "選択肢なし"
                       : resolvedForeshadow.bypass_example.join(" → ")}

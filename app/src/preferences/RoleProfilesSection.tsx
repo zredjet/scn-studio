@@ -1,5 +1,5 @@
 // 用途別の役割別モデルプロファイル設定（高速／執筆／精密。T6-07、D104）。
-// 各役割に「使う接続先・任意モデル名・考える量（接続先のまま／オフ／低／中／高）・任意トークン上限」を割り当てる。
+// 各役割に「使う接続先・任意モデル名・思考量（接続先のまま／オフ／低／中／高）・任意トークン上限」を割り当てる。
 
 import { useEffect, useRef, useState } from "react";
 import { EFFORT_OVERRIDE_LABEL, ROLE_LABEL } from "../ai/model.ts";
@@ -102,7 +102,7 @@ export function RoleProfilesSection({
       <div className="ai-roles-head">
         <h2 className="h-label">役割別モデルプロファイル（この端末）</h2>
         <span className="t-small t-3">
-          用途ごとに接続先・モデル・考える量を自動振り分けします（タスク個別上書きより下位）
+          用途ごとに接続先・モデル・思考量を自動振り分けします（タスク個別上書きより下位）
         </span>
       </div>
       {activeConnection !== null && (
@@ -210,9 +210,9 @@ function RoleCard({
       : (parsedOutput ?? selectedConn?.output_tokens ?? null);
   const budgetProblem =
     parsedContext === "invalid"
-      ? "文脈の長さは正の整数で入力してください"
+      ? "コンテキスト長は正の整数で入力してください"
       : parsedOutput === "invalid"
-        ? "返す分の上限は正の整数で入力してください"
+        ? "出力トークンの上限は正の整数で入力してください"
         : contextStr.trim() !== "" || outputStr.trim() !== ""
           ? outputTokensProblem(effectiveContext, effectiveOutput)
           : null;
@@ -312,7 +312,7 @@ function RoleCard({
           )}
           {status.effective_effort !== null && (
             <span className="tag">
-              考える量：{effortLabel(status.effective_effort)}
+              思考量：{effortLabel(status.effective_effort)}
             </span>
           )}
         </div>
@@ -426,7 +426,7 @@ function RoleCard({
             </label>
 
             <label className="ai-role-field">
-              <span className="t-small t-2">考える量</span>
+              <span className="t-small t-2">思考量</span>
               <select
                 className="select"
                 value={effort}
@@ -458,7 +458,7 @@ function RoleCard({
               </summary>
               <div className="ai-role-budget-grid">
                 <label className="ai-role-field">
-                  <span className="t-caption t-2">文脈の長さ</span>
+                  <span className="t-caption t-2">コンテキスト長</span>
                   <input
                     type="text"
                     className="input"
@@ -474,7 +474,7 @@ function RoleCard({
                   />
                 </label>
                 <label className="ai-role-field">
-                  <span className="t-caption t-2">返す分の上限</span>
+                  <span className="t-caption t-2">出力トークンの上限</span>
                   <input
                     type="text"
                     className="input"

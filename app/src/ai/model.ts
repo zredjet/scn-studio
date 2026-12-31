@@ -1,4 +1,4 @@
-// AI実行の画面（docs/ui/mockups/07-ai.html、T3-7、D068）の判断：タスクの並べ方、指摘の持ち方、行の印、文。
+// AI実行の画面（docs/ui/mockups/07-ai.html、T3-7、D068）の判断：タスクの並べ方、指摘の持ち方、行のマーク、文。
 
 import type {
   ActingNoteProposalItem,
@@ -90,7 +90,7 @@ export function needsScene(task: AiTask): boolean {
   );
 }
 
-/** タスクの定義のせいで実行できない理由（注意の帯で示す）。無ければ null。 */
+/** タスクの定義のせいで実行できない理由（警告バナーで示す）。無ければ null。 */
 export function taskBlocker(info: AiTaskInfo): string | null {
   if (info.unsupported !== null) return info.unsupported;
   if (info.task.prompt === null)
@@ -99,7 +99,7 @@ export function taskBlocker(info: AiTaskInfo): string | null {
 }
 
 /** 接続先のせいで実行できない理由。無ければ null。接続の様子はタイトルバーの AI の様子だけで言葉にするので、
- * ほかの画面では帯を出さず、押せないボタンと鍵の印と、指を乗せたときのこの説明だけで示す（T4-17、U03）。
+ * ほかの画面ではバナーを出さず、押せないボタンと鍵のマークと、指を乗せたときのこの説明だけで示す（T4-17、U03）。
  */
 export function connectionBlocker(info: AiTaskInfo): string | null {
   if (info.connection_problem !== null)
@@ -129,7 +129,7 @@ export const ROLE_LABEL: Readonly<Record<AiModelRole, string>> = {
   precise: "精密",
 };
 
-/** 役割・比較スロットにおける考える量の上書きラベル（T6-07・T6-09、D104）。 */
+/** 役割・比較スロットにおける思考量の上書きラベル（T6-07・T6-09、D104）。 */
 export const EFFORT_OVERRIDE_LABEL: Readonly<Record<AiEffortOverride, string>> =
   {
     inherit: "接続先のまま",
@@ -183,7 +183,7 @@ export function placeText(info: AiTaskInfo): string {
 
 /**
  * クラウドへ送るタスクの実行条件トークン（`execution_signature` 優先。重ねずに並べる）。
- * 人が確かめた条件として同期の実行に渡す（コアが実行時の `execution_signature` と照らす。T4-1・D104）。
+ * 人が確認した条件として同期の実行に渡す（コアが実行時の `execution_signature` と照合する。T4-1・D104）。
  */
 export function cloudDestinations(infos: readonly AiTaskInfo[]): string[] {
   return [
@@ -202,7 +202,7 @@ export function cloudDestinations(infos: readonly AiTaskInfo[]): string[] {
 
 /**
  * 自律実行でクラウド送信前確認が必要なタスクごとの確認トークン（`taskId\tdestination`。D093）。
- * 別のタスクが同じクラウド送り先に切り替わったときも必ず再確認を求める。
+ * 別のタスクが同じクラウド送信先に切り替わったときも必ず再確認を求める。
  */
 export function autoCloudConfirmEntries(
   infos: readonly AiTaskInfo[],
@@ -366,7 +366,7 @@ export function findingsForScene(
   return records.filter((r) => r.finding.scene === scene);
 }
 
-/** 行IDから、その行の指摘の文（エディタの行の印）。 */
+/** 行IDから、その行の指摘の文（エディタの行のマーク）。 */
 export function findingLines(
   records: readonly FindingRecord[],
 ): ReadonlyMap<string, string> {
@@ -383,7 +383,7 @@ export function findingLines(
 
 /** 見積もりと上限の文。 */
 export function estimateText(a: AiAssembled): string {
-  return `見積もり ${a.tokens.toLocaleString("ja-JP")} / 上限 ${a.limit.toLocaleString("ja-JP")} トークン（文脈の長さ ${a.context_tokens.toLocaleString("ja-JP")}、返す分 ${a.output_tokens.toLocaleString("ja-JP")}）`;
+  return `見積もり ${a.tokens.toLocaleString("ja-JP")} / 上限 ${a.limit.toLocaleString("ja-JP")} トークン（コンテキスト長 ${a.context_tokens.toLocaleString("ja-JP")}、出力トークンの上限 ${a.output_tokens.toLocaleString("ja-JP")}）`;
 }
 
 /** 削った節の文。 */
@@ -428,7 +428,7 @@ export interface StubDraftSnapshot {
   readonly writtenIds: readonly string[];
 }
 
-/** 実行・下見に渡す直交オプション（`refine` / `fixHint` / `writePolicy` / `origin`）。 */
+/** 実行・事前確認に渡す直交オプション（`refine` / `fixHint` / `writePolicy` / `origin`）。 */
 export interface TaskRunExtra {
   readonly refine?: RefineRequest | null;
   readonly fixHint?: FindingFixHint | null;
@@ -449,9 +449,9 @@ export interface RunState {
   readonly attempt?: number;
   /** 現在のストリームフェーズ。 */
   readonly phase?: AiStreamPhase;
-  /** 届いた文字の数（考えた中身も含む）。 */
+  /** 届いた文字の数（思考内容も含む）。 */
   readonly chars: number;
-  /** 考えている間（考えるモデルの考えた中身が届いている。T4-2）。 */
+  /** 思考中（推論モデルの思考内容が届いている。T4-2）。 */
   readonly thinking: boolean;
   /** 受信済みの非思考テキスト（最大 64 KiB、完了で確定カードへ置換）。 */
   readonly previewText?: string;
@@ -461,19 +461,19 @@ export interface RunState {
   readonly lastSeq?: number;
 }
 
-/** 送る中身に構造化出力を付けるときの知らせ（T4-2、D094）。 */
+/** 送信内容に構造化出力を付けるときの通知（T4-2、D094）。 */
 export const STRUCTURED_NOTE =
-  "構造化出力：返す形（JSON Schema）を指定して送ります（環境設定で切れます）";
+  "構造化出力：返す形（JSON Schema）を指定して送ります（環境設定でオフにできます）";
 
 /** クラウド送信前確認時に添える JSON 自動修復リトライの明示（T6-04、D102）。 */
 export const AUTO_REPAIR_CONFIRM_NOTE =
   "応答の JSON が崩れた場合のみ、同じ接続先へ 1 回だけ整形リトライを行います";
 
-/** 送る中身に考える量を付けるときの知らせ（T4-28）。付けなければ null。 */
+/** 送信内容に思考量を付けるときの通知（T4-28）。付けなければ null。 */
 export function effortNote(effort: AiEffort | null): string | null {
   if (effort === null) return null;
   const label = { low: "低", medium: "中", high: "高" }[effort];
-  return `考える量：${label}（${effort}）を付けて送ります（環境設定の接続先で変えられます）`;
+  return `思考量：${label}（${effort}）を付けて送ります（環境設定の接続先で変えられます）`;
 }
 
 /** 実行中の進み具合の文（T4-2・T6-05：思考・JSON 自動修復・通常受信を区別）。 */
@@ -483,7 +483,7 @@ export function progressText(state: RunState): string {
     return `JSON 形式を整えています… · 受け取った文字 ${chars}`;
   }
   return state.thinking || state.phase === "thinking"
-    ? `考えています · 受け取った文字 ${chars}`
+    ? `思考中です · 受け取った文字 ${chars}`
     : `受け取った文字 ${chars}`;
 }
 
@@ -511,11 +511,11 @@ export type RunResult =
       /** アイデアの候補（`output: idea_candidates`。T4-29）。 */
       readonly ideaCandidates: readonly IdeaCandidate[];
       /** 企画書・設定の下書きを書いた結果（`output: concept`・`entries`。T4-4・T4-5。ファイルごとの書いた項目と
-       * 案、案を見せたときの中身）。 */
+       * 案、案を見せたときの内容）。 */
       readonly fields: readonly FieldsWritten[];
       /** 設定の下書きで作ったエントリ（T4-5）。 */
       readonly created: readonly string[];
-      /** 書かなかったもののわけ（設定の下書き。T4-5）。 */
+      /** 書かなかったものの理由（設定の下書き。T4-5）。 */
       readonly notes: readonly string[];
       /** 生成の下書き本文（行IDなし。スタブ下書きリファイン・確認プレビュー用。T6-05、D103）。 */
       readonly draftLines?: readonly string[];
@@ -529,7 +529,7 @@ export type RunResult =
       readonly refineError?: string | null;
       /** あらすじの下書き（`output: plot`。書いたか案か。T4-37）。 */
       readonly plotDraft?: PlotDraft | null;
-      /** 箱の案（`output: plot_candidates`。T4-38）。 */
+      /** カード案（`output: plot_candidates`。T4-38）。 */
       readonly plotCandidates?: readonly PlotCandidate[];
       /** 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。 */
       readonly fieldCandidates?: readonly FieldCandidate[];
@@ -553,8 +553,8 @@ export type RunResult =
       /** 実制作タスクのチャンク残数・開示カテゴリ（T6-11・T6-12）。 */
       readonly productionMeta?: AiProductionPrepareMeta | null;
       /**
-       * 頼んだ対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
-       * （プロット表示。結果を頼んだ列にだけ見せる。T4-37）。
+       * 依頼した対象（実行の `route` の引数。あらすじは JSON、骨格はルートの名前）と、書かずに候補として持ったか
+       * （プロット表示。結果を依頼した列にだけ見せる。T4-37）。
        */
       readonly request?: string | null;
       readonly preview?: boolean;
@@ -571,7 +571,7 @@ export type RunResult =
       readonly run: number;
       readonly scene: string | null;
       readonly message: string;
-      /** 頼んだ対象（`ok` と同じ。ネタ出しの結果をどちらの画面に見せるかに使う。T4-38）。 */
+      /** 依頼した対象（`ok` と同じ。ネタ出しの結果をどちらの画面に見せるかに使う。T4-38）。 */
       readonly request?: string | null;
       readonly sessionKey?: string;
     }
@@ -621,7 +621,7 @@ export function historyStatus(
           : `候補 ${result.ideaCandidates.length}件`;
       if (output === "plot_candidates") {
         const n = result.plotCandidates?.length ?? 0;
-        return n === 0 ? "箱の案なし" : `箱の案 ${n}件`;
+        return n === 0 ? "カード案なし" : `カード案 ${n}件`;
       }
       if (output === "field_candidates") {
         const n = result.fieldCandidates?.length ?? 0;
@@ -802,7 +802,7 @@ export function findingOffset(text: string, finding: AiFinding): number | null {
   );
 }
 
-/** 見た送る中身が、今のタスク・対象のシーン・接続先・実行条件（考える量等）のものか（違えば古いので使わない）。 */
+/** 見た送信内容が、今のタスク・対象のシーン・接続先・実行条件（思考量等）のものか（違えば古いので使わない）。 */
 export function preparedFor(
   prepared: AiPrepared | null,
   task: string,
@@ -851,7 +851,7 @@ export interface ProposalSet {
   readonly proposals: readonly AiProposal[];
 }
 
-/** 提案の中身から作る鍵（ファイルが外で書き換わったら、別のまとまりとして照らし直し、却下も忘れる）。 */
+/** 提案の内容から作る鍵（ファイルが外部で書き換わったら、別のまとまりとして再照合し、却下も忘れる）。 */
 export function proposalsKey(proposals: readonly AiProposal[]): string {
   let hash = 0x811c9dc5;
   for (const ch of JSON.stringify(proposals)) {
@@ -908,7 +908,7 @@ export function proposalsByFile(
   return out;
 }
 
-/** 自律の段の名前（T3-9）。 */
+/** 自律の段階の名前（T3-9）。 */
 export const STEP_LABEL: Readonly<Record<string, string>> = {
   beats: "展開メモ",
   draft: "本文",
@@ -917,7 +917,7 @@ export const STEP_LABEL: Readonly<Record<string, string>> = {
   write: "書き込み",
 };
 
-/** 走っている自律の実行（進み具合の知らせから作る）。 */
+/** 走っている自律の実行（進み具合の通知から作る）。 */
 export interface AutoRun {
   readonly run: number;
   readonly task: string;
@@ -935,19 +935,19 @@ export interface AutoRun {
   readonly tokens: number;
   readonly cachedTokens?: number;
   readonly budget: number | null;
-  /** 今の企画と設定の段と、終わった段（T4-6）。 */
+  /** 今の企画と設定の段階と、終わった段（T4-6）。 */
   readonly stage: AutoStageName | null;
   readonly stagesDone: readonly AutoStage[];
 }
 
-/** 企画と設定の段の名前（T4-6）。 */
+/** 企画と設定の段階の名前（T4-6）。 */
 export const STAGE_LABEL: Readonly<Record<AutoStageName, string>> = {
   concept: "企画書の空欄を埋める",
-  entries: "足りない設定を作る",
+  entries: "不足している設定を作る",
   entries_after: "章の後に設定を作る",
 };
 
-/** 段の結果の文（T4-6）：作ったエントリと書いた項目（名前つき）、案、検証。 */
+/** 段階の結果の文（T4-6）：作ったエントリと書いた項目（名前つき）、案、検証。 */
 export function autoStageText(stage: AutoStage): string {
   if (stage.status !== "written")
     return (
@@ -969,7 +969,7 @@ export function autoStageText(stage: AutoStage): string {
   return `${body === "" ? "書くものはありませんでした" : body}（${checked}）`;
 }
 
-/** 進み具合の知らせを当てる。 */
+/** 進み具合の通知を適用する。 */
 export function applyAutoEvent(run: AutoRun, event: AutoEvent): AutoRun {
   switch (event.kind) {
     case "planned":
@@ -1129,8 +1129,8 @@ export function plotWrittenText(result: PlotWriteResult, what: string): string {
       return `書きませんでした：${result.reason}`;
     case "conflict":
       return result.deleted
-        ? "章が外で消されていたので、書きませんでした"
-        : "章が外で変わっていたので、書きませんでした。取り込んでからもう一度";
+        ? "章が外部で消されていたので、書きませんでした"
+        : "章が外部で変わっていたので、書きませんでした。取り込んでからもう一度";
     case "saved": {
       const checks =
         result.verification.length === 0
@@ -1145,7 +1145,7 @@ export function plotWrittenText(result: PlotWriteResult, what: string): string {
   }
 }
 
-/** 分類案を当てたタグ（今のタグの後ろに、無いものだけを足す）。 */
+/** 分類案を適用したタグ（今のタグの後ろに、無いものだけを足す）。 */
 export function mergedTags(
   current: readonly string[],
   suggested: readonly string[],
@@ -1170,7 +1170,7 @@ export interface SkeletonTarget {
   readonly route: string | null;
   readonly file: string | null;
   readonly newChapter: string | null;
-  /** 書かずに候補として見せる（プロット表示のあらすじから箱に割る。T4-37）。 */
+  /** 書かずに候補として見せる（プロット表示のあらすじをカードに分割する。T4-37）。 */
   readonly preview?: boolean;
   /** 軽量リファイン依頼（T6-05）。 */
   readonly refine?: RefineRequest | null;
@@ -1237,8 +1237,8 @@ export function ideaCount(text: string): number {
 }
 
 /**
- * ネタ出しの頼みを、実行の引数（`route`）にする（T4-29）。プロット表示から頼むときは対象のルート（T4-38。
- * ルートの無い列は空の文字で、ルートを限らない）も入れる（結果をどちらの画面に見せるかの印にもなる）。
+ * ネタ出しの依頼を、実行の引数（`route`）にする（T4-29）。プロット表示から依頼するときは対象のルート（T4-38。
+ * ルートの無い列は空の文字で、ルートを限らない）も入れる（結果をどちらの画面に見せるかのマークにもなる）。
  */
 export function ideaRequestArg(
   direction: string,
@@ -1253,8 +1253,8 @@ export function ideaRequestArg(
 }
 
 /**
- * ネタ出しの頼みの対象のルート（`ideaRequestArg` の逆。T4-38）：プロット表示から頼んだものは列のルート（ルートの
- * 無い列は null）、企画の画面から頼んだもの（ルートを書いていない）は undefined。
+ * ネタ出しの依頼の対象のルート（`ideaRequestArg` の逆。T4-38）：プロット表示から依頼したものは列のルート（ルートの
+ * 無い列は null）、企画の画面から依頼したもの（ルートを書いていない）は undefined。
  */
 export function ideaRequestRoute(
   arg: string | null | undefined,
@@ -1270,7 +1270,7 @@ export function ideaRequestRoute(
 }
 
 /**
- * あらすじのタスク（T4-37）の頼み：対象のルート（null はルートの無いシーンの列）と方向性（実行の `route` の引数に
+ * あらすじのタスク（T4-37）の依頼：対象のルート（null はルートの無いシーンの列）と方向性（実行の `route` の引数に
  * JSON で渡す。コアの `ai::PlotRequest`）。
  */
 export function plotRequestArg(
@@ -1281,7 +1281,7 @@ export function plotRequestArg(
 }
 
 /**
- * 箱の案（T4-38）の頼み：対象のルート、案を出す位置（その箱の差し替え・直前・直後）、数、方向性（コアの
+ * カード案（T4-38）の依頼：対象のルート、案を出す位置（そのカードの差し替え・直前・直後）、数、方向性（コアの
  * `ai::PlotRequest`）。
  */
 export function plotCandidatesArg(
@@ -1293,7 +1293,7 @@ export function plotCandidatesArg(
   return JSON.stringify({ route, direction: direction.trim(), at, count });
 }
 
-/** 箱の案の頼みの位置（`plotCandidatesArg` の逆。無ければ null）。 */
+/** カード案の依頼の位置（`plotCandidatesArg` の逆。無ければ null）。 */
 export function plotRequestAt(arg: string | null | undefined): PlotAt | null {
   if (arg === null || arg === undefined) return null;
   try {
@@ -1312,7 +1312,7 @@ export function plotRequestAt(arg: string | null | undefined): PlotAt | null {
   }
 }
 
-/** あらすじの頼みのルート（`plotRequestArg` の逆。JSON でなければ、ルートの名前そのもの）。 */
+/** あらすじの依頼のルート（`plotRequestArg` の逆。JSON でなければ、ルートの名前そのもの）。 */
 export function plotRequestRoute(arg: string | null): string | null {
   if (arg === null) return null;
   try {

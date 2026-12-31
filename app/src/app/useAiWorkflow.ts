@@ -232,7 +232,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   stubSnapshotsRef.current = stubSnapshots;
   const [aiHistory, setAiHistory] = useState<readonly HistoryEntry[]>([]);
   const [aiFindings, setAiFindings] = useState<readonly FindingRecord[]>([]);
-  /** 外部のAIエージェントが置いた提案（`ai/proposals/*.md`。T3-8）と、外で変わった回数。 */
+  /** 外部のAIエージェントが置いた提案（`ai/proposals/*.md`。T3-8）と、外部で変わった回数。 */
   const [aiProposalFiles, setAiProposalFiles] = useState<
     readonly AiProposalFile[]
   >([]);
@@ -252,7 +252,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     ReadonlyMap<string, ReadonlySet<number>>
   >(() => new Map());
   /**
-   * プロットとフローへの支援（T3-10）：採用・却下した分岐案、当てた・閉じた分類案、却下した要約のずれ、要約の
+   * プロットとフローへの支援（T3-10）：採用・却下した分岐案、適用した・閉じた分類案、却下した要約のずれ、要約の
    * ずれ、章の要約の作り直し、ほかの画面からAI実行の画面で開くタスク。
    */
   const [branchHidden, setBranchHidden] = useState<ReadonlySet<string>>(
@@ -730,7 +730,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           case "conflict":
             return {
               error:
-                "外で企画書のエンディング一覧が変わっていたため追記しませんでした。最新の状態を確認してやり直してください",
+                "外部で企画書のエンディング一覧が変わっていたため追記しませんでした。最新の状態を確認してやり直してください",
             };
           case "unsupported":
             return { error: result.edit.message };
@@ -820,7 +820,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           case "conflict":
             return {
               error:
-                "外でこの項目が変わっていたので、書きませんでした（今の中身を見てから、もう一度下書きを作ります）",
+                "外部でこの項目が変わっていたので、書きませんでした（今の内容を見てから、もう一度下書きを作ります）",
             };
           case "unsupported":
             return { error: result.edit.message };
@@ -873,7 +873,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         return { text: "下書きの本文がありませんでした", ok: false };
       if (latest.current.conflicts.has(file))
         return {
-          text: `${file} は外部の変更とぶつかっています。選んでから実行します`,
+          text: `${file} は外部の変更と競合しています。選んでから実行します`,
           ok: false,
         };
       if (blockDirtyStoryWrites && latest.current.dirty.has(file))
@@ -980,7 +980,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   );
 
   /**
-   * ルートの骨格を書く先の問題（T3-10）。LLM を呼ぶ前にも確かめる（書けないと分かっているのに送らない）。無ければ
+   * ルートの骨格を書く先の問題（T3-10）。LLM を呼ぶ前にも確認する（書けないと分かっているのに送らない）。無ければ
    * null。
    */
   const skeletonProblem = useCallback(
@@ -1001,7 +1001,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (latest.current.dirty.has(file))
         return `${file} に保存していない変更があります。保存してから実行します`;
       if (latest.current.conflicts.has(file))
-        return `${file} は外部の変更とぶつかっています。選んでから実行します`;
+        return `${file} は外部の変更と競合しています。選んでから実行します`;
       return null;
     },
     [latest],
@@ -1075,8 +1075,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         target?.writePolicy === "propose"
           ? "propose"
           : "auto";
-      // ルートの骨格は、書く先を送る前に確かめる（書けないのに送らない）。プロット表示の候補（書かずに見せる）や
-      // propose モードでは書く章を後で選ぶので確かめない（T4-37・T6-05）。
+      // ルートの骨格は、書く先を送る前に確認する（書けないのに送らない）。プロット表示の候補（書かずに見せる）や
+      // propose モードでは書く章を後で選ぶので確認しない（T4-37・T6-05）。
       const blocked =
         isSkeleton(task) && target?.preview !== true && writePolicy === "auto"
           ? skeletonProblem(target)
@@ -1506,7 +1506,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (file !== undefined && latest.current.conflicts.has(file)) {
         return {
           ok: false,
-          message: `${file} は外部の変更とぶつかっています。選んでから採用します`,
+          message: `${file} は外部の変更と競合しています。選んでから採用します`,
           changes: [],
           priorLineProvenance: [],
         };
@@ -1595,7 +1595,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       const text = buffers.current.get(d.file);
       if (text === undefined) return `${d.file} が開かれていません`;
       if (latest.current.conflicts.has(d.file))
-        return `${d.file} は外部の変更とぶつかっています。選んでから書きます`;
+        return `${d.file} は外部の変更と競合しています。選んでから書きます`;
       if (blockDirtyStoryWrites && latest.current.dirty.has(d.file))
         return `${d.file} には未保存の編集があります。メインウィンドウで保存してから要約を更新してください`;
       try {
@@ -1682,7 +1682,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (latest.current.conflicts.has(file)) {
         return {
           ok: false,
-          message: `${file} は外部の変更とぶつかっています。解決してから置き換えてください`,
+          message: `${file} は外部の変更と競合しています。解決してから置き換えてください`,
           changes: [],
           priorLineProvenance: [],
         };
@@ -1793,7 +1793,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (latest.current.conflicts.has(file)) {
         return {
           ok: false,
-          message: `${file} は外部の変更とぶつかっています。選んでから適用してください`,
+          message: `${file} は外部の変更と競合しています。選んでから適用してください`,
           changes: [],
         };
       }
@@ -1987,7 +1987,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
           if (autoRunning.current !== run) return;
           autoRunning.current = null;
           setAiAutoResult({ ...result, run });
-          // 企画と設定の段で書いたら、設定を読み直す（T4-6）。
+          // 企画と設定の段階で書いたら、設定を読み直す（T4-6）。
           if (result.settings !== null) {
             onSettingsWritten(result.settings);
             setSettingsVersion((n) => n + 1);
@@ -2015,7 +2015,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   );
 
   const cancelAuto = useCallback(() => {
-    // 次の段の合間で止まる（結果は届いたときに見せる）。
+    // 次の段階の合間で止まる（結果は届いたときに見せる）。
     if (autoRunning.current !== null) void cancelAi(autoRunning.current);
   }, []);
 
@@ -2095,7 +2095,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
     [buffers, latest, setAnalysis, setCurrentFile, setFocus, setScreen],
   );
 
-  // 提案ファイルの一覧（作品を開いたとき、外で変わったとき）。
+  // 提案ファイルの一覧（作品を開いたとき、外部で変わったとき）。
   useEffect(() => {
     void proposalsVersion;
     void openSeq;
@@ -2117,8 +2117,8 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   }, [projectRoot, proposalsVersion, openSeq]);
 
   /**
-   * 提案を採用する（人の操作。T3-8・T5-05）：章ごとに、今の本文に採用できる行だけを当てて保存し（コア）、エディタの本文を
-   * 置き換える。外部の変更とぶつかっている章には採用しない。
+   * 提案を採用する（人の操作。T3-8・T5-05）：章ごとに、今の本文に採用できる行だけを適用して保存し（コア）、エディタの本文を
+   * 置き換える。外部の変更と競合している章には採用しない。
    * `opts.blockDirty` が真のとき（影響確認からの直接採用）は未保存編集がある章への暗黙保存を拒否し、対象ファイル／シーンも厳密に絞る。
    */
   const adoptWithChanges = useCallback(
@@ -2167,7 +2167,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         }
         if (latest.current.conflicts.has(file)) {
           parts.push(
-            `${file} は外部の変更とぶつかっています。選んでから採用します`,
+            `${file} は外部の変更と競合しています。選んでから採用します`,
           );
           continue;
         }
@@ -2389,7 +2389,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       if (latest.current.conflicts.has(file)) {
         return {
           ok: false,
-          message: `${file} は外部の変更とぶつかっています。解消してから採用します`,
+          message: `${file} は外部の変更と競合しています。解消してから採用します`,
         };
       }
       if (latest.current.dirty.has(file)) {
@@ -2474,7 +2474,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
         return {
           ok: false,
           scene,
-          message: `${file} は外部の変更とぶつかっています。解消してから採用します`,
+          message: `${file} は外部の変更と競合しています。解消してから採用します`,
         };
       }
       if (latest.current.dirty.has(file)) {
@@ -2619,7 +2619,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
       ) {
         return {
           ok: false,
-          message: `${file} は外部の変更とぶつかっています。解消してから採用してください`,
+          message: `${file} は外部の変更と競合しています。解消してから採用してください`,
         };
       }
       const capturedSession = sessionKeyRef.current;

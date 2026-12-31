@@ -1,5 +1,5 @@
 //! Git の操作（T3-9、D070）：自律の大きな実行を、作品フォルダの Git のブランチ（`ai/<タスク>-<日時>`）で行い、
-//! 人が確かめてから取り込む。依存を足さずに `git` コマンドを呼ぶ。
+//! 人が確認してから取り込む。依存を足さずに `git` コマンドを呼ぶ。
 
 use std::path::Path;
 use std::process::Command;
@@ -228,7 +228,7 @@ pub fn diff(root: &Path, base: &str, branch: &str) -> Result<(String, String), S
     ))
 }
 
-/// ブランチを今のブランチに取り込む（マージのコミットを作る）。ぶつかって取り込めなければ、取り込みをやめて
+/// ブランチを今のブランチに取り込む（マージのコミットを作る）。競合して取り込めなければ、取り込みをやめて
 /// （`git merge --abort`）、作業ツリーを元に戻す。
 pub fn merge(root: &Path, branch: &str) -> Result<(), String> {
     let mut args = identity(root);

@@ -1,4 +1,4 @@
-// AI実行の画面（T3-7、D068）の判断のテスト：タスクの並べ方、実行できない理由、指摘の持ち方と行の印、文。
+// AI実行の画面（T3-7、D068）の判断のテスト：タスクの並べ方、実行できない理由、指摘の持ち方と行のマーク、文。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -195,7 +195,7 @@ test("シーンを選ぶタスクと、実行できない理由", () => {
     ) ?? "",
     /送らない設定/,
   );
-  // 接続のわけ（鍵の印と説明だけで示す）と、タスクの定義のわけ（帯で示す）を分ける（T4-17、U03）。
+  // 接続の理由（鍵のマークと説明だけで示す）と、タスクの定義の理由（バナーで示す）を分ける（T4-17、U03）。
   const noConnection = info(
     {},
     { connection: null, connection_problem: "接続先がありません" },
@@ -303,7 +303,7 @@ test("履歴と数の文", () => {
       tokens: 826,
       problem: null,
     }),
-    "見積もり 826 / 上限 6,144 トークン（文脈の長さ 8,192、返す分 2,048）",
+    "見積もり 826 / 上限 6,144 トークン（コンテキスト長 8,192、出力トークンの上限 2,048）",
   );
 });
 
@@ -326,7 +326,7 @@ test("指摘の行へ移る位置：行IDで今の本文を探す（実行の後
   assert.equal(findingOffset(moved, finding({ line: null, span: null })), null);
 });
 
-test("見た送る中身は、同じタスクと対象のときだけ使う", () => {
+test("見た送信内容は、同じタスクと対象のときだけ使う", () => {
   const prepared = {
     digest: "d",
     assembled: {
@@ -363,7 +363,7 @@ test("見た送る中身は、同じタスクと対象のときだけ使う", ()
     ),
     true,
   );
-  // 接続先やモデルが変わった古い下見は使わない（D093）。
+  // 接続先やモデルが変わった古い事前確認は使わない（D093）。
   assert.equal(
     preparedFor(
       prepared,
@@ -379,7 +379,7 @@ test("見た送る中身は、同じタスクと対象のときだけ使う", ()
   assert.equal(preparedFor(null, "tone_check", "s012"), false);
 });
 
-test("自律実行のクラウド確認トークンはタスクIDと送り先の組で区別する（D093）", () => {
+test("自律実行のクラウド確認トークンはタスクIDと送信先の組で区別する（D093）", () => {
   const cloudConn = {
     name: "cloud",
     model: "claude-sonnet-4-5",
@@ -401,7 +401,7 @@ test("自律実行のクラウド確認トークンはタスクIDと送り先の
     "draft_chapter\tanthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
     "tone_check\tanthropic https://api.anthropic.com/v1\nclaude-sonnet-4-5",
   ]);
-  // 同じクラウド送り先でも、別タスクがクラウドに切り替わったら確認トークンが増える。
+  // 同じクラウド送信先でも、別タスクがクラウドに切り替わったら確認トークンが増える。
   assert.notDeepEqual(oneTask, twoTasks);
 });
 
@@ -439,7 +439,7 @@ test("提案：ファイルのまとまり、様子の文、採用できるも�
       "unknown",
     ],
   );
-  // ファイルの中身が外で変わったら、別のまとまり（照らし直し、却下を忘れる）。
+  // ファイルの内容が外部で変わったら、別のまとまり（再照合し、却下を忘れる）。
   const one = [{ line: "a", before: "x", after: "y", reason: null }];
   assert.notEqual(proposalsKey(one), proposalsKey([]));
   assert.equal(proposalsKey(one), proposalsKey(one.map((p) => ({ ...p }))));
@@ -572,7 +572,7 @@ test("プロットとフローへの支援の文と判断（T3-10）", () => {
     historyStatus({ ...ok, written: "x", wroteOk: true }, 0, "draft"),
     "書き込みました",
   );
-  // 書けなかった文（断られた、章を選んでいない）は「書き込めませんでした」。
+  // 書けなかった文（拒否された、章を選んでいない）は「書き込めませんでした」。
   assert.equal(
     historyStatus({ ...ok, written: "書きませんでした：x" }, 0, "draft"),
     "書き込めませんでした",
@@ -845,7 +845,7 @@ test("タスクの接続先の選択肢（T4-1）：定義のまま、作品の�
   );
 });
 
-test("クラウドへ送ることを確かめる送り先（T4-1）：クラウドのタスクの行き先とモデルを、重ねずに並べる", () => {
+test("クラウドへ送ることを確認する送信先（T4-1）：クラウドのタスクのエンドポイントとモデルを、重ねずに並べる", () => {
   const cloud = (name: string, destination: string) =>
     info(
       { id: name },
@@ -877,7 +877,7 @@ test("クラウドへ送ることを確かめる送り先（T4-1）：クラウ�
   assert.deepEqual(cloudDestinations([info({})]), []);
 });
 
-test("実行中の進み具合の文（T4-2）：考えている間は「考えています」", () => {
+test("実行中の進み具合の文（T4-2）：思考中は「思考中です」", () => {
   const state = {
     run: 1,
     task: "t",
@@ -888,7 +888,7 @@ test("実行中の進み具合の文（T4-2）：考えている間は「考え�
   assert.equal(progressText(state), "受け取った文字 1,234");
   assert.equal(
     progressText({ ...state, thinking: true }),
-    "考えています · 受け取った文字 1,234",
+    "思考中です · 受け取った文字 1,234",
   );
 });
 
@@ -942,7 +942,7 @@ test("企画書の下書きの見せ方（T4-4）：項目の名前、案の値�
       proposals: [],
       notes: ["x"],
     }),
-    "concept.md に書いた項目はありません（読まなかった・書けなかったわけは下に）",
+    "concept.md に書いた項目はありません（読まなかった・書けなかった理由は下に）",
   );
   const p = written.proposals[0];
   assert.ok(p !== undefined);
@@ -973,7 +973,7 @@ test("設定の下書きの結果の文（T4-5）：作ったエントリ、空�
       notes: ["x"],
       provenance_problem: null,
     }),
-    "設定DBにエントリを作りました（status: ai-draft）：character/tenin。空いている項目に書きました：character/akari（age、本文）。値のある項目への案 1 件（採用を選べます）。書かなかったもの 1 件（わけは下に）",
+    "設定DBにエントリを作りました（status: ai-draft）：character/tenin。空いている項目に書きました：character/akari（age、本文）。値のある項目への案 1 件（採用を選べます）。書かなかったもの 1 件（理由は下に）",
   );
   assert.equal(
     entriesWrittenText({
@@ -987,7 +987,7 @@ test("設定の下書きの結果の文（T4-5）：作ったエントリ、空�
   assert.equal(fieldLabel("name", {}), "名前");
 });
 
-test("自律の企画と設定の段（T4-6）：進み具合と結果の文", () => {
+test("自律の企画と設定の段階（T4-6）：進み具合と結果の文", () => {
   let run: AutoRun = {
     run: 1,
     task: "draft_chapter",
@@ -1069,15 +1069,12 @@ test("AI の下書きの結果を畳む・閉じる（T4-27）", () => {
   assert.equal(resultShown(undefined, hidden), false);
 });
 
-test("送る中身に考える量を付けるときの知らせ（T4-28）", () => {
+test("送信内容に思考量を付けるときの通知（T4-28）", () => {
   assert.equal(effortNote(null), null);
-  assert.match(
-    effortNote("high") ?? "",
-    /^考える量：高（high）を付けて送ります/,
-  );
+  assert.match(effortNote("high") ?? "", /^思考量：高（high）を付けて送ります/);
 });
 
-test("ネタ出しの数と頼み（T4-29）", () => {
+test("ネタ出しの数と依頼（T4-29）", () => {
   assert.equal(ideaCount("3"), 3);
   assert.equal(ideaCount("１０"), 10);
   assert.equal(ideaCount("99"), 10);
@@ -1090,7 +1087,7 @@ test("ネタ出しの数と頼み（T4-29）", () => {
   });
 });
 
-test("あらすじの頼み（T4-37）：対象のルートと方向性の JSON。ルートの名前だけでも読む", () => {
+test("あらすじの依頼（T4-37）：対象のルートと方向性の JSON。ルートの名前だけでも読む", () => {
   const arg = plotRequestArg("灯", "  紬の嘘を軸に ");
   assert.deepEqual(JSON.parse(arg), { route: "灯", direction: "紬の嘘を軸に" });
   assert.equal(plotRequestRoute(arg), "灯");
@@ -1099,7 +1096,7 @@ test("あらすじの頼み（T4-37）：対象のルートと方向性の JSON�
   assert.equal(plotRequestRoute(null), null);
 });
 
-test("ルートを添えたネタ出し（T4-38）：プロット表示の頼みは route を持ち、企画の画面の頼みは持たない", () => {
+test("ルートを添えたネタ出し（T4-38）：プロット表示の依頼は route を持ち、企画の画面の依頼は持たない", () => {
   assert.deepEqual(JSON.parse(ideaRequestArg("鍵", 2, "灯")), {
     direction: "鍵",
     count: 2,
@@ -1114,7 +1111,7 @@ test("ルートを添えたネタ出し（T4-38）：プロット表示の頼み
   assert.equal(ideaRequestRoute("壊れた"), undefined);
 });
 
-test("箱の案の頼み（T4-38）：ルート・位置・数・方向性の JSON と、位置の読み戻し", () => {
+test("カード案の依頼（T4-38）：ルート・位置・数・方向性の JSON と、位置の読み戻し", () => {
   const arg = plotCandidatesArg(
     "灯",
     { kind: "after", scene: "s021" },
@@ -1144,7 +1141,7 @@ test("箱の案の頼み（T4-38）：ルート・位置・数・方向性の JS
   assert.equal(plotRequestAt(null), null);
 });
 
-test("箱の案の履歴の文（T4-38）", () => {
+test("カード案の履歴の文（T4-38）", () => {
   const ok = (n: number) =>
     ({
       kind: "ok",
@@ -1171,8 +1168,8 @@ test("箱の案の履歴の文（T4-38）", () => {
       unread: [],
       tokens: "",
     }) as const;
-  assert.equal(historyStatus(ok(2), 0, "plot_candidates"), "箱の案 2件");
-  assert.equal(historyStatus(ok(0), 0, "plot_candidates"), "箱の案なし");
+  assert.equal(historyStatus(ok(2), 0, "plot_candidates"), "カード案 2件");
+  assert.equal(historyStatus(ok(0), 0, "plot_candidates"), "カード案なし");
 });
 
 test("キャッシュ内数表示・自律イベントの cachedTokens・修復注記（T6-02・T6-04、D102）", () => {

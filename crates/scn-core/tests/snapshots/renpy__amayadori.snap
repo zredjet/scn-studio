@@ -234,5 +234,5 @@ label s90:
 ==== warnings
 ファイルの無い画像が 8 個あります（名前入りの色の矩形にしました）
 ファイルの無い音が 5 個あります（鳴らさずに、コメントを書きました）
-フォント SourceHanSansLite.ttf が見つからないので、写していません。書き出し先の game/ に SourceHanSansLite.ttf を置くと使います
+フォント SourceHanSansLite.ttf が見つからないので、コピーしていません。書き出し先の game/ に SourceHanSansLite.ttf を置くと使います
 ==== profile

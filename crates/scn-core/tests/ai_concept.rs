@@ -46,7 +46,7 @@ const DRAFT: &str = r##"下書きです。
 ```
 "##;
 
-/// 応答の読み方：コードブロックと前置きの文があっても読む。知らないキーと形の合わない値は読まずに知らせる。
+/// 応答の読み方：コードブロックと前置きの文があっても読む。知らないキーと形の合わない値は読まずに通知する。
 #[test]
 fn parse_concept_draft() {
     let (draft, notes) = ai::parse_concept_draft(DRAFT);
@@ -150,11 +150,11 @@ fn writes_empty_fields_only() {
         "{text}"
     );
     assert!(
-        text.contains("# エンディング（本文の @エンディング のIDと照らす）。例："),
+        text.contains("# エンディング（本文の @エンディング のIDと照合する）。例："),
         "{text}"
     );
     assert!(text.ends_with("屋上の三週間。\n"), "{text}");
-    // 書いた企画書は読める（エンディングを照らせる）。
+    // 書いた企画書は読める（エンディングを照合できる）。
     let project = load_project(&dir).unwrap();
     let endings = project.concept.unwrap().endings.unwrap();
     assert_eq!(endings.len(), 2);
@@ -234,7 +234,7 @@ fn body_and_missing_concept() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 提案の採用（人の操作）：項目の値を案で置き換え（リストも丸ごと）、出自 `ai`。外でその項目が変わっていれば書かない。
+/// 提案の採用（人の操作）：項目の値を案で置き換え（リストも丸ごと）、出自 `ai`。外部でその項目が変わっていれば書かない。
 #[test]
 fn adopt_field_proposal() {
     let concept = "---\nlogline: 人の一文\nendings:\n  - { id: a, name: 人 }\n---\n人の本文。\n";
@@ -276,10 +276,10 @@ fn adopt_field_proposal() {
     let fields = fields.latest_fields();
     assert_eq!(fields[&("concept.md", "endings")].origin, AI);
     assert_eq!(fields[&("concept.md", BODY_KEY)].origin, AI);
-    // 外でその項目が変わっていた。
+    // 外部でその項目が変わっていた。
     fs::write(
         dir.join("concept.md"),
-        text.replace("logline: 人の一文", "logline: 外で直した"),
+        text.replace("logline: 人の一文", "logline: 外部で直した"),
     )
     .unwrap();
     let edit = ws
@@ -301,7 +301,7 @@ fn adopt_field_proposal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 模擬の OpenAI 互換サーバー：頼みを1つ受け取り、決めた本文をまとめて返す。
+/// 模擬の OpenAI 互換サーバー：依頼を1つ受け取り、決めた本文をまとめて返す。
 fn serve(body: &str) -> (String, Arc<Mutex<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

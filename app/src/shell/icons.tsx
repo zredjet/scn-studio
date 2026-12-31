@@ -1,4 +1,4 @@
-// 線のアイコン（見本 v1 の SVG を写したもの。docs/ui/mockups/02-editor.html の左端のバーとタイトルバー、
+// 線のアイコン（モック v1 の SVG をコピーしたもの。docs/ui/mockups/02-editor.html の左端のバーとタイトルバー、
 // 00-components.html のステータスバー）。色は文字の色（currentColor）を使う。
 
 import type { ReactNode } from "react";
@@ -149,7 +149,7 @@ interface Props {
   readonly name: IconName;
   readonly size?: number;
   readonly className?: string;
-  /** 線の太さ（見本は 1.7〜2.2）。 */
+  /** 線の太さ（モックは 1.7〜2.2）。 */
   readonly stroke?: number;
 }
 

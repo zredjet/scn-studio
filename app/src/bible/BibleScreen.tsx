@@ -2,12 +2,12 @@
 // 型から作るフォームとソース表示、逆引き。
 //
 // - フォームで直した値は、コアがエントリのファイルの、そのキーの値だけを差し替えて書く（ほかの行と本文は
-//   変えない）。差し替えられない書き方なら、書かずにソース表示で直すよう知らせる。
+//   変えない）。差し替えられない書き方なら、書かずにソース表示で直すよう通知する。
 // - 書くのは入力が決まったとき（項目ごとの自動保存）。書き込みは1つずつ順に行い、それぞれ、その時点で
-//   画面が知っているファイルの中身を添える（外で変わっていれば、コアが重ねるか、書かずに知らせる）。
+//   画面が知っているファイルの内容を添える（外部で変わっていれば、コアが重ねるか、書かずに通知する）。
 // - エントリを新しく作る（「＋」）。未登録の話者の登録（T1-8）もここへ渡される。
 // - 型定義の編集（項目を足す・直す・並べ替える・消す）と、型を作る（「＋ 型」。T2-10、D061）。型は、空の型、
-//   型のテンプレート、今ある型の複製から作れる（項目ごと写す。T4-9、D082）。
+//   型のテンプレート、今ある型の複製から作れる（項目ごとコピーする。T4-9、D082）。
 // - 立ち絵の差分は素材カタログから。「＋ 差分を追加」はカタログに仮素材の差分を足す（T3-6。コアの
 //   `add_catalog_entries`）。AIに渡す内容は逆引きの欄に出す（T3-6）。
 
@@ -102,7 +102,7 @@ import {
 import { UsagePanel } from "./UsagePanel.tsx";
 import { useSourceGuard } from "./useSourceGuard.ts";
 
-/** ほかの画面からの頼み（エントリを開く、キャラクターを開く、新しいエントリを作る、相関図を開く）。 */
+/** ほかの画面からの依頼（エントリを開く、キャラクターを開く、新しいエントリを作る、相関図を開く）。 */
 export type BibleRequest =
   | { readonly kind: "entry"; readonly path: string; readonly seq: number }
   | { readonly kind: "character"; readonly id: string; readonly seq: number }
@@ -121,16 +121,16 @@ interface Props {
   readonly scenes: readonly SceneSummary[];
   /** すべての診断（段階0と段階1）。 */
   readonly diagnostics: readonly IrDiagnostic[];
-  /** 設定ファイルが外で変わった回数（読み直す）。 */
+  /** 設定ファイルが外部で変わった回数（読み直す）。 */
   readonly settingsVersion: number;
   /** 本文が保存された回数（相関図の共演・登場数更新用。T5-14）。 */
   readonly savedVersion: number;
-  /** `layout.json` が外で変わった回数（相関図の配置を読み直す。T5-14）。 */
+  /** `layout.json` が外部で変わった回数（相関図の配置を読み直す。T5-14）。 */
   readonly layoutVersion?: number;
   readonly request: BibleRequest | null;
-  /** 設定DB画面の表示切替（一覧／相関図）を App へ知らせる（パネル幅・AIフォーカス制御用）。 */
+  /** 設定DB画面の表示切替（一覧／相関図）を App へ通知する（パネル幅・AIフォーカス制御用）。 */
   readonly onModeChange?: (mode: "list" | "relations") => void;
-  /** 書いた後：補完の材料、表示に要る分、検証の段階1の診断を画面に渡す。 */
+  /** 書いた後：補完の材料、表示に必要なデータ、検証の段階1の診断を画面に渡す。 */
   readonly onWritten: (
     result: {
       readonly assist: AssistData;
@@ -142,7 +142,7 @@ interface Props {
   readonly onOpenLocation: (file: string, offset: number) => void;
   /** 保存していないソース表示の変更があるか（閉じる前の確認）。 */
   readonly onUnsaved: (unsaved: boolean) => void;
-  /** 頼みを処理した（App が頼みを消す。画面を開き直したときに繰り返さない）。 */
+  /** 依頼を処理した（App が依頼を消す。画面を開き直したときに繰り返さない）。 */
   readonly onRequestHandled: () => void;
   /** エントリのIDを変える（名前の変更の画面を開く。T2-8）。 */
   readonly onRenameEntry?: (typeId: string, id: string, name: string) => void;
@@ -257,13 +257,13 @@ export function BibleScreen({
   } | null>(null);
   /** 書き込みを1つずつ順に行う。 */
   const queue = useRef<Promise<void>>(Promise.resolve());
-  /** 最新の設定DBの中身（書いた結果は、描き直しを待たずにここへ入れる。続けて書くときに使う）。 */
+  /** 最新の設定DBの内容（書いた結果は、描き直しを待たずにここへ入れる。続けて書くときに使う）。 */
   const latest = useRef(data);
   latest.current = data;
   /** ソース表示の保存していない変更を捨ててよいかを聞いてから、移る。 */
   const { onSourceUnsaved, guard } = useSourceGuard(
     onUnsaved,
-    "ソース表示に保存していない変更があります。捨てて移りますか？",
+    "ソース表示に保存していない変更があります。破棄して移動しますか？",
     "bible",
   );
   const handleSourceUnsaved = useCallback(
@@ -387,7 +387,7 @@ export function BibleScreen({
       }));
   }, [data, entry]);
 
-  // ほかの画面からの頼み（設定DBを読み終えてから、1回だけ）。
+  // ほかの画面からの依頼（設定DBを読み終えてから、1回だけ）。
   const handled = useRef<number | null>(null);
   useEffect(() => {
     if (request === null || data === null || handled.current === request.seq)
@@ -484,7 +484,7 @@ export function BibleScreen({
         setStatus({
           kind: "error",
           message:
-            "外で同じところが変わっていたので、書いていません。今の中身を読み込みました。もう一度直してください",
+            "外部で同じ箇所が変わっていたので、書いていません。今の内容を読み込みました。もう一度直してください",
         });
       } else if (edit.kind === "unsupported") {
         setStatus({ kind: "error", message: edit.message });
@@ -532,7 +532,7 @@ export function BibleScreen({
     [applied],
   );
 
-  /** 書く時点のファイル（最新の中身）。読めなければ知らせて null。 */
+  /** 書く時点のファイル（最新の内容）。読めなければ通知して null。 */
   const latestFile = (target: string): EntryFile | null => {
     const found = latest.current?.files.find((f) => f.path === target);
     if (found === undefined || found.text === null) {
@@ -932,7 +932,7 @@ export function BibleScreen({
                 value={newType.source}
                 onChange={(event) => {
                   const source = event.target.value;
-                  // 使われている型ID：定義のある型（コアが断るのと同じ。定義の無いフォルダの型IDは使える）。
+                  // 使われている型ID：定義のある型（コアが拒否するのと同じ。定義の無いフォルダの型IDは使える）。
                   const next = typeSourceDefaults(
                     typeSourceOf(source),
                     templates,
@@ -1189,7 +1189,7 @@ export function BibleScreen({
         </div>
       </nav>
 
-      <main className="bible-main" aria-label="エントリの中身">
+      <main className="bible-main" aria-label="エントリの内容">
         {editingType && definedType !== undefined ? (
           <TypeEditor
             key={definedType.id}
@@ -1215,7 +1215,7 @@ export function BibleScreen({
                   {entry !== null && isAiDraftEntry(entry.fields) && (
                     <span
                       className="tag tag-ai ai-draft-entry"
-                      title="AI が作ったエントリです（フロントマターの status: ai-draft を消すか変えれば、確かめたことになります）"
+                      title="AI が作ったエントリです（フロントマターの status: ai-draft を消すか変えれば、確認したことになります）"
                     >
                       AI下書き
                     </span>
@@ -1681,8 +1681,8 @@ export function BibleScreen({
 }
 
 /**
- * 本文（Markdown）。フォーカスが外れたときに、変わっていれば書く。打ち始めたときのファイルの中身を添える
- * （打っている間に外で本文が変わっていれば、コアが書かずに知らせる）。打っていない間は、下書きと元の中身を
+ * 本文（Markdown）。フォーカスが外れたときに、変わっていれば書く。打ち始めたときのファイルの内容を添える
+ * （打っている間に外部で本文が変わっていれば、コアが書かずに通知する）。打っていない間は、下書きと元の内容を
  * 今のものに合わせる。
  */
 export function BodyField({
@@ -1723,8 +1723,8 @@ export function BodyField({
     void onCommit(draft, seen.current).then((edit) => {
       if (edit === null || edit.kind === "created") return;
       if (edit.kind === "saved") {
-        // 外の本文の変更とマージして書いた（書いた本文が送った下書きと違う）のに、書いている間に打っていたら、
-        // 下書きはマージ前のまま。元を前のままにして、次に書くときに、もう一度マージさせる（外の変更を黙って
+        // 外部の本文の変更とマージして書いた（書いた本文が送った下書きと違う）のに、書いている間に打っていたら、
+        // 下書きはマージ前のまま。元を前のままにして、次に書くときに、もう一度マージさせる（外部の変更を通知なしに
         // 戻さない。T2-7、D058）。
         const merged =
           normalizeNewlines(bodyOfText(edit.text)) !== normalizeNewlines(sent);

@@ -31,7 +31,7 @@ fn sample_preview_data() {
 }
 
 /// フェーズ1のゲートの短編（`samples/amayadori`。T1-13）のプレビューのデータ。フロントのテストが、選択肢だけで
-/// すべてのエンディングに着けることを確かめる。
+/// すべてのエンディングに着けることを確認する。
 #[test]
 fn gate_story_preview_data() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/amayadori");
@@ -77,7 +77,7 @@ fn initial_values() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 素材のファイル：`assets/` から数えたパスで、あるファイルだけを絶対パスにする。外を指すパスと無いファイルは
+/// 素材のファイル：`assets/` からの相対パスで、あるファイルだけを絶対パスにする。外を指すパスと無いファイルは
 /// 使わない（仮素材）。差分は `dir` とつなぐ。BGM の loop の既定は true。
 #[test]
 fn asset_files() {

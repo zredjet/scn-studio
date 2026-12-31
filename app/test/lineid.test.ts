@@ -32,7 +32,7 @@ import {
 import { programmatic } from "../src/editor/state.ts";
 
 const DOC = "灯「やあ」 ^aaaa\n地の文 ^bbbb\n";
-/** 1行目の中身の終わり（行IDの手前）。 */
+/** 1行目の内容の終わり（行IDの手前）。 */
 const END1 = "灯「やあ」".length;
 /** 2行目の頭。 */
 const LINE2 = "灯「やあ」 ^aaaa\n".length;
@@ -115,7 +115,7 @@ test("台詞の行は、どこで分割しても閉じ括弧のある行が行ID
   assert.equal(after.sliceDoc(), "灯\n「やあ」 ^aaaa\n");
 });
 
-test("行頭の字下げの後ろで Enter：中身のある行が行IDを引き継ぐ（全角空白は本文）", () => {
+test("行頭の字下げの後ろで Enter：内容のある行が行IDを引き継ぐ（全角空白は本文）", () => {
   const block = "@選択 q ^c001\n- a ^c002\n  灯「やあ」 ^c003\n@end\n";
   const at = block.indexOf("灯");
   const after = run(create(block, at), insertNewline);
@@ -128,7 +128,7 @@ test("行頭の字下げの後ろで Enter：中身のある行が行IDを引き
   assert.equal(split.sliceDoc(), "　\n地の文です ^aaaa\n");
 });
 
-test("行の頭で Enter：行IDは中身と一緒に下の行に残る", () => {
+test("行の頭で Enter：行IDは内容と一緒に下の行に残る", () => {
   const after = run(create(DOC, LINE2), insertNewline);
   assert.equal(after.sliceDoc(), "灯「やあ」 ^aaaa\n\n地の文 ^bbbb\n");
 });
@@ -154,7 +154,7 @@ test("行IDの手前に打った文字は、行IDの前に入る", () => {
   assert.equal(after.sliceDoc(), "灯「やあ」ね ^aaaa\n地の文 ^bbbb\n");
 });
 
-test("行を丸ごと消すと行IDも消え、中身だけを消すと空の行に行IDを残さない", () => {
+test("行を丸ごと消すと行IDも消え、内容だけを消すと空の行に行IDを残さない", () => {
   const whole = create(DOC, 0, LINE2);
   const deleted = whole.update({
     changes: { from: 0, to: LINE2 },
@@ -240,7 +240,7 @@ test("カーソルは行IDに入らない。行IDの手前から → で次の�
 
 // ---- ソース表示（T1-8、D047） ----
 
-test("ソース表示：行IDの手前で Enter を押しても、行IDは元の行に残る（分割のきまり）", () => {
+test("ソース表示：行IDの手前で Enter を押しても、行IDは元の行に残る（分割のルール）", () => {
   const after = run(create(DOC, END1, END1, "source"), insertNewline);
   assert.equal(after.sliceDoc(), "灯「やあ」 ^aaaa\n\n地の文 ^bbbb\n");
   const join = run(create(DOC, LINE2, LINE2, "source"), deleteCharBackward);
@@ -265,7 +265,7 @@ test("ソース表示：行IDの文字を書き換える編集は妨げない。
 
 // ---- 執筆表示のコピー（D047） ----
 
-test("執筆表示で写すときは行IDを外す（範囲が空なら、カーソルのある行を写す）", () => {
+test("執筆表示でコピーするときは行IDを外す（範囲が空なら、カーソルのある行をコピーする）", () => {
   const all = create(DOC, 0, DOC.length);
   assert.equal(copyWithoutLineIds(all), "灯「やあ」\n地の文\n");
   const part = create(DOC, 1, LINE2 + 2);
@@ -274,7 +274,7 @@ test("執筆表示で写すときは行IDを外す（範囲が空なら、カー
   assert.equal(copyWithoutLineIds(line), "地の文\n");
 });
 
-test("検索と置換（T4-14、U9）：置き換えは行IDにかかる分を除く（執筆表示でもソース表示でも）", () => {
+test("検索と置換（T4-14、U9）：置き換えは行IDにかかる部分を除く（執筆表示でもソース表示でも）", () => {
   // 「a」をすべて「x」に置き換える。行IDの ^aaaa にも当たるが、行IDは変えない。
   const doc = "灯「a」 ^aaaa\n地の文a ^bbbb\n";
   const hits = [...doc.matchAll(/a/g)].map((m) => ({
@@ -330,7 +330,7 @@ test("置換で行を分けても結合しても、行IDは仕様書9節どお�
   }
 });
 
-test("置き換え1件でも、選択は置き換えた後の位置へ進む（行IDにかかる分だけ除く）", () => {
+test("置き換え1件でも、選択は置き換えた後の位置へ進む（行IDにかかる部分だけ除く）", () => {
   const state = create("灯「a」 ^aaaa\n", 0, 0, "source");
   const at = "灯「".length;
   const next = state.update({
@@ -367,7 +367,7 @@ test("執筆表示の検索は、隠れた行IDの中の一致を除く（ソー
   assert.equal(matches("source").length, 3);
 });
 
-test("執筆表示の検索は、問い合わせの test（本文だけ・このシーン）と行IDを除くことを両方当てる（T4-22）", () => {
+test("執筆表示の検索は、問い合わせの test（本文だけ・このシーン）と行IDを除くことを両方適用する（T4-22）", () => {
   const doc = "地の文a ^abab\n地の文a ^bbbb\n";
   const base = EditorState.create({
     doc,

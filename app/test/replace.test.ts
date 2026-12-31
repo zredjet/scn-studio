@@ -9,7 +9,7 @@ import {
   savedChanges,
 } from "../src/editor/replace.ts";
 
-/** エディタの状態に置き換えを当て、本文とカーソルを返す。 */
+/** エディタの状態に置き換えを適用し、本文とカーソルを返す。 */
 function apply(before: string, after: string, cursor: number) {
   const crlf = before.includes("\r\n");
   let state = EditorState.create({
@@ -74,7 +74,7 @@ interface Edit {
 }
 
 /**
- * 保存を頼んだ本文 `base` に、保存を待つ間の編集 `edits`（`base` のエディタの位置）を当て、
+ * 保存を依頼した本文 `base` に、保存を待つ間の編集 `edits`（`base` のエディタの位置）を適用し、
  * 保存の結果 `saved` の行IDを入れた本文。
  */
 function merge(base: string, saved: string, edits: readonly Edit[]): string {

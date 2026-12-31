@@ -1,5 +1,5 @@
-// プロット表示の組み立て（graph/plot.ts、T4-34、D092）のテスト。列（ルート）の順と名前、章の帯とセルの中の順、
-// 溝の書く位置、カードの出口・選択肢・入口・エンディング、ルートの絞り込み、カードの値の確かめ。
+// プロット表示の組み立て（graph/plot.ts、T4-34、D092）のテスト。列（ルート）の順と名前、章のレーンとセルの中の順、
+// 挿入位置の書く位置、カードの出口・選択肢・入口・エンディング、ルートの絞り込み、カードの値の確認。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -134,7 +134,7 @@ test("列：route の無いシーンは1列。開始シーンにルートが無�
   assert.equal(fallback.columns[0]?.label, "共通");
 });
 
-test("帯：章の順（シーンの無い章も）で、セルの中はファイルの中の順に詰める", () => {
+test("レーン：章の順（シーンの無い章も）で、セルの中はファイルの中の順に詰める", () => {
   const plot = buildPlot(
     summaryOf(
       [
@@ -169,7 +169,7 @@ test("帯：章の順（シーンの無い章も）で、セルの中はファ�
   assert.deepEqual(cell(plot, "story/ch03.scn", "紬").cards, []);
 });
 
-test("溝：先頭のカードの直前、カードの直後、空のセルは章の末尾。ルートは列の値", () => {
+test("挿入位置：先頭のカードの直前、カードの直後、空のセルは章の末尾。ルートは列の値", () => {
   const plot = buildPlot(
     summaryOf(
       [scene("s1", A, "灯"), scene("s2", A, null), scene("s3", A, "灯")],
@@ -205,7 +205,7 @@ test("溝：先頭のカードの直前、カードの直後、空のセルは�
   assert.equal(slotText(empty.slots[0]), "ch02.scn の末尾");
 });
 
-test("カード：題名・要約・印・字数・出口（行き先ごとに1つ、無いシーンも）・選択肢・入口・エンディング", () => {
+test("カード：題名・要約・マーク・字数・出口（行き先ごとに1つ、無いシーンも）・選択肢・入口・エンディング", () => {
   const plot = buildPlot(
     summaryOf(
       [
@@ -267,7 +267,7 @@ test("カード：題名・要約・印・字数・出口（行き先ごとに1�
   assert.equal(s3.start, false);
 });
 
-test("ルートの絞り込み：その列だけを残す（帯は残す）", () => {
+test("ルートの絞り込み：その列だけを残す（バナーは残す）", () => {
   const plot = buildPlot(
     summaryOf([scene("s1", A, "灯"), scene("s2", B, "紬")], [], "s1"),
     { route: "紬" },
@@ -295,7 +295,7 @@ test("重なったシーンID（E108）は、どちらのカードも出し、�
   );
 });
 
-test("カードの値：題名は空と改行を断る。要約は空（消す）を許し、リストと区切りと改行を断る", () => {
+test("カードの値：題名は空と改行を拒否する。要約は空（消す）を許し、リストと区切りと改行を拒否する", () => {
   assert.equal(cardValueProblem("title", "屋上"), null);
   assert.notEqual(cardValueProblem("title", "  "), null);
   assert.notEqual(cardValueProblem("title", "一\n二"), null);
@@ -308,7 +308,7 @@ test("カードの値：題名は空と改行を断る。要約は空（消す�
   assert.notEqual(cardValueProblem("title", "　"), null);
 });
 
-test("となりの溝（Alt+↑↓。T4-35）：セルの中では前後のカードを越え、端では前後の章の帯の同じ列へ", () => {
+test("となりの挿入位置（Alt+↑↓。T4-35）：セルの中では前後のカードを越え、端では前後の章のレーンの同じ列へ", () => {
   const plot = buildPlot(
     summaryOf(
       [
@@ -328,10 +328,10 @@ test("となりの溝（Alt+↑↓。T4-35）：セルの中では前後のカ�
   };
   assert.deepEqual(place("s2", -1), [A, "灯", { kind: "before", scene: "s1" }]);
   assert.deepEqual(place("s2", 1), [A, "灯", { kind: "after", scene: "s3" }]);
-  // 帯の端：前の帯は無い。次の帯の同じ列は空なので章の末尾。
+  // レーンの端：前のレーンは無い。次のレーンの同じ列は空なので章の末尾。
   assert.equal(place("s1", -1), null);
   assert.deepEqual(place("s3", 1), [B, "灯", { kind: "end" }]);
-  // 次の帯から戻ると、前の帯のセルの末尾（最後のカードの後ろ）。
+  // 次のレーンから戻ると、前のレーンのセルの末尾（最後のカードの後ろ）。
   assert.deepEqual(place("s4", -1), [A, "紬", { kind: "end" }]);
 });
 
@@ -378,7 +378,7 @@ test("動かす先のルート（T4-35）：列が変われば直す（route の
   });
 });
 
-test("取り消しの積み重ね（T4-35）：新しいものを上に、上限を超えたら古いものから捨てる", () => {
+test("取り消し履歴（T4-35）：新しいものを上に、上限を超えたら古いものから捨てる", () => {
   const entry = (label: string): UndoEntry => ({
     label,
     changes: [{ path: "story/a.scn", before: "a", after: "b" }],
@@ -421,7 +421,7 @@ test("あらすじ（T4-36）：同じルートの列に付く。シーンの無
       ["", "ルート未設定", "plot/none.md"],
     ],
   );
-  // シーンの無い列にも、帯ごとに空のセル（章の末尾の溝）がある。
+  // シーンの無い列にも、レーンごとに空のセル（章の末尾の挿入位置）がある。
   assert.deepEqual(
     cell(plot, A, "湊").slots.map((s) => [s.route, s.place]),
     [["湊", { kind: "end" }]],
@@ -460,7 +460,7 @@ test("未配置（T4-36）：採用で、まだ昇格していないメモ。保
   );
 });
 
-test("AI の結果を列に結ぶ（T4-37）：頼んだルートの結果だけ。実行中と、頼んだルートの分からない結果は見せない", () => {
+test("AI の結果を列に結ぶ（T4-37）：依頼したルートの結果だけ。実行中と、依頼したルートの分からない結果は見せない", () => {
   const ok = (extra: Record<string, unknown>) =>
     ({
       kind: "ok",
@@ -505,7 +505,7 @@ test("AI の結果を列に結ぶ（T4-37）：頼んだルートの結果だけ
   // AI実行の画面で書いた骨格（候補として持っていない）は重ねない。
   assert.equal(skeletonResultOf(ok({ request: "灯" }), false, "灯"), undefined);
 
-  // 箱の案（T4-38）も、頼んだ列にだけ見せる。
+  // カード案（T4-38）も、依頼した列にだけ見せる。
   const candidates = ok({
     request: JSON.stringify({
       route: "灯",
@@ -518,17 +518,17 @@ test("AI の結果を列に結ぶ（T4-37）：頼んだルートの結果だけ
   assert.equal(plotResultOf(candidates, false, null), undefined);
 });
 
-test("箱の案を出す位置の文（T4-38）", () => {
+test("カード案を出す位置の文（T4-38）", () => {
   assert.equal(
     plotAtText({ kind: "replace", scene: "s014" }),
     "s014 の差し替え",
   );
   assert.equal(
     plotAtText({ kind: "before", scene: "s013a" }),
-    "s013a の前に入る箱",
+    "s013a の前に入るカード",
   );
   assert.equal(
     plotAtText({ kind: "after", scene: "s021" }),
-    "s021 の後ろに入る箱",
+    "s021 の後ろに入るカード",
   );
 });

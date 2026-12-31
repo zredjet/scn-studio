@@ -1,6 +1,6 @@
 // 重ね表示の部品（docs/ui/mockups/12-overlays.html、U19。T4-20）。
-// - ダイアログ（`Dialog`）：後ろを暗くし、真ん中に出す。Esc で閉じる（外を押しても閉じない。打ちかけを失わないため）。
-// - 探す窓（`Finder`）：⌘K・⌘P。後ろを暗くし、窓の上から 72px に出す。Esc と外を押すと閉じる。
+// - ダイアログ（`Dialog`）：後ろを暗くし、中央に出す。Esc で閉じる（外を押しても閉じない。打ちかけを失わないため）。
+// - 検索パレット（`Finder`）：⌘K・⌘P。後ろを暗くし、ウィンドウの上から 72px に出す。Esc と外を押すと閉じる。
 // - ポップオーバー（暗くしない、外を押すと閉じる）はタイトルバーのメニューと AI の様子（`TitleBar.tsx` の `tb-pop`）。
 // 幅は 320・480・600・960 の4つ。Esc とフォーカスの戻し方は `useOverlay`（T4-14、U12）。
 
@@ -25,11 +25,11 @@ export function Dialog({
   readonly title: ReactNode;
   readonly width?: OverlayWidth;
   readonly onClose: () => void;
-  /** 題の右に並べるもの（札など）。 */
+  /** 題の右に並べるもの（ラベルなど）。 */
   readonly head?: ReactNode;
   /** 右上の閉じるボタン（答えを選ばせるダイアログでは出さない）。 */
   readonly closable?: boolean;
-  /** 下の帯のボタン（主のボタンは右に1つ。消す・保存しないは左に離す）。 */
+  /** 下部のバーのボタン（主のボタンは右に1つ。消す・保存しないは左に離す）。 */
   readonly foot?: ReactNode;
   readonly children: ReactNode;
 }) {

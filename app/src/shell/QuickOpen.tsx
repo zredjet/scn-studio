@@ -1,4 +1,4 @@
-// シーンを開く（⌘P。D047。見本 12-overlays.html の 2、T4-20）：IDと名前で絞り、状態の印・ID・名前・ルートを並べる。
+// シーンを開く（⌘P。D047。モック 12-overlays.html の 2、T4-20）：IDと名前で絞り、状態のマーク・ID・名前・ルートを並べる。
 // 選ぶとそのシーンへ移る。入力欄の変換を確定する Enter や矢印では動かない。
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,7 +25,7 @@ export function QuickOpen({ scenes, onSelect, onClose }: Props) {
   const found = useMemo(
     () =>
       sceneItems(filterScenes(scenes, query).slice(0, LIMIT)).map((item) => ({
-        // ⌘P の右はルートだけ（見本 12）。
+        // ⌘P の右はルートだけ（モック 12）。
         ...item,
         trail:
           item.target.kind === "scene"

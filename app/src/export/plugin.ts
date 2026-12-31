@@ -1,4 +1,4 @@
-// 書き出しのプラグインと PDF の組版（T3-14、D075）の画面の判断：作品フォルダのコマンドを実行する前の確かめ方と、
+// 書き出しのプラグインと PDF の組版（T3-14、D075）の画面の判断：作品フォルダのコマンドを実行する前の確認方法と、
 // 結果の見せ方。
 
 import type { PluginItem, PluginRun } from "../core/types.ts";
@@ -10,18 +10,18 @@ export function approvalMessage(profile: string, commandLine: string): string {
     "",
     commandLine,
     "",
-    "コマンドは、この端末であなたの権限で動き、ファイルを読み書きできます。中身を知っている作品フォルダでだけ実行してください。",
-    "この端末では、次からは確かめません（コマンドが変われば、また確かめます）。",
+    "コマンドは、この端末であなたの権限で動き、ファイルを読み書きできます。内容を知っている作品フォルダでだけ実行してください。",
+    "この端末では、次からは確認しません（コマンドが変われば、また確認します）。",
   ].join("\n");
 }
 
-/** 確かめ直す回数の上限（見せている間に、何度もコマンドが変わるとき）。 */
+/** 再確認する回数の上限（見せている間に、何度もコマンドが変わるとき）。 */
 const MAX_ASKS = 3;
 
 /**
- * 実行する。確かめが要る（`needs_approval`）なら、人にコマンドを見せて聞き、「はい」なら見せたコマンドの1行を
+ * 実行する。確認が要る（`needs_approval`）なら、人にコマンドを見せて聞き、「はい」なら見せたコマンドの1行を
  * 添えて呼び直す（コアは、今のコマンドが見せたものと同じときだけ実行する。見せている間に変わっていれば、
- * また `needs_approval` が返るので、新しいコマンドを見せて聞き直す）。断られたら null。
+ * また `needs_approval` が返るので、新しいコマンドを見せて聞き直す）。拒否されたら null。
  */
 export async function runApproved(
   run: (approved: string | null) => Promise<PluginRun>,
@@ -58,7 +58,7 @@ export function pluginKindLabel(kind: PluginItem["kind"]): string {
   }
 }
 
-/** 書き出せたときの知らせ（失敗や、まだ何もしていなければ null）。 */
+/** 書き出せたときの通知（失敗や、まだ何もしていなければ null）。 */
 export function pluginRunText(run: PluginRun): string | null {
   if (typeof run.error === "string" || typeof run.path !== "string")
     return null;

@@ -1,7 +1,7 @@
 // 企画の画面の「ネタ出し」（T4-29、D088）：方向性と数を書いて、アイデアの候補を出してもらい（タスク
 // `idea_brainstorm`。出力 `idea_candidates`）、選んだものだけをアイデアメモ（未整理）として足す（本文の出自は ai。
 // 書くのはコア `add_ai_ideas`）。足さなかった候補は残さない。前に作った作品にタスクの定義が無ければ、ひな形から
-// 足せる。プロット表示の AI の欄（T4-38）では、列のルート（`route`）を添えて頼み、足したメモは採用（未配置に出る）。
+// 足せる。プロット表示の AI の欄（T4-38）では、列のルート（`route`）を添えて依頼し、足したメモは採用（未配置に出る）。
 
 import { type KeyboardEvent, useState } from "react";
 import { ideaCount, ideaRequestArg, type TaskRunner } from "../ai/model.ts";
@@ -20,7 +20,7 @@ export function brainstormKey(run: number, index: number): string {
 export interface IdeaBrainstormAi {
   /** タスクの定義があるか（無ければ、ひな形から足すボタンを出す）。 */
   readonly available: boolean;
-  /** 頼み（`ideaRequestArg` の文字）で実行する。 */
+  /** 依頼（`ideaRequestArg` の文字）で実行する。 */
   readonly runner: (request: string) => TaskRunner;
   /** 最後の回の結果（閉じた回は null）。 */
   readonly result:
@@ -28,7 +28,7 @@ export interface IdeaBrainstormAi {
         readonly run: number;
         readonly ok: true;
         readonly candidates: readonly IdeaCandidate[];
-        /** 頼み（`ideaRequestArg` の文字。どの画面から頼んだかを見分ける。T4-38）。 */
+        /** 依頼（`ideaRequestArg` の文字。どの画面から依頼したかを見分ける。T4-38）。 */
         readonly request?: string | null;
         readonly refineError?: string | null;
       }
@@ -168,7 +168,7 @@ export function IdeaBrainstorm({
         <span className="t-small t-3">（1〜10）</span>
       </label>
       <QuickRun
-        // 方向性や数を変えたら、送る中身の確かめをやり直す（古い確かめで送らない）。
+        // 方向性や数を変えたら、送信内容の確認をやり直す（古い確認で送らない）。
         key={ideaRequestArg(direction, ideaCount(count), route)}
         runner={ai.runner(ideaRequestArg(direction, ideaCount(count), route))}
         scene={null}

@@ -47,7 +47,7 @@ export function EndingsEditor({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
-  // 外で対象エンディングが消された場合は編集状態を閉じる。
+  // 外部で対象エンディングが消された場合は編集状態を閉じる。
   useEffect(() => {
     if (
       editingId !== null &&
@@ -82,7 +82,7 @@ export function EndingsEditor({
         setEditSeen(edit.text);
         setAddSeen(edit.text);
         setProblem(
-          "外で企画書が変わっていたため保存していません。最新の内容を確認してもう一度保存してください",
+          "外部で企画書が変わっていたため保存していません。最新の内容を確認してもう一度保存してください",
         );
         return false;
       }
@@ -175,7 +175,7 @@ export function EndingsEditor({
       )}
       {!concept.endings_listed && !adding ? (
         <p className="concept-note">
-          企画書に endings が書かれていないので、本文と照らしていません。
+          企画書に endings が書かれていないので、本文と照合していません。
           {editable && (
             <>
               {" "}

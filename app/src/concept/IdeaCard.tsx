@@ -65,7 +65,7 @@ interface Props {
   /** 章（スタブのシーンを足す先）と、保存していない変更のある章。 */
   readonly chapters: readonly string[];
   readonly dirtyChapters: ReadonlySet<string>;
-  /** 今あるシーンID（シーンIDの案と、重なりの確かめ）。 */
+  /** 今あるシーンID（シーンIDの案と、重なりの確認）。 */
   readonly sceneIds: readonly string[];
   readonly onCommitField: (
     key: string,

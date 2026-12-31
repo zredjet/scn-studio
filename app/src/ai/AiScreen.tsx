@@ -1,5 +1,5 @@
 // AI実行の画面（左端のバーの「AI」。docs/ui/mockups/07-ai.html、T3-7、D068）：段階ごとのタスクの一覧と実行の履歴、
-// 選んだタスクの実行（送る中身の確認、取り消し、進み具合）と結果（指摘、シーンの要約、提案、生成の下書き）、実行の
+// 選んだタスクの実行（送信内容の確認、取り消し、進み具合）と結果（指摘、シーンの要約、提案、生成の下書き）、実行の
 // 設定。実行と指摘は App が持つ（画面を切り替えても続く）。自律は T3-9。プロットとフローへの支援（T3-10）：ルートの
 // 骨格（対象のルートと書く章）、分岐案（提案ノード）、同期（要約のずれ）、メモの分類案。
 
@@ -140,7 +140,7 @@ type AiViewMode = "task" | "compare" | "batch" | "history";
 interface Props {
   readonly tasks: readonly AiTaskInfo[] | null;
   readonly tasksError: string | null;
-  /** 端末の AI 設定（`ai.toml`）を読めなかったときの知らせ（D093）。 */
+  /** 端末の AI 設定（`ai.toml`）を読めなかったときの通知（D093）。 */
   readonly tasksSettingsProblem?: string | null;
   /** タスクに選べる接続先（T4-1）。 */
   readonly connections: readonly AiConnectionChoice[];
@@ -180,7 +180,7 @@ interface Props {
     fixHint?: FindingFixHint | null,
   ) => Promise<AiPrepared>;
   /**
-   * 実行する。`digest` は確かめた送る中身の要約値（クラウドの接続先で要る）。`target` はルートの骨格を書く先
+   * 実行する。`digest` は確認した送信内容の要約値（クラウドの接続先で要る）。`target` はルートの骨格を書く先
    * （T3-10）。
    */
   readonly onRun: (
@@ -194,7 +194,7 @@ interface Props {
   readonly onDismissFinding: (id: string) => void;
   /** 外部のAIエージェントが置いた提案（`ai/proposals/*.md`。T3-8）。 */
   readonly proposalFiles: readonly AiProposalFile[];
-  /** 本文が変わった回数（提案を照らし直す）。 */
+  /** 本文が変わった回数（提案を再照合する）。 */
   readonly textVersion: number;
   /** 提案を採用する。結果の文を返す。 */
   readonly onAdopt: (
@@ -242,7 +242,7 @@ interface Props {
     name: string,
   ) => Promise<{ base: string; stat: string; patch: string }>;
   readonly onBranchMerge: (name: string) => Promise<void>;
-  /** 捨てる（人が確かめなければ false）。 */
+  /** 捨てる（人が確認しなければ false）。 */
   readonly onBranchDelete: (name: string) => Promise<boolean>;
   /** ほかの画面から開くタスク（`seq` が変わったら選ぶ。T3-10・T6-11・T6-12）。 */
   readonly request: AiScreenRequest | null;
@@ -397,7 +397,7 @@ export function AiScreen({
   const [preparing, setPreparing] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  /** タスクの接続先を書いている間（T4-1）と、書けなかったわけ。 */
+  /** タスクの接続先を書いている間（T4-1）と、書けなかった理由。 */
   const [choosing, setChoosing] = useState(false);
   const [chooseError, setChooseError] = useState<string | null>(null);
   /** ルートの骨格（T3-10）：対象のルート、書く章（`NEW_CHAPTER` なら新しい章）、新しい章の名前。 */
@@ -416,14 +416,14 @@ export function AiScreen({
     readonly priorLineProvenance: readonly PriorLineProvenance[];
     readonly beforeSnapshot?: StubDraftSnapshot;
   } | null>(null);
-  /** 今のタスクと対象（見る中身の応答が、頼んだ後に変わっていたら捨てる）。 */
+  /** 今のタスクと対象（見る内容の応答が、依頼した後に変わっていたら捨てる）。 */
   const current = useRef("");
   const prepareSeq = useRef(0);
   const info = tasks?.find((t) => t.task.id === selected) ?? tasks?.[0] ?? null;
   const currentDestination = info?.connection?.destination ?? null;
   const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // ほかの画面から頼まれたタスク（および対象シーン・言語）を選ぶ。
+  // ほかの画面から依頼されたタスク（および対象シーン・言語）を選ぶ。
   useEffect(() => {
     if (request === null) return;
     setMode("task");
@@ -460,7 +460,7 @@ export function AiScreen({
     if (!followCurrentScene || currentScene === null) return;
     setScene(currentScene);
   }, [followCurrentScene, currentScene]);
-  // タスク・対象（シーン、骨格のルート）・接続先・実行条件（考える量等）・確認設定が変わったら、見た中身は古い。
+  // タスク・対象（シーン、骨格のルート）・接続先・実行条件（思考量等）・確認設定が変わったら、見た内容は古い。
   useEffect(() => {
     void info?.task.id;
     void scene;
@@ -532,7 +532,7 @@ export function AiScreen({
     ? prepared
     : null;
   const blocked = blocker(info);
-  /** タスクの定義のわけ（帯で示す）と、接続先のわけ（鍵の印と説明だけ。U03）。 */
+  /** タスクの定義の理由（バナーで示す）と、接続先の理由（鍵のマークと説明だけ。U03）。 */
   const taskBlocked = taskBlocker(info);
   const connectionBlocked = connectionBlocker(info);
   const isRunning = running !== null;
@@ -568,7 +568,7 @@ export function AiScreen({
   };
   const runNow = () => {
     setConfirming(false);
-    // クラウドでは、見せた中身の要約値を添える（コアが組み立て直して、同じときだけ送る）。
+    // クラウドでは、見せた内容の要約値を添える（コアが組み立て直して、同じときだけ送る）。
     onRun(info, target, shown?.digest ?? null, skeletonTarget);
   };
   const resultFindings =
@@ -726,7 +726,7 @@ export function AiScreen({
                 mode === "task" &&
                 selectedFile === null &&
                 t.task.id === task.id;
-              // まだ使えない接続先（クラウドを許可していない、キーが無い）は鍵の印で示す（見本 07）。
+              // まだ使えない接続先（クラウドを許可していない、キーが無い）は鍵のマークで示す（モック 07）。
               const locked = connectionBlocker(t);
               return (
                 <button
@@ -854,7 +854,9 @@ export function AiScreen({
                 className="btn btn-sm"
                 onClick={onOpenWindow}
               >
-                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+                {detachedWindowOpen
+                  ? "別ウィンドウを前面へ"
+                  : "別ウィンドウで開く"}
               </button>
             )}
           </header>
@@ -915,7 +917,9 @@ export function AiScreen({
                 className="btn btn-sm"
                 onClick={onOpenWindow}
               >
-                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+                {detachedWindowOpen
+                  ? "別ウィンドウを前面へ"
+                  : "別ウィンドウで開く"}
               </button>
             )}
           </header>
@@ -968,7 +972,9 @@ export function AiScreen({
                 className="btn btn-sm"
                 onClick={onOpenWindow}
               >
-                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+                {detachedWindowOpen
+                  ? "別ウィンドウを前面へ"
+                  : "別ウィンドウで開く"}
               </button>
             )}
           </header>
@@ -1073,7 +1079,7 @@ export function AiScreen({
                   const next = parseTaskTargetValue(e.target.value);
                   setChoosing(true);
                   setChooseError(null);
-                  // 送る中身の確かめは、接続先ごと（選び直したら見直す）。
+                  // 送信内容の確認は、接続先ごと（選び直したら見直す）。
                   setPrepared(null);
                   setConfirming(false);
                   onChooseConnection(task.id, next.connection, next.role)
@@ -1109,7 +1115,9 @@ export function AiScreen({
                 title="AI ワークスペースを独立ウィンドウで開く（デュアルディスプレイ等で並行作業できます）"
                 onClick={onOpenWindow}
               >
-                {detachedWindowOpen ? "別窓を前面へ" : "別窓で開く"}
+                {detachedWindowOpen
+                  ? "別ウィンドウを前面へ"
+                  : "別ウィンドウで開く"}
               </button>
             )}
           </header>
@@ -1133,7 +1141,7 @@ export function AiScreen({
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>文脈の長さ</dt>
+                  <dt>コンテキスト長</dt>
                   <dd>
                     {info.connection === null
                       ? "—"
@@ -1522,7 +1530,7 @@ export function AiScreen({
                     }
                     onClick={prepare}
                   >
-                    送る中身を見る
+                    送信内容を見る
                   </button>
                   {isRunning && !thisRunning && (
                     <span className="context-faint">
@@ -1538,7 +1546,7 @@ export function AiScreen({
                   <p className="notice notice-warn">{prepareError}</p>
                 )}
                 {shown !== null && (
-                  <section className="ai-prepared" aria-label="送る中身">
+                  <section className="ai-prepared" aria-label="送信内容">
                     <p className="export-info">
                       {estimateText(shown.assembled)}
                     </p>
@@ -1572,7 +1580,7 @@ export function AiScreen({
                         <p>
                           クラウド（{shown.connection.name} ·{" "}
                           {shown.connection.model}
-                          ）へ次の中身を送ります。
+                          ）へ次の内容を送ります。
                         </p>
                         {supportsJsonRepair(task.output) && (
                           <p className="context-faint ai-prepared-note">
@@ -1605,7 +1613,7 @@ export function AiScreen({
                   </section>
                 )}
                 {confirming && shown === null && preparing && (
-                  <p className="context-faint">送る中身を組み立てています…</p>
+                  <p className="context-faint">送信内容を組み立てています…</p>
                 )}
                 {result !== undefined && !thisRunning && (
                   <section className="ai-result" aria-label="結果">
@@ -1929,7 +1937,7 @@ export function AiScreen({
                           <div className="export-info">
                             <p>
                               分類案 {result.ideas.length}
-                              件。企画の画面の「AIの問い返し」で、メモに当てます。
+                              件。企画の画面の「AIの問い返し」で、メモに適用します。
                             </p>
                             <ul className="ai-idea-list">
                               {result.ideas.map((s) => (

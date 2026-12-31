@@ -1,7 +1,7 @@
-// 本文の画面の一覧（docs/ui/decisions-v1.md の U14、見本 02-editor.html。T4-18）：章（ファイル）ごとのシーン。
-// 章は折りたためる（章の行に見出し・シーンの数、下にファイル名と字数）。シーンの行は「状態の印・名前・ルート名・ID」。
+// 本文の画面の一覧（docs/ui/decisions-v1.md の U14、モック 02-editor.html。T4-18）：章（ファイル）ごとのシーン。
+// 章は折りたためる（章の行に見出し・シーンの数、下にファイル名と字数）。シーンの行は「状態のマーク・名前・ルート名・ID」。
 // カーソルのあるシーンの下に、アウトライン（演出・選択・分岐・出口）を行番号付きで出し、押すとその行へ移る。
-// 章を足す・名前を変える・消す。保存していない章には印を付ける。
+// 章を足す・名前を変える・消す。保存していない章にはマークを付ける。
 
 import { type RefObject, useRef, useState } from "react";
 import type { ChapterTitle, SceneSummary } from "../core/types.ts";
@@ -45,7 +45,7 @@ interface Props {
     file: string,
     name: string,
   ) => Promise<string | null>;
-  /** 章を消す（確かめてから。T2-8）。 */
+  /** 章を消す（確認してから。T2-8）。 */
   readonly onDeleteChapter: (file: string) => void;
 }
 

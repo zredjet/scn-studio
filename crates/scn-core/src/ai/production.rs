@@ -394,7 +394,7 @@ pub fn scene_relationship_entries<'a>(
         })
         .collect();
     if matched.is_empty() && min_matches == 2 {
-        // 2 端点一致が無ければ 1 端点一致も補助的に拾う。
+        // 2 端点一致が無ければ 1 端点一致も補助的に検出する。
         matched = project
             .bible
             .entries

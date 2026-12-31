@@ -1,6 +1,6 @@
 // 文脈パネル（docs/ui/mockups/02-editor.html の「シーン情報」）：今のシーンの登場キャラ（一人称と口調メモ）、
 // 読み書きした変数、使った素材と、このファイルの問題、今のシーンの AI の指摘（T3-7）。データはコアの
-// assist::scene_info（T1-8、D047）。検索の欄で「すべての章」を探している間は、検索の結果（見本 02b。T4-22）。
+// assist::scene_info（T1-8、D047）。検索の欄で「すべての章」を探している間は、検索の結果（モック 02b。T4-22）。
 
 import {
   type KeyboardEvent,
@@ -70,7 +70,7 @@ interface Props {
   readonly scene: SceneInfo | null;
   readonly diagnostics: readonly IrDiagnostic[];
   readonly files: readonly string[];
-  /** ファイルの今の中身とシーン（問題に行の番号とシーンを添える。T4-13、U17）。 */
+  /** ファイルの今の内容とシーン（問題に行の番号とシーンを添える。T4-13、U17）。 */
   readonly textOf: (file: string) => string | undefined;
   readonly scenes: readonly SceneSummary[];
   readonly onSelectDiagnostic: (d: IrDiagnostic) => void;
@@ -82,7 +82,7 @@ interface Props {
   readonly findings: readonly FindingRecord[];
   /** 指摘の行へ移る。 */
   readonly onGoToFinding: (record: FindingRecord) => void;
-  /** 指摘を閉じる（一覧と行の印から消す）。 */
+  /** 指摘を閉じる（一覧と行のマークから消す）。 */
   readonly onDismissFinding: (id: string) => void;
   /** T5-07：本文右パネルの 1 クリック AI 支援。 */
   readonly visible?: boolean;

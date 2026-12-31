@@ -1,4 +1,4 @@
-// 本文画面（左：シーン一覧・中央：モード帯／競合帯／エディタ・右：文脈パネル）。
+// 本文画面（左：シーン一覧・中央：モードバー／競合バナー／エディタ・右：文脈パネル）。
 
 import {
   type RefObject,
@@ -275,7 +275,7 @@ export function EditorWorkspace({
   const playHereLiveRef = useRef<(() => void) | null>(null);
   const inlineSeqRef = useRef(0);
   const [inlineEdit, setInlineEdit] = useState<EditorInlineEdit | null>(null);
-  // タブ切替で EditorAiPanel がアンマウントされても選択スナップショット・反映済み印・通知状態を保持する（openSeq で初期化）。
+  // タブ切替で EditorAiPanel がアンマウントされても選択スナップショット・反映済みマーク・通知状態を保持する（openSeq で初期化）。
   const selectionByReqRef = useRef<Map<string, EditorSelectionSnapshot>>(
     new Map(),
   );

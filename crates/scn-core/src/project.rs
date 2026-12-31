@@ -38,7 +38,7 @@ pub struct Project {
     pub files: Vec<SourceFile>,
     /// AIタスクの定義（`ai/*.yaml`。T3-6）。ファイル名の順。読めなかったファイル（E801）は含まない。
     pub ai_tasks: Vec<AiTask>,
-    /// `ai/*.yaml` に存在するが読み込み・解析に失敗したタスク ID（組み込みタスクで黙って置き換えないため。D093）。
+    /// `ai/*.yaml` に存在するが読み込み・解析に失敗したタスク ID（組み込みタスクで通知なしに置き換えないため。D093）。
     pub broken_ai_tasks: Vec<String>,
     /// 読み込みの診断（E801〜W805）。読んだ順に並べてある。
     pub load_diagnostics: Vec<LoadDiagnostic>,
@@ -67,13 +67,13 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// AIの接続先（`[ai.<名前>]`。T3-5）。名前の順。型の合わない接続先（E802）は含めない。
     pub ai: Vec<AiConnectionDecl>,
-    /// `project.toml` に `[ai.<名前>]` として書かれたが、型エラー等で読み飛ばした接続先名（組み込み接続先で黙って
+    /// `project.toml` に `[ai.<名前>]` として書かれたが、型エラー等で読み飛ばした接続先名（組み込み接続先で通知なしに
     /// 置き換えないため。D093）。
     pub broken_ai: Vec<String>,
 }
 
 /// AIの接続先の宣言（`project.toml` の `[ai.<名前>]`。T3-5、D066）。値は書かれたとおりに持ち、
-/// 知らない `provider` や足りない値は、使うときに知らせる（[`crate::ai::resolve`]）。
+/// 知らない `provider` や足りない値は、使うときに通知する（[`crate::ai::resolve`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AiConnectionDecl {
     /// 接続先の名前（`[ai.local]` なら `local`）。AIタスクの `model` が指す。
@@ -83,9 +83,9 @@ pub struct AiConnectionDecl {
     /// API の URL（`/v1` まで）。
     pub base_url: Option<String>,
     pub model: Option<String>,
-    /// 文脈の長さ（トークン数。T3-6）。無ければ接続の種類の既定。
+    /// コンテキスト長（トークン数。T3-6）。無ければ接続の種類の既定。
     pub context_tokens: Option<u64>,
-    /// 返す分の上限（トークン数。T4-10）。無ければ文脈の長さの4分の1（多くて4096）。
+    /// 出力トークンの上限（トークン数。T4-10）。無ければコンテキスト長の4分の1（多くて4096）。
     pub output_tokens: Option<u64>,
     /// 構造化出力（`response_format`）を使う（OpenAI 互換だけ。T4-2）。無ければ使わない。
     pub structured_output: Option<bool>,
@@ -203,7 +203,7 @@ pub struct Entry {
     pub type_id: String,
     /// フロントマターの `id`。無ければファイル名から拡張子を除いたもの。
     pub id: String,
-    /// プロジェクトの根からの相対パス。
+    /// プロジェクトのフォルダからの相対パス。
     pub path: String,
     /// フロントマターの値。
     pub fields: BTreeMap<String, serde_json::Value>,
@@ -271,12 +271,12 @@ pub struct AssetCatalog {
 /// 1つの `.scn` ファイル。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
-    /// プロジェクトの根からの相対パス（区切りは `/`）。
+    /// プロジェクトのフォルダからの相対パス（区切りは `/`）。
     pub path: String,
     pub text: String,
 }
 
-/// 読み込みの診断。`file` はプロジェクトの根からの相対パス、`diag.span` はそのファイルの中の位置。
+/// 読み込みの診断。`file` はプロジェクトのフォルダからの相対パス、`diag.span` はそのファイルの中の位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadDiagnostic {
     pub file: String,
@@ -284,7 +284,7 @@ pub struct LoadDiagnostic {
 }
 
 /// プロジェクトを読み込めない（`project.toml` が無いなど）ときと、本文の書き換え（[`write_source`]）の
-/// エラー。設定ファイルの中身の誤りはエラーにせず、診断にする（[`Project::load_diagnostics`]）。
+/// エラー。設定ファイルの内容の誤りはエラーにせず、診断にする（[`Project::load_diagnostics`]）。
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error("{path} を読めません：{source}")]
@@ -304,7 +304,7 @@ pub enum ProjectError {
         "{path} は空のフォルダではありません。新しい作品フォルダは、無いフォルダか空のフォルダに作ります"
     )]
     NotEmpty { path: PathBuf },
-    /// 頼まれた変更をできない（名前が正しくない、本文の書き方の都合など）。何も書いていない。
+    /// 依頼された変更をできない（名前が正しくない、本文の書き方の都合など）。何も書いていない。
     #[error("{0}")]
     Refused(String),
 }
@@ -335,7 +335,7 @@ impl Project {
 }
 
 /// プロジェクトフォルダを読み込む。`project.toml` が無ければ（読めなければ）エラーにする。
-/// 設定ファイルの中身の誤りは、診断にして読み込みを続ける。
+/// 設定ファイルの内容の誤りは、診断にして読み込みを続ける。
 pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
     let toml_path = root.join("project.toml");
     let toml_text = fs::read(&toml_path).map_err(|source| ProjectError::Io {
@@ -374,7 +374,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
     })
 }
 
-/// `project.toml` の中身だけを読んだ設定と、その診断（環境設定で直した後の確かめ。T4-25）。
+/// `project.toml` の内容だけを読んだ設定と、その診断（環境設定で直した後の確認。T4-25）。
 pub fn read_settings(text: &str) -> (Settings, Vec<LoadDiagnostic>) {
     let mut loader = Loader {
         root: Path::new(""),
@@ -385,17 +385,17 @@ pub fn read_settings(text: &str) -> (Settings, Vec<LoadDiagnostic>) {
     (settings, loader.diags)
 }
 
-/// 先頭の BOM（U+FEFF）を除いた中身。Windows のエディタが設定ファイルに付けることがあり、YAML の読み手は
+/// 先頭の BOM（U+FEFF）を除いた内容。Windows のエディタが設定ファイルに付けることがあり、YAML の読み手は
 /// BOM の後ろを2つ目の文書として読んでしまうので、読む前に除く（T2-10、D061）。
 pub(crate) fn without_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
-/// 本文のファイルを書き換える（`scn fmt`、保存）。`file` はプロジェクトの根からの相対パス
-/// （`SourceFile::path`）。中身は渡したバイトのまま書く。
+/// 本文のファイルを書き換える（`scn fmt`、保存）。`file` はプロジェクトのフォルダからの相対パス
+/// （`SourceFile::path`）。内容は渡したバイトのまま書く。
 ///
 /// 書き込み先パス（および未作成なら最も近い既存の親フォルダ）が、シンボリックリンク経由で
-/// 作品フォルダの外に出ていないか確かめる（fail-closed。T4-39・T4-40）。
+/// 作品フォルダの外に出ていないか確認する（fail-closed。T4-39・T4-40）。
 pub(crate) fn ensure_inside_root(root: &Path, path: &Path) -> Result<(), ProjectError> {
     let canon_root = fs::canonicalize(root).map_err(|source| ProjectError::Write {
         path: root.to_owned(),
@@ -525,7 +525,7 @@ fn write_synced_temp(target: &Path, name: &str, bytes: &[u8]) -> (PathBuf, io::R
     )
 }
 
-/// ディレクトリの中身を、名前の順に返す。ディレクトリが無ければ空。
+/// ディレクトリの内容を、名前の順に返す。ディレクトリが無ければ空。
 fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, ProjectError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -669,7 +669,7 @@ fn field_span(text: &str, key: &str) -> Span {
     key_span(text, 0, "fields")
 }
 
-/// 先頭の `---` の行から、次の `---` の行までを取り出す。中身と、中身の始まりの位置と、
+/// 先頭の `---` の行から、次の `---` の行までを取り出す。内容と、内容の始まりの位置と、
 /// 閉じの `---` の行の後ろの位置を返す。
 fn front_matter(text: &str) -> Option<(&str, usize, usize)> {
     let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
@@ -690,7 +690,7 @@ fn front_matter(text: &str) -> Option<(&str, usize, usize)> {
     None
 }
 
-/// 型定義のファイルの中身を、作品の読み込みと同じ読み方で読む（型のテンプレートと複製を書く前の確かめ。T4-9）。
+/// 型定義のファイルの内容を、作品の読み込みと同じ読み方で読む（型のテンプレートと複製を書く前の確認。T4-9）。
 /// 型と、読み込みの診断（E801・E802）を返す。
 pub(crate) fn parse_entry_type(id: &str, text: &str) -> (Option<EntryType>, Vec<LoadDiagnostic>) {
     let mut loader = Loader {
@@ -711,7 +711,7 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    /// プロジェクトの根からの相対パス（区切りは `/`）。
+    /// プロジェクトのフォルダからの相対パス（区切りは `/`）。
     fn relative(&self, path: &Path) -> String {
         path.strip_prefix(self.root)
             .unwrap_or(path)
@@ -971,7 +971,7 @@ impl Loader<'_> {
                         Code::E802,
                         text.find("[screen]")
                             .map_or(Span::new(0, 0), |at| Span::new(at, at + "[screen]".len())),
-                        "[screen] の width と height は、正の整数で書きます。プレビューは 1280×720 で見せます",
+                        "[screen] の width と height は、正の整数で書きます。プレビューは 1280×720 で表示します",
                     ),
                 }
             }
@@ -979,7 +979,7 @@ impl Loader<'_> {
                 file,
                 Code::E802,
                 key_span(&text, 0, "screen"),
-                "screen は [screen] の表で書きます。プレビューは 1280×720 で見せます",
+                "screen は [screen] の表で書きます。プレビューは 1280×720 で表示します",
             ),
         }
         match table.get("editor") {
@@ -1000,7 +1000,7 @@ impl Loader<'_> {
                             Code::E802,
                             key_span(&text, 0, key),
                             format!(
-                                "[editor] の {key} は true か false で書きます。切として扱います"
+                                "[editor] の {key} は true か false で書きます。オフとして扱います"
                             ),
                         ),
                     }
@@ -1010,7 +1010,7 @@ impl Loader<'_> {
                 file,
                 Code::E802,
                 key_span(&text, 0, "editor"),
-                "editor は [editor] の表で書きます。入力補助を切として扱います",
+                "editor は [editor] の表で書きます。入力補助をオフとして扱います",
             ),
         }
         let (ai, broken_ai) = self.ai_connections(&text, table.get("ai"));
@@ -1280,7 +1280,7 @@ impl Loader<'_> {
         self.entry_type_text(&file, &file_stem(path), &text)
     }
 
-    /// 型定義のファイルの中身を読む（[`parse_entry_type`] と共通）。
+    /// 型定義のファイルの内容を読む（[`parse_entry_type`] と共通）。
     fn entry_type_text(&mut self, file: &str, id: &str, text: &str) -> Option<EntryType> {
         let root = self.yaml(file, text, text)?;
         let id = id.to_owned();

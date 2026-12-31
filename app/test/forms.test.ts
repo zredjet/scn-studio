@@ -200,7 +200,7 @@ test("型を作るときの元：選択肢の値、入れておく名前とID、
   );
   assert.equal(
     typeSourceText(typeSourceOf("type:place"), templates, types),
-    "場所 の項目を写した新しい型を作ります。元の型とはつながりません（項目なし）",
+    "場所 の項目をコピーした新しい型を作ります。元の型とはつながりません（項目なし）",
   );
   assert.equal(typeSourceText({ kind: "empty" }, templates, types), null);
   // 項目が多ければ、初めの8つと数だけ。

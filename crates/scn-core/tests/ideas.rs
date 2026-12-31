@@ -29,7 +29,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// サンプルを一時フォルダに写す。
+/// サンプルを一時フォルダにコピーする。
 fn copy_sample(name: &str, tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("scn-core-ideas-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -210,7 +210,7 @@ fn promote_to_scene_keeps_other_lines() {
     assert!(text.ends_with(
         "---\r\n屋上の鍵を持っているのは灯だけ。\r\n主人公はなぜ屋上に入れるのか。\r\n"
     ));
-    // 章：前の中身はそのまま、末尾にスタブのシーンを足す。
+    // 章：前の内容はそのまま、末尾にスタブのシーンを足す。
     let written = scene.unwrap();
     assert_eq!(written.file, "story/chapter02.scn");
     let chapter_after = fs::read_to_string(root.join("story/chapter02.scn")).unwrap();
@@ -233,7 +233,7 @@ fn promote_to_scene_keeps_other_lines() {
         stub.meta.summary.as_deref(),
         Some("屋上の鍵を持っているのは灯だけ。")
     );
-    // 自分で書いたメモと章の監視の知らせは無視する。
+    // 自分で書いたメモと章の監視の通知は無視する。
     assert_eq!(ws.external_change(&root.join("ideas/key.md")), Change::None);
     assert_eq!(
         ws.external_change(&root.join("story/chapter02.scn")),
@@ -360,11 +360,11 @@ fn promote_refusals() {
         name: "灯".to_owned(),
     };
     assert!(ws.promote_idea("ideas/x.md", memo, &entry).is_err());
-    // メモが外で変わっていた：書かずに今の中身を返す。
+    // メモが外部で変わっていた：書かずに今の内容を返す。
     let promoted = ws
         .promote_idea(
             "ideas/x.md",
-            "古い中身",
+            "古い内容",
             &scene("s100", "story/chapter01.scn"),
         )
         .unwrap();
@@ -395,7 +395,7 @@ fn promote_refusals() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 章に、まだ取り込んでいない外部の変更があるとき（選ぶ前の外の中身、監視の知らせの前に変わったディスク）は
+/// 章に、まだ取り込んでいない外部の変更があるとき（選ぶ前の外部の内容、監視の通知の前に変わったディスク）は
 /// 足さない。
 #[test]
 fn promote_refuses_changed_chapter() {
@@ -412,10 +412,10 @@ fn promote_refuses_changed_chapter() {
         place: StubPlace::End,
         route: None,
     };
-    // 監視の知らせの前に、外で変わった。
-    fs::write(&path, format!("{chapter}// 外で足した\n")).unwrap();
+    // 監視の通知の前に、外部で変わった。
+    fs::write(&path, format!("{chapter}// 外部で足した\n")).unwrap();
     assert!(ws.promote_idea("ideas/x.md", memo, &promotion).is_err());
-    // 保存していない変更があるときに外で変わり、まだ選んでいない（自分の中身に戻しても足さない）。
+    // 保存していない変更があるときに外部で変わり、まだ選んでいない（自分の内容に戻しても足さない）。
     assert!(ws.set_buffer("story/chapter03.scn", &format!("{chapter}x\n")));
     assert!(matches!(ws.external_change(&path), Change::Conflict { .. }));
     assert!(ws.set_buffer("story/chapter03.scn", &chapter));
@@ -423,12 +423,12 @@ fn promote_refuses_changed_chapter() {
     assert_eq!(fs::read_to_string(root.join("ideas/x.md")).unwrap(), memo);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{chapter}// 外で足した\n")
+        format!("{chapter}// 外部で足した\n")
     );
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 伏線の型の定義があるのに読めないときは、上書きせずに断る。メモが読み取り専用なら、何も作らない。
+/// 伏線の型の定義があるのに読めないときは、上書きせずに拒否する。メモが読み取り専用なら、何も作らない。
 #[test]
 fn promote_refuses_unreadable_type_and_readonly_memo() {
     let root = copy_sample("amayadori", "unreadable");
@@ -535,11 +535,11 @@ fn create_ideas() {
         "---\nstatus: 未整理\ntags: [志乃, 伏線候補]\n---\n  志乃の傘は誰のもの？\n"
     );
     assert!(ws.create_idea(" \n ", &[]).is_err());
-    // 自分で書いたメモの知らせは無視し、外で変わったら知らせる。
+    // 自分で書いたメモの通知は無視し、外部で変わったら通知する。
     assert_eq!(ws.external_change(&root.join(&file)), Change::None);
     fs::write(root.join(&file), "---\nstatus: 没\n---\n").unwrap();
     assert_eq!(ws.external_change(&root.join(&file)), Change::Ideas);
-    fs::write(root.join("ideas/new.md"), "外で足した\n").unwrap();
+    fs::write(root.join("ideas/new.md"), "外部で足した\n").unwrap();
     assert_eq!(
         ws.external_change(&root.join("ideas/new.md")),
         Change::Ideas

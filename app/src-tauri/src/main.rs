@@ -1,4 +1,4 @@
-// Windowsのリリースビルドで、余分なコンソールの窓を出さない（Tauriの手順どおり）。
+// Windowsのリリースビルドで、余分なコンソールのウィンドウを出さない（Tauriの手順どおり）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {

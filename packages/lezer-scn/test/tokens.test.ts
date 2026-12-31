@@ -1,5 +1,5 @@
 // 字句の切り出し（行ID、文中の記法、ディレクティブの引数、式、選択肢、見出し）と、
-// ハイライトの対応、括弧の設定、差分の再解析を確かめる。
+// ハイライトの対応、括弧の設定、差分の再解析を確認する。
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

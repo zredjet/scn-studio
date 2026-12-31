@@ -1,6 +1,6 @@
-// 検証の画面（docs/ui/decisions-v1.md の U19、見本 09-check.html。T4-19）：重さの札で絞り、種類ごと・ファイルごと・
+// 検証の画面（docs/ui/decisions-v1.md の U19、モック 09-check.html。T4-19）：重大度のチップで絞り、種類ごと・ファイルごと・
 // シーンごとにまとめた一覧。行ごとに行き先（今ある移り先）。段階1（保存のたび）と段階2（手で）を分けて示す。
-// 右の欄に、選んだ問題の説明・該当の行・直し方（`fixes.ts` の表）。段階2の結果（カバレッジとエンディング）は一覧の下。
+// 右パネルに、選んだ問題の説明・該当の行・修正方法（`fixes.ts` の表）。段階2の結果（カバレッジとエンディング）は一覧の下。
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -46,13 +46,13 @@ interface Props {
   /** 本文のファイル。 */
   readonly files: readonly string[];
   readonly scenes: readonly SceneSummary[];
-  /** ファイルの今の中身（行の番号と該当の行）。 */
+  /** ファイルの今の内容（行の番号と該当の行）。 */
   readonly textOf: (file: string) => string | undefined;
   /** 行き先へ移る。 */
   readonly onOpen: (d: IrDiagnostic) => void;
   /** 未登録の話者を設定DBの画面で登録する。 */
   readonly onRegister: (name: string) => void;
-  /** 右の欄を出す（問題を選んだとき。狭い窓や閉じた欄でも、説明と直し方が見えるように）。 */
+  /** 右パネルを出す（問題を選んだとき。狭いウィンドウや閉じた欄でも、説明と修正方法が見えるように）。 */
   readonly onShowPanel: () => void;
   /** 段階2（自動巡回と表記の検査）。 */
   readonly stage2: {
@@ -194,7 +194,7 @@ export function CheckScreen({
       <main className="check-main" aria-label="検証の一覧">
         <header className="work-head check-head">
           <h1 className="h1">検証</h1>
-          <fieldset className="check-chips" aria-label="重さで絞る">
+          <fieldset className="check-chips" aria-label="重大度で絞る">
             <button
               type="button"
               className="chip"
@@ -235,7 +235,7 @@ export function CheckScreen({
             type="button"
             className="btn"
             disabled={stage2.running}
-            title="段階2（自動巡回と表記の検査）を走らせる。保存していない本文も含める"
+            title="段階2（自動巡回と表記の検査）を実行する。保存していない本文も含める"
             onClick={stage2.onRun}
           >
             {stage2.running
@@ -256,7 +256,7 @@ export function CheckScreen({
             ) : (
               <span className="check-stage-dot" aria-hidden="true" />
             )}
-            段階2 到達・条件・表記（手で）：{stage2Text}
+            段階2 到達・条件・表記（手動）：{stage2Text}
           </span>
         </div>
         {stage2.error !== null && (
@@ -306,7 +306,7 @@ export function CheckScreen({
           {total === 0 ? (
             <p className="empty">問題はありません。</p>
           ) : groups.length === 0 ? (
-            <p className="empty">この重さの問題はありません。</p>
+            <p className="empty">この重大度の問題はありません。</p>
           ) : (
             <div className="table-wrap">
               <table className="table check-table">
@@ -353,7 +353,7 @@ export function CheckScreen({
               <h2 className="h-label">選んだ問題</h2>
             </div>
             <p className="empty check-side-empty">
-              問題を選ぶと、説明・該当の行・直し方が出ます。
+              問題を選ぶと、説明・該当の行・修正方法が出ます。
             </p>
           </>
         ) : (
@@ -411,7 +411,7 @@ function GroupRows({
                 type="button"
                 className="check-select"
                 aria-pressed={isSelected}
-                title="説明と直し方を右の欄に出す"
+                title="説明と修正方法を右パネルに出す"
                 onClick={() => onSelect(d)}
               >
                 <Icon name={ICON[d.severity]} size={13} stroke={2} />
@@ -660,8 +660,8 @@ function Detail({
         </section>
       )}
       {info.fixes.length > 0 && (
-        <section className="section" aria-label="直し方">
-          <h3 className="h-label">直し方</h3>
+        <section className="section" aria-label="修正方法">
+          <h3 className="h-label">修正方法</h3>
           <ol className="check-fixes">
             {info.fixes.map((f) => (
               <li key={f}>{f}</li>

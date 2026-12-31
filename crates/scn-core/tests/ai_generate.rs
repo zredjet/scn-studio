@@ -65,7 +65,7 @@ status: draft
     // コードブロックの外の前置きと後書きは本文にしない。2つ目のシーンからは読まない。
     let text = "下書きを書きました。\n\n```\n灯「雨だね」\n## 次 #s015\n湊「うん」\n```\n\n気になる点があれば直します。";
     assert_eq!(ai::generated_body(text), ["灯「雨だね」"]);
-    // 自律の直しの応答：点検のために付けた仮の行IDは除いて読む（ほかの行IDの行は書かない）。
+    // 自律の修正の応答：点検のために付けた仮の行IDは除いて読む（ほかの行IDの行は書かない）。
     let temp = vec!["t001".to_owned()];
     let fixed = ai::without_temp_ids("灯「直した」 ^t001\n湊「写し」 ^k3f9", &temp);
     assert_eq!(ai::generated_body(&fixed), ["灯「直した」"]);
@@ -98,7 +98,7 @@ fn insert_into_stub() {
         "## a #s1\n---\nsummary: x\nstatus: ai-draft\n---\n灯「……」\n　風が止んだ。\n"
     );
     assert!(ai::draft_into_scene(scene, &[]).is_err());
-    // スタブに今ある行（写して返した演出の命令）は差し込まない。それしか無ければ書かない。
+    // スタブに今ある行（コピーして返した演出の命令）は差し込まない。それしか無ければ書かない。
     let copied: Vec<String> = ["@背景 図書室", "灯「……」"].map(str::to_owned).to_vec();
     let drafted = ai::draft_into_scene(scene, &copied).unwrap();
     assert_eq!(
@@ -261,7 +261,7 @@ fn ids_only_in_range() {
         .unwrap()
         .text
         .clone();
-    // s013b には行IDの無い行がある（サンプルの約束）。範囲をその外にすれば、付かない。
+    // s013b には行IDの無い行がある（サンプルの規約）。範囲をその外にすれば、付かない。
     let added = format!("{text}\n## 足したシーン #s099\n灯「新しい」\n");
     let start = text.len();
     let (with_ids, ids) = ai::with_line_ids(

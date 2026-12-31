@@ -1,11 +1,11 @@
 //! フロー図の配置（`layout.json`、T1-9、D048）。人が動かしたノードの位置を、粒度（シーン・章・ルート）
 //! ごとに持つ。本文の差分を汚さないよう、本文とは別のファイルにする（docs/design.md）。
 //!
-//! 読み込みでは止まらない：無い・壊れている・形の合わない値があっても、読めた分だけを返し、読み飛ばした
-//! ことを知らせる（表示を止めない）。無いシーンを指す位置も残す（そのシーンが戻ってきたときに使う）。
+//! 読み込みでは止まらない：無い・壊れている・形の合わない値があっても、読み取れた部分だけを返し、読み飛ばした
+//! ことを通知する（表示を止めない）。無いシーンを指す位置も残す（そのシーンが戻ってきたときに使う）。
 //! 書き込みでは、キーの順を固定し、座標を整数にそろえて、Gitの差分を小さくする。
 //!
-//! 壊れたファイル（JSONでない、表でない）は、ノードを動かしても上書きしない（Gitのマージの印などを
+//! 壊れたファイル（JSONでない、表でない）は、ノードを動かしても上書きしない（Gitの競合マーカーなどを
 //! 消さないため）。「自動整列」のときだけ書き直す。読めないファイル（入出力の誤り）は書かない。
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use crate::project::{ProjectError, write_source};
 /// 作品フォルダの中の置き場所。
 pub const LAYOUT_FILE: &str = "layout.json";
 
-/// 形の版。
+/// 形のバージョン。
 pub const LAYOUT_VERSION: u64 = 1;
 
 /// 粒度の名前（`graph::Level` の JSON の名前と同じ ＋ 相関図の `relation`）。
@@ -179,7 +179,7 @@ pub fn read_layout(root: &Path) -> LoadedLayout {
     }
 }
 
-/// `layout.json` の中身（書く文字列）。キーの順を固定し、座標を整数にそろえる。
+/// `layout.json` の内容（書く文字列）。キーの順を固定し、座標を整数にそろえる。
 pub fn layout_text(layout: &Layout) -> String {
     let level = |points: &BTreeMap<String, Point>| -> Value {
         Value::Object(
@@ -215,7 +215,7 @@ pub fn write_layout(root: &Path, layout: &Layout) -> Result<(), ProjectError> {
 
 /// 位置を保存する：今のファイルを読み、`positions` をその粒度の位置に重ねて書く。`replace` なら、その粒度の
 /// 位置をすべて捨ててから書く（自動整列）。ほかの粒度と、無いシーンを指す位置は残す。有限でない座標は捨てる。
-/// 壊れたファイルは `replace` のときだけ書き直し、読めないファイルには書かない。書いた中身を返す。
+/// 壊れたファイルは `replace` のときだけ書き直し、読めないファイルには書かない。書いた内容を返す。
 pub fn update_layout(
     root: &Path,
     level: &str,
@@ -250,7 +250,7 @@ pub fn update_layout(
 }
 
 /// 位置のキーを変える（シーンIDと章のファイルの名前の変更。T2-8、D059）。ファイルが読めない・壊れているときと、
-/// その位置が無いときは書かずに `None`。書いた中身を返す。
+/// その位置が無いときは書かずに `None`。書いた内容を返す。
 pub fn rename_layout_key(
     root: &Path,
     level: &str,
@@ -265,7 +265,7 @@ pub fn rename_layout_key(
 }
 
 /// 位置を除く（プロット表示で消したシーンと、別のルートへ動かしたシーン。T4-35）。ファイルが読めない・壊れて
-/// いるときと、その位置が無いときは書かずに `None`。除いた位置と、書いた中身を返す。
+/// いるときと、その位置が無いときは書かずに `None`。除いた位置と、書いた内容を返す。
 pub fn remove_layout_key(
     root: &Path,
     level: &str,
@@ -287,7 +287,7 @@ pub fn remove_layout_key(
     Ok(Some((point, text)))
 }
 
-/// 位置のキーを変えた後の `layout.json` の中身（書かない。言語サーバーの名前の変更。T3-15）。ファイルが
+/// 位置のキーを変えた後の `layout.json` の内容（書かない。言語サーバーの名前の変更。T3-15）。ファイルが
 /// 読めない・壊れているときと、その位置が無いときは `None`。
 pub fn renamed_layout_text(root: &Path, level: &str, from: &str, to: &str) -> Option<String> {
     let loaded = read_layout(root);

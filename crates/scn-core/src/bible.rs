@@ -3,7 +3,7 @@
 //!
 //! フロントマターの書き換えは、直したキーの値だけをテキストで差し替え、ほかの行（コメント、キーの順、
 //! 空行、引用の書き方、flow 形式）と本文は1バイトも変えない。書き換えた後に読み直し、直したキー以外の
-//! 項目と本文が変わっていないことを確かめ、違っていれば書かない（ソース表示で直してもらう）。
+//! 項目と本文が変わっていないことを確認し、違っていれば書かない（ソース表示で直してもらう）。
 //! YAMLの書き出し（`yaml_serde`）はコメントを消すので使わない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -227,7 +227,7 @@ pub(crate) fn value_problems(bible: &Bible) -> Vec<(String, Span, String)> {
     problems
 }
 
-/// 参照の値（`ref<…>` は1つ、`list<ref<…>>` はリストの中身）。文字列にできないものは除く（W805）。
+/// 参照の値（`ref<…>` は1つ、`list<ref<…>>` はリストの内容）。文字列にできないものは除く（W805）。
 fn ref_values(ty: &FieldType, value: &Value) -> Vec<String> {
     match (ty, value) {
         (FieldType::Ref { .. }, v) => scalar_text(v)
@@ -241,7 +241,7 @@ fn ref_values(ty: &FieldType, value: &Value) -> Vec<String> {
     }
 }
 
-/// 参照先の無い参照の1つ（W806 と、設定の下書きの足りない設定。T4-5）。
+/// 参照先の無い参照の1つ（W806 と、設定の下書きの不足している設定。T4-5）。
 pub(crate) struct MissingRef<'a> {
     pub entry: &'a Entry,
     pub field: &'a FieldDef,
@@ -343,7 +343,7 @@ pub enum EditError {
     Invalid(String),
 }
 
-/// フロントマターの位置：中身の始まり、閉じの `---` の行の始まり、閉じの行の後ろ。
+/// フロントマターの位置：内容の始まり、閉じの `---` の行の始まり、閉じの行の後ろ。
 struct Front {
     start: usize,
     close: usize,
@@ -645,7 +645,7 @@ fn find_key(text: &str, front: &Front, key: &str) -> Result<Option<KeyLines>, Ed
             .get(..comment_at.unwrap_or(after_colon.len()))
             .unwrap_or_default()
             .trim();
-        // `|`・`>` のブロックなら、続きの行はすべて値（`#` で始まる行も中身）。
+        // `|`・`>` のブロックなら、続きの行はすべて値（`#` で始まる行も内容）。
         let block = inline.starts_with(['|', '>']);
         // 続きの行：字下げした行と、`- ` で始まる行（キーと同じ深さのリスト）。間の空行とコメントの行も
         // 含め、終わりの空行とコメントの行は含めない（後ろのコメントは残す）。
@@ -731,7 +731,7 @@ fn key_value_lines(key_text: &str, written: &Written, comment: &str, nl: &str) -
 /// フロントマターの `key` の値を `value` にする。ほかの行と本文は変えない。キーが無ければ、閉じの `---` の
 /// 直前に足す（フロントマターが無ければ作る）。`null` は値の無いキー（`key:`）にする。
 ///
-/// 書き換えた後に読み直し、`key` 以外の項目と本文が同じで、`key` の値が `value` になっていることを確かめる。
+/// 書き換えた後に読み直し、`key` 以外の項目と本文が同じで、`key` の値が `value` になっていることを確認する。
 pub fn set_field(text: &str, key: &str, value: &Value) -> Result<String, EditError> {
     if key.is_empty() || key.contains(['\n', '\r']) || READ_ONLY_KEYS.contains(&key) {
         return Err(EditError::ReadOnly(key.to_owned()));
@@ -905,7 +905,7 @@ pub struct VariableRow {
     pub writes: Vec<Location>,
 }
 
-/// エントリの逆引き（設定DBの画面の右の欄）。
+/// エントリの逆引き（設定DBの画面の右パネル）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EntryUsage {
     /// キャラクターのエントリか（登場は話者・立ち絵・退場で数える）。

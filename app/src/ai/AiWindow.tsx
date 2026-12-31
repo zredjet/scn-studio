@@ -1,6 +1,6 @@
 // AI ワークスペース別ウィンドウ（T5-17、D101）：
 // プレビュー別ウィンドウ（PreviewWindow.tsx）と同じマルチウィンドウ構成で、
-// AI ワークベンチ（AiScreen）を独立した窓として開き、メインウィンドウと現在地・書き込み・画面遷移を双方向同期する。
+// AI ワークベンチ（AiScreen）を独立したウィンドウとして開き、メインウィンドウと現在地・書き込み・画面遷移を双方向同期する。
 
 import {
   type SetStateAction,
@@ -117,7 +117,7 @@ export function AiWindow() {
   const snapshotSeq = useRef(0);
   const bumpProposalsRef = useRef<() => void>(() => {});
 
-  // メインウィンドウのテーマ・表示倍率切替（T5-08・T4-30）を別窓へ即座に同期する。
+  // メインウィンドウのテーマ・表示倍率切替（T5-08・T4-30）を別ウィンドウへ即座に同期する。
   useEffect(() => observeTheme(theme), [theme]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -883,7 +883,7 @@ export function AiWindow() {
             onBranchDelete={async (name) => {
               const capturedSession = sessionIdRef.current;
               const ok = await confirm(
-                `AI のブランチ ${name} を、取り込まずに捨てます。元に戻せません。`,
+                `AI のブランチ ${name} を、取り込まずに破棄します。元に戻せません。`,
                 "AIのブランチを破棄",
               );
               if (!ok) return false;

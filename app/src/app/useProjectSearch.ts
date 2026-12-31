@@ -48,7 +48,7 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
   const rangesWanted = useRef(false);
   /** 範囲の読み込みの世代番号（プロジェクト切替や検索終了後に届いた古い応答を捨てる）。 */
   const rangesSeq = useRef(0);
-  /** すべての章の検索の条件（右の欄に結果を出す。null なら出さない）。 */
+  /** すべての章の検索の条件（右パネルに結果を出す。null なら出さない）。 */
   const [findAllSpec, setFindAllSpec] = useState<FindSpec | null>(null);
 
   const resetSearch = useCallback(() => {
@@ -91,7 +91,7 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
     );
   }, []);
 
-  // すべての章を探し始めたら、結果を見せる右の欄を出す（閉じていても、狭い窓でも）。
+  // すべての章を探し始めたら、結果を見せる右パネルを出す（閉じていても、狭いウィンドウでも）。
   const findingAll = findAllSpec !== null;
   useEffect(() => {
     if (findingAll) setPanels((p) => showPanel(p, "text", narrow));
@@ -115,7 +115,7 @@ export function useProjectSearch(opts: UseProjectSearchOptions) {
   }, [analyzedSummary, loadRanges]);
 
   /**
-   * すべての章の一致（右の欄の「検索の結果」）。保存していない本文も探す。執筆表示では、隠れた行IDの中の一致を
+   * すべての章の一致（右パネルの「検索の結果」）。保存していない本文も探す。執筆表示では、隠れた行IDの中の一致を
    * 除く（この章の検索の欄の件数とそろえる。表示は今の章のもの）。
    */
   const projectFiles = project?.files;

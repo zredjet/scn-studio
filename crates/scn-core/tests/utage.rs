@@ -27,7 +27,7 @@ fn sheet_text(sheet: &UtageSheet) -> String {
     out
 }
 
-/// 書き出しを、人が読める1つの文字列にする（写すファイルは、作品フォルダから数えたパス）。
+/// 書き出しを、人が読める1つの文字列にする（コピーするファイルは、作品フォルダからの相対パス）。
 fn dump(root: &Path, export: &UtageExport, problems: &[String]) -> String {
     let root = fs::canonicalize(root).unwrap();
     let mut out = String::from("==== scenario\n");
@@ -275,7 +275,7 @@ fn control_flow() {
 }
 
 /// プロファイル：ブックの名前、位置、トランジション（秒）、効果（コマンドの行）、エンディング、キャラクターと
-/// 変数の名前、ボイス。素材：写すファイルと設定のシートの行、ファイルの無い画像は PNG の仮素材。
+/// 変数の名前、ボイス。素材：コピーするファイルと設定のシートの行、ファイルの無い画像は PNG の仮素材。
 #[test]
 fn profile_and_assets() {
     let t = Temp::new("profile");
@@ -413,7 +413,7 @@ fn profile_and_assets() {
     assert!(warnings.contains("「変な」"), "{warnings}");
 }
 
-/// 書き込み：書き出し先をまるごと作り直し、印の無いフォルダ（空でない）は消さずに止める。
+/// 書き込み：書き出し先をまるごと作り直し、マークの無いフォルダ（空でない）は消さずに止める。
 #[test]
 fn write_and_refuse() {
     let t = Temp::new("write");
@@ -430,7 +430,7 @@ fn write_and_refuse() {
     fs::write(out.join("old.txt"), "old").unwrap();
     write_utage(&t.0, &profile, &export, Some(&out)).unwrap();
     assert!(!out.join("old.txt").exists());
-    // 印の無い、空でないフォルダは消さずに止める。
+    // マークの無い、空でないフォルダは消さずに止める。
     let mine = t.0.join("mine");
     fs::create_dir_all(&mine).unwrap();
     fs::write(mine.join("a.xlsx"), "mine").unwrap();

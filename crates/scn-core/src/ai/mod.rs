@@ -1,6 +1,6 @@
 //! AIの接続（T3-5、D066）：接続先の解決（`project.toml` の `[ai.*]` と端末の設定）、呼び出し（OpenAI 互換と
 //! Anthropic の Messages API）、キーの保管（OS のキーチェーン）。
-//! AIタスクの定義と文脈の組み立て（T3-6、D067）：`ai/*.yaml` の読み方、文脈の組み立てと削る順番、シーンの要約の
+//! AIタスクの定義と文脈の組み立て（T3-6、D067）：`ai/*.yaml` の読み方、文脈の組み立てと削る優先順位、シーンの要約の
 //! キャッシュ、設定DBのエントリが渡る内容。
 //! AIタスクの実行（T3-7、D068）：指摘とシーンの要約を応答から読み、行IDで本文の位置を引く。
 //! 提案（T3-8、D069）：行IDつきの差分（アプリの実行と `ai/proposals/*.md`）、行ごとの採用。
@@ -88,11 +88,11 @@ pub fn find_cli_for(via: Via, written: Option<&str>) -> Option<PathBuf> {
     }
 }
 
-/// 呼び方に応じた外部 CLI の版（`<cli> --version`）を読む（D094）。
+/// 呼び方に応じた外部 CLI のバージョン（`<cli> --version`）を読む（D094）。
 pub fn cli_version_for(via: Via, cli: &Path, timeout: Duration) -> Result<String, AiError> {
     match via {
         Via::Api => Err(AiError::Protocol(
-            "API 呼び出しでは CLI の版を確認できません".to_owned(),
+            "API 呼び出しでは CLI のバージョンを確認できません".to_owned(),
         )),
         Via::ClaudeCode => claude_code::cli_version(cli, timeout),
         Via::Codex => codex::cli_version(cli, timeout),
@@ -100,7 +100,7 @@ pub fn cli_version_for(via: Via, cli: &Path, timeout: Duration) -> Result<String
     }
 }
 
-/// 呼び方に応じた外部 CLI のログイン状態を確かめる（LLM は呼ばない。分からなければ `None`。D094）。
+/// 呼び方に応じた外部 CLI のログイン状態を確認する（LLM は呼ばない。分からなければ `None`。D094）。
 pub fn cli_logged_in_for(via: Via, cli: &Path, timeout: Duration) -> Option<bool> {
     match via {
         Via::Api => None,

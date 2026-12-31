@@ -738,7 +738,7 @@ function HistoryDetailBody({
             <span className="tag">{viaLabel(record.via)}</span>
           )}
           {record.effort != null && (
-            <span className="tag">考える量：{effortLabel(record.effort)}</span>
+            <span className="tag">思考量：{effortLabel(record.effort)}</span>
           )}
           {record.repaired && <span className="tag tag-warn">自動修復</span>}
         </div>
@@ -1440,7 +1440,7 @@ function HistoryPayloadSection({
 
     case "concept":
       return conceptPreview === null ? (
-        <p className="context-faint">企画書の差分を照らし合わせています…</p>
+        <p className="context-faint">企画書の差分を照合しています…</p>
       ) : (
         <FieldProposals
           written={conceptPreview}
@@ -1490,7 +1490,7 @@ function HistoryPayloadSection({
 
     case "entries":
       return entriesPreview === null ? (
-        <p className="context-faint">設定DBの差分を照らし合わせています…</p>
+        <p className="context-faint">設定DBの差分を照合しています…</p>
       ) : (
         <div className="ai-history-cards">
           {entriesPreview.notes.map((n) => (

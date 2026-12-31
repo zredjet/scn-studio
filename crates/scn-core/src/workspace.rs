@@ -1,8 +1,8 @@
-//! 開いている作品フォルダ（アプリ、T1-6、D045）：保存していない本文と、ディスクの中身を持つ。
+//! 開いている作品フォルダ（アプリ、T1-6、D045）：保存していない本文と、ディスクの内容を持つ。
 //!
 //! アプリはこれを通して本文を保存し、ファイルの監視で知った外部の変更を取り込む。外部の変更は、
 //! 保存していない変更が無ければ読み込み直し、あれば「読み込み直す」か「自分の変更を残す」かを選ばせる
-//! （マージはフェーズ2）。自分で書いたファイルの知らせは、中身がディスクの中身と同じなので無視する。
+//! （マージはフェーズ2）。自分で書いたファイルの通知は、内容がディスクの内容と同じなので無視する。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -54,42 +54,42 @@ use crate::vardecl::{add_decl, set_decl_field};
 pub struct Workspace {
     /// 開いたときに渡されたパス。
     root: PathBuf,
-    /// 実際のパス（シンボリックリンクを解いたもの）。ファイルの監視の知らせのパスと照らす。
+    /// 実際のパス（シンボリックリンクを解いたもの）。ファイルの監視の通知のパスと照合する。
     canonical: PathBuf,
-    /// 本文のファイルは、保存していない編集を含む今の中身を持つ。
+    /// 本文のファイルは、保存していない編集を含む今の内容を持つ。
     project: Project,
-    /// 本文のファイルの、ディスクの中身（読み込んだか、保存したか、取り込みを決めたときのもの）。
-    /// `None` はディスクに無い（外で消された）。
+    /// 本文のファイルの、ディスクの内容（読み込んだか、保存したか、取り込みを決めたときのもの）。
+    /// `None` はディスクに無い（外部で消された）。
     disk: BTreeMap<String, Option<String>>,
-    /// 保存していない変更があるのに外で変わったファイルの、外の中身（まだ取り込みを決めていない）。
+    /// 保存していない変更があるのに外部で変わったファイルの、外部の内容（まだ取り込みを決めていない）。
     pending: BTreeMap<String, Option<String>>,
-    /// 外で消されて閉じたファイル。アプリにまだ送っていない編集があれば、「自分の変更を残す」で開き直す。
+    /// 外部で消されて閉じたファイル。アプリにまだ送っていない編集があれば、「自分の変更を残す」で開き直す。
     removed: BTreeSet<String>,
-    /// 最後に自分で書いた `layout.json` の中身。監視の知らせで、ディスクの中身がこれと同じなら無視する。
+    /// 最後に自分で書いた `layout.json` の内容。監視の通知で、ディスクの内容がこれと同じなら無視する。
     layout_written: Option<String>,
-    /// 自分で書いた設定ファイル（設定DBのエントリ、`variables.yaml`）の中身。書いたときに設定を読み直して
-    /// いるので、監視の知らせで、ディスクの中身がこれと同じなら無視する。
+    /// 自分で書いた設定ファイル（設定DBのエントリ、`variables.yaml`）の内容。書いたときに設定を読み直して
+    /// いるので、監視の通知で、ディスクの内容がこれと同じなら無視する。
     settings_written: BTreeMap<String, String>,
-    /// 名前の変更で、自分で移したエントリの元のパス（監視の知らせを無視する。T2-8）。
+    /// 名前の変更で、自分で移したエントリの元のパス（監視の通知を無視する。T2-8）。
     moved_away: BTreeSet<String>,
-    /// 本文のファイルの、人が直し始めた元の中身（読んだか、書いたか、読み込み直したときの中身）。外の変更と
-    /// ぶつかって「自分の変更を残す」・マージをしても変えない。出自の記録で、人が直した AI の行を見分ける
+    /// 本文のファイルの、人が直し始めた元の内容（読んだか、書いたか、読み込み直したときの内容）。外部の変更と
+    /// 競合して「自分の変更を残す」・マージをしても変えない。出自の記録で、人が直した AI の行を見分ける
     /// （T3-4、D065）。
     base: BTreeMap<String, String>,
-    /// 企画書・エントリの項目の出自を書けなかったわけ（書いた後に呼ぶ側が受け取る。T4-3）。
+    /// 企画書・エントリの項目の出自を書けなかった理由（書いた後に呼ぶ側が受け取る。T4-3）。
     field_provenance_problem: Option<String>,
 }
 
 /// 名前の変更の結果（T2-8、D059）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Renamed {
-    /// 書いた本文のファイル（アプリはエディタの中身を差し替える）。
+    /// 書いた本文のファイル（アプリはエディタの内容を差し替える）。
     pub story: Vec<StoryWritten>,
     /// 書いた設定ファイル（ファイル名を変えたものは新しいパス）。
     pub settings: Vec<String>,
     /// 本文の置き換えの数。
     pub story_edits: usize,
-    /// 知らせ（変えないもの、変わってしまうもの）。
+    /// 通知（変えないもの、変わってしまうもの）。
     pub notes: Vec<String>,
     /// 途中で書けなかったとき、その理由（それまでに書いたものは `story` と `settings` にある）。
     pub problem: Option<String>,
@@ -97,12 +97,12 @@ pub struct Renamed {
     pub provenance: Vec<String>,
 }
 
-/// マージを当てた結果（T2-7、D058）。
+/// マージを適用した結果（T2-7、D058）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MergeApplied {
     /// マージした本文（保存していない変更として開く）。
     pub text: String,
-    /// ディスクの中身（外の中身）。
+    /// ディスクの内容（外部の内容）。
     pub disk: Option<String>,
 }
 
@@ -110,28 +110,28 @@ pub struct MergeApplied {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
-    /// 何もしない（自分で書いた変更、同じ中身、本文でも設定でもないファイル）。
+    /// 何もしない（自分で書いた変更、同じ内容、本文でも設定でもないファイル）。
     None,
     /// 保存していない変更が無いので、読み込み直した。
     Reloaded { file: String, text: String },
-    /// 本文のファイルが外で足された。
+    /// 本文のファイルが外部で足された。
     Added { file: String, text: String },
-    /// 本文のファイルが外で消された（保存していない変更は無かった）。
+    /// 本文のファイルが外部で消された（保存していない変更は無かった）。
     Removed { file: String },
-    /// 保存していない変更があるのに、外で変わった（`deleted` なら消された）。選ばせる。
+    /// 保存していない変更があるのに、外部で変わった（`deleted` なら消された）。選ばせる。
     Conflict { file: String, deleted: bool },
-    /// 本文のファイルが外で変わったが、読めない（UTF-8でない、書いている途中など）。取り込まずに知らせる。
+    /// 本文のファイルが外部で変わったが、読めない（UTF-8でない、書いている途中など）。取り込まずに通知する。
     Unreadable { file: String },
     /// フロー図の配置（`layout.json`）が変わった（`git pull` など）。アプリは読み直す（D048）。
     Layout,
     /// 設定ファイル（`project.toml`、変数、素材カタログ、設定DB、企画書）が変わったので、設定を読み直した。
     Settings,
-    /// アイデアメモ（`ideas/*.md`）が外で変わった。アプリはメモの一覧を読み直す（T2-6）。
+    /// アイデアメモ（`ideas/*.md`）が外部で変わった。アプリはメモの一覧を読み直す（T2-6）。
     Ideas,
-    /// あらすじ（`plot/*.md`）が外で変わった。アプリはあらすじを読み直す（T4-36）。
+    /// あらすじ（`plot/*.md`）が外部で変わった。アプリはあらすじを読み直す（T4-36）。
     Plot,
     /// 出自の記録（`ai/provenance.jsonl`）が変わった（外部のエージェントが書き足した、`git pull` など）。
-    /// アプリは AI の行の印を取り直す（T3-4）。
+    /// アプリは AI の行のマークを取り直す（T3-4）。
     Provenance,
     /// 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった。アプリは提案の一覧を読み直す（T3-8）。
     Proposals,
@@ -148,7 +148,7 @@ pub struct Saved {
     pub assigned: Vec<AssignedLineId>,
     /// 人が直した AI の行として、出自を `ai-edited` に書き足した行ID（T3-4、D065）。
     pub provenance: Vec<String>,
-    /// 出自の記録を読めなかった・書けなかったわけ（保存は済んでいる）。
+    /// 出自の記録を読めなかった・書けなかった理由（保存は済んでいる）。
     pub provenance_problem: Option<String>,
 }
 
@@ -157,7 +157,7 @@ pub struct Saved {
 pub struct Adopted {
     /// 保存した（採用した行が1つ以上あった）。
     pub saved: Option<Saved>,
-    /// まだ取り込んでいない外部の変更があったので、採用しなかった（`true` なら外で消された）。
+    /// まだ取り込んでいない外部の変更があったので、採用しなかった（`true` なら外部で消された）。
     pub conflict: Option<bool>,
     /// 置き換えた行ID。
     pub applied: Vec<String>,
@@ -172,9 +172,9 @@ pub struct Adopted {
 pub struct DraftWritten {
     /// 保存した。
     pub saved: Option<Saved>,
-    /// まだ取り込んでいない外部の変更があったので、書き込まなかった（`true` なら外で消された）。
+    /// まだ取り込んでいない外部の変更があったので、書き込まなかった（`true` なら外部で消された）。
     pub conflict: Option<bool>,
-    /// 書き込まなかったわけ（スタブでない、差し込む行が無い、流れが変わる）。
+    /// 書き込まなかった理由（スタブでない、差し込む行が無い、流れが変わる）。
     pub refused: Option<String>,
     /// 差し込んだ行に付けた行ID。
     pub ids: Vec<String>,
@@ -236,8 +236,8 @@ pub struct QuickfixApplied {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
     Saved(Saved),
-    /// まだ取り込んでいない外部の変更がある（監視の知らせが届く前、または選ぶ前）ので、書かなかった
-    /// （`deleted` なら外で消された）。外の中身を退避し、「読み込み直す」か「自分の変更を残す」かを選ばせる。
+    /// まだ取り込んでいない外部の変更がある（監視の通知が届く前、または選ぶ前）ので、書かなかった
+    /// （`deleted` なら外部で消された）。外部の内容を退避し、「読み込み直す」か「自分の変更を残す」かを選ばせる。
     Conflict {
         deleted: bool,
     },
@@ -247,9 +247,9 @@ pub enum SaveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EntryEdit {
-    /// 書いた。`text` は書いた中身。
+    /// 書いた。`text` は書いた内容。
     Saved { text: String },
-    /// 外で変わっていた（直した項目や本文も外で変わっていた）ので、書かなかった。`text` は今のディスクの中身。
+    /// 外部で変わっていた（直した項目や本文も外部で変わっていた）ので、書かなかった。`text` は今のディスクの内容。
     Conflict { text: String },
     /// フォームでは書き換えられない書き方なので、書かなかった（ソース表示で直す）。
     Unsupported { message: String },
@@ -408,7 +408,7 @@ pub enum AdoptEdit {
         diffs: Vec<crate::ai::FieldDiffItem>,
         prior_provenance: Vec<PriorFieldProvenance>,
     },
-    /// 外で同じ項目が変わっていたため書かなかった。`text` は今のディスクの中身。
+    /// 外部で同じ項目が変わっていたため書かなかった。`text` は今のディスクの内容。
     Conflict { text: String },
     /// フォームでは書き換えられない書き方なので書かなかった。
     Unsupported { message: String },
@@ -418,15 +418,15 @@ pub enum AdoptEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FieldsWritten {
     pub file: String,
-    /// 書いた後の中身（何も書かなければ今の中身）。
+    /// 書いた後の内容（何も書かなければ今の内容）。
     pub text: String,
     /// 書いた項目（キー。本文は `#body`）。
     pub written: Vec<String>,
     /// 値のある項目への案（人が採用する）。
     pub proposals: Vec<crate::ai::FieldProposal>,
-    /// 書けなかった項目のわけ。
+    /// 書けなかった項目の理由。
     pub notes: Vec<String>,
-    /// 出自を書けなかったわけ。
+    /// 出自を書けなかった理由。
     pub provenance_problem: Option<String>,
 }
 
@@ -448,9 +448,9 @@ pub struct EntriesWritten {
     pub created: Vec<String>,
     /// 書いた（か案のある）エントリごとの結果。
     pub files: Vec<FieldsWritten>,
-    /// 書かなかったエントリのわけ。
+    /// 書かなかったエントリの理由。
     pub notes: Vec<String>,
-    /// 出自を書けなかったわけ。
+    /// 出自を書けなかった理由。
     pub provenance_problem: Option<String>,
 }
 
@@ -470,26 +470,26 @@ impl EntriesWritten {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Promoted {
     /// 昇格先を作り、メモを書いた。`text` は書いたメモ、`target` は `promoted_to` の値。スタブのシーンを
-    /// 足したら、その章の書いた中身（`scene`）。
+    /// 足したら、その章の書いた内容（`scene`）。
     Saved {
         text: String,
         target: String,
         scene: Option<StoryWritten>,
     },
     /// 昇格先は作ったが、メモを書けなかった（書く直前に読み取り専用になった、ディスクがいっぱいなど）。
-    /// アプリは作ったもの（`scene`）を画面に入れ、`message` を知らせる。
+    /// アプリは作ったもの（`scene`）を画面に入れ、`message` を通知する。
     MemoUnwritten {
         target: String,
         scene: Option<StoryWritten>,
         message: String,
     },
-    /// メモが外で変わっていたので、何も作らなかった。`text` は今のメモの中身。
+    /// メモが外部で変わっていたので、何も作らなかった。`text` は今のメモの内容。
     Conflict { text: String },
     /// メモのフロントマターを書き換えられない書き方なので、何も作らなかった（ソースで直す）。
     Unsupported { message: String },
 }
 
-/// 書いた本文のファイル（アプリはエディタの中身を差し替える）。
+/// 書いた本文のファイル（アプリはエディタの内容を差し替える）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoryWritten {
     pub file: String,
@@ -529,12 +529,12 @@ pub enum PlotDraft {
         route: Option<String>,
         current: String,
         proposed: String,
-        /// 案を見せたときのあらすじの中身（採用のときに比べる）。
+        /// 案を見せたときのあらすじの内容（採用のときに比べる）。
         seen: Option<String>,
     },
 }
 
-/// あらすじを書いた結果（T4-36）：書いた（ファイルと中身）か、画面が読んだ後に外で変わっていたか（今の中身。
+/// あらすじを書いた結果（T4-36）：書いた（ファイルと内容）か、画面が読んだ後に外部で変わっていたか（今の内容。
 /// 無ければ `None`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -596,7 +596,7 @@ pub struct PlotEdited {
     pub memo: Option<String>,
 }
 
-/// 消す中身（書く前）：消した後の章、見せるもの、残すメモ（ファイルと中身）。
+/// 消す内容（書く前）：消した後の章、見せるもの、残すメモ（ファイルと内容）。
 struct PlannedDelete {
     file: String,
     text: String,
@@ -604,9 +604,9 @@ struct PlannedDelete {
     memo: Option<(String, String)>,
 }
 
-/// 動かす中身（書く前）。
+/// 動かす内容（書く前）。
 struct PlannedMove {
-    /// 書く章と、書いた後の中身（同じ章なら1つ）。
+    /// 書く章と、書いた後の内容（同じ章なら1つ）。
     texts: Vec<(String, String)>,
     preview: MovePreview,
 }
@@ -619,7 +619,7 @@ pub fn write_preview(file: &str, text: &str, start: usize, added: &str) -> Write
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
         .collect();
-    // 書き足した中身は改行で終わるので、最後の空の要素を除く。
+    // 書き足した内容は改行で終わるので、最後の空の要素を除く。
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -641,7 +641,7 @@ pub fn write_preview(file: &str, text: &str, start: usize, added: &str) -> Write
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CatalogEdit {
-    /// 書いた。`text` は書いた中身。
+    /// 書いた。`text` は書いた内容。
     Saved { text: String },
     /// 変わらない（もうある、同じファイル）ので、書かなかった。
     Unchanged,
@@ -759,12 +759,12 @@ impl Workspace {
         &self.root
     }
 
-    /// 今の中身（保存していない編集を含む）。
+    /// 今の内容（保存していない編集を含む）。
     pub fn project(&self) -> &Project {
         &self.project
     }
 
-    /// 本文のファイルの今の中身。
+    /// 本文のファイルの今の内容。
     pub fn text(&self, file: &str) -> Option<&str> {
         self.file(file).map(|f| f.text.as_str())
     }
@@ -784,12 +784,12 @@ impl Workspace {
         }
     }
 
-    /// 知っているディスクの中身（外で消されたか、開いていなければ `None`）。
+    /// 知っているディスクの内容（外部で消されたか、開いていなければ `None`）。
     pub fn disk_text(&self, file: &str) -> Option<&str> {
         self.disk.get(file).and_then(|d| d.as_deref())
     }
 
-    /// 保存していない変更があるか（今の中身がディスクの中身と違うか）。
+    /// 保存していない変更があるか（今の内容がディスクの内容と違うか）。
     pub fn is_dirty(&self, file: &str) -> bool {
         match (self.text(file), self.disk.get(file)) {
             (Some(text), Some(Some(disk))) => text != disk,
@@ -818,12 +818,12 @@ impl Workspace {
     }
 
     /// 本文のファイルを保存する。行IDの無い行に行IDを付けてから書く（D045）。本文の読み方に関わる設定を
-    /// 読めないとき（[`Project::has_reading_errors`]）は付けない。足した ` ^ID` のほかは、今の中身のまま書く。
+    /// 読めないとき（[`Project::has_reading_errors`]）は付けない。足した ` ^ID` のほかは、今の内容のまま書く。
     ///
-    /// ディスクの中身が、知っている中身と違えば（まだ取り込んでいない外部の変更があれば）、上に書かずに
-    /// 衝突を返す。選ぶ前の外の中身（`pending`）が残っているときも同じ。「自分の変更を残す」の後なら書ける。
-    /// `seen` は、呼び手（アプリの画面）が知っているディスクの中身（消されていれば `None`）。コアが取り込んだ
-    /// 外部の変更を、呼び手がまだ受け取っていなければ（知らせの途中）、それとも違うので衝突を返す。
+    /// ディスクの内容が、知っている内容と違えば（まだ取り込んでいない外部の変更があれば）、上に書かずに
+    /// 衝突を返す。選ぶ前の外部の内容（`pending`）が残っているときも同じ。「自分の変更を残す」の後なら書ける。
+    /// `seen` は、呼び手（アプリの画面）が知っているディスクの内容（消されていれば `None`）。コアが取り込んだ
+    /// 外部の変更を、呼び手がまだ受け取っていなければ（通知の途中）、それとも違うので衝突を返す。
     pub fn save(
         &mut self,
         file: &str,
@@ -853,7 +853,7 @@ impl Workspace {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidData,
-                    "ディスクの中身がUTF-8で読めない中身に変わっているので、保存していません",
+                    "ディスクの内容がUTF-8で読めない内容に変わっているので、保存していません",
                 ));
             }
         };
@@ -876,7 +876,7 @@ impl Workspace {
         write_source(&self.root, file, &text)?;
         self.set_buffer(file, &text);
         // アプリで直して保存した AI の行は、人が直した（`ai-edited`）と記録する（T3-4、D065）。比べるのは、
-        // 人が直し始めた元の中身と、外の中身（自分の変更を残したとき）。
+        // 人が直し始めた元の内容と、外部の内容（自分の変更を残したとき）。
         let before = self.base.get(file).cloned().or_else(|| on_disk.clone());
         let (provenance, provenance_problem) = match &before {
             Some(before) => self.record_edited_ai_lines(before, on_disk.as_deref(), &text),
@@ -891,22 +891,22 @@ impl Workspace {
         }))
     }
 
-    /// 人が直し始めた元を覚え直す（アプリが覚えていた、知らせの途中の競合の元。コアは読み込み直した後の
-    /// 中身しか知らないので、そのまま比べると、外で変わった行を人が直した行と数えてしまう。T3-4）。
+    /// 人が直し始めた元を覚え直す（アプリが覚えていた、通知の途中の競合の元。コアは読み込み直した後の
+    /// 内容しか知らないので、そのまま比べると、外部で変わった行を人が直した行と数えてしまう。T3-4）。
     pub fn remember_base(&mut self, file: &str, base: &str) {
         if self.file(file).is_some() {
             self.base.insert(file.to_owned(), base.to_owned());
         }
     }
 
-    /// ディスクと本文がそろった（読んだ、書いた、読み込み直した）。人が直し始める元も、その中身にする。
+    /// ディスクと本文がそろった（読んだ、書いた、読み込み直した）。人が直し始める元も、その内容にする。
     fn synced(&mut self, file: &str, text: &str) {
         self.disk.insert(file.to_owned(), Some(text.to_owned()));
         self.base.insert(file.to_owned(), text.to_owned());
     }
 
     /// 人が直した AI の行（今の出自が `ai`。行をつないだときは残った行）を、`ai-edited` として出自の記録に
-    /// 書き足す。`before` は人が直し始めた元、`external` は今のディスクの中身、`after` は書く本文。
+    /// 書き足す。`before` は人が直し始めた元、`external` は今のディスクの内容、`after` は書く本文。
     fn record_edited_ai_lines(
         &self,
         before: &str,
@@ -962,8 +962,8 @@ impl Workspace {
         Some(parts.join("/"))
     }
 
-    /// 外部の変更（ファイルとフォルダの監視の知らせ）を取り込む。`story/` の下のフォルダの知らせ（Finder で
-    /// フォルダごと動かした、消した、持ち込んだなど。中のファイルの知らせが来ないことがある）では、そのフォルダの
+    /// 外部の変更（ファイルとフォルダの監視の通知）を取り込む。`story/` の下のフォルダの通知（Finder で
+    /// フォルダごと動かした、消した、持ち込んだなど。中のファイルの通知が来ないことがある）では、そのフォルダの
     /// 下の、知っている章とディスクの章をすべて調べる（T2-10、D061）。
     pub fn external_changes(&mut self, path: &Path) -> Vec<Change> {
         if let Some(rel) = self.relative(path) {
@@ -1000,7 +1000,7 @@ impl Workspace {
 
     /// 提案を採用する（T3-8、D069）：今の本文に当て（採用できる行だけを、字下げと行IDを残して置き換える）、保存し、
     /// 置き換えた行の出自を `ai`（タスクとモデル）として書き足す。人の行を直接書き換えないために、採用は人の操作
-    /// （アプリのボタン）からだけ呼ぶ。外部の変更とぶつかっていれば、本文を戻して採用しない。
+    /// （アプリのボタン）からだけ呼ぶ。外部の変更と競合していれば、本文を戻して採用しない。
     ///
     /// Wave 1（T6-06、D103）：採用前にプロジェクト全体の意味検証（新規 `E*`・`W602`・`W202`・意図しない辺変更の拒否）と
     /// fail-closed な出自読み込みを行い、出自追記に失敗した場合は本文ファイルとバッファを元へロールバックする。
@@ -1146,7 +1146,7 @@ impl Workspace {
 
     /// スタブ下書きリファインの置換（T6-05、D103）：初回書き込み時のスタブ原文 `stub_before_text` を基準に
     /// 新しい下書き本文を差し込み、`expected_current_text`・`expected_written_ids` の完全一致・未保存編集なし・
-    /// 辺構造無変更・新規エラーなしを検証したうえで原子的に置き換える。直前版復元用の `FileChange` と
+    /// 辺構造無変更・新規エラーなしを検証したうえで原子的に置き換える。直前のバージョン復元用の `FileChange` と
     /// 削除・新規双方の `PriorLineProvenance` を返す。
     #[allow(clippy::too_many_arguments)]
     pub fn replace_ai_draft(
@@ -1552,7 +1552,7 @@ impl Workspace {
     /// 生成の下書きをスタブのシーンに書き込む（T3-9、D070）：本文の行を差し込み（今ある行は変えない）、メタ情報の
     /// `status` を `ai-draft` にし、差し込んだ行にだけ行IDを付けて保存し、その行の出自を `ai` として書き足す。
     /// スタブでない（台詞か地の文がある）シーン、差し込むとシーンの流れ（ジャンプ・選択肢・条件）が変わる下書きは
-    /// 書き込まない。外部の変更とぶつかったとき・書けなかったときは本文を戻す。
+    /// 書き込まない。外部の変更と競合したとき・書けなかったときは本文を戻す。
     #[allow(clippy::too_many_arguments)]
     pub fn write_draft(
         &mut self,
@@ -1612,7 +1612,7 @@ impl Workspace {
         if line_ids_in(&new_text) != line_ids_in(&current) {
             return Ok(refuse("下書きに今ある行IDが入っています".to_owned()));
         }
-        // 差し込んでもシーンの流れ（辺）が変わらないことを確かめる（閉じていない括弧が後ろの行を飲み込むなど）。
+        // 差し込んでもシーンの流れ（辺）が変わらないことを確認する（閉じていない括弧が後ろの行を飲み込むなど）。
         let edges = |ir: &crate::Ir| {
             ir.edges
                 .iter()
@@ -1685,7 +1685,7 @@ impl Workspace {
         }
     }
 
-    /// 書き足した本文を保存し、AI が書いた行（`ids`）の出自を `ai` と記録する（T3-10）。外部の変更とぶつかった
+    /// 書き足した本文を保存し、AI が書いた行（`ids`）の出自を `ai` と記録する（T3-10）。外部の変更と競合した
     /// とき・書けなかったとき・出自追記に失敗したときは本文を戻す（T6-06、D103）。
     #[allow(clippy::too_many_arguments)]
     fn save_ai_text(
@@ -1775,8 +1775,8 @@ impl Workspace {
         }
     }
 
-    /// AI がシーンを書き足す章を確かめる（T3-10）：開いている、保存していない変更もまだ取り込んでいない外部の
-    /// 変更も無い。今の本文を返す。だめならそのわけ。
+    /// AI がシーンを書き足す章を確認する（T3-10）：開いている、保存していない変更もまだ取り込んでいない外部の
+    /// 変更も無い。今の本文を返す。だめならその理由。
     fn plot_target(&self, file: &str) -> Result<String, String> {
         let path = self.root.join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
@@ -1795,7 +1795,7 @@ impl Workspace {
         }
         match read_disk(&path) {
             Disk::Text(on_disk) if self.disk_text(file) == Some(on_disk.as_str()) => Ok(current),
-            _ => Err("章が外で変わっています。取り込んでから書き足します".to_owned()),
+            _ => Err("章が外部で変わっています。取り込んでから書き足します".to_owned()),
         }
     }
 
@@ -2058,7 +2058,7 @@ impl Workspace {
 
     /// シーンのメタ情報の `summary` を書く（同期のずれを採用する人の操作。T3-10、D071）：その1行だけを書き換え
     /// （無ければ足し、メタ情報が無ければ作る）、章を保存する（保存していない変更も一緒に）。`seen` はフロントが
-    /// 知っているディスクの中身。
+    /// 知っているディスクの内容。
     pub fn set_scene_summary(
         &mut self,
         file: &str,
@@ -2101,7 +2101,7 @@ impl Workspace {
         self.save_ai_text(file, &current, &text, Vec::new(), "", "", seen, generator)
     }
 
-    /// 外部の変更（ファイルの監視の知らせ）を取り込む。
+    /// 外部の変更（ファイルの監視の通知）を取り込む。
     pub fn external_change(&mut self, path: &Path) -> Change {
         let Some(rel) = self.relative(path) else {
             return Change::None;
@@ -2124,7 +2124,7 @@ impl Workspace {
                 if on_disk.is_some() && on_disk.as_deref() == mine {
                     Change::None
                 } else {
-                    // 外で変わった。後で自分の書いた中身に戻されても（取り消しなど）、読み直すように忘れる。
+                    // 外部で変わった。後で自分の書いた内容に戻されても（取り消しなど）、読み直すように忘れる。
                     self.layout_written = None;
                     Change::Layout
                 }
@@ -2173,7 +2173,7 @@ impl Workspace {
                 if on_disk.is_none() && self.moved_away.contains(&rel) {
                     return Change::None;
                 }
-                // 外で変わった。後で自分の書いた中身に戻されても（取り消しなど）、読み直すように忘れる。
+                // 外部で変わった。後で自分の書いた内容に戻されても（取り消しなど）、読み直すように忘れる。
                 self.settings_written.remove(&rel);
                 self.moved_away.remove(&rel);
                 match self.reload_settings() {
@@ -2205,7 +2205,7 @@ impl Workspace {
                 text,
             };
         }
-        // 自分で書いた中身や、もう知らせた中身なら、何もしない。
+        // 自分で書いた内容や、もう通知した内容なら、何もしない。
         if self.disk.get(file) == Some(&on_disk) || self.pending.get(file) == Some(&on_disk) {
             return Change::None;
         }
@@ -2245,7 +2245,7 @@ impl Workspace {
         self.removed.remove(file);
     }
 
-    /// 外で消されたファイルを閉じる。
+    /// 外部で消されたファイルを閉じる。
     fn remove_file(&mut self, file: &str) {
         self.project.files.retain(|f| f.path != file);
         self.disk.remove(file);
@@ -2254,8 +2254,8 @@ impl Workspace {
         self.removed.insert(file.to_owned());
     }
 
-    /// 「読み込み直す」：外の中身にする。外で消されていれば、ファイルを閉じて `None` を返す。
-    /// 開いているファイル（と、外で消されて閉じたファイル）だけを受け付ける。ほかのパスは読まない
+    /// 「読み込み直す」：外部の内容にする。外部で消されていれば、ファイルを閉じて `None` を返す。
+    /// 開いているファイル（と、外部で消されて閉じたファイル）だけを受け付ける。ほかのパスは読まない
     /// （フロントに任意のパスを読ませない。`.claude/rules/rust.md`）。
     pub fn reload_from_disk(&mut self, file: &str) -> Result<Option<String>, ProjectError> {
         let path = self.root.join(file);
@@ -2291,9 +2291,9 @@ impl Workspace {
         }
     }
 
-    /// 「自分の変更を残す」：`text`（保存していない変更）のままにする。同じ外の中身については、もう聞かない。
-    /// 外で消されていたなら、保存でファイルを作り直す。コアが先に閉じたファイル（アプリにまだ送っていない
-    /// 編集があった）は開き直す。ディスクの中身（外の中身。消されていれば `None`）を返す。
+    /// 「自分の変更を残す」：`text`（保存していない変更）のままにする。同じ外部の内容については、もう聞かない。
+    /// 外部で消されていたなら、保存でファイルを作り直す。コアが先に閉じたファイル（アプリにまだ送っていない
+    /// 編集があった）は開き直す。ディスクの内容（外部の内容。消されていれば `None`）を返す。
     pub fn keep_mine(&mut self, file: &str, text: &str) -> Result<Option<String>, ProjectError> {
         if let Some(on_disk) = self.pending.remove(file) {
             self.disk.insert(file.to_owned(), on_disk);
@@ -2312,7 +2312,7 @@ impl Workspace {
         Ok(self.disk.get(file).cloned().flatten())
     }
 
-    /// 設定ファイルを読み直す。本文は今の中身（保存していない編集）のまま。
+    /// 設定ファイルを読み直す。本文は今の内容（保存していない編集）のまま。
     pub fn reload_settings(&mut self) -> Result<(), ProjectError> {
         let mut fresh = load_project(&self.root)?;
         fresh.files = std::mem::take(&mut self.project.files);
@@ -2329,7 +2329,7 @@ impl Workspace {
 
     // ---- 設定DBと変数（T1-10、D049） ----
 
-    /// 設定DBのエントリのパス（`bible/entries/<型>/<名前>.md`）を確かめる。ほかのパスは読み書きしない
+    /// 設定DBのエントリのパス（`bible/entries/<型>/<名前>.md`）を確認する。ほかのパスは読み書きしない
     /// （フロントに任意のパスを読ませない。`.claude/rules/rust.md`）。
     /// フォームとソースで書き換える文書（設定DBのエントリ、企画書、アイデアメモ）のパス。
     fn entry_path(&self, file: &str) -> Result<PathBuf, ProjectError> {
@@ -2351,20 +2351,20 @@ impl Workspace {
         }
     }
 
-    /// ディスクの中身を読む。無ければ（外で消された）エラー。
+    /// ディスクの内容を読む。無ければ（外部で消された）エラー。
     fn read_settings_file(&self, path: &Path) -> Result<String, ProjectError> {
         match read_disk(path) {
             Disk::Text(text) => Ok(text),
             Disk::Missing => Err(error(
                 path,
                 io::ErrorKind::NotFound,
-                "ファイルがありません（外で消されたかもしれません）",
+                "ファイルがありません（外部で消されたかもしれません）",
             )),
             Disk::Unreadable => Err(error(path, io::ErrorKind::InvalidData, "UTF-8で読めません")),
         }
     }
 
-    /// 設定ファイルを書き、覚えて（監視の知らせを無視するため）、設定を読み直す。アイデアメモは設定ではない
+    /// 設定ファイルを書き、覚えて（監視の通知を無視するため）、設定を読み直す。アイデアメモは設定ではない
     /// ので、読み直さない。
     fn write_settings_file(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
         self.ensure_inside_root(&self.root.join(file))?;
@@ -2377,13 +2377,13 @@ impl Workspace {
         self.reload_settings()
     }
 
-    /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確かめる（fail-closed。T4-39・T4-40）。
+    /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確認する（fail-closed。T4-39・T4-40）。
     fn ensure_inside_root(&self, path: &Path) -> Result<(), ProjectError> {
         check_inside_root(&self.root, path)
     }
 
     /// 人が企画書かエントリを書いた後に、直した AI の項目を記録する（T4-3）。書けなかったら、わけを
-    /// [`Self::take_field_provenance_problem`] で受け取れるようにする（書いた中身は残す）。
+    /// [`Self::take_field_provenance_problem`] で受け取れるようにする（書いた内容は残す）。
     fn record_edited_ai_fields(&mut self, file: &str, before: &str, after: &str) {
         if !is_field_file(file) {
             return;
@@ -3354,7 +3354,7 @@ impl Workspace {
     }
 
     /// AI の下書きの項目の案を採用する（人の操作。T4-4）：企画書かエントリの、その項目の値を案で置き換え（本文は
-    /// [`crate::provenance::BODY_KEY`]）、出自を `ai` と記録する。`seen` は画面が案を見せたときの中身で、外でその
+    /// [`crate::provenance::BODY_KEY`]）、出自を `ai` と記録する。`seen` は画面が案を見せたときの内容で、外部でその
     /// 項目が変わっていれば書かずに [`EntryEdit::Conflict`] を返す。出自を書けなければ
     /// [`Self::take_field_provenance_problem`] で受け取れる。
     pub fn adopt_field_proposal(
@@ -3430,7 +3430,7 @@ impl Workspace {
 
     /// AI の項目案を1件または複数件まとめて採用する（T4-39、D095）。
     ///
-    /// すべての対象項目について型・モード・別名衝突・`seen` との衝突・フロントマター整合を先に確かめ、
+    /// すべての対象項目について型・モード・別名衝突・`seen` との衝突・フロントマター整合を先に確認し、
     /// 1つでも衝突・失敗すればファイルを書き換えずに返す（原子的な一括採用）。値が変わった項目だけ
     /// 出自を `ai` と記録する。
     pub fn adopt_field_proposals(
@@ -3481,7 +3481,7 @@ impl Workspace {
         self.ensure_inside_root(&path)?;
         let current = self.read_settings_file(&path)?;
 
-        // 未終端の `---` フロントマターを持つファイルに本文置換等を当てるとフロントマターごと消えるため拒否する。
+        // 未終端の `---` フロントマターを持つファイルに本文置換等を適用するとフロントマターごと消えるため拒否する。
         if has_unterminated_front(&current) {
             return Ok(AdoptEdit::Unsupported {
                 message: "フロントマターに閉じの `---` が無いため反映しませんでした（ソース表示で直します）"
@@ -3806,7 +3806,7 @@ impl Workspace {
             });
         }
 
-        // 出自の読込と差分計算は、最終ディスク一致検証の「前」に済ませて TOCTOU 窓を最小化する。
+        // 出自の読込と差分計算は、最終ディスク一致検証の「前」に済ませて TOCTOU ウィンドウを最小化する。
         // 出自記録が読めない・壊れているときは元の出自を human と偽造せず採用を中止する（fail-closed）。
         let prov_path = self.root.join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
@@ -4305,13 +4305,13 @@ impl Workspace {
         self.field_provenance_problem = result.err().map(|e| e.to_string());
     }
 
-    /// 直前の書き換えで、企画書・エントリの項目の出自を書けなかったわけ（T4-3）。
+    /// 直前の書き換えで、企画書・エントリの項目の出自を書けなかった理由（T4-3）。
     pub fn take_field_provenance_problem(&mut self) -> Option<String> {
         self.field_provenance_problem.take()
     }
 
     /// 設定DBのエントリのファイル（読めたかどうかによらず、`bible/entries/<型>/*.md` のすべて）。
-    /// パスの順。作品フォルダ外を指すシンボリックリンクは読み飛ばし、中身がUTF-8で読めなければ `None`。
+    /// パスの順。作品フォルダ外を指すシンボリックリンクは読み飛ばし、内容がUTF-8で読めなければ `None`。
     pub fn entry_files(&self) -> Vec<(String, Option<String>)> {
         let mut files = Vec::new();
         let entries_root = self.root.join("bible/entries");
@@ -4607,8 +4607,8 @@ impl Workspace {
         Ok(EntryEdit::Saved { text: next })
     }
 
-    /// エントリの1つの項目の値を書き換える（[`set_field`]）。`seen` は、フロントが知っているディスクの中身。
-    /// 外で変わっていても、その項目が外で変わっていなければ、今の中身に重ねて書く。その項目も外で
+    /// エントリの1つの項目の値を書き換える（[`set_field`]）。`seen` は、フロントが知っているディスクの内容。
+    /// 外部で変わっていても、その項目が外部で変わっていなければ、今の内容に重ねて書く。その項目も外で
     /// 変わっていれば書かずに [`EntryEdit::Conflict`] を返す。
     /// 行コメント（`notes/comments.yaml`）を保存し、ファイル監視の自己変更通知を抑止する（T5-15）。
     pub fn set_comment(
@@ -5532,8 +5532,8 @@ impl Workspace {
         }
     }
 
-    /// エントリの本文（フロントマターの後ろ）を書き換える。外で変わっていても、本文が外で変わっていなければ
-    /// 今の中身に重ねて書く。本文も外で変わっていれば書かずに [`EntryEdit::Conflict`] を返す。
+    /// エントリの本文（フロントマターの後ろ）を書き換える。外部で変わっていても、本文が外部で変わっていなければ
+    /// 今の内容に重ねて書く。本文も外部で変わっていれば書かずに [`EntryEdit::Conflict`] を返す。
     pub fn set_entry_body(
         &mut self,
         file: &str,
@@ -5569,7 +5569,7 @@ impl Workspace {
         }
         let mut body = body.to_owned();
         if current != seen && body_of(&current) != body_of(seen) {
-            // 外でも本文が変わった：3方向でマージし（T2-7、D058）、ぶつからなければ書く。
+            // 外部でも本文が変わった：3方向でマージし（T2-7、D058）、競合しなければ書く。
             let lf = |text: &str| text.replace("\r\n", "\n");
             let merged = merge_text(&lf(body_of(seen)), &lf(&body), &lf(body_of(&current)));
             match merged.resolve(&[]) {
@@ -5600,7 +5600,7 @@ impl Workspace {
         Ok(EntryEdit::Saved { text })
     }
 
-    /// エントリのファイル全体を書く（ソース表示）。`seen` が今の中身と違えば（外で変わった）、書かずに
+    /// エントリのファイル全体を書く（ソース表示）。`seen` が今の内容と違えば（外部で変わった）、書かずに
     /// [`EntryEdit::Conflict`] を返す。`seen` が `None` なら上書きする（人が「上書きする」を選んだ）。
     /// 改行は、今のファイルの改行にそろえる（画面の入力欄は `\n` で返すため）。
     pub fn write_entry_source(
@@ -5668,7 +5668,7 @@ impl Workspace {
         Ok(file)
     }
 
-    /// 新しいエントリを作れるかを確かめ、書くパスを返す（[`Self::create_entry`]）。`type_to_come` なら、型の定義が
+    /// 新しいエントリを作れるかを確認し、書くパスを返す（[`Self::create_entry`]）。`type_to_come` なら、型の定義が
     /// まだ無くてもよい（伏線への昇格で、標準の定義を先に作るとき）。
     fn check_new_entry(
         &self,
@@ -5716,7 +5716,7 @@ impl Workspace {
         Ok(file)
     }
 
-    /// `variables.yaml` の中身（無ければ `None`）。
+    /// `variables.yaml` の内容（無ければ `None`）。
     pub fn variables_text(&self) -> Result<Option<String>, ProjectError> {
         let path = self.root.join(VARIABLES_FILE);
         match read_disk(&path) {
@@ -5730,7 +5730,7 @@ impl Workspace {
         }
     }
 
-    /// `variables.yaml` を書く（変数の宣言はテキストで直す。フォームはフェーズ2）。`seen` が今の中身（無ければ
+    /// `variables.yaml` を書く（変数の宣言はテキストで直す。フォームはフェーズ2）。`seen` が今の内容（無ければ
     /// 空の文字列）と違えば、書かずに [`EntryEdit::Conflict`] を返す。`None` なら上書きする。
     pub fn write_variables(
         &mut self,
@@ -5746,8 +5746,8 @@ impl Workspace {
         Ok(EntryEdit::Saved { text })
     }
 
-    /// 変数の宣言の1つの項目を直す（フォーム。T2-10、D061）。`seen` は画面が知っている中身で、外で変わって
-    /// いても、その宣言のその項目が外で変わっていなければ、今の中身に重ねて書く。変わっていれば
+    /// 変数の宣言の1つの項目を直す（フォーム。T2-10、D061）。`seen` は画面が知っている内容で、外部で変わって
+    /// いても、その宣言のその項目が外部で変わっていなければ、今の内容に重ねて書く。変わっていれば
     /// [`EntryEdit::Conflict`]。直したキーの行のほかを変えずに書けなければ [`EntryEdit::Unsupported`]。
     pub fn set_variable_field(
         &mut self,
@@ -5782,8 +5782,8 @@ impl Workspace {
         }
     }
 
-    /// `project.toml` のキーを直す（環境設定の「この作品」の頁。T4-25）。コメントと並びを残し、正しくない値や、
-    /// 書くと新しい診断が出る中身は書かずに `Unsupported` でわけを返す（[`crate::projectedit`]）。書いたら設定を
+    /// `project.toml` のキーを直す（環境設定の「この作品」のページ。T4-25）。コメントと並びを残し、正しくない値や、
+    /// 書くと新しい診断が出る内容は書かずに `Unsupported` で理由を返す（[`crate::projectedit`]）。書いたら設定を
     /// 読み直す（台詞の括弧が変われば、本文の読み方も変わる）。
     pub fn set_project_settings(
         &mut self,
@@ -5812,7 +5812,7 @@ impl Workspace {
         Ok(EntryEdit::Saved { text })
     }
 
-    /// 型定義のファイルのパス（`bible/types/<型>.yaml`）。型のIDが正しくなければ断る。
+    /// 型定義のファイルのパス（`bible/types/<型>.yaml`）。型のIDが正しくなければ拒否する。
     fn type_path(&self, type_id: &str) -> Result<String, ProjectError> {
         if type_id.is_empty()
             || type_id.starts_with('.')
@@ -5828,13 +5828,13 @@ impl Workspace {
         Ok(format!("bible/types/{type_id}.yaml"))
     }
 
-    /// 型定義のファイルの中身（T2-10）。
+    /// 型定義のファイルの内容（T2-10）。
     pub fn type_text(&self, type_id: &str) -> Result<String, ProjectError> {
         let file = self.type_path(type_id)?;
         self.read_settings_file(&self.root.join(file))
     }
 
-    /// 型定義を編集する（フォーム。T2-10、D061。[`crate::typedef`]）。`seen` が今の中身と違えば（外で変わった）
+    /// 型定義を編集する（フォーム。T2-10、D061。[`crate::typedef`]）。`seen` が今の内容と違えば（外部で変わった）
     /// 書かずに [`EntryEdit::Conflict`]。直した行のほかを変えずに書けなければ [`EntryEdit::Unsupported`]。
     pub fn edit_type(
         &mut self,
@@ -5858,9 +5858,9 @@ impl Workspace {
         }
     }
 
-    /// 型を作る（`bible/types/<型>.yaml`。T2-10）。もうあれば断る。`source` が空の型なら名前と空の `fields:` を、
-    /// 型のテンプレートか今ある型なら、その中身を名前を替えて `builtin` を除いて写す（T4-9、D082。元とはつながら
-    /// ない）。写した中身は書く前に読み直し、元と同じ項目を読めることを確かめる。
+    /// 型を作る（`bible/types/<型>.yaml`。T2-10）。もうあれば拒否する。`source` が空の型なら名前と空の `fields:` を、
+    /// 型のテンプレートか今ある型なら、その内容を名前を替えて `builtin` を除いてコピーする（T4-9、D082。元とはつながら
+    /// ない）。コピーした内容は書く前に読み直し、元と同じ項目を読めることを確認する。
     pub fn create_type(
         &mut self,
         type_id: &str,
@@ -6049,8 +6049,8 @@ impl Workspace {
         }
     }
 
-    /// 今のカタログに `edit` を当てて書く（無ければ作る）。変わらなければ書かない。外の変更とぶつからないよう、
-    /// いつも今のディスクの中身に当てる（足すか1行を差し替えるだけで、ほかの行は変えないため）。
+    /// 今のカタログに `edit` を適用して書く（無ければ作る）。変わらなければ書かない。外部の変更と競合しないよう、
+    /// いつも今のディスクの内容に適用する（足すか1行を差し替えるだけで、ほかの行は変えないため）。
     fn edit_catalog(
         &mut self,
         edit: impl FnOnce(&str) -> Result<String, CatalogEditError>,
@@ -6285,7 +6285,7 @@ impl Workspace {
         }
     }
 
-    /// フロー図の配置を保存する（[`update_layout`]）。書いた中身を覚え、その監視の知らせを無視する
+    /// フロー図の配置を保存する（[`update_layout`]）。書いた内容を覚え、その監視の通知を無視する
     /// （自分で書いた配置を読み直して、動かしている途中のノードを戻さないため。D048）。
     pub fn update_layout(
         &mut self,
@@ -6331,9 +6331,9 @@ impl Workspace {
     // ---- フロー図からの編集（T2-9、D060） ----
 
     /// スタブのシーン（見出しと、要約とルートのメタ情報）を、章の `place`（章の末尾・あるシーンの直前・直後。
-    /// プロット表示の溝。T4-34）に足す。保存していない変更のある章、まだ取り込んでいない外部の変更のある章には
+    /// プロット表示の挿入位置。T4-34）に足す。保存していない変更のある章、まだ取り込んでいない外部の変更のある章には
     /// 足さない。要約はメタ情報の値として読み違えない1行だけ（`ideas::summary_line`）。ルートは1行の値
-    /// （`flowedit::meta_value`）で、そうでなければ断る。前後の中身は1バイトも変えない。
+    /// （`flowedit::meta_value`）で、そうでなければ拒否する。前後の内容は1バイトも変えない。
     pub fn add_stub(
         &mut self,
         file: &str,
@@ -6351,7 +6351,7 @@ impl Workspace {
         self.add_stub_with(file, id, title, &meta, place)
     }
 
-    /// [`Self::add_stub`] の、メタ情報をまとめて渡す形（AI の箱の案から足すときは `status: ai-draft` も。T4-38）。
+    /// [`Self::add_stub`] の、メタ情報をまとめて渡す形（AI のカード案から足すときは `status: ai-draft` も。T4-38）。
     pub fn add_stub_with(
         &mut self,
         file: &str,
@@ -6400,7 +6400,7 @@ impl Workspace {
         Ok(write_preview(file, current, at, &added))
     }
 
-    /// スタブを足せるかを確かめ、書き込む位置（バイト位置）と書き込む中身を返す。
+    /// スタブを足せるかを確認し、書き込む位置（バイト位置）と書き込む内容を返す。
     fn checked_stub(
         &self,
         file: &str,
@@ -6530,7 +6530,7 @@ impl Workspace {
             current.get(..start).unwrap_or_default(),
             current.get(end..).unwrap_or_default()
         );
-        // 読み直して、書いたとおりに読めることを確かめる。
+        // 読み直して、書いたとおりに読めることを確認する。
         let mut trial = self.project.clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text.clone_from(&text);
@@ -6566,7 +6566,7 @@ impl Workspace {
         Ok(write_preview(&insert.file, &insert.text, start, added))
     }
 
-    /// 辺を書き足した後の章。書き足す章に保存していない変更か、まだ取り込んでいない外部の変更があれば断る。
+    /// 辺を書き足した後の章。書き足す章に保存していない変更か、まだ取り込んでいない外部の変更があれば拒否する。
     fn checked_edge(&self, edge: &FlowEdge) -> Result<crate::flowedit::FlowInsert, ProjectError> {
         let insert = insert_edge(&self.project, edge).map_err(ProjectError::Refused)?;
         let path = self.root.join(&insert.file);
@@ -6581,7 +6581,7 @@ impl Workspace {
     }
 
     /// フロー図で引いた辺を、本文に書き足す（ジャンプか選択肢。[`crate::flowedit`]）。書き足す章に保存していない
-    /// 変更か、まだ取り込んでいない外部の変更があれば断る。
+    /// 変更か、まだ取り込んでいない外部の変更があれば拒否する。
     pub fn add_edge(&mut self, edge: &FlowEdge) -> Result<StoryWritten, ProjectError> {
         let insert = self.checked_edge(edge)?;
         let path = self.root.join(&insert.file);
@@ -6591,7 +6591,7 @@ impl Workspace {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidData,
-                    "章が外で変わっています。取り込んでから書き足してください",
+                    "章が外部で変わっています。取り込んでから書き足してください",
                 ));
             }
         }
@@ -6607,11 +6607,11 @@ impl Workspace {
     // ---- 名前の変更と章の名前の変更・削除（T2-8、D059） ----
 
     /// 名前を変える（[`crate::rename`]）。置き換える本文のファイルは、保存していない変更ごと書く（変わるファイルを
-    /// すべてそろえて書くため）。まだ取り込んでいない外部の変更のある章があれば、何も変えずに断る。
+    /// すべてそろえて書くため）。まだ取り込んでいない外部の変更のある章があれば、何も変えずに拒否する。
     pub fn rename(&mut self, target: &RenameTarget, new: &str) -> Result<Renamed, ProjectError> {
         let plan =
             plan_rename(&self.project, &self.root, target, new).map_err(ProjectError::Refused)?;
-        // 書く前に、すべてを確かめる（途中で断って、一部だけ書かないため）。
+        // 書く前に、すべてを確認する（途中で拒否して、一部だけ書かないため）。
         let read_only = |path: &Path| fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
         for change in &plan.story {
             let path = self.root.join(&change.file);
@@ -6623,7 +6623,7 @@ impl Workspace {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidData,
-                    "外で変わっています。取り込んでから名前を変えてください",
+                    "外部で変わっています。取り込んでから名前を変えてください",
                 ));
             }
             if read_only(&path) {
@@ -6715,7 +6715,7 @@ impl Workspace {
             let (from, to) = (self.root.join(&m.from), self.root.join(&m.to));
             fs::rename(&from, &to).map_err(|source| ProjectError::Write { path: to, source })?;
             self.moved_away.insert(m.from.clone());
-            // 項目の出自を新しいパスへ写す（移り先に残っていた古い記録は打ち消す。T4-3）。
+            // 項目の出自を新しいパスへコピーする（移り先に残っていた古い記録は打ち消す。T4-3）。
             if is_field_file(&m.from) {
                 let moved = read_provenance(&self.root).and_then(|provenance| {
                     let mut records = reset_field_records(&provenance, &m.to, &provenance_now());
@@ -6754,7 +6754,7 @@ impl Workspace {
             return Err(error(
                 &path,
                 io::ErrorKind::InvalidData,
-                "外で変わっています。取り込んでから名前を変えてください",
+                "外部で変わっています。取り込んでから名前を変えてください",
             ));
         }
         // 同じフォルダの中で名前を変える。
@@ -6818,9 +6818,9 @@ impl Workspace {
 
     // ---- 外部の変更とのマージ（T2-7、D058） ----
 
-    /// マージの元・自分・外。自分は今の本文。外は、選ぶ前の外の中身があればそれ、無ければディスクの中身。元は、
-    /// アプリが渡したもの（知らせの途中の競合で、アプリが読み込み直す前の中身を覚えているとき）か、選ぶ前の外の
-    /// 中身があればディスクの中身（読み込んだときの中身）。外で消されたファイルはマージしない。
+    /// マージの元・自分・外部。自分は今の本文。外部は、選ぶ前の外部の内容があればそれ、無ければディスクの内容。元は、
+    /// アプリが渡したもの（通知の途中の競合で、アプリが読み込み直す前の内容を覚えているとき）か、選ぶ前の外の
+    /// 内容があればディスクの内容（読み込んだときの内容）。外部で消されたファイルはマージしない。
     fn merge_inputs(
         &self,
         file: &str,
@@ -6832,11 +6832,11 @@ impl Workspace {
             return Err(not_open(&path));
         };
         let (theirs, known) = match self.pending.get(file) {
-            Some(None) => return Err(invalid("外で消されたファイルは、マージできません")),
+            Some(None) => return Err(invalid("外部で消されたファイルは、マージできません")),
             Some(Some(theirs)) => (theirs.clone(), self.disk_text(file).map(str::to_owned)),
             None => match self.disk_text(file) {
                 Some(theirs) => (theirs.to_owned(), None),
-                None => return Err(invalid("外で消されたファイルは、マージできません")),
+                None => return Err(invalid("外部で消されたファイルは、マージできません")),
             },
         };
         let Some(base) = base.map(str::to_owned).or(known) else {
@@ -6847,16 +6847,16 @@ impl Workspace {
         Ok((base, mine, theirs))
     }
 
-    /// 外部の変更とのマージの結果（3方向。行IDのある行は行IDで対応させる）。画面はぶつかりを並べて選ばせる。
-    /// `base` は、アプリが覚えている元（知らせの途中の競合のとき）。
+    /// 外部の変更とのマージの結果（3方向。行IDのある行は行IDで対応させる）。画面は競合を並べて選ばせる。
+    /// `base` は、アプリが覚えている元（通知の途中の競合のとき）。
     pub fn merge_view(&self, file: &str, base: Option<&str>) -> Result<Merge, ProjectError> {
         let (base, mine, theirs) = self.merge_inputs(file, base)?;
         Ok(merge_scn(&base, &mine, &theirs))
     }
 
-    /// マージを当てる：ぶつかりごとに選んだ結果を、保存していない変更として開く（ディスクの中身は外の中身。
+    /// マージを適用する：競合ごとに選んだ結果を、保存していない変更として開く（ディスクの内容は外部の内容。
     /// 「自分の変更を残す」と同じ扱い）。`token` は画面に見せたマージの [`Merge::token`] で、今の入力から作った
-    /// マージと違えば（見せた後に本文か外の中身が変わった）、何も変えずに断る。
+    /// マージと違えば（見せた後に本文か外部の内容が変わった）、何も変えずに拒否する。
     pub fn apply_merge(
         &mut self,
         file: &str,
@@ -6864,7 +6864,7 @@ impl Workspace {
         choices: &[Choice],
         token: &str,
     ) -> Result<MergeApplied, ProjectError> {
-        // アプリが覚えていた元（知らせの途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
+        // アプリが覚えていた元（通知の途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
         let given = base.map(str::to_owned);
         let (base, mine, theirs) = self.merge_inputs(file, base)?;
         let merge = merge_scn(&base, &mine, &theirs);
@@ -6877,11 +6877,11 @@ impl Workspace {
         };
         if merge.token != token {
             return refuse(
-                "マージを開いた後に、本文か外の中身が変わりました。もう一度マージしてください",
+                "マージを開いた後に、本文か外部の内容が変わりました。もう一度マージしてください",
             );
         }
         let Some(text) = merge.resolve(choices) else {
-            return refuse("選んだ数が、ぶつかりの数と合いません。もう一度マージしてください");
+            return refuse("選んだ数が、競合の数と合いません。もう一度マージしてください");
         };
         if let Some(given) = &given {
             self.remember_base(file, given);
@@ -6892,7 +6892,7 @@ impl Workspace {
 
     // ---- 企画とアイデアメモ（T2-6、D057） ----
 
-    /// 企画書（`concept.md`）を、ひな形（`scn new` と同じ）で作る。もうあれば作らない。書いた中身を返す。
+    /// 企画書（`concept.md`）を、ひな形（`scn new` と同じ）で作る。もうあれば作らない。書いた内容を返す。
     pub fn create_concept(&mut self) -> Result<String, ProjectError> {
         let path = self.root.join(CONCEPT_FILE);
         if path.exists() {
@@ -6909,7 +6909,7 @@ impl Workspace {
     }
 
     /// アイデアメモを新しく作る：`ideas/idea-NNN.md`（使われていない最初の番号）に、`status: 未整理` と
-    /// タグと本文を書く。書いたパスと中身を返す。
+    /// タグと本文を書く。書いたパスと内容を返す。
     pub fn create_idea(
         &mut self,
         body: &str,
@@ -7012,7 +7012,7 @@ impl Workspace {
     }
 
     /// 組み込みのタスクの定義（`ai/<タスク>.yaml`）を、ひな形から作品フォルダに足す（T4-29。前に作った作品で、
-    /// 新しく足したタスクを使えるように）。もうあるときと、ひな形の無いタスクは断る。足したパス。
+    /// 新しく足したタスクを使えるように）。もうあるときと、ひな形の無いタスクは拒否する。足したパス。
     pub fn add_task_template(&mut self, task: &str) -> Result<String, ProjectError> {
         let file = format!("ai/{task}.yaml");
         let path = self.root.join(&file);
@@ -7039,8 +7039,8 @@ impl Workspace {
     }
 
     /// ネタ出しの候補のうち人が選んだものを、順にアイデアメモ（未整理。プロット表示から足すときは `adopted` で
-    /// 採用にし、未配置に出す。T4-38）として足し、本文の出自を `ai` と記録する（T4-29、D088）。足したメモのパスと中身と、途中で足せなかったわけ（足せなかったところで止める。足した分は
-    /// 残すので、画面に出して二重に足さないようにする）。出自を書けなかったわけは
+    /// 採用にし、未配置に出す。T4-38）として足し、本文の出自を `ai` と記録する（T4-29、D088）。足したメモのパスと内容と、途中で足せなかった理由（足せなかったところで止める。追加した項目は
+    /// 残すので、画面に出して二重に足さないようにする）。出自を書けなかった理由は
     /// [`Self::take_field_provenance_problem`] で受け取れる。
     pub fn add_ai_ideas(
         &mut self,
@@ -7086,7 +7086,7 @@ impl Workspace {
 
     /// アイデアメモを昇格する：昇格先（設定DBのエントリ、章の末尾のスタブのシーン）を作り、メモに
     /// `status: 採用` と `promoted_to` を書く（直したキーの行だけを差し替える）。`seen` はアプリが知っている
-    /// メモの中身で、今の中身と違えば何も作らない。昇格先を作れないとき（使われているID、保存していない変更の
+    /// メモの内容で、今の内容と違えば何も作らない。昇格先を作れないとき（使われているID、保存していない変更の
     /// ある章など）はエラーで、メモも変えない。
     pub fn promote_idea(
         &mut self,
@@ -7117,7 +7117,7 @@ impl Workspace {
                 });
             }
         };
-        // メモに書けなければ（読み取り専用）、昇格先を作る前に断る。
+        // メモに書けなければ（読み取り専用）、昇格先を作る前に拒否する。
         if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
                 &path,
@@ -7130,7 +7130,7 @@ impl Workspace {
         let scene = match promotion {
             Promotion::Entry { type_id, id, name } => {
                 // 伏線の型の定義が無ければ標準の定義を作る。ファイルはあるのに読めなければ（YAML の誤りなど）、
-                // 人の書いた定義を上書きしないように断る。
+                // 人の書いた定義を上書きしないように拒否する。
                 let type_file = self
                     .root
                     .join(format!("bible/types/{FORESHADOW_TYPE}.yaml"));
@@ -7165,7 +7165,7 @@ impl Workspace {
                 place,
                 route,
             } => {
-                // 書く位置とルート（プロット表示の未配置から溝へ置いたとき。T4-36）。要約はメモの最初の行。
+                // 書く位置とルート（プロット表示の未配置から挿入位置へ置いたとき。T4-36）。要約はメモの最初の行。
                 let meta = StubMeta {
                     summary: Some(&body),
                     route: route.as_deref(),
@@ -7180,7 +7180,7 @@ impl Workspace {
             }
         };
         // 昇格先はもう作ったので、メモを書けなくてもエラーにはせず、作ったものを返す（アプリの画面とコアの
-        // 中身を食い違わせない）。
+        // 内容を食い違わせない）。
         if let Err(e) = self.write_settings_file(file, &text) {
             return Ok(Promoted::MemoUnwritten {
                 target,
@@ -7195,7 +7195,7 @@ impl Workspace {
         })
     }
 
-    /// スタブのシーンを足せるかを確かめ、題名（前後の空白を除いたもの）を返す。章は開いている本文のファイルで、
+    /// スタブのシーンを足せるかを確認し、題名（前後の空白を除いたもの）を返す。章は開いている本文のファイルで、
     /// 保存していない変更も、まだ取り込んでいない外部の変更も無いこと。シーンIDは形が正しく、使われていないこと。
     fn check_new_scene(&self, file: &str, id: &str, title: &str) -> Result<String, ProjectError> {
         let path = self.root.join(file);
@@ -7220,15 +7220,15 @@ impl Workspace {
 
     // ---- あらすじ（`plot/`。T4-36、D092） ----
 
-    /// 作品のあらすじ（読み飛ばしたものの知らせも）。
+    /// 作品のあらすじ（読み飛ばしたものの通知も）。
     pub fn synopses(&self) -> Synopses {
         read_synopses(&self.root)
     }
 
     /// あらすじの本文を書く（T4-36）。`file` があれば、そのファイルの本文だけを差し替える（フロントマターは
-    /// 1バイトも変えない）。`seen` は画面が読んだときの中身で、ディスクの中身と違えば書かずに今の中身を返す。
+    /// 1バイトも変えない）。`seen` は画面が読んだときの内容で、ディスクの内容と違えば書かずに今の内容を返す。
     /// `file` が無ければ、ルート `route`（`None` はルートの無い列）のあらすじを新しく作る（そのルートのあらすじが
-    /// もうあれば断る）。今の出自が `ai` の本文を人が直したら `ai-edited` と記録する。
+    /// もうあれば拒否する）。今の出自が `ai` の本文を人が直したら `ai-edited` と記録する。
     pub fn write_synopsis(
         &mut self,
         file: Option<&str>,
@@ -7457,13 +7457,13 @@ impl Workspace {
                 file, before, text, ..
             } => Ok(PlotDraft::Written { file, before, text }),
             SynopsisWritten::Conflict { file, .. } => Err(ProjectError::Refused(format!(
-                "{file} が外で変わったので、書きませんでした。もう一度実行してください"
+                "{file} が外部で変わったので、書きませんでした。もう一度実行してください"
             ))),
         }
     }
 
     /// あらすじの案を採用する（人の操作。T4-37）：あらすじの本文を案で置き換え（無ければ作り）、出自を `ai` と
-    /// 記録する。`seen` は案を見せたときの中身で、今のディスクの中身と違えば書かずに今の中身を返す。
+    /// 記録する。`seen` は案を見せたときの内容で、今のディスクの内容と違えば書かずに今の内容を返す。
     pub fn adopt_plot_draft(
         &mut self,
         route: Option<&str>,
@@ -7478,7 +7478,7 @@ impl Workspace {
 
     // ---- 動かす・消す・取り消す（プロット表示。T4-35、D092） ----
 
-    /// 1つだけあるシーンの範囲（章、見出しの始まり、次の見出しの手前）。無い・IDが重なっているなら断る。
+    /// 1つだけあるシーンの範囲（章、見出しの始まり、次の見出しの手前）。無い・IDが重なっているなら拒否する。
     fn single_scene(
         &self,
         ir: &crate::ir::Ir,
@@ -7498,9 +7498,9 @@ impl Workspace {
             .ok_or_else(|| refused(format!("シーン {id} がありません")))
     }
 
-    /// シーン `id` の塊を、章 `file` の `place` へ動かす中身（書かない）。`route` が `Some` ならルートの行も直す
-    /// （`Some(None)` は消す）。前後の行は1バイトも変えず、塊の後ろの空行と改行だけを行き先にそろえる。動かした
-    /// 後に読み直して、辺が変わらないこと、章の誤りが増えないことを確かめる。
+    /// シーン `id` のブロックを、章 `file` の `place` へ動かす内容（書かない）。`route` が `Some` ならルートの行も直す
+    /// （`Some(None)` は消す）。前後の行は1バイトも変えず、ブロックの後ろの空行と改行だけを行き先にそろえる。動かした
+    /// 後に読み直して、辺が変わらないこと、章の誤りが増えないことを確認する。
     fn planned_move(
         &self,
         id: &str,
@@ -7582,7 +7582,7 @@ impl Workspace {
         if source != file {
             texts.push((source.clone(), removed_text));
         }
-        // 読み直して確かめる：辺が変わらない、シーンが行き先に1つ、ルート、章の誤りが増えない。
+        // 読み直して確認する：辺が変わらない、シーンが行き先に1つ、ルート、章の誤りが増えない。
         let mut trial = self.project.clone();
         for (path, text) in &texts {
             if let Some(f) = trial.files.iter_mut().find(|f| &f.path == path) {
@@ -7627,7 +7627,7 @@ impl Workspace {
                 "動かすと本文の読み方が変わるので、動かしません（本文で直してください）".to_owned(),
             ));
         }
-        // 誤り（E）が増えないこと（動かす章をどちらも差し替えた後の、それらの章の合計で数える。塊の誤りは塊と
+        // 誤り（E）が増えないこと（動かす章をどちらも差し替えた後の、それらの章の合計で数える。ブロックの誤りはブロックと
         // 一緒に移るだけなので、章ごとには比べない）。
         let errors = |ir: &crate::ir::Ir| {
             ir.diagnostics
@@ -7661,7 +7661,7 @@ impl Workspace {
         Ok(self.planned_move(id, file, place, route)?.preview)
     }
 
-    /// シーンの塊（見出しから次の見出しの手前まで）を、章 `file` の `place` へ動かす（プロット表示。T4-35）。章を
+    /// シーンのブロック（見出しから次の見出しの手前まで）を、章 `file` の `place` へ動かす（プロット表示。T4-35）。章を
     /// またいでもよく、`route` が `Some` ならルートの行も直す。暗黙に次へ進まない（D017）ので、辺は変わらない。
     /// 別のルートへ動かしたら、フロー図の位置を除く（自動の配置に任せる。R235）。
     pub fn move_scene(
@@ -7691,7 +7691,7 @@ impl Workspace {
         })
     }
 
-    /// 章をまとめて書く：先にすべての章のディスクの中身が知っている中身と同じかを確かめてから書く。前と後を返す。
+    /// 章をまとめて書く：先にすべての章のディスクの内容が知っている内容と同じかを確認してから書く。前と後を返す。
     fn write_chapters(
         &mut self,
         texts: &[(String, String)],
@@ -7710,8 +7710,8 @@ impl Workspace {
         Ok(changes)
     }
 
-    /// 章が開いていて、保存していない変更も、まだ取り込んでいない外部の変更も無く、ディスクの中身が知っている
-    /// 中身と同じこと。
+    /// 章が開いていて、保存していない変更も、まだ取り込んでいない外部の変更も無く、ディスクの内容が知っている
+    /// 内容と同じこと。
     fn check_chapters_on_disk<'a>(
         &self,
         files: impl Iterator<Item = &'a str>,
@@ -7725,7 +7725,7 @@ impl Workspace {
                     return Err(error(
                         &path,
                         io::ErrorKind::InvalidData,
-                        "章が外で変わっています。取り込んでから書き換えてください",
+                        "章が外部で変わっています。取り込んでから書き換えてください",
                     ));
                 }
             }
@@ -7744,7 +7744,7 @@ impl Workspace {
         }
     }
 
-    /// スタブを消す中身：消した後の章、抜き出す行、入ってくるジャンプ、残すメモ（ファイルと中身）。
+    /// スタブを消す内容：消した後の章、抜き出す行、入ってくるジャンプ、残すメモ（ファイルと内容）。
     fn planned_delete(&self, id: &str, keep_memo: bool) -> Result<PlannedDelete, ProjectError> {
         let refused = |message: String| ProjectError::Refused(message);
         let ir = crate::analyze(&self.project);
@@ -7836,7 +7836,7 @@ impl Workspace {
             memo,
             ..
         } = self.planned_delete(id, keep_memo)?;
-        // 章を書けることを先に確かめる（メモだけが残らないように）。
+        // 章を書けることを先に確認する（メモだけが残らないように）。
         self.check_chapters_on_disk(std::iter::once(file.as_str()))?;
         let mut changes = Vec::new();
         if let Some((memo_file, memo_text)) = &memo {
@@ -7877,7 +7877,7 @@ impl Workspace {
     }
 
     /// プロット表示の操作を取り消す（T4-35）：`changes` のファイルがすべて書いた後のまま（`after`）なら、
-    /// 前の中身（`before`。`None` なら消す）に戻す。本文の章（保存していない変更も、取り込んでいない外の変更も無いこと）・
+    /// 前の内容（`before`。`None` なら消す）に戻す。本文の章（保存していない変更も、取り込んでいない外部の変更も無いこと）・
     /// アイデアメモ・あらすじだけ。設定DBエントリ／企画書は出自復元を伴う [`Self::restore_entry_files`] を使う。
     /// 1つでも変わっていれば、どれも戻さない。戻した章を返す。
     pub fn restore_files(
@@ -7944,7 +7944,7 @@ impl Workspace {
                 )));
             }
         }
-        // 出自復元レコードを検証・構築する（ファイル書き換え前に不正を弾く）。
+        // 出自復元レコードを検証・構築する（ファイル書き換え前に不正を除外する）。
         let mut prov_records: Vec<Record> = Vec::new();
         if !prior_lines.is_empty() || !prior_fields.is_empty() {
             let prov_path = self.root.join(PROVENANCE_FILE);
@@ -8158,7 +8158,7 @@ impl Workspace {
         Ok(())
     }
 
-    /// 章の `at`（バイト位置）に `added` を入れて書く（前後の中身は1バイトも変えない）。書いた中身を返す。
+    /// 章の `at`（バイト位置）に `added` を入れて書く（前後の内容は1バイトも変えない）。書いた内容を返す。
     fn insert_scene(&mut self, file: &str, at: usize, added: &str) -> Result<String, ProjectError> {
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&self.root.join(file)));
@@ -8175,7 +8175,7 @@ impl Workspace {
         Ok(text)
     }
 
-    /// 章をまるごと `text` にして書く。ディスクの中身が知っている中身と違えば（まだ取り込んでいない外部の変更）、
+    /// 章をまるごと `text` にして書く。ディスクの内容が知っている内容と違えば（まだ取り込んでいない外部の変更）、
     /// 書かない。
     fn write_chapter(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
         let path = self.root.join(file);
@@ -8185,7 +8185,7 @@ impl Workspace {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidData,
-                    "章が外で変わっています。取り込んでから書き足してください",
+                    "章が外部で変わっています。取り込んでから書き足してください",
                 ));
             }
         }
@@ -8404,7 +8404,7 @@ fn proposal_semantic_problem(
     None
 }
 
-/// 章の本文を `text` にすると、その章の誤り（E）が増えるなら、そのわけ。
+/// 章の本文を `text` にすると、その章の誤り（E）が増えるなら、その理由。
 fn more_errors(project: &Project, file: &str, text: &str) -> Option<String> {
     let errors = |p: &Project| {
         crate::analyze(p)
@@ -8421,18 +8421,18 @@ fn more_errors(project: &Project, file: &str, text: &str) -> Option<String> {
     (errors(&trial) > before).then(|| "書き足すと章の誤り（E）が増えるので、書きません".to_owned())
 }
 
-/// 型定義の中身を、型 `type_id` の名前 `name` の新しい型として写したもの（T4-9）。名前を替えて `builtin` を除き
-/// （[`retitle_type`]）、読み直して、名前が替わり、`builtin` が無く、元と同じ項目を読めることを確かめる。
+/// 型定義の内容を、型 `type_id` の名前 `name` の新しい型としてコピーしたもの（T4-9）。名前を替えて `builtin` を除き
+/// （[`retitle_type`]）、読み直して、名前が替わり、`builtin` が無く、元と同じ項目を読めることを確認する。
 fn copied_type(source: &str, type_id: &str, name: &str) -> Result<String, ProjectError> {
     let unsupported = || {
         ProjectError::Refused(
-            "この型は、名前か builtin の書き方のせいで写せません。ソース表示で中身を写してください"
+            "この型は、名前か builtin の書き方のせいでコピーできません。ソース表示で内容をコピーしてください"
                 .to_owned(),
         )
     };
     let Some(from) = parse_entry_type(type_id, source).0 else {
         return Err(ProjectError::Refused(
-            "元の型の定義を YAML として読めません。直してから写してください".to_owned(),
+            "元の型の定義を YAML として読めません。直してからコピーしてください".to_owned(),
         ));
     };
     let text = retitle_type(source, name).map_err(|_| unsupported())?;

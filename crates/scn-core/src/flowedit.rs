@@ -1,16 +1,16 @@
-//! フロー図からの編集（T2-9、D060）：辺を引いたときに、本文にジャンプか選択肢を書き足す中身を作る。スタブの
+//! フロー図からの編集（T2-9、D060）：辺を引いたときに、本文にジャンプか選択肢を書き足す内容を作る。スタブの
 //! シーンを足すのは `ideas::stub_scene` と同じ（`workspace::Workspace::add_stub`）。プロット表示（T4-34、D092）の
-//! 溝からは、前のカードの直後か先頭のカードの直前にも足す（[`StubPlace`]、[`stub_text`]）。カードの題名と要約を
+//! 挿入位置からは、前のカードの直後か先頭のカードの直前にも足す（[`StubPlace`]、[`stub_text`]）。カードの題名と要約を
 //! 直すのは、見出しの題名（[`set_heading_title`]）と `summary` の行（`ai::set_meta_line`・[`remove_meta_line`]）だけ。
 //!
 //! - どれも書き足しだけで、人が書いた行は1バイトも変えない（設計の原則6の考え）。
-//! - ジャンプ：シーンの最後の中身の行（空行とコメントの行を除く）の後ろに `-> 行き先` を足す。シーンに行き先の
+//! - ジャンプ：シーンの最後の内容の行（空行とコメントの行を除く）の後ろに `-> 行き先` を足す。シーンに行き先の
 //!   決まった文（ジャンプ、`@エンディング`、`@戻る`、どの枝もそうなる選択肢と条件分岐。`check` の流れと同じ）が
-//!   あれば、その後ろは実行されないので断る（選択肢として足させる）。最後の文が閉じていないブロック（E103）でも、
-//!   中に入ってしまうので断る。
+//!   あれば、その後ろは実行されないので拒否する（選択肢として足させる）。最後の文が閉じていないブロック（E103）でも、
+//!   中に入ってしまうので拒否する。
 //! - 選択肢：シーンの最後が選択ブロックなら、その `@end` の前に `- 表示文 -> 行き先` を足す（字下げは最初の選択肢
-//!   にそろえる）。そうでなければ、最後の中身の行の後ろに `@選択`・選択肢・`@end` のブロックを足す（シーンが行き先
-//!   の決まった終わり方なら断る）。
+//!   にそろえる）。そうでなければ、最後の内容の行の後ろに `@選択`・選択肢・`@end` のブロックを足す（シーンが行き先
+//!   の決まった終わり方なら拒否する）。
 //! - 改行は、そのファイルの改行にそろえる。
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub enum FlowEdge {
     },
 }
 
-/// 書き足した結果：ファイルと、書き足した後の中身。
+/// 書き足した結果：ファイルと、書き足した後の内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowInsert {
     pub file: String,
@@ -84,7 +84,7 @@ fn newline_of(text: &str) -> &'static str {
     }
 }
 
-/// シーンの最後の中身の行（空行を除く）の終わり（改行の後ろ）。`end` は次のシーンの見出しの始まり（無ければ
+/// シーンの最後の内容の行（空行を除く）の終わり（改行の後ろ）。`end` は次のシーンの見出しの始まり（無ければ
 /// ファイルの終わり）。
 fn after_last_line(text: &str, scene: &Scene, end: usize) -> usize {
     let region = text.get(scene.span.start..end).unwrap_or_default();
@@ -101,7 +101,7 @@ fn after_last_line(text: &str, scene: &Scene, end: usize) -> usize {
     last
 }
 
-/// 選択肢の表示文を確かめる：1行で、`->` と ` if ` を含まない（選択肢の行の書き方と取り違えないため。仕様書
+/// 選択肢の表示文を確認する：1行で、`->` と ` if ` を含まない（選択肢の行の書き方と取り違えないため。仕様書
 /// 11節）。
 fn check_label(label: &str) -> Result<&str, String> {
     // 前後の半角空白とタブだけを除く（全角空白は本文の一部）。
@@ -124,12 +124,12 @@ fn check_label(label: &str) -> Result<&str, String> {
     Ok(label)
 }
 
-/// 辺を引いたときに書き足す中身を作る。
+/// 辺を引いたときに書き足す内容を作る。
 pub fn insert_edge(project: &Project, edge: &FlowEdge) -> Result<FlowInsert, String> {
     insert_edge_with(project, edge, &[])
 }
 
-/// 選択肢を足す中身を作る。`effects` は選んだときの `@設定` の行（選択肢の中に字下げして、行き先の前に書く。
+/// 選択肢を足す内容を作る。`effects` は選んだときの `@設定` の行（選択肢の中に字下げして、行き先の前に書く。
 /// 提案ノードの採用。T3-10）。
 pub fn insert_choice(
     project: &Project,
@@ -155,7 +155,7 @@ pub fn insert_choice(
     )
 }
 
-/// 選択肢の行（と中身）。
+/// 選択肢の行（と内容）。
 fn option_lines(indent: &str, label: &str, to: &str, effects: &[String], nl: &str) -> String {
     if effects.is_empty() {
         return format!("{indent}- {label} -> {to}{nl}");
@@ -290,16 +290,16 @@ fn insert_edge_with(
     })
 }
 
-/// スタブのシーンを書く位置（プロット表示の溝。T4-34）。
+/// スタブのシーンを書く位置（プロット表示の挿入位置。T4-34）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StubPlace {
-    /// 章の末尾（フロー図の「＋ スタブを足す」と、空のセルの溝）。
+    /// 章の末尾（フロー図の「＋ スタブを足す」と、空のセルの挿入位置）。
     #[default]
     End,
-    /// このシーンの見出しの直前（セルの先頭の溝）。
+    /// このシーンの見出しの直前（セルの先頭の挿入位置）。
     Before { scene: String },
-    /// このシーンの塊（見出しから次の見出しの手前まで）の直後（カードの後ろの溝）。
+    /// このシーンのブロック（見出しから次の見出しの手前まで）の直後（カードの後ろの挿入位置）。
     After { scene: String },
 }
 
@@ -338,7 +338,7 @@ pub fn stub_text(
 pub struct StubMeta<'a> {
     pub summary: Option<&'a str>,
     pub route: Option<&'a str>,
-    /// AI の箱の案から足す（`status: ai-draft` を書く）。
+    /// AI のカード案から足す（`status: ai-draft` を書く）。
     pub ai_draft: bool,
 }
 
@@ -347,8 +347,8 @@ pub fn chapter_newline(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// 章の `at`（行の始まり。次のシーンの見出しの始まりか、章の終わり）にシーンの塊（改行で終わる）を置くときに
-/// 書き込む中身：前の行とは空行で分け（もう空行で終わっていれば足さない）、後ろに見出しが続くなら空行で分ける。
+/// 章の `at`（行の始まり。次のシーンの見出しの始まりか、章の終わり）にシーンのブロック（改行で終わる）を置くときに
+/// 書き込む内容：前の行とは空行で分け（もう空行で終わっていれば足さない）、後ろに見出しが続くなら空行で分ける。
 pub fn placed_block(text: &str, at: usize, block: &str) -> String {
     let nl = chapter_newline(text);
     let head = text.get(..at).unwrap_or(text);
@@ -369,7 +369,7 @@ pub fn placed_block(text: &str, at: usize, block: &str) -> String {
     out
 }
 
-/// 動かすシーンの塊（見出しから次の見出しの手前まで）：後ろの空行を除いて改行1つで終え、改行を `nl` にそろえる
+/// 動かすシーンのブロック（見出しから次の見出しの手前まで）：後ろの空行を除いて改行1つで終え、改行を `nl` にそろえる
 /// （プロット表示で動かす。T4-35）。
 pub fn moved_block(block: &str, nl: &str) -> String {
     let body = block.trim_end_matches(['\r', '\n']);
@@ -381,7 +381,7 @@ pub fn moved_block(block: &str, nl: &str) -> String {
     out
 }
 
-/// 章から `start..end`（シーンの塊）を抜いた中身。塊が章の終わりにあれば、前の区切りの空行も除く（改行1つで
+/// 章から `start..end`（シーンのブロック）を抜いた内容。ブロックが章の終わりにあれば、前の区切りの空行も除く（改行1つで
 /// 終える）。
 pub fn without_block(text: &str, start: usize, end: usize) -> String {
     let head = text.get(..start).unwrap_or_default();
@@ -396,7 +396,7 @@ pub fn without_block(text: &str, start: usize, end: usize) -> String {
     format!("{trimmed}{}", chapter_newline(text))
 }
 
-/// メタ情報の1行の値を確かめる：前後の半角空白とタブを除き（全角空白は値の一部として残す）、空でなく、改行を
+/// メタ情報の1行の値を確認する：前後の半角空白とタブを除き（全角空白は値の一部として残す）、空でなく、改行を
 /// 含まず、リスト（`[…]`）や `---` と読み違えないもの。
 pub fn meta_value(value: &str) -> Result<String, String> {
     let value = value.trim_matches([' ', '\t']);
@@ -447,7 +447,7 @@ pub fn set_heading_title(scene_text: &str, title: &str) -> Result<String, String
 }
 
 /// シーンの本文（見出しから）のメタ情報から、`key` の行をすべて消す。メタ情報の中が空行だけになれば、`---` の
-/// 行も消す。メタ情報が無ければそのまま。閉じていない（E102）なら、そのわけ。
+/// 行も消す。メタ情報が無ければそのまま。閉じていない（E102）なら、その理由。
 pub fn remove_meta_line(scene_text: &str, key: &str) -> Result<String, String> {
     let lines: Vec<&str> = scene_text.split_inclusive('\n').collect();
     let is_fence = |l: &str| l.trim_end_matches(['\r', '\n']).trim() == "---";

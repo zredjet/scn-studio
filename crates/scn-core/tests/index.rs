@@ -10,7 +10,7 @@ fn index_of(project: &Project) -> Index {
     build_index(project, &analyze(project))
 }
 
-/// 完了条件：サンプル作品の索引のスナップショット。人が中身を見る。
+/// 完了条件：サンプル作品の索引のスナップショット。人が内容を見る。
 #[test]
 fn sample_index() {
     let project =

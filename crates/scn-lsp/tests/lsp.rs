@@ -1,5 +1,5 @@
-//! 言語サーバーの結合テスト（T3-15）：テストの中で JSON-RPC の要求をサービスに渡し、応答とサーバーからの知らせ
-//! （診断）を受け取る。入力は houkago の写し。位置は UTF-16（サロゲートペアと全角文字を含む行で確かめる）。
+//! 言語サーバーの結合テスト（T3-15）：テストの中で JSON-RPC の要求をサービスに渡し、応答とサーバーからの通知
+//! （診断）を受け取る。入力は houkago のコピー。位置は UTF-16（サロゲートペアと全角文字を含む行で確認する）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ impl Session {
     async fn start(root: &Path) -> Self {
         let (service, mut socket) = scn_lsp::service();
         let (sender, messages) = mpsc::unbounded_channel();
-        // サーバーからの知らせ（診断）を受け取り続ける。
+        // サーバーからの通知（診断）を受け取り続ける。
         tokio::spawn(async move {
             while let Some(message) = socket.next().await {
                 if sender.send(message).is_err() {
@@ -198,7 +198,7 @@ async fn diagnostics_follow_edits_with_utf16_positions() {
         diagnostics.iter().all(|d| d["code"] != "E501"),
         "{diagnostics:?}"
     );
-    // 閉じると、ディスクの中身に戻る。
+    // 閉じると、ディスクの内容に戻る。
     session
         .notify(
             "textDocument/didClose",
@@ -391,7 +391,7 @@ async fn save_then_close_keeps_the_saved_text() {
     let diagnostics = session.diagnostics(&file).await;
     assert!(
         diagnostics.iter().any(|d| d["code"] == "E501"),
-        "保存した中身のまま：{diagnostics:?}"
+        "保存した内容のまま：{diagnostics:?}"
     );
     let _ = fs::remove_dir_all(&root);
 }
@@ -474,7 +474,7 @@ async fn completion_filter_and_snippets() {
     assert_eq!(item["filterText"], "あか");
     assert_eq!(item["textEdit"]["newText"], "灯「$0」");
     assert_eq!(item["insertTextFormat"], 2);
-    // エントリのID（ファイルの名前が変わる）は、名前を入れる前に断る。
+    // エントリのID（ファイルの名前が変わる）は、名前を入れる前に拒否する。
     text.push_str("\nakari「やあ」");
     session
         .notify(

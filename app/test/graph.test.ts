@@ -1,5 +1,5 @@
-// フロー図の組み立て（graph/model.ts、T1-9、D048）のテスト。保存した位置と自動の配置、ルートの帯、
-// 無いシーン、粒度ごとのノードと辺、入口、凡例の数、開始の札、重なったシーンID。
+// フロー図の組み立て（graph/model.ts、T1-9、D048）のテスト。保存した位置と自動の配置、ルートのレーン、
+// 無いシーン、粒度ごとのノードと辺、入口、凡例の数、開始のラベル、重なったシーンID。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -147,16 +147,16 @@ test("自動の配置：開始から辺をたどった深さで段を決め、�
   assert.equal(rankOrder([], [], "a").size, 0);
 });
 
-test("シーンの粒度：保存した位置を先に使い、無いノードだけ自動で置く。ルートの帯で囲む", () => {
+test("シーンの粒度：保存した位置を先に使い、無いノードだけ自動で置く。ルートのレーンで囲む", () => {
   const flow = buildFlow(GRAPH, SUMMARY, { b: { x: 500, y: 600 } }, OPTIONS);
   const byId = new Map(flow.nodes.map((n) => [n.id, n]));
   assert.deepEqual([byId.get("b")?.x, byId.get("b")?.y], [500, 600]);
   const a = byId.get("a");
   const c = byId.get("c");
   assert.ok(a !== undefined && c !== undefined);
-  // 灯の帯は、共通の帯の下に積む。
+  // 灯のレーンは、共通のレーンの下に積む。
   assert.ok(c.y > a.y);
-  // 帯は中のノードを囲む。
+  // レーンは中のノードを囲む。
   const band = byId.get("band:共通");
   assert.ok(band !== undefined);
   for (const n of [a, byId.get("b")]) {
@@ -165,17 +165,17 @@ test("シーンの粒度：保存した位置を先に使い、無いノード�
     assert.ok(band.x + band.width >= n.x + n.width);
     assert.ok(band.y + band.height >= n.y + n.height);
   }
-  // 3行目：字数と状態、スタブ。開始とエンディングの印。
+  // 3行目：字数と状態、スタブ。開始とエンディングのマーク。
   assert.equal(a.data.foot, "100字");
   assert.ok(a.data.start);
   assert.equal(c.data.foot, "スタブ");
   assert.ok(c.data.stub && c.data.ending);
-  // 位置を保存するキーは、シーンIDだけ（帯と無いシーンは保存しない）。
+  // 位置を保存するキーは、シーンIDだけ（レーンと無いシーンは保存しない）。
   assert.equal(band.key, null);
   assert.equal(a.key, "a");
 });
 
-test("シーンの粒度：無いシーンへの辺は仮のノードへつなぎ、条件は札にする", () => {
+test("シーンの粒度：無いシーンへの辺は仮のノードへつなぎ、条件はラベルにする", () => {
   const flow = buildFlow(GRAPH, SUMMARY, {}, OPTIONS);
   assert.ok(flow.nodes.some((n) => n.id === "missing:zz" && n.key === null));
   assert.ok(
@@ -239,7 +239,7 @@ test("章とルートの粒度：まとまりをノードにし、同じ行き�
   );
 });
 
-test("辺の札、入口、凡例の数", () => {
+test("辺のラベル、入口、凡例の数", () => {
   assert.equal(
     edgeLabel(
       edge("a", "b", {
@@ -267,7 +267,7 @@ test("辺の札、入口、凡例の数", () => {
   );
 });
 
-test("開始の札：start_scene が無いか、無いシーンを指すときは最初のシーン（章・ルートの粒度も同じ）", () => {
+test("開始のラベル：start_scene が無いか、無いシーンを指すときは最初のシーン（章・ルートの粒度も同じ）", () => {
   const noStart = { ...SUMMARY, start_scene: "zz" };
   assert.equal(startSceneOf(noStart), "a");
   assert.equal(startSceneOf({ ...SUMMARY, start_scene: null }), "a");
@@ -289,7 +289,7 @@ test("開始の札：start_scene が無いか、無いシーンを指すとき�
     grouped.nodes.map((n) => n.data.start),
     [true, false],
   );
-  // ルートの無いまとまり（id が null）には、開始を含まなければ札を付けない。
+  // ルートの無いまとまり（id が null）には、開始を含まなければラベルを付けない。
   const routes: SceneGraphData = {
     level: "route",
     groups: [
@@ -431,7 +431,7 @@ test("提案ノードの行き先の文と、ルートの名前の候補（T3-10
   );
 });
 
-test("辺の札（T3-1、H3）：札を出すときは段の間を広げ、同じ行き先に入る札は上下に振り分ける", () => {
+test("辺のラベル（T3-1、H3）：ラベルを出すときは段の間を広げ、同じ行き先に入るラベルは上下に振り分ける", () => {
   const withLabels = buildFlow(GRAPH, SUMMARY, {}, OPTIONS);
   const without = buildFlow(
     GRAPH,
@@ -444,7 +444,7 @@ test("辺の札（T3-1、H3）：札を出すときは段の間を広げ、同�
   );
   const x = (flow: typeof withLabels, id: string) =>
     flow.nodes.find((n) => n.id === id)?.x ?? Number.NaN;
-  // a（段0）と b（段1）の間：札を出すときは札が入るだけ空ける。
+  // a（段0）と b（段1）の間：ラベルを出すときはラベルが入るだけ空ける。
   assert.ok(
     x(withLabels, "b") - x(withLabels, "a") > x(without, "b") - x(without, "a"),
   );
@@ -517,7 +517,7 @@ test("フローの初めの表示（T4-13、U6）：収めた縮尺で読めれ�
     readableViewport({ x: 0, y: 0, zoom: 0.9 }, bounds, null, pane),
     null,
   );
-  // 開始のノードが無ければ、図の左上を窓の左上（余白24）に。
+  // 開始のノードが無ければ、図の左上をウィンドウの左上（余白24）に。
   assert.deepEqual(
     readableViewport({ x: 0, y: 0, zoom: 0.3 }, bounds, null, pane),
     {
@@ -526,7 +526,7 @@ test("フローの初めの表示（T4-13、U6）：収めた縮尺で読めれ�
       zoom: READABLE_ZOOM,
     },
   );
-  // 開始のノードがあれば、その縦の真ん中を窓の縦の真ん中に。
+  // 開始のノードがあれば、その縦の中央をウィンドウの縦の中央に。
   const start = { x: -100, y: 300, width: 144, height: 64 };
   assert.deepEqual(
     readableViewport({ x: 0, y: 0, zoom: 0.3 }, bounds, start, pane, 0.8),

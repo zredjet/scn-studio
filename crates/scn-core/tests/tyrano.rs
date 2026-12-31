@@ -15,7 +15,7 @@ fn sample(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// 書き出しを、人が読める1つの文字列にする（写すファイルは、作品フォルダから数えたパス）。
+/// 書き出しを、人が読める1つの文字列にする（コピーするファイルは、作品フォルダからの相対パス）。
 fn dump(root: &Path, export: &TyranoExport, problems: &[String]) -> String {
     let root = fs::canonicalize(root).unwrap();
     let mut out = String::new();
@@ -170,7 +170,7 @@ fn inline_markup() {
 }
 
 /// 属性の値の初めの `&`・`%` は式・マクロの引数として読まれるので、文字列の式にする。選択肢の文の `{se}` は
-/// 書かずに知らせる。ラベルの名前が重なれば `_2` を付ける。`setup: null` は準備を書かない。
+/// 書かずに通知する。ラベルの名前が重なれば `_2` を付ける。`setup: null` は準備を書かない。
 #[test]
 fn attribute_values_and_labels() {
     let t = Temp::new("attr");
@@ -214,7 +214,7 @@ fn attribute_values_and_labels() {
     assert!(!start.contains("chara_config"), "{start}");
 }
 
-/// 制御：選択肢（条件、問いかけ文、どれも選べないとき、中身と行き先、続き）、`@if`（枝のラベルと条件つきの
+/// 制御：選択肢（条件、問いかけ文、どれも選べないとき、内容と行き先、続き）、`@if`（枝のラベルと条件つきの
 /// ジャンプ）、呼び出し、行き止まり、存在しないシーン、`@raw`、知らないディレクティブ、宣言の無い変数、永続の
 /// 変数、割り算、ラベルの名前。
 #[test]
@@ -313,7 +313,7 @@ fn control_flow() {
 }
 
 /// プロファイル：位置（px）、トランジション（ミリ秒）、効果、ボイス、エンディング、キャラクターの名前、first、
-/// 誤りの知らせ。素材：カタログのファイルを写し、無ければ仮素材の SVG。
+/// 誤りの通知。素材：カタログのファイルをコピーし、無ければ仮素材の SVG。
 #[test]
 fn profile_and_assets() {
     let t = Temp::new("profile");
@@ -425,7 +425,7 @@ fn profile_and_assets() {
     assert!(warnings.contains("効果「光」"), "{warnings}");
 }
 
-/// 書き込み：作り直すフォルダを消して書き、印の無いフォルダ・書き出したものでない first.ks は消さずに止める。
+/// 書き込み：作り直すフォルダを消して書き、マークの無いフォルダ・書き出したものでない first.ks は消さずに止める。
 #[test]
 fn write_and_refuse() {
     let t = Temp::new("write");
@@ -447,7 +447,7 @@ fn write_and_refuse() {
         fs::read_to_string(out.join("data/scenario/title.ks")).unwrap(),
         "title"
     );
-    // 印の無い作り直すフォルダがあれば、何も消さずに止める。
+    // マーカーファイルの無い作り直すフォルダがあれば、何も消さずに止める。
     fs::create_dir_all(out.join("data/bgimage/scn")).unwrap();
     fs::write(out.join("data/bgimage/scn/mine.png"), "png").unwrap();
     assert!(write_tyrano(&t.0, &profile, &export, Some(&out)).is_err());

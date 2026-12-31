@@ -172,7 +172,7 @@ const PRESETS: readonly (readonly [PanelPreset, string, string])[] = [
 
 /**
  * 右パネル上部の幅プリセット（標準／半々／ワイド）と AI フォーカストグルバー。
- * 狭い窓のドロワー時はプリセットを隠し、AI フォーカス対象画面なら AI フォーカスボタンだけを出す。
+ * 狭いウィンドウのドロワー時はプリセットを隠し、AI フォーカス対象画面なら AI フォーカスボタンだけを出す。
  */
 export function PanelWidthBar() {
   const ctx = useContext(PanelLayoutContext);
@@ -229,7 +229,7 @@ export function PanelWidthBar() {
           title="AI ワークスペースを別ウィンドウで開く"
           onClick={ctx.onOpenAiWindow}
         >
-          {ctx.aiWindowOpen === true ? "別窓前面" : "別窓"}
+          {ctx.aiWindowOpen === true ? "別ウィンドウ前面" : "別ウィンドウ"}
         </button>
       )}
     </div>

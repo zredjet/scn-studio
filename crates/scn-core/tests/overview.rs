@@ -65,7 +65,7 @@ fn overview_matrix_foreshadows_and_variable_tracks() {
             "  - { key: name, label: 名前, type: text }\n",
             "  - { key: setup, label: 仕込み, type: list<ref<scene>> }\n",
             "  - { key: payoff, label: 回収, type: ref<scene> }\n",
-            "  - { key: hint, label: 仕込む中身, type: longtext }\n",
+            "  - { key: hint, label: 仕込む内容, type: longtext }\n",
             "  - { key: truth, label: 明かすこと, type: longtext }\n",
             "  - { key: related, label: 関わる人物, type: list<ref<character>> }\n",
         ),
@@ -91,7 +91,7 @@ fn overview_matrix_foreshadows_and_variable_tracks() {
     write_file(
         &dir,
         "bible/entries/foreshadow/key.md",
-        "---\nid: key\nname: 古い鍵\nsetup: [s011]\npayoff: s020\nhint: 鍵を拾う\ntruth: 屋上を開ける\nrelated: [akari]\n---\n",
+        "---\nid: key\nname: 古い鍵\nsetup: [s011]\npayoff: s020\nhint: 鍵を検出する\ntruth: 屋上を開ける\nrelated: [akari]\n---\n",
     );
     write_file(
         &dir,
@@ -500,7 +500,7 @@ fn replay_resets_and_duplicate_scene_ids_are_consistent() {
 }
 
 /// 実サンプル作品（houkago / amayadori）で俯瞰データが破綻なく生成でき、`houkago` の `route:共通` が
-/// `紬` ルートのシーンを混入しないことを確かめる。
+/// `紬` ルートのシーンを混入しないことを確認する。
 #[test]
 fn overview_runs_on_samples() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

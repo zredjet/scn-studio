@@ -65,7 +65,7 @@ export function proposalValueText(value: JsonValue): string {
   return JSON.stringify(value);
 }
 
-/** 書いた結果の文（何を書いたか、案の数、書けなかったわけ）。 */
+/** 書いた結果の文（何を書いたか、案の数、書けなかった理由）。 */
 export function fieldsWrittenText(
   written: FieldsWritten,
   labels: Readonly<Record<string, string>> = CONCEPT_FIELD_LABELS,
@@ -77,7 +77,7 @@ export function fieldsWrittenText(
           .map((k) => fieldLabel(k, labels))
           .join("、")}`
       : written.notes.length > 0
-        ? `${written.file} に書いた項目はありません（読まなかった・書けなかったわけは下に）`
+        ? `${written.file} に書いた項目はありません（読まなかった・書けなかった理由は下に）`
         : `${written.file} に書く項目はありませんでした`,
   );
   if (written.proposals.length > 0)
@@ -114,7 +114,7 @@ export function entriesWrittenText(written: EntriesWritten): string {
   if (proposals > 0)
     parts.push(`値のある項目への案 ${proposals} 件（採用を選べます）`);
   if (written.notes.length > 0)
-    parts.push(`書かなかったもの ${written.notes.length} 件（わけは下に）`);
+    parts.push(`書かなかったもの ${written.notes.length} 件（理由は下に）`);
   if (written.provenance_problem !== null)
     parts.push(`出自を記録できませんでした：${written.provenance_problem}`);
   return parts.length === 0 ? "書くものはありませんでした" : parts.join("。");
@@ -126,7 +126,7 @@ export function entryName(path: string): string {
 }
 
 /**
- * 案を画面の中で見分けるキー（採用・却下を覚える）。`run` は実行の回（自律の段では、回と段の名前。同じ回の2つの
+ * 案を画面の中で見分けるキー（採用・却下を覚える）。`run` は実行の回（自律の段では、回と段階の名前。同じ回の2つの
  * 段が同じ項目に案を出しても混ざらない）。
  */
 export function fieldProposalKey(

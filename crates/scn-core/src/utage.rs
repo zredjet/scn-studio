@@ -3,7 +3,7 @@
 //! する。書き出しは一方向で、生成物を手で直さない（`docs/design.md` の「エクスポート」）。素材の扱いは Ren'Py と
 //! 同じ考え（D053）。
 //!
-//! 書き出し先（既定は `export/utage/`）は、宴のプロジェクトへ取り込む前の置き場で、まるごと作り直す（印のファイル
+//! 書き出し先（既定は `export/utage/`）は、宴のプロジェクトへ取り込む前の保存場所で、まるごと作り直す（マーカーファイル
 //! `.scn-studio` が無ければ消さずに止める）。
 //!
 //! - シナリオのシートの列は `Command`・`Arg1`〜`Arg6`・`WaitType`・`Text`・`PageCtrl`・`Voice`。宴は見出しの名前で
@@ -13,7 +13,7 @@
 //! - 台詞の `Arg1` は表示の名前（キャラクターの名前）にし、立ち絵（Character のシートの `ch_…`）とは分ける
 //!   （`.scn` では台詞と立ち絵は別の命令なので、話しても立ち絵を出さない）。
 //! - 変数はパラメーター（`akari.好感度` → `akari_好感度`。プロファイルの `variables` で上書きできる）。
-//! - 素材は `assets/` から数えたパスのまま写す。ファイルの無い画像は色の矩形の PNG（仮素材）。ファイルの無い音は
+//! - 素材は `assets/` からの相対パスのままコピーする。ファイルの無い画像は色の矩形の PNG（仮素材）。ファイルの無い音は
 //!   鳴らさない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,10 +42,10 @@ pub const UTAGE_PROFILE: &str = "export/utage.yaml";
 /// 書き出し先の既定（作品フォルダから）。
 pub const DEFAULT_OUTPUT: &str = "export/utage";
 
-/// 書き出したフォルダの印のファイル。
+/// 書き出したフォルダのマーカーファイル。
 pub const MARK_FILE: &str = ".scn-studio";
 
-/// 印のファイルの中身。
+/// マーカーファイルの内容。
 const MARK: &str =
     "scn-studio が .scn から書き出したフォルダ。手で直さない（書き出すたびに作り直す）。\n";
 
@@ -255,7 +255,7 @@ pub fn read_profile(root: &Path) -> (UtageProfile, Vec<String>) {
     (profile, problems)
 }
 
-/// 書き出したシート（中身を読める形でも持つ。スナップショットと画面に使う）。
+/// 書き出したシート（内容を読める形でも持つ。スナップショットと画面に使う）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UtageSheet {
     pub name: String,
@@ -267,13 +267,13 @@ pub struct UtageSheet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UtageFile {
-    /// 書き出し先の中の相対パスと中身（ブック、仮素材の PNG）。
+    /// 書き出し先の中の相対パスと内容（ブック、仮素材の PNG）。
     Bytes {
         path: String,
         #[serde(skip)]
         bytes: Vec<u8>,
     },
-    /// 書き出し先の中の相対パスと、写す元（絶対パス）。
+    /// 書き出し先の中の相対パスと、コピーする元（絶対パス）。
     Copy { path: String, from: String },
 }
 
@@ -293,7 +293,7 @@ pub struct UtageExport {
     /// 設定のシート（Character・Texture・Sound・Param）。
     pub settings: Vec<UtageSheet>,
     pub files: Vec<UtageFile>,
-    /// 知らせ。
+    /// 通知。
     pub warnings: Vec<String>,
 }
 
@@ -402,7 +402,7 @@ struct Exporter<'a> {
     character_rows: Vec<Vec<String>>,
     texture_rows: Vec<Vec<String>>,
     sound_rows: Vec<Vec<String>>,
-    /// 写すファイルと、書く仮素材。
+    /// コピーするファイルと、書く仮素材。
     copies: BTreeMap<String, String>,
     pngs: BTreeMap<String, Vec<u8>>,
     warnings: Vec<String>,
@@ -655,7 +655,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// 行き止まり：知らせてから、シナリオを終える。
+    /// 行き止まり：通知してから、シナリオを終える。
     fn dead_end(&mut self, what: &str) {
         self.push(&[(TEXT, format!("（行き止まり：{what}）"))]);
         self.command("EndScenario", &[]);
@@ -700,7 +700,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあれば写し、`Voice` の列の値を返す。
+    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあればコピー、`Voice` の列の値を返す。
     fn voice(&mut self, speaker: &str, line_id: Option<&str>) -> Option<String> {
         let (Some(pattern), Some(id)) = (self.profile.voice.as_deref(), line_id) else {
             return None;
@@ -749,7 +749,7 @@ impl Exporter<'_> {
     }
 
     /// 選択肢：問いかけ文の行、`Selection` の行（`Arg1` は選択肢ごとのラベル、`Arg2` は条件、`Text` は選択肢の
-    /// 文）。選択肢のラベルでは、中身の後で行き先か続きのラベルへ飛ぶ。
+    /// 文）。選択肢のラベルでは、内容の後で行き先か続きのラベルへ飛ぶ。
     fn choice(&mut self, prompt: Option<&[IrInline]>, options: &[IrOption]) {
         if options.is_empty() {
             self.comment("選択肢の無い @選択（E106）");
@@ -972,7 +972,7 @@ impl Exporter<'_> {
             }
             Op::Raw { engine, lines, .. } => {
                 if engine.eq_ignore_ascii_case("utage") {
-                    // 1行が1つの行。欄はタブで区切る（Command、Arg1〜Arg6、WaitType、Text、PageCtrl、Voice の順）。
+                    // 1行が1つの行。列はタブで区切る（Command、Arg1〜Arg6、WaitType、Text、PageCtrl、Voice の順）。
                     for line in lines {
                         let cells: Vec<(usize, String)> =
                             line.split('\t').map(str::to_owned).enumerate().collect();
@@ -1141,7 +1141,7 @@ pub fn export_utage(
     }
     if dead_ends > 0 {
         exporter.warn(format!(
-            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで知らせてシナリオを終えるようにしました"
+            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで通知してシナリオを終えるようにしました"
         ));
     }
     // 開始のシート：開始シーン（`start_scene`、無ければ最初のシーン）へ飛ぶ。
@@ -1224,7 +1224,7 @@ pub fn export_utage(
     }
 }
 
-/// 使われている素材のラベルを決め、設定のシートの行と、写すファイルと仮素材を集める。
+/// 使われている素材のラベルを決め、設定のシートの行と、コピーするファイルと仮素材を集める。
 fn define_assets(exporter: &mut Exporter<'_>, used: &Used) {
     let data = exporter.data;
     let root = exporter.root;
@@ -1507,7 +1507,7 @@ fn settings_sheets(exporter: &mut Exporter<'_>, used: &Used) -> Vec<UtageSheet> 
 }
 
 /// 書き出す。書き出し先（`out`、無ければプロファイルの `output`）を消して作り直す。書き出し先があって、書き出した
-/// ものでなければ（印のファイルが無ければ）、消さずに誤りを返す。書き出し先を返す。
+/// ものでなければ（マーカーファイルが無ければ）、消さずに誤りを返す。書き出し先を返す。
 pub fn write_utage(
     root: &Path,
     profile: &UtageProfile,

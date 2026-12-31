@@ -1,4 +1,4 @@
-//! 自律（T3-9）：模擬のサーバー（決めた順に応答する）で、展開メモ → 本文 → 点検 → 直す → 書き込む、を確かめる。
+//! 自律（T3-9）：模擬のサーバー（決めた順に応答する）で、展開メモ → 本文 → 点検 → 直す → 書き込む、を確認する。
 //! スタブへの書き込み（人の行が変わらない）、`ai-draft`、出自、反復の上限、トークン数の上限、取り消し。
 
 use std::fs;
@@ -19,10 +19,10 @@ use scn_core::provenance::read_provenance;
 use scn_core::workspace::Workspace;
 use scn_core::{Project, analyze, load_project};
 
-/// 応答を、受け取った頼み（本文）から作る。
+/// 応答を、受け取った依頼（本文）から作る。
 type Reply = Box<dyn Fn(&str) -> String + Send>;
 
-/// 決めた順に応答する模擬の OpenAI 互換サーバー。受け取った頼み（本文）を覚える。
+/// 決めた順に応答する模擬の OpenAI 互換サーバー。受け取った依頼（本文）を覚える。
 fn serve_sequence(replies: Vec<&str>) -> (String, Arc<Mutex<Vec<String>>>) {
     serve_replies(
         replies
@@ -259,7 +259,7 @@ fn auto_drafts_and_fixes() {
     assert!(s022.issues.is_empty(), "{:?}", s022.issues);
     assert_eq!(s022.ids.len(), 2);
     assert_eq!(outcome.tokens, 7 * 110);
-    // 直しの頼みに、点検の結果（W202）が入っている。
+    // 修正の依頼に、点検の結果（W202）が入っている。
     let sent = received.lock().unwrap();
     assert_eq!(sent.len(), 7);
     assert!(
@@ -466,13 +466,13 @@ fn auto_inspects_wording() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 直しの応答が、点検のために付けた仮の行IDを残して返しても、その行を読んで書き込む（書く行IDは付け直す）。
+/// 修正の応答が、点検のために付けた仮の行IDを残して返しても、その行を読んで書き込む（書く行IDは付け直す）。
 #[test]
 fn auto_fix_reply_with_temp_ids() {
     let root = houkago_copy("temp");
     let file = "story/chapter02.scn";
     let fixed = |body: &str| {
-        // 直しの頼みの今のシーンにある、下書きの行の仮の行ID。
+        // 修正の依頼の今のシーンにある、下書きの行の仮の行ID。
         let at = body.find("謎の人「雨だね」 ^").unwrap() + "謎の人「雨だね」 ^".len();
         let id: String = body[at..]
             .chars()
@@ -510,7 +510,7 @@ fn auto_fix_reply_with_temp_ids() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 企画と設定の段（T4-6）：前段で企画書の空欄と足りない設定、章のスタブ、章の後に設定。段の後の検証を数え、
+/// 企画と設定の段階（T4-6）：前段で企画書の空欄と不足している設定、章のスタブ、章の後に設定。段階の後の検証を数え、
 /// 人の値は変えずに案にする。
 #[test]
 fn auto_with_stages() {
@@ -557,7 +557,7 @@ fn auto_with_stages() {
     let concept = &outcome.stages[0];
     assert_eq!(concept.files[0].written, ["theme"]);
     assert_eq!(concept.files[0].proposals[0].key, "tone");
-    // 段の後の検証：サンプルにもともとある、本文に無いエンディング（W701）を数える。
+    // 段階の後の検証：サンプルにもともとある、本文に無いエンディング（W701）を数える。
     assert_eq!(
         concept.issues,
         ["W701 企画書のエンディング true_end が、本文の @エンディング にありません"]
@@ -589,12 +589,12 @@ fn auto_with_stages() {
             .unwrap()
             .contains("want: 生徒を見守る")
     );
-    // 頼みの順：企画書・設定・章（3回）・設定。
+    // 依頼の順：企画書・設定・章（3回）・設定。
     let sent = received.lock().unwrap();
     assert_eq!(sent.len(), 7);
     assert!(sent[0].contains("logline"), "{}", sent[0]);
     assert!(sent[1].contains("entries"), "{}", sent[1]);
-    // 章の後の依頼の足りない設定に、章で出た話者が入っている。
+    // 章の後の依頼の不足している設定に、章で出た話者が入っている。
     assert!(sent[6].contains("「店員」"), "{}", sent[6]);
     drop(sent);
     let stage_events = h
@@ -619,7 +619,7 @@ fn auto_with_stages() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 段のタスクが無ければ、その段は行わずに続ける。取り消したら、その段の下書きは書かずに止める。
+/// 段階のタスクが無ければ、その段は行わずに続ける。取り消したら、その段の下書きは書かずに止める。
 #[test]
 fn stage_missing_and_cancel() {
     let root = houkago_copy("stage-missing");
@@ -655,7 +655,7 @@ fn stage_missing_and_cancel() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// トークン数の上限：前段で上限に達したら、次の段も章も始めない（段の終わりは知らせる）。
+/// トークン数の上限：前段で上限に達したら、次の段も章も始めない（段の終わりは通知する）。
 #[test]
 fn stage_budget() {
     let root = houkago_copy("stage-budget");

@@ -57,7 +57,7 @@ fn amayadori_common() {
     );
 }
 
-/// ZIP の形：`mimetype` が先頭で、圧縮せず、余分な欄が無い（EPUB の決まり）。
+/// ZIP の形：`mimetype` が先頭で、圧縮せず、余分な欄が無い（EPUB の仕様）。
 #[test]
 fn zip_layout() {
     let project = load_project(&sample("houkago")).unwrap();
@@ -74,7 +74,7 @@ fn zip_layout() {
         MODIFIED,
     )
     .unwrap();
-    // ローカルヘッダ：署名、版、フラグ、方式（0 = stored）…、名前の長さ、余分な欄の長さ、名前、中身。
+    // ローカルヘッダ：署名、バージョン、フラグ、方式（0 = stored）…、名前の長さ、余分な欄の長さ、名前、内容。
     assert_eq!(bytes.get(..4), Some(&b"PK\x03\x04"[..]));
     assert_eq!(bytes.get(8..10), Some(&[0u8, 0][..]), "stored");
     assert_eq!(bytes.get(26..28), Some(&[8u8, 0][..]), "名前の長さ");

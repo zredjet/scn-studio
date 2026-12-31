@@ -153,7 +153,7 @@ fn target_entry_context_deduplicates_trims_related_and_discloses_usage() {
     )
     .unwrap();
     fs::create_dir_all(dir.join("bible/entries/relationship")).unwrap();
-    // 大容量の関係性エントリを追加し、target_related が 8K 相当の予算で削られても target_entry が残ることを確かめる。
+    // 大容量の関係性エントリを追加し、target_related が 8K 相当の予算で削られても target_entry が残ることを確認する。
     fs::write(
         dir.join("bible/entries/relationship/akari_tsumugi.md"),
         format!(
@@ -162,7 +162,7 @@ fn target_entry_context_deduplicates_trims_related_and_discloses_usage() {
         ),
     )
     .unwrap();
-    // 関連キャラ（湊）を akari.related に設定して重複送信されないことも確かめる。
+    // 関連キャラ（湊）を akari.related に設定して重複送信されないことも確認する。
     fs::write(
         dir.join("bible/types/character.yaml"),
         include_str!("../templates/types/character.yaml"),
@@ -280,7 +280,7 @@ fn target_entry_context_deduplicates_trims_related_and_discloses_usage() {
     let msg = tiny.problem.expect("must overflow");
     assert!(msg.contains("対象エントリ"), "{msg}");
     assert!(!msg.contains("短いシーン"), "{msg}");
-    assert!(!msg.contains("返す分の上限 50 を減らしても"), "{msg}");
+    assert!(!msg.contains("出力トークンの上限 50 を減らしても"), "{msg}");
 
     // 4. `entry_context`（「AIに渡す内容」）に、関連組織エントリでも character_* タスクが開示される。
     let school_ctx =
@@ -558,7 +558,7 @@ fn mock_server_runs_all_five_character_deepening_tasks() {
             entry: akari.clone(),
             answers: vec![EntryAnswerItem {
                 question: "灯が一番隠したい弱みは何ですか？".to_owned(),
-                answer: "周りに期待されると断れず、裏切るのが怖い".to_owned(),
+                answer: "周りに期待されると拒否できず、裏切るのが怖い".to_owned(),
                 keys: vec!["conflict".to_owned()],
             }],
             memo: Some("少し強がりな言い回しにしたい".to_owned()),
@@ -831,7 +831,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
 
     // 5. 外部編集衝突時は無変更かつ project() も最新へリロードされる。
     let external =
-        scn_core::bible::set_field(&saved_text, "conflict", &json!("外で書き換えた")).unwrap();
+        scn_core::bible::set_field(&saved_text, "conflict", &json!("外部で書き換えた")).unwrap();
     fs::write(dir.join(akari), &external).unwrap();
     let conflict = ws
         .adopt_field_proposals(
@@ -856,7 +856,7 @@ fn adopt_field_proposals_guards_modes_noop_conflicts_and_integrity() {
             .unwrap()
             .fields
             .get("conflict"),
-        Some(&json!("外で書き換えた")),
+        Some(&json!("外部で書き換えた")),
         "conflict must reload workspace.project() to match disk"
     );
 
@@ -1081,7 +1081,7 @@ fn snapshot_entry_and_adopt_undo_roundtrip_with_provenance() {
     fs::write(dir.join(akari), &with_fence).unwrap();
     ws.reload_settings().unwrap();
 
-    // 1. 先に conflict だけ AI 出自にしておき、Undo 時に human と ai の両方が正確に復元されることを確かめる。
+    // 1. 先に conflict だけ AI 出自にしておき、Undo 時に human と ai の両方が正確に復元されることを確認する。
     let first_adopt = ws
         .adopt_field_proposals(
             akari,
@@ -1480,7 +1480,7 @@ fn tri_review_regressions_impact_scope_8k_mentions_and_strict_resolution() {
 
     let akari = "bible/entries/character/akari.md";
 
-    // 0. まずサンプルそのままの houkago で言及のみシーン s011 が必ず拾われることを検証。
+    // 0. まずサンプルそのままの houkago で言及のみシーン s011 が必ず検出されることを検証。
     let base_project = load_project(&dir).unwrap();
     let base_ir = analyze(&base_project);
     let base_sources = ai::read_sources(&dir);
@@ -1566,7 +1566,7 @@ akari「だれ？ ID話者テスト」 ^z902
         },
     ];
 
-    // 2. 逆引き検証：街灯は誤爆せず、ID話者と旧あだ名は拾われ、削除済み独自キーも保持される。
+    // 2. 逆引き検証：街灯は誤爆せず、ID話者と旧あだ名は検出され、削除済み独自キーも保持される。
     let scope = ai::compute_impact_scope(&project, &ir, &sources, akari, diffs.clone()).unwrap();
     assert!(
         !scope.scenes.iter().any(|s| s.scene == "s901"),
@@ -1610,7 +1610,7 @@ akari「だれ？ ID話者テスト」 ^z902
         "deleted custom field diff must survive normalization"
     );
 
-    // 3. 十分な予算で ID 話者の ^z902 が抜粋に入り、700文字超の後半あらすじ文も窓抜き出しされる。
+    // 3. 十分な予算で ID 話者の ^z902 が抜粋に入り、700文字超の後半あらすじ文も前後の抜き出しされる。
     let full = ai::assemble(&project, &ir, &sources, &task, None, 200_000);
     assert!(full.problem.is_none(), "{:?}", full.problem);
     let excerpts = full
@@ -1722,7 +1722,7 @@ akari「だれ？ ID話者テスト」 ^z902
             { "target_kind": "scene", "target": "s012", "line": format!("^{s010_line}"), "severity": "error", "message": "別シーン行ID" },
             // あらすじにシーン行IDが付いても Scene へ乗っ取らず unresolved: true
             { "target_kind": "synopsis", "target": "plot/akari.md（ルート：灯）", "line": &s010_line, "severity": "warning", "message": "あらすじ+行ID" },
-            // キャラに架空行IDが付いたら unresolved: true（黙って捨てない）
+            // キャラに架空行IDが付いたら unresolved: true（通知なしに捨てない）
             { "target_kind": "character", "target": "akari", "line": "absent99", "severity": "warning", "message": "キャラ+架空行ID" },
             // 型不一致：character 指定で伏線 hairpin を渡しても解決しない
             { "target_kind": "character", "target": "hairpin", "line": null, "severity": "warning", "message": "型不一致" },
@@ -2568,7 +2568,7 @@ fn tri_review_wave1_rust_regressions() {
         let secret = outside.join("secret.md");
         fs::write(
             &secret,
-            "---\nid: leak\nname: 秘密\n---\n外部ファイル中身\n",
+            "---\nid: leak\nname: 秘密\n---\n外部ファイル内容\n",
         )
         .unwrap();
         let term_dir = dir.join("bible/entries/term");
@@ -2660,7 +2660,7 @@ summary: 努力と笑顔のシーン
         "term with id 'akari' must not leak character 'akari' excerpts"
     );
 
-    // R5: 場所 `place/club.md` の `backgrounds: [屋上_夕方, 笑顔]` は立ち絵差分 `笑顔` のみの s901 を拾わない。
+    // R5: 場所 `place/club.md` の `backgrounds: [屋上_夕方, 笑顔]` は立ち絵差分 `笑顔` のみの s901 を検出しない。
     let place_scope = ai::compute_impact_scope(
         &project,
         &ir,

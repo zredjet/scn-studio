@@ -222,7 +222,7 @@ test("T6-07: role target parsing, labels, options, and execution_signature inval
   assert.ok(opts.some((o) => o.value === "role:fast"));
   assert.ok(opts.some((o) => o.value === "role:precise"));
 
-  // execution_signature 変化（考える量だけ変更）で下見が無効化される。
+  // execution_signature 変化（思考量だけ変更）で事前確認が無効化される。
   const prepared: AiPrepared = {
     digest: "d1",
     role: "precise",

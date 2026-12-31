@@ -19,10 +19,10 @@ const PROJECT_FILES: &str = include_str!("../../../docs/spec/project-files.md");
 /// `scn` コマンドの使い方の説明（T4-8、D082）。
 const GUIDE: &str = include_str!("../../../docs/guide/scn.md");
 
-/// ツールが書く説明のファイル（`scn new` が置き、`scn format-doc` が今の版で書き直す。手で直さない）。
+/// ツールが書く説明のファイル（`scn new` が置き、`scn format-doc` が今のバージョンで書き直す。手で直さない）。
 pub const GENERATED_DOCS: [&str; 2] = ["FORMAT.md", "SCN.md"];
 
-/// 作品フォルダの中に置くファイル（パスと中身）。`{{title}}` は作品名にする。
+/// 作品フォルダの中に置くファイル（パスと内容）。`{{title}}` は作品名にする。
 const TEMPLATES: [(&str, &str); 40] = [
     ("project.toml", include_str!("../templates/project.toml")),
     ("CLAUDE.md", include_str!("../templates/CLAUDE.md")),
@@ -186,14 +186,14 @@ pub fn builtin_task_templates() -> Vec<(&'static str, &'static str, &'static str
         .collect()
 }
 
-/// 設定DBの型のテンプレート（T4-9、D082）。型の名前と項目は `text`（型定義のファイルの中身）に書く。
+/// 設定DBの型のテンプレート（T4-9、D082）。型の名前と項目は `text`（型定義のファイルの内容）に書く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypeTemplate {
     /// 型IDの既定（`scn new` が置くファイルの名前）。
     pub id: &'static str,
     /// 何に使う型か（アプリのテンプレートの選択に見せる）。
     pub description: &'static str,
-    /// 型定義のファイルの中身。
+    /// 型定義のファイルの内容。
     pub text: &'static str,
     /// `scn new` が作品フォルダに置くか（置かない汎用の型は、アプリの「＋ 型」からだけ使う）。
     pub placed: bool,
@@ -252,7 +252,7 @@ pub const TYPE_TEMPLATES: [TypeTemplate; 14] = [
     },
     TypeTemplate {
         id: "foreshadow",
-        description: "伏線。仕込みのシーンと回収のシーン（回収の無い伏線は検証が知らせる）、仕込む中身と明かすこと",
+        description: "伏線。仕込みのシーンと回収のシーン（回収の無い伏線は検証が通知する）、仕込む内容と明かすこと",
         text: include_str!("../templates/types/foreshadow.yaml"),
         placed: true,
     },
@@ -270,7 +270,7 @@ pub const TYPE_TEMPLATES: [TypeTemplate; 14] = [
     },
     TypeTemplate {
         id: "culture",
-        description: "行事、祭り、風習、信仰、食など。中身、時期、場所、担う人々、物語での意味",
+        description: "行事、祭り、風習、信仰、食など。内容、時期、場所、担う人々、物語での意味",
         text: include_str!("../templates/types/culture.yaml"),
         placed: true,
     },
@@ -293,7 +293,7 @@ pub fn type_template(id: &str) -> Option<&'static TypeTemplate> {
     TYPE_TEMPLATES.iter().find(|t| t.id == id)
 }
 
-/// アプリの「＋ 型」に見せる型のテンプレート（名前と項目の名前は、テンプレートの中身を読んだもの）。
+/// アプリの「＋ 型」に見せる型のテンプレート（名前と項目の名前は、テンプレートの内容を読んだもの）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TypeTemplateRow {
     pub id: &'static str,
@@ -325,10 +325,10 @@ pub fn type_template_rows() -> Vec<TypeTemplateRow> {
         .collect()
 }
 
-/// 企画書のひな形（アプリの「企画書を作る」。`scn new` と同じ中身）。
+/// 企画書のひな形（アプリの「企画書を作る」。`scn new` と同じ内容）。
 pub const CONCEPT_TEMPLATE: &str = include_str!("../templates/concept.md");
 
-/// 中身の無いまま作るフォルダ。
+/// 内容の無いまま作るフォルダ。
 const EMPTY_DIRS: [&str; 1] = ["bible/entries/character"];
 
 /// 共通の `CLAUDE.md` のひな形を、作品名で埋めたもの。
@@ -336,7 +336,7 @@ pub fn claude_md(title: &str) -> String {
     include_str!("../templates/CLAUDE.md").replace("{{title}}", &one_line(title))
 }
 
-/// `FORMAT.md` の中身。
+/// `FORMAT.md` の内容。
 pub fn format_doc() -> String {
     let spec_body = SPEC
         .find("\n## 1. ")
@@ -351,8 +351,8 @@ pub fn format_doc() -> String {
         .trim_end();
     format!(
         "# 形式と作品フォルダの規約（FORMAT.md）\n\n\
-         このファイルは scn {version} が書いた。手で直さず、ツールの版が上がったら `scn format-doc` で書き直す。\n\
-         中身は、scn-studio の `docs/spec/scn-format-v0.md`（`.scn` の形式。1〜16節）と \
+         このファイルは scn {version} が書いた。手で直さず、ツールのバージョンが上がったら `scn format-doc` で書き直す。\n\
+         内容は、scn-studio の `docs/spec/scn-format-v0.md`（`.scn` の形式。1〜16節）と \
          `docs/spec/project-files.md`（作品フォルダの規約）。文中の `Dxxx` は scn-studio の決定記録の番号、\
          `docs/…` は scn-studio のリポジトリの文書を指す。\n\n\
          # 第1部 .scn の形式\n\n{spec_body}\n\n---\n\n{project_files}",
@@ -361,7 +361,7 @@ pub fn format_doc() -> String {
     )
 }
 
-/// `SCN.md` の中身：説明の初めの見出しを、作品フォルダのファイルの見出しと、書いた版の知らせにする。
+/// `SCN.md` の内容：説明の初めの見出しを、作品フォルダのファイルの見出しと、書いたバージョンの通知にする。
 pub fn scn_doc() -> String {
     let body = GUIDE
         .split_once('\n')
@@ -369,13 +369,13 @@ pub fn scn_doc() -> String {
         .trim_start();
     format!(
         "# scn コマンドの使い方（SCN.md）\n\n\
-         このファイルは scn {version} が書いた。手で直さず、ツールの版が上がったら `scn format-doc` で書き直す。\n\
-         中身は、scn-studio の `docs/guide/scn.md`。\n\n{body}",
+         このファイルは scn {version} が書いた。手で直さず、ツールのバージョンが上がったら `scn format-doc` で書き直す。\n\
+         内容は、scn-studio の `docs/guide/scn.md`。\n\n{body}",
         version = env!("CARGO_PKG_VERSION"),
     )
 }
 
-/// ツールが書く説明のファイルの、今の版の中身（`GENERATED_DOCS` の名前で）。
+/// ツールが書く説明のファイルの、今のバージョンの内容（`GENERATED_DOCS` の名前で）。
 fn generated_doc(name: &str) -> Option<String> {
     match name {
         "FORMAT.md" => Some(format_doc()),
@@ -445,7 +445,7 @@ pub fn create_project(dir: &Path, title: &str) -> Result<(), ProjectError> {
     Ok(())
 }
 
-/// `FORMAT.md` と `SCN.md` を、今のツールの版で書き直す。書き直したファイルの名前を返す（同じなら書かない）。
+/// `FORMAT.md` と `SCN.md` を、今のツールのバージョンで書き直す。書き直したファイルの名前を返す（同じなら書かない）。
 pub fn write_generated_docs(dir: &Path) -> Result<Vec<&'static str>, ProjectError> {
     let mut written = Vec::new();
     for name in stale_docs(dir) {
@@ -457,7 +457,7 @@ pub fn write_generated_docs(dir: &Path) -> Result<Vec<&'static str>, ProjectErro
     Ok(written)
 }
 
-/// `FORMAT.md`・`SCN.md` のうち、無いか今のツールの版と違うもの。改行の違い（Gitが `\r\n` にして取り出した
+/// `FORMAT.md`・`SCN.md` のうち、無いか今のツールのバージョンと違うもの。改行の違い（Gitが `\r\n` にして取り出した
 /// ときなど）は見ない。
 pub fn stale_docs(dir: &Path) -> Vec<&'static str> {
     GENERATED_DOCS
@@ -493,7 +493,7 @@ mod tests {
         let doc = scn_doc();
         assert!(doc.starts_with("# scn コマンドの使い方（SCN.md）\n"));
         assert!(doc.contains(env!("CARGO_PKG_VERSION")));
-        assert!(doc.contains("\n## 1. 入れ方"));
+        assert!(doc.contains("\n## 1. インストール"));
         assert!(doc.contains("\n## 12. つまずいたとき"));
         // 説明の初めの見出しは、作品フォルダのファイルの見出しに替える。
         assert!(!doc.contains("\n# scn コマンドの使い方\n"));

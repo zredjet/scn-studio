@@ -7,14 +7,14 @@
 //!   ことを結果に書く（「無い」と言う診断（W506・W507・W509）は出さない。見つけた事実（W508・W704）は出す）。
 //! - 永続（`scope: persistent`）の変数は、周回を考える：宣言の初期値から始め、エンディングに着いたときの永続の
 //!   変数の値から、もう一度始める（新しい値の組が出なくなるまで。始め方の数にも上限を置く）。周回の始め方は、
-//!   それを生んだエンディングの区間を覚え、道の例と伏線の道は前の周からつなぐ（前の周で通った仕込みも数える）。
-//! - 重くならないように：道の例はエンディングに初めて着いたときだけ作り、伏線の道は前の区間への印でたどる。
+//!   それを生んだエンディングの区間を覚え、経路の例と伏線の経路は前の周からつなぐ（前の周で通った仕込みも数える）。
+//! - 重くならないように：経路の例はエンディングに初めて着いたときだけ作り、伏線の経路は前の区間へのマークでたどる。
 //!   `@呼出` の積み重ねは64段まで（`route::MAX_CALL_DEPTH`）。
 //! - 診断：決して選べない選択肢（W506）、決して真にならない条件（W507）、選べる選択肢が1つも無くなる選択
 //!   （W508）、条件と選択肢をどう選んでも着かないシーン（W509。着いたシーンからの辺が実行されないものだけ。
 //!   その先のシーンには出さない）、仕込みを通らずに回収へ着ける伏線（W704）。
 //! - 診断ではない結果：着いたシーンと選べた選択肢の数（カバレッジ）、エンディングごとの到達条件（着いたか、
-//!   選択肢のいちばん少ない道の例、着いたときの流れに関わる変数の値）。
+//!   選択肢のいちばん少ない経路の例、着いたときの流れに関わる変数の値）。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -33,13 +33,13 @@ use crate::route::{
 const MAX_STATES: usize = 50_000;
 /// 周回の始め方（永続の変数の値の組）の数の上限。
 const MAX_STARTS: usize = 16;
-/// 道の例に書く選択肢の数の上限。
+/// 経路の例に書く選択肢の数の上限。
 const MAX_EXAMPLE: usize = 12;
 /// エンディングごとに書く、変数の値の数の上限。
 const MAX_VALUES: usize = 20;
-/// 変数ごとに書く、調べた道で出た値の数の上限（T4-24）。
+/// 変数ごとに書く、調べた経路で出た値の数の上限（T4-24）。
 const MAX_VARIABLE_VALUES: usize = 50;
-/// 道の例で、前の周回のエンディングからもう一度始めたところの印。
+/// 経路の例で、前の周回のエンディングからもう一度始めた位置のマーク。
 pub const REPLAY_MARK: &str = "〔周回〕";
 
 /// 数（全体のうち、着いた・選べた数）。
@@ -59,7 +59,7 @@ pub struct EndingReach {
     pub reached: bool,
     /// 着いた状態の数（流れに関わる変数で見分けたもの）。
     pub states: usize,
-    /// 選択肢のいちばん少ない道で選ぶ選択肢の表示文（多ければ先頭だけ）。
+    /// 選択肢のいちばん少ない経路で選ぶ選択肢の表示文（多ければ先頭だけ）。
     pub example: Vec<String>,
     /// 着いたときの、流れに関わる変数の値（変数ごとに、出た値。多ければ先頭だけ）。
     pub values: BTreeMap<String, Vec<Value>>,
@@ -67,14 +67,14 @@ pub struct EndingReach {
     pub more: Vec<String>,
 }
 
-/// 変数ごとの、調べた道で出た値（T4-24、N9。始めの値と、`@設定` で入れた値）。
+/// 変数ごとの、調べた経路で出た値（T4-24、N9。始めの値と、`@設定` で入れた値）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VariableValues {
     /// 出た値（値の順。多ければ先に出たものだけ）。
     pub values: Vec<Value>,
     /// 値が多くて、`values` に書ききれなかった。
     pub more: bool,
-    /// 流れに関わる変数か。関わらない変数は、流れに関わる変数が同じ道を1つにまとめて調べるので、まとめた道の
+    /// 流れに関わる変数か。関わらない変数は、流れに関わる変数が同じ経路を1つにまとめて調べるので、まとめた経路の
     /// 先で出る値を数えないことがある。
     pub flow: bool,
 }
@@ -84,7 +84,7 @@ pub struct VariableValues {
 pub struct Playthrough {
     /// 上限に当たらずに調べきったか。
     pub complete: bool,
-    /// 調べきれなかったわけ。
+    /// 調べきれなかった理由。
     pub limit: Option<String>,
     /// 調べた状態の数。
     pub states: usize,
@@ -93,13 +93,13 @@ pub struct Playthrough {
     pub scenes: Coverage,
     pub options: Coverage,
     pub endings: Vec<EndingReach>,
-    /// 変数ごとの、調べた道で出た値（名前の順。T4-24）。
+    /// 変数ごとの、調べた経路で出た値（名前の順。T4-24）。
     pub variables: BTreeMap<String, VariableValues>,
     /// 段階2の診断（ファイルと位置の順）。
     pub diagnostics: Vec<IrDiagnostic>,
 }
 
-/// 調べた道の1区間：状態（無ければ始まり）から、選んだ選択肢の後、次の状態（選択肢）か終わりまで。
+/// 調べた経路の1区間：状態（無ければ始まり）から、選んだ選択肢の後、次の状態（選択肢）か終わりまで。
 struct Segment<'a> {
     from: Option<usize>,
     /// 周回の始まりの区間なら、その周回を生んだ前の周のエンディングの区間。
@@ -118,7 +118,7 @@ struct Seen {
     more: bool,
 }
 
-/// 出た値を覚える（上限を超えたら、書ききれなかった印だけ）。
+/// 出た値を覚える（上限を超えたら、書ききれなかったマークだけ）。
 fn note(seen: &mut BTreeMap<String, Seen>, var: &str, value: &Value) {
     let entry = match seen.get_mut(var) {
         Some(entry) => entry,
@@ -209,7 +209,7 @@ struct Explorer<'a> {
     /// 永続の変数すべて（次の周へ持ち越す）。
     persistent_all: BTreeSet<String>,
     states: BTreeMap<Key, usize>,
-    /// 状態を最初に見つけた区間（道の例を作る）。
+    /// 状態を最初に見つけた区間（経路の例を作る）。
     found_by: Vec<usize>,
     segments: Vec<Segment<'a>>,
     /// 状態から出る区間。
@@ -237,7 +237,7 @@ struct Pending<'a> {
 }
 
 impl<'a> Explorer<'a> {
-    /// 区間の道の例（最初の始まりから、その区間で選んだ選択肢まで。周回をまたぐところに印）。
+    /// 区間の経路の例（最初の始まりから、その区間で選んだ選択肢まで。周回をまたぐところにマーク）。
     fn path(&self, segment: usize) -> Vec<String> {
         let mut labels = Vec::new();
         let mut at = Some(segment);
@@ -348,7 +348,7 @@ impl<'a> Explorer<'a> {
                         None => {
                             if self.states.len() >= MAX_STATES {
                                 self.limit = Some(format!(
-                                    "分かれ道が多すぎるので、{MAX_STATES} の状態で調べるのをやめました"
+                                    "経路の分岐が多すぎるので、{MAX_STATES} の状態で調べるのをやめました"
                                 ));
                                 return;
                             }
@@ -392,14 +392,14 @@ impl<'a> Explorer<'a> {
                 }
                 Outcome::End(EndReason::StepLimit) => {
                     self.limit = Some(
-                        "選択肢から次の選択肢までの命令が多すぎる（ループの）道があるので、調べるのをやめました"
+                        "選択肢から次の選択肢までの命令が多すぎる（ループの）経路があるので、調べるのをやめました"
                             .to_owned(),
                     );
                     return;
                 }
                 Outcome::End(EndReason::CallDepth) => {
                     self.limit = Some(format!(
-                        "呼び出し（@呼出）が {MAX_CALL_DEPTH} 段より深くなる（再帰の）道があるので、調べるのをやめました"
+                        "呼び出し（@呼出）が {MAX_CALL_DEPTH} 段より深くなる（再帰の）経路があるので、調べるのをやめました"
                     ));
                     return;
                 }
@@ -431,7 +431,7 @@ impl<'a> Explorer<'a> {
             .filter(|(k, _)| self.relevant.contains(*k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        // 道の例は、最初に着いたときだけ作る（着くたびに作ると、深い道で重くなる）。
+        // 経路の例は、最初に着いたときだけ作る（着くたびに作ると、深い経路で重くなる）。
         let first = self.endings.get(&id).is_none_or(|s| s.example.is_none());
         let example = first.then(|| self.path(segment));
         let stat = self.endings.entry(id).or_default();
@@ -483,7 +483,7 @@ impl<'a> Explorer<'a> {
         self.replay.insert(segment, index);
     }
 
-    /// 回収（`payoff`）へ、仕込み（`setup`）のどれも通らずに着ける道の例。最初の始め方から、周回も
+    /// 回収（`payoff`）へ、仕込み（`setup`）のどれも通らずに着ける経路の例。最初の始め方から、周回も
     /// たどる（前の周で通った仕込みも、通ったに数える）。
     fn bypass(&self, setups: &BTreeSet<&str>, payoff: &BTreeSet<&str>) -> Option<Vec<String>> {
         let root = self.starts.first().and_then(|s| s.root)?;
@@ -503,7 +503,7 @@ impl<'a> Explorer<'a> {
                     break;
                 }
                 if payoff.contains(scene) {
-                    // 道を組み立てる（たどった区間を戻る）。
+                    // 経路を組み立てる（たどった区間を戻る）。
                     let mut labels = Vec::new();
                     let mut at = Some(index);
                     while let Some(i) = at {
@@ -554,7 +554,7 @@ fn diag(out: &mut Vec<IrDiagnostic>, code: Code, file: &str, span: Span, message
     });
 }
 
-/// 選択肢の表示文を「」で囲む（もう「」で囲まれた台詞の形と、周回の印なら、そのまま）。
+/// 選択肢の表示文を「」で囲む（もう「」で囲まれた台詞の形と、周回のマークなら、そのまま）。
 pub fn quote(label: &str) -> String {
     if label == REPLAY_MARK || (label.starts_with('「') && label.ends_with('」')) {
         label.to_owned()
@@ -563,7 +563,7 @@ pub fn quote(label: &str) -> String {
     }
 }
 
-/// 道の例の文（選択肢の表示文を → でつなぐ）。
+/// 経路の例の文（選択肢の表示文を → でつなぐ）。
 pub fn example_text(labels: &[String]) -> String {
     if labels.is_empty() {
         return "選択肢を選ばずに".to_owned();
@@ -713,7 +713,7 @@ pub fn playthrough(project: &Project, ir: &Ir) -> Playthrough {
                 Code::W508,
                 &file,
                 stat.span,
-                "条件のせいで、選べる選択肢が1つも無くなる道があります（そこで止まります）"
+                "条件のせいで、選べる選択肢が1つも無くなる経路があります（そこで止まります）"
                     .to_owned(),
             );
         }
@@ -820,7 +820,7 @@ pub fn playthrough(project: &Project, ir: &Ir) -> Playthrough {
                 &entry.path,
                 span,
                 format!(
-                    "伏線 {} の回収（{}）に、仕込み（{}）を通らずに着く道があります（{}）",
+                    "伏線 {} の回収（{}）に、仕込み（{}）を通らずに着く経路があります（{}）",
                     entry.id,
                     payoff.iter().copied().collect::<Vec<_>>().join("・"),
                     setups.iter().copied().collect::<Vec<_>>().join("・"),

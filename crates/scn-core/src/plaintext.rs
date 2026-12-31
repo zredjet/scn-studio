@@ -57,7 +57,7 @@ fn inline_text(text: &[IrInline]) -> String {
     out
 }
 
-/// 通読の本文を、プレーンテキストにする。`label` は道の名前（見出しに書く）。
+/// 通読の本文を、プレーンテキストにする。`label` は経路の名前（見出しに書く）。
 pub fn plain_text(project: &Project, reading: &Reading, label: &str, notes: bool) -> String {
     plain_text_with_translations(project, reading, label, notes, None)
 }
@@ -176,7 +176,7 @@ pub fn safe_text_stem(label: &str) -> String {
     }
 }
 
-/// プレーンテキストを作品フォルダの `export/text/<道の名前>.txt` に書く。書いたパスを返す。
+/// プレーンテキストを作品フォルダの `export/text/<経路の名前>.txt` に書く。書いたパスを返す。
 pub fn write_plain_text(root: &Path, label: &str, text: &str) -> Result<PathBuf, ProjectError> {
     let relative = format!("{TEXT_DIR}/{}.txt", safe_text_stem(label));
     let path = root.join(&relative);

@@ -31,7 +31,7 @@ pub(crate) fn proposal_files(state: State<'_, AppState>) -> Result<Response, Str
     json_response(&to_json(&ai::read_proposal_files(&root), "提案")?)
 }
 
-/// 提案を今の本文（保存していない本文も）と照らす：ファイル、シーン、今の文、採用できるか、差分。
+/// 提案を今の本文（保存していない本文も）と照合する：ファイル、シーン、今の文、採用できるか、差分。
 #[tauri::command(async)]
 pub(crate) fn view_proposals(
     proposals: Vec<ai::Proposal>,
@@ -51,13 +51,13 @@ pub(crate) fn view_proposals(
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
             .join()
-            .map_err(|_| "提案の照らし合わせが途中で止まりました".to_owned())
+            .map_err(|_| "提案の照合が途中で止まりました".to_owned())
     })?;
     json_response(&to_json(&views, "提案")?)
 }
 
 /// 提案を採用する（人の操作。T3-8）：`text` を今の本文にして、採用できる行だけを置き換えて保存し、採用した行の
-/// 出自を `ai` として書き足す。`disk` はフロントが知っているディスクの中身（外部の変更を見分ける）。
+/// 出自を `ai` として書き足す。`disk` はフロントが知っているディスクの内容（外部の変更を見分ける）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn adopt_proposals(
@@ -141,7 +141,7 @@ pub(crate) fn adopt_proposals(
 }
 
 /// 生成の下書きをスタブのシーンに書き込む（T3-9）：`text` を今の本文にして、本文の行を差し込み、`ai-draft` にして
-/// 保存し、差し込んだ行の出自を `ai` として書き足す。`disk` はフロントが知っているディスクの中身。
+/// 保存し、差し込んだ行の出自を `ai` として書き足す。`disk` はフロントが知っているディスクの内容。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_ai_draft(
@@ -485,7 +485,7 @@ pub(crate) fn write_ai_skeleton(
         let generator = generator.get_or_insert_with(LineIdGenerator::new);
         workspace.write_skeleton(&file, &scenes, route, &task, &model, generator)
     };
-    // 新しい章に書けなかったら（断った・入出力の誤り）、作った章を消す。
+    // 新しい章に書けなかったら（拒否した・入出力の誤り）、作った章を消す。
     if created && !written.as_ref().is_ok_and(|w| w.written.saved.is_some()) {
         let _ = workspace.delete_chapter(&file);
     }
@@ -723,9 +723,9 @@ pub(crate) fn restore_scene_summary_cache(
 }
 
 /// 章のシーンの要約をまとめて作り直す（同期。T3-10）：要約のキャッシュが無いか、本文が変わったシーンを本文の順に、
-/// シーン要約のタスク（`task`）で要約してキャッシュに入れる。シーンごとに `ai-summarize-progress` で知らせる。
-/// クラウドの接続先では、`confirmed_cloud`（人が送る中身を確かめた実行条件 `Connection::execution_signature`）に
-/// 一致するトークンが要る（確かめた後に接続先・モデル・考える量・トークン上限が変わっていれば断る。T4-1・D104）。
+/// シーン要約のタスク（`task`）で要約してキャッシュに入れる。シーンごとに `ai-summarize-progress` で通知する。
+/// クラウドの接続先では、`confirmed_cloud`（人が送信内容を確認した実行条件 `Connection::execution_signature`）に
+/// 一致するトークンが要る（確認した後に接続先・モデル・思考量・トークン上限が変わっていれば拒否する。T4-1・D104）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_summarize(
@@ -764,7 +764,7 @@ pub(crate) async fn ai_summarize(
         let expected_sig = conn.execution_signature();
         if conn.cloud && conn.confirm_before_send && !confirmed_cloud.contains(&expected_sig) {
             return Err(format!(
-                "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                "{} はクラウド（{}）へ送ります。送信内容を確認してから実行します",
                 definition.name, conn.name
             ));
         }
@@ -824,7 +824,7 @@ pub(crate) async fn ai_summarize(
                         && !confirmed_cloud.contains(&cur_conn.execution_signature())
                     {
                         stopped = Some(format!(
-                            "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                            "実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確認してからやり直します",
                             cur_conn.name,
                             cur_conn.model_label()
                         ));
@@ -832,7 +832,7 @@ pub(crate) async fn ai_summarize(
                     }
                     if cur_conn.execution_signature() != expected_sig {
                         stopped = Some(format!(
-                            "実行の途中で接続先・実行条件が変わりました（{} · {}）。設定を確かめてからやり直します",
+                            "実行の途中で接続先・実行条件が変わりました（{} · {}）。設定を確認してからやり直します",
                             cur_conn.name,
                             cur_conn.model_label()
                         ));

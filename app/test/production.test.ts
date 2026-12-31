@@ -216,7 +216,7 @@ test("CRLF 本文でもカーソル行解析とシーンコメント収集の行
       .length,
   );
 
-  // シーン2の範囲のコメントも CRLF で正確に拾われる。
+  // シーン2の範囲のコメントも CRLF で正確に検出される。
   const scene2: SceneSummary = {
     id: "s020",
     title: "scene2",

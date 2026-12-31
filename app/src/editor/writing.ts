@@ -46,17 +46,17 @@ export const sceneTitles = Facet.define<
 /** 変換が終わったので、飾りを作り直す。 */
 export const refreshWriting = StateEffect.define<null>();
 
-/** 文字の並び（チップや札の中身）。`className` があれば、その部分を包む。 */
+/** 文字の並び（チップやラベルの内容）。`className` があれば、その部分を包む。 */
 interface Part {
   readonly text: string;
   readonly className?: string;
 }
 
-/** チップ、札、文中の命令など、文字を並べるだけの部品。 */
+/** チップ、ラベル、文中の命令など、文字を並べるだけの部品。 */
 export class TagWidget extends WidgetType {
   readonly className: string;
   readonly parts: readonly Part[];
-  /** シーンへ移る札なら、そのシーンID（Mod-クリックで移る。navigate.ts）。 */
+  /** シーンへ移るラベルなら、そのシーンID（Mod-クリックで移る。navigate.ts）。 */
   readonly sceneRef: string | null;
 
   constructor(
@@ -189,7 +189,7 @@ function directiveName(state: EditorState, node: SyntaxNode): string {
   return name === null ? "" : state.sliceDoc(name.from, name.to).trim();
 }
 
-/** 行の中身の終わり（行IDと行末の空白を除く）。 */
+/** 行の内容の終わり（行IDと行末の空白を除く）。 */
 function contentEnd(state: EditorState, tree: Tree, line: Line): number {
   const id = lineIdOf(tree, line);
   const end = id?.from ?? line.to;
@@ -318,7 +318,7 @@ function directiveChip(
   );
 }
 
-/** ジャンプの札（`→ s014 題名`）。 */
+/** ジャンプのラベル（`→ s014 題名`）。 */
 function jumpTag(state: EditorState, ref: string): Decoration {
   const title = state.facet(sceneTitles).get(ref);
   const parts: Part[] = [{ text: `→ ${ref}` }];
@@ -376,7 +376,7 @@ export function writingDecorations(
 }
 
 /**
- * 1行の飾り。ブロックの入れ子（`stack`）を、この行の分だけ進める。`out` が null なら、入れ子を数えるだけ
+ * 1行の飾り。ブロックの入れ子（`stack`）を、この行の文字数だけ進める。`out` が null なら、入れ子を数えるだけ
  * （見えている範囲より前の行）。
  */
 function decorateLine(
@@ -726,8 +726,8 @@ const writingPlugin = ViewPlugin.fromClass(
 );
 
 /**
- * 執筆表示の見た目（docs/ui/mockups/02-editor.html）。テストで中身を確かめるので、書き出す。
- * 行の種類ごとの指定は `&.cm-writing` を付けて詳細度をそろえ、後に書いたものが勝つようにする。
+ * 執筆表示の見た目（docs/ui/mockups/02-editor.html）。テストで内容を確認するので、書き出す。
+ * 行の種類ごとの指定は `&.cm-writing` を付けて詳細度をそろえ、後に書いたものが優先されるようにする。
  * 行には margin を付けない（CodeMirror が行の高さを測るときにずれるため）。余白は padding で付ける。
  * 行の背景は、選択の色（行の後ろに描かれる）が透けるよう少し薄める。
  */

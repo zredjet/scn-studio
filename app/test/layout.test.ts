@@ -1,4 +1,4 @@
-// 骨格のテスト（T4-17、D086）：幅の決まりと右の欄の開け閉め（U06）、ステータスバーの中身（U05・U08）。
+// 骨格のテスト（T4-17、D086）：幅のルールと右パネルの開け閉め（U06）、ステータスバーの内容（U05・U08）。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -45,7 +45,7 @@ import {
 
 const open: PanelState = { closed: new Set(), drawer: false };
 
-test("狭い窓の境は 1280（それより狭いと狭い窓）", () => {
+test("狭いウィンドウの境は 1280（それより狭いと狭いウィンドウ）", () => {
   assert.equal(NARROW_WIDTH, 1280);
   assert.equal(isNarrow(1279), true);
   assert.equal(isNarrow(1280), false);
@@ -53,7 +53,7 @@ test("狭い窓の境は 1280（それより狭いと狭い窓）", () => {
   assert.equal(isNarrow(1024), true);
 });
 
-test("広い窓：右の欄は並べて出し、開け閉めを画面ごとに覚える", () => {
+test("広いウィンドウ：右パネルは並べて出し、開け閉めを画面ごとに覚える", () => {
   assert.equal(panelMode("text", false, open), "docked");
   const closedText = togglePanel(open, "text", false);
   assert.equal(panelMode("text", false, closedText), "hidden");
@@ -63,7 +63,7 @@ test("広い窓：右の欄は並べて出し、開け閉めを画面ごとに�
     panelMode("text", false, togglePanel(closedText, "text", false)),
     "docked",
   );
-  // 右の欄の無い画面（環境設定・2 カラム統合ワークベンチの AI 実行）では、ボタンを押しても何も変えない。
+  // 右パネルの無い画面（環境設定・2 カラム統合ワークベンチの AI 実行）では、ボタンを押しても何も変えない。
   assert.equal(togglePanel(open, "preferences", false), open);
   assert.equal(togglePanel(open, "ai", false), open);
   assert.equal(panelMode("check", false, open), "docked");
@@ -71,21 +71,21 @@ test("広い窓：右の欄は並べて出し、開け閉めを画面ごとに�
   assert.equal(panelMode("ai", false, open), "hidden");
 });
 
-test("狭い窓：閉じて始め、開くと重ねる。重ねた欄は覚えない", () => {
+test("狭いウィンドウ：閉じて始め、開くと重ねる。重ねた欄は覚えない", () => {
   assert.equal(panelMode("text", true, open), "hidden");
   const drawer = togglePanel(open, "text", true);
   assert.equal(panelMode("text", true, drawer), "drawer");
-  // 狭い窓の開け閉めは、広い窓で覚えた「閉じた画面」を変えない。
+  // 狭いウィンドウの開け閉めは、広いウィンドウで覚えた「閉じた画面」を変えない。
   assert.deepEqual([...drawer.closed], []);
   assert.equal(panelMode("text", true, closeDrawer(drawer)), "hidden");
   assert.equal(closeDrawer(open), open);
 });
 
-test("窓の幅が変わったとき：狭くなったら重ねた欄を閉じ、広げたら今の画面の右の欄を出す", () => {
+test("ウィンドウの幅が変わったとき：狭くなったら重ねた欄を閉じ、広げたら今の画面の右パネルを出す", () => {
   const drawer = togglePanel(open, "flow", true);
   // 広い → 広い、狭い → 狭いは変えない。
   assert.equal(resized(drawer, "flow", true, true), drawer);
-  // 広い窓で閉じていた画面も、狭い窓から広げたら出す。ほかの画面の覚えは残す。
+  // 広いウィンドウで閉じていた画面も、狭いウィンドウから広げたら出す。ほかの画面の状態は残す。
   const closed: PanelState = {
     closed: new Set(["flow", "bible"]),
     drawer: false,
@@ -97,7 +97,7 @@ test("窓の幅が変わったとき：狭くなったら重ねた欄を閉じ�
   assert.equal(narrowed.drawer, false);
 });
 
-test("覚えた「閉じている画面」を読む（右の欄のある画面だけ、壊れていれば無し）", () => {
+test("覚えた「閉じている画面」を読む（右パネルのある画面だけ、壊れていれば無し）", () => {
   assert.deepEqual([...parseClosedPanels(null)], []);
   assert.deepEqual([...parseClosedPanels("not json")], []);
   assert.deepEqual([...parseClosedPanels('{"text":true}')], []);
@@ -132,7 +132,7 @@ test("保存の様子：できなかった・保存中・保存していない�
   );
 });
 
-test("ステータスバーの左：本文（表示モード・シーンと字数・章の字数・道）", () => {
+test("ステータスバーの左：本文（表示モード・シーンと字数・章の字数・経路）", () => {
   const items = textStatus({
     mode: "writing",
     scene: { id: "s012", title: "放課後の屋上", chars: "161字" },
@@ -183,7 +183,7 @@ test("行と列は1から数え、列は文字で数える（サロゲートペ�
   assert.deepEqual(lineColumn(text, 999), { line: 3, column: 1 });
 });
 
-test("ステータスバーの左：画面ごとの中身（U05）", () => {
+test("ステータスバーの左：画面ごとの内容（U05）", () => {
   const texts = (items: readonly { text: string }[]) =>
     items.map((i) => i.text);
   assert.deepEqual(
@@ -292,7 +292,7 @@ test("ステータスバーの左：画面ごとの中身（U05）", () => {
     ),
     ["プレビュー", "縦書き · 共通", "1 / 2ページ", "40字×16行"],
   );
-  // 道が無い・まだ読んでいない（ページが無い）とき。
+  // 経路が無い・まだ読んでいない（ページが無い）とき。
   assert.deepEqual(
     texts(
       verticalStatus({
@@ -307,7 +307,7 @@ test("ステータスバーの左：画面ごとの中身（U05）", () => {
   );
 });
 
-test("右の欄を出す（出力の画面でカードを選んだとき）", () => {
+test("右パネルを出す（出力の画面でカードを選んだとき）", () => {
   const closed: PanelState = { closed: new Set(["export"]), drawer: false };
   assert.equal(
     panelMode("export", false, showPanel(closed, "export", false)),
@@ -343,12 +343,12 @@ test("右パネルの幅の上限・クランプ・プリセット（T5-03）", 
   assert.equal(activePreset(700, 1440, "bible", false), "wide");
   assert.equal(activePreset(430, 1440, "bible", false), null);
 
-  // AI フォーカス時は左一覧が消えるので、対象 40% : AI 60% になる（狭い窓でも有効）。
+  // AI フォーカス時は左一覧が消えるので、対象 40% : AI 60% になる（狭いウィンドウでも有効）。
   assert.equal(aiFocusDefaultWidth(1440, "bible"), 826);
   assert.equal(aiFocusDefaultWidth(1024, "bible"), 576);
 });
 
-test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭い窓でも2ペイン、右パネル閉じで同時解除", () => {
+test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭いウィンドウでも2ペイン、右パネル閉じで同時解除", () => {
   assert.deepEqual([...AI_FOCUS_SCREENS].sort(), [
     "bible",
     "concept",
@@ -359,7 +359,7 @@ test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭
   assert.equal(toggleAiFocus(open, "variables"), open);
   assert.equal(toggleAiFocus(open, "preferences"), open);
 
-  // 対象画面では、狭い窓・閉じた状態からでも docked（2 ペイン）に入る。
+  // 対象画面では、狭いウィンドウ・閉じた状態からでも docked（2 ペイン）に入る。
   const closedBible: PanelState = {
     closed: new Set(["bible"]),
     drawer: true,
@@ -369,7 +369,7 @@ test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭
   assert.equal(focused.drawer, false);
   assert.equal(panelMode("bible", false, focused), "docked");
   assert.equal(panelMode("bible", true, focused), "docked");
-  // 窓リサイズ中も AI フォーカスは維持する。
+  // ウィンドウリサイズ中も AI フォーカスは維持する。
   assert.equal(resized(focused, "bible", false, true), focused);
   // 終了すると元の開閉状態に戻る。
   const exited = exitAiFocus(focused);
@@ -392,7 +392,7 @@ test("AI フォーカスモードの遷移（D097）：4画面のみ有効、狭
   assert.equal(panelMode("bible", true, narrowClosedFromFocus), "hidden");
 });
 
-test("画面ごとの右パネル幅の永続化パース：不正値・範囲外・非対象画面を弾く", () => {
+test("画面ごとの右パネル幅の永続化パース：不正値・範囲外・非対象画面を除外する", () => {
   assert.deepEqual(parsePanelWidths(null), {});
   assert.deepEqual(parsePanelWidths("bad"), {});
   assert.deepEqual(parsePanelWidths("[300]"), {});

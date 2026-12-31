@@ -3,7 +3,7 @@ source: crates/scn-core/tests/ai_context.rs
 assertion_line: 158
 expression: dump(&assembled)
 ---
-タスク draft_chapter、シーン なし、文脈の長さ 200000、上限 195904、見積もり 2452
+タスク draft_chapter、シーン なし、コンテキスト長 200000、上限 195904、見積もり 2452
 節 concept（企画書）379
 節 style（文体）542
 節 chapter_summaries（章の要約）411

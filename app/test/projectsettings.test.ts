@@ -1,4 +1,4 @@
-// 環境設定の「この作品」の頁（T4-25、N6）：欄の値から project.toml の直し方を決める。
+// 環境設定の「この作品」のページ（T4-25、N6）：欄の値から project.toml の修正方法を決める。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

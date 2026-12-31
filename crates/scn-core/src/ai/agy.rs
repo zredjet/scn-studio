@@ -13,7 +13,7 @@
 //!   を送る（コマンドライン長の上限を避け、指示と依頼をまとめて渡す）。
 //! - 構造化出力：有効時は `--json-schema <ファイル>` を渡し、最終結果の `result.structured_output` を優先して採る。
 //! - モデル一覧：`agy models` の標準出力（`<model-id>\t<display-name>`）から取得できる。
-//! - 返す分の上限（`max_tokens`）と温度は CLI に渡せないため渡さない。
+//! - 出力トークンの上限（`max_tokens`）と温度は CLI に渡せないため渡さない。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
         AiError::Connect(
             match conn.cli.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
                 Some(path) => format!(
-                    "AGY の CLI（{path}）が見つかりません。環境設定で CLI の場所を確かめます"
+                    "AGY の CLI（{path}）が見つかりません。環境設定で CLI の場所を確認します"
                 ),
                 None => "AGY の CLI（agy）が見つかりません。インストールするか、環境設定で CLI の場所を書きます"
                     .to_owned(),
@@ -56,7 +56,7 @@ fn cli_of(conn: &Connection) -> Result<PathBuf, AiError> {
     })
 }
 
-/// CLI の版（`agy --version`）。
+/// CLI のバージョン（`agy --version`）。
 pub fn cli_version(cli: &Path, timeout: Duration) -> Result<String, AiError> {
     run_version(cli, Via::Agy, LABEL, timeout)
 }
@@ -212,7 +212,7 @@ pub fn stdin_payload(request: &ChatRequest) -> String {
     line
 }
 
-/// 送る中身の見せ方（クラウドへ送る前の確かめ）。
+/// 送信内容の見せ方（クラウドへ送る前の確認）。
 pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
     let cli = conn.cli.as_deref().unwrap_or(CLI_NAME);
     let schema_placeholder = (conn.structured_output && request.schema.is_some())
@@ -222,7 +222,7 @@ pub fn preview(conn: &Connection, request: &ChatRequest) -> String {
         .map(|a| preview_arg(a))
         .collect();
     format!(
-        "{cli} {}\n（AGY の CLI のログインで、CLI に設定された行き先へ送ります。送ることの許可は {} のもの。指示は標準入力（stream-json）へまとめて渡します。max_tokens・温度は渡しません。仕様上ツール一覧・MCP・個人設定・会話履歴の完全遮断フラグはなく、空フォルダ・--sandbox・--disable-slash-commands・承認必須モード（request-review 検証付き）で隔離します）\n\n【標準入力】\n{}",
+        "{cli} {}\n（AGY の CLI のログインで、CLI に設定されたエンドポイントへ送ります。送ることの許可は {} のもの。指示は標準入力（stream-json）へまとめて渡します。max_tokens・温度は渡しません。仕様上ツール一覧・MCP・個人設定・会話履歴の完全遮断フラグはなく、空フォルダ・--sandbox・--disable-slash-commands・承認必須モード（request-review 検証付き）で隔離します）\n\n【標準入力】\n{}",
         args.join(" "),
         conn.endpoint,
         combined_prompt(request)
@@ -397,7 +397,7 @@ impl Stream {
                 ))
             } else if is_unknown_flag(detail) {
                 AiError::Server(format!(
-                    "AGY の CLI が知らない引数がありました。CLI を新しくします（agy update）：{detail}"
+                    "AGY の CLI が知らない引数がありました。CLI を更新します（agy update）：{detail}"
                 ))
             } else {
                 login_or_server(format!("AGY の CLI が止まりました（{status}）：{detail}"))
@@ -510,9 +510,9 @@ fn format_agy_error(conn: &Connection, schema_sent: bool, message: String) -> Ai
     let mut text = format!("AGY が誤りを返しました：{message}");
     let lower = message.to_ascii_lowercase();
     if schema_sent && lower.contains("schema") {
-        text.push_str("。環境設定で、この接続先の「構造化出力」を切ります");
+        text.push_str("。環境設定で、この接続先の「構造化出力」をオフにします");
     } else if conn.effort.is_some() && lower.contains("effort") {
-        text.push_str("。環境設定で、この接続先の「考える量」を既定にします");
+        text.push_str("。環境設定で、この接続先の「思考量」を既定にします");
     }
     login_or_server(text)
 }

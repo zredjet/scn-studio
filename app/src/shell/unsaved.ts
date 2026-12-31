@@ -1,4 +1,4 @@
-// 保存していない変更の確認（見本 12-overlays.html の 3、T4-20）：OS の確認をやめ、3択のダイアログ（保存しない・
+// 保存していない変更の確認（モック 12-overlays.html の 3、T4-20）：OS の確認をやめ、3択のダイアログ（保存しない・
 // キャンセル・保存する）にする。何を並べ、保存できるかの判断。React と DOM に依存させない（テストする）。
 
 /** 選んだ答え。 */
@@ -13,7 +13,7 @@ export const DRAFT_LABEL: Readonly<Record<DraftScreen, string>> = {
   concept: "企画のソース表示",
 };
 
-/** 聞く中身。 */
+/** 聞く内容。 */
 export interface UnsavedAsk {
   readonly title: string;
   readonly message: string;
@@ -23,7 +23,7 @@ export interface UnsavedAsk {
   readonly drafts: readonly string[];
   /** 「保存する」を出すか（本文だけのとき。ソース表示の書きかけは、その画面で保存する）。 */
   readonly canSave: boolean;
-  /** 「保存する」を出さないわけ（出すなら null）。 */
+  /** 「保存する」を出さない理由（出すなら null）。 */
   readonly note: string | null;
 }
 

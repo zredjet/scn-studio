@@ -44,7 +44,7 @@ pub fn default_role_for_task(task: &AiTask) -> ModelRole {
         | ("impact_fix_scene", TaskOutput::Diff)
         | ("finding_fix_scene", TaskOutput::Diff) => ModelRole::Precise,
 
-        // 執筆（本文下書き・続き・掛け合い・あらすじ・ネタ出し・案出し・箱の案・分岐案・企画/設定下書き）
+        // 執筆（本文下書き・続き・掛け合い・あらすじ・ネタ出し・案出し・カード案・分岐案・企画/設定下書き）
         ("draft_stub", TaskOutput::Draft)
         | ("draft_chapter", TaskOutput::Draft)
         | ("continue_scene", TaskOutput::ContinuationCandidates)
@@ -109,7 +109,7 @@ fn connection_ready_state(conn: &Connection, keys: Option<&dyn KeyStore>) -> Res
 }
 
 /// 設定済みでそのまま呼び出せる接続先の名前を集める（自動フォールバックの判定に使う。D093）。
-/// `keys` が `Some` のときは、キーが必須の接続先（Anthropic の API）でキーチェーンにキーがあるかも確かめる。
+/// `keys` が `Some` のときは、キーが必須の接続先（Anthropic の API）でキーチェーンにキーがあるかも確認する。
 pub fn ready_connections_excluding(
     project_decls: &[AiConnectionDecl],
     broken: &[String],
@@ -545,7 +545,7 @@ pub fn task_connection_resolved(
     (detailed.connection, detailed.source)
 }
 
-/// タスクに使う接続先の名前と、どこで決めたか（設定のみを見る版。キーチェーンの有無は調べない。T4-1、D093、T6-07）。
+/// タスクに使う接続先の名前と、どこで決めたか（設定のみを見るバージョン。キーチェーンの有無は調べない。T4-1、D093、T6-07）。
 pub fn task_connection_name(
     decls: &[AiConnectionDecl],
     machine: &MachineSettings,
@@ -584,7 +584,7 @@ pub fn task_connection_name(
     }
 }
 
-/// タスクに使う接続先（設定のみを見る版。キーチェーンの有無は調べない。アプリ実行は [`task_connection_for`] を使う）。
+/// タスクに使う接続先（設定のみを見るバージョン。キーチェーンの有無は調べない。アプリ実行は [`task_connection_for`] を使う）。
 pub fn task_connection(
     decls: &[AiConnectionDecl],
     machine: &MachineSettings,

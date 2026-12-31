@@ -1,5 +1,5 @@
 //! AIタスクの定義（`ai/*.yaml`。T3-6、D067）：形を読み、誤りは設定ファイルの診断（E802）にして続ける。
-//! 接続先の名前（`model`）と `checks` の名前は、使うときに確かめる。
+//! 接続先の名前（`model`）と `checks` の名前は、使うときに確認する。
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
@@ -65,7 +65,7 @@ pub enum TaskOutput {
     IdeaCandidates,
     /// あらすじ（生成の段階は空いていれば書き、あれば案。提案の段階はいつも案。T4-37）。
     Plot,
-    /// プロットの箱の案（題名と要約。提案の段階。溝ならスタブとして足し、カードなら要約の案。T4-38）。
+    /// プロットのカード案（題名と要約。提案の段階。挿入位置ならスタブとして足し、カードなら要約の案。T4-38）。
     #[serde(rename = "plot_candidates")]
     PlotCandidates,
     /// 設定DBエントリの項目群の複数案（提案の段階。T4-39、D095）。
@@ -168,8 +168,8 @@ pub enum ContextItem {
     Concept,
     /// あらすじ（`plot/*.md`）：対象のルート（無ければ今のシーンのルート）のもの。どちらも無ければすべて（T4-36）。
     Plot,
-    /// プロットの並び（コアが計算する。ルートの列ごとの箱の並び・状態・字数・出口と数、伏線の仕込みと回収の位置、
-    /// 案を出す位置の印。対象のルートがあればその列だけ。T4-38）。
+    /// プロットの並び（コアが計算する。ルートの列ごとのカードの並び・状態・字数・出口と数、伏線の仕込みと回収の位置、
+    /// 案を出す位置のマーク。対象のルートがあればその列だけ。T4-38）。
     PlotOrder,
     /// 文体（`style.md`）。
     Style,
@@ -186,7 +186,7 @@ pub enum ContextItem {
     Ideas,
     /// 設定DBの型と項目（T4-5）。
     Types,
-    /// 足りない設定と、空いている項目のあるエントリ（T4-5。コアが求める）。
+    /// 不足している設定と、空いている項目のあるエントリ（T4-5。コアが求める）。
     MissingEntries,
     /// 対象の設定DBエントリ全文・型の定義・直接関連エントリ（削らない保護節。T4-39、D095）。
     TargetEntry,
@@ -262,7 +262,7 @@ pub enum DiffScope {
 pub struct AiTask {
     /// ファイル名から拡張子を除いたもの（出自の記録の `task`、`checks` が指す名前）。
     pub id: String,
-    /// プロジェクトの根からの相対パス。
+    /// プロジェクトのフォルダからの相対パス。
     pub path: String,
     /// 表示の名前（`name`。無ければ `id`）。
     pub name: String,
@@ -287,7 +287,7 @@ pub struct AiTask {
     /// `Some(None)` は `route` の無いシーンの列。
     #[serde(skip)]
     pub target_route: Option<Option<String>>,
-    /// 案を出す位置（プロットの箱の案。定義のファイルには書かない。文脈の `plot_order` が印を付ける。T4-38）。
+    /// 案を出す位置（プロットのカード案。定義のファイルには書かない。文脈の `plot_order` がマークを付ける。T4-38）。
     #[serde(skip)]
     pub target_at: Option<super::plot::PlotAt>,
     /// 対象の設定DBエントリ（キャラ深掘りAIなど。定義のファイルには書かない。文脈の `target_entry` が使う。T4-39）。
@@ -367,7 +367,7 @@ pub fn effective_tasks_for(project: &crate::Project) -> Vec<AiTask> {
     effective_tasks_excluding(&project.ai_tasks, &project.broken_ai_tasks)
 }
 
-/// 読んだ定義と、誤り（キーの名前と、知らせる文）。
+/// 読んだ定義と、誤り（キーの名前と、通知する文）。
 pub fn parse_task(id: &str, path: &str, root: &Value) -> (AiTask, Vec<(&'static str, String)>) {
     let mut problems: Vec<(&'static str, String)> = Vec::new();
     let text = |key: &'static str, problems: &mut Vec<(&'static str, String)>| match root.get(key) {

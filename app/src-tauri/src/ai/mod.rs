@@ -66,8 +66,8 @@ pub(super) fn ensure_known_connection(
     Ok(())
 }
 
-/// 今の作品フォルダ（組み込みの `local`・`cloud` を含む）の接続先の行き先か（キーと制限は、その行き先にだけ書く）。
-/// `model` を入れる前でもキー保存や制限の切替ができるよう `resolve_for_models` で確かめる（D093）。
+/// 今の作品フォルダ（組み込みの `local`・`cloud` を含む）の接続先のエンドポイントか（キーと制限は、そのエンドポイントにだけ書く）。
+/// `model` を入れる前でもキー保存や制限の切替ができるよう `resolve_for_models` で確認する（D093）。
 pub(super) fn known_endpoint(
     state: &AppState,
     app: &AppHandle,
@@ -81,7 +81,9 @@ pub(super) fn known_endpoint(
     if known {
         Ok(())
     } else {
-        Err(format!("接続先の行き先「{endpoint}」が見つかりません"))
+        Err(format!(
+            "接続先のエンドポイント「{endpoint}」が見つかりません"
+        ))
     }
 }
 
@@ -94,7 +96,7 @@ pub(super) fn try_update_ai_settings(
     let path = ai_settings_file(app)?;
     let (mut machine, problem) = ai::read_machine_settings(&path);
     if let Some(problem) = problem {
-        // 読めないファイルを、既定の値で黙って上書きしない。
+        // 読めないファイルを、既定の値で通知なしに上書きしない。
         return Err(format!(
             "{problem}。書き換えません（直すか消してから、もう一度行います）"
         ));
@@ -135,7 +137,7 @@ pub(crate) fn should_record_run_error(err: &ai::RunError) -> bool {
     )
 }
 
-/// 走る回の取り消しの旗を登録する（外れるときに消す）。始まる前に届いた取り消しも拾う。
+/// 走る回の取り消しの旗を登録する（外れるときに消す）。始まる前に届いた取り消しも検出する。
 /// 同一ウィンドウ内での重複 `run` ID 登録は拒否し、キャンセル取り違えを防ぐ（T6-09、D104）。
 pub(crate) fn register_ai_run<'a>(
     state: &'a AppState,

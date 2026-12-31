@@ -71,7 +71,7 @@ fn edges(root: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// ジャンプ：シーンの最後の中身の行の後ろに `-> 行き先` を足す。ほかの行は変わらない。
+/// ジャンプ：シーンの最後の内容の行の後ろに `-> 行き先` を足す。ほかの行は変わらない。
 #[test]
 fn add_jump() {
     let root = copy_sample("houkago", "jump");
@@ -209,7 +209,7 @@ fn add_stub_and_dirty() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 書き込む行の見せ方（T4-20）：足す前に、足すときと同じ中身と行番号を返し、書かない。足せないときは同じ誤り。
+/// 書き込む行の見せ方（T4-20）：足す前に、足すときと同じ内容と行番号を返し、書かない。足せないときは同じ誤り。
 #[test]
 fn write_previews() {
     let story = "## a #s1\n　a。 ^aaaa\n## b #s2\n　b。 ^bbbb\n";
@@ -245,7 +245,7 @@ fn write_previews() {
     assert_eq!(ws.project().files[0].text, story);
     let written = ws.add_edge(&edge).unwrap();
     assert_eq!(written.text.lines().nth(jump.line - 1), Some("-> s2"));
-    // 足せないもの（使われているID、保存していない変更のある章）は、足すときと同じに断る。
+    // 足せないもの（使われているID、保存していない変更のある章）は、足すときと同じに拒否する。
     assert!(
         ws.stub_preview("story/a.scn", "s1", "題", None, None, &StubPlace::End)
             .is_err()
@@ -345,7 +345,7 @@ fn before(scene: &str) -> StubPlace {
     }
 }
 
-/// プロット表示の溝（T4-34）：前のカードの直後・先頭のカードの直前・章の末尾に、見出しとメタ情報（要約と
+/// プロット表示の挿入位置（T4-34）：前のカードの直後・先頭のカードの直前・章の末尾に、見出しとメタ情報（要約と
 /// ルート）を書く。ほかの行は1バイトも変えず、見せた行が見せた場所に入る。
 #[test]
 fn add_stub_at_places() {
@@ -359,7 +359,7 @@ fn add_stub_at_places() {
     .unwrap();
     let mut ws = Workspace::open(&root).unwrap();
 
-    // カード s1 の後ろ：s1 の塊（次の見出しの手前の空行まで）の後ろに、次の見出しと空行で分けて書く。
+    // カード s1 の後ろ：s1 のブロック（次の見出しの手前の空行まで）の後ろに、次の見出しと空行で分けて書く。
     let place = after("s1");
     let preview = ws
         .stub_preview(
@@ -440,7 +440,7 @@ fn add_stub_at_places() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 溝から書けないとき：位置のシーンが無い・別の章にある、ルートが1行の値でない。改行は章にそろえる。
+/// 挿入位置から書けないとき：位置のシーンが無い・別の章にある、ルートが1行の値でない。改行は章にそろえる。
 #[test]
 fn stub_place_refusals_and_crlf() {
     let story = "## a #s1\r\n　a。 ^aaaa\r\n## b #s2\r\n　b。 ^bbbb\r\n";
@@ -590,7 +590,7 @@ fn edit_scene_card_refusals() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// サンプルの写しで、題名と要約を直しても、その2行のほかは章も作品のほかのファイルも変わらない。
+/// サンプルのコピーで、題名と要約を直しても、その2行のほかは章も作品のほかのファイルも変わらない。
 #[test]
 fn edit_scene_card_keeps_sample() {
     let root = copy_sample("houkago", "card-sample");
@@ -601,7 +601,7 @@ fn edit_scene_card_keeps_sample() {
         .edit_scene_card(
             file,
             "s012",
-            Some("放課後の屋上（直し）"),
+            Some("放課後の屋上（修正）"),
             Some("灯が転校を打ち明ける"),
         )
         .unwrap();
@@ -615,7 +615,7 @@ fn edit_scene_card_keeps_sample() {
         .map(|(a, b)| (*a, *b))
         .collect();
     assert_eq!(changed.len(), 2, "{changed:?}");
-    assert!(changed[0].1.starts_with("## 放課後の屋上（直し） #s012"));
+    assert!(changed[0].1.starts_with("## 放課後の屋上（修正） #s012"));
     assert!(changed[1].1.starts_with("summary: 灯が転校を打ち明ける"));
     assert_eq!(fs::read_to_string(root.join(file)).unwrap(), written.text);
     let _ = fs::remove_dir_all(&root);
@@ -664,7 +664,7 @@ fn chapter(ws: &Workspace, file: &str) -> String {
         .clone()
 }
 
-/// 辺の一覧（並べ替えても変わらないことを確かめる）。
+/// 辺の一覧（並べ替えても変わらないことを確認する）。
 fn edge_set(ws: &Workspace) -> Vec<(String, String, String)> {
     let mut list: Vec<(String, String, String)> = analyze(ws.project())
         .edges
@@ -681,7 +681,7 @@ fn edge_set(ws: &Workspace) -> Vec<(String, String, String)> {
     list
 }
 
-/// 章の中で動かす：シーンの塊（見出しから次の見出しの手前まで）を、行IDも本文もそのまま移す。暗黙に次へ
+/// 章の中で動かす：シーンのブロック（見出しから次の見出しの手前まで）を、行IDも本文もそのまま移す。暗黙に次へ
 /// 進まない（D017）ので、辺は変わらない。見せた行が見せた場所に入る。
 #[test]
 fn move_scene_within_chapter() {
@@ -791,9 +791,9 @@ fn move_scene_across_chapters_with_route() {
     );
     assert_eq!(chapter(&ws, "story/b.scn"), "## c #s3\r\n　c。 ^cccc\r\n");
 
-    // 取り消し：動かした後のままなら、前の中身に戻す。
+    // 取り消し：動かした後のままなら、前の内容に戻す。
     let back = ws.restore_files(&done.changes).unwrap_err();
-    // 後でもう一度動かしたので、最初の動かしは戻せない。
+    // 後でもう一度動かしたので、最初の移動は戻せない。
     assert!(back.to_string().contains("戻せません"), "{back}");
     let _ = fs::remove_dir_all(&root);
 }
@@ -837,7 +837,7 @@ fn move_scene_refusals() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// スタブを消す（サンプルの写し）：メモに残し（保留、題名と要約と元の行）、入ってくる辺を見せ、ジャンプは
+/// スタブを消す（サンプルのコピー）：メモに残し（保留、題名と要約と元の行）、入ってくる辺を見せ、ジャンプは
 /// 消さない（E501 になる）。フロー図の位置を除き、取り消すと章もメモも元に戻る。
 #[test]
 fn delete_stub_keeps_memo_and_restores() {
@@ -873,7 +873,7 @@ fn delete_stub_keeps_memo_and_restores() {
     let text = fs::read_to_string(root.join(file)).unwrap();
     assert!(!text.contains("#s014"));
     assert!(text.contains("  -> s014"), "ジャンプは消さない");
-    // 前の行は1バイトも変えない（消したのは末尾の塊と、その前の区切りの空行だけ）。
+    // 前の行は1バイトも変えない（消したのは末尾のブロックと、その前の区切りの空行だけ）。
     assert!(original.starts_with(text.trim_end_matches('\n')));
     let memo = fs::read_to_string(root.join(&memo_file)).unwrap();
     assert!(memo.contains("status: 保留"), "{memo}");
@@ -950,7 +950,7 @@ fn delete_and_restore_refusals() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 誤り（E）を持つシーンも、章をまたいで動かせる（誤りは塊と一緒に移るだけで、増えない。壊れたまま書ける）。
+/// 誤り（E）を持つシーンも、章をまたいで動かせる（誤りはブロックと一緒に移るだけで、増えない。壊れたまま書ける）。
 #[test]
 fn move_scene_with_errors_across_chapters() {
     let story = "## a #s1\n　a。 ^aaaa\n\n## b #s2\n-> s99\n";
@@ -973,7 +973,7 @@ fn move_scene_with_errors_across_chapters() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// `start_scene` の無い作品では、最初のシーンが開始シーンになるので、それを変える動かしは断る。
+/// `start_scene` の無い作品では、最初のシーンが開始シーンになるので、それを変える動かしは拒否する。
 #[test]
 fn move_scene_keeps_the_start_scene() {
     let story = "## a #s1\n　a。 ^aaaa\n-> s2\n\n## b #s2\n　b。 ^bbbb\n";
@@ -990,7 +990,7 @@ fn move_scene_keeps_the_start_scene() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 消すのに失敗したら（章が外で変わった）、メモも残さない。開始シーンのスタブを消すときは知らせる。
+/// 消すのに失敗したら（章が外部で変わった）、メモも残さない。開始シーンのスタブを消すときは通知する。
 #[test]
 fn delete_stub_failure_leaves_no_memo() {
     let story = "## a #s1\n-> s2\n\n## b #s2\n-> s1\n";
@@ -998,7 +998,11 @@ fn delete_stub_failure_leaves_no_memo() {
     let mut ws = Workspace::open(&root).unwrap();
     assert!(ws.delete_stub_preview("s1", false).unwrap().start);
     assert!(!ws.delete_stub_preview("s2", false).unwrap().start);
-    fs::write(root.join("story/a.scn"), format!("{story}// 外で足した\n")).unwrap();
+    fs::write(
+        root.join("story/a.scn"),
+        format!("{story}// 外部で足した\n"),
+    )
+    .unwrap();
     assert!(ws.delete_stub("s2", true).is_err());
     assert!(
         !root.join("ideas").exists() || fs::read_dir(root.join("ideas")).unwrap().next().is_none(),

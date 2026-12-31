@@ -1,5 +1,5 @@
 // ステータスバー（docs/ui/decisions-v1.md の U05・U08、T4-17）：左は画面ごとの情報（各画面が `useScreenStatus` で
-// 出す。本文は App が出す）、真ん中は知らせ、右は全画面で共通の保存の様子・問題の数（押すと検証）・形式。
+// 出す。本文は App が出す）、中央は通知、右は全画面で共通の保存の様子・問題の数（押すと検証）・形式。
 // 本文の行と列は、カーソルが動くたびに App を描き直さないよう、小さなストア（`cursorStore`）から描く。
 
 import {
@@ -26,7 +26,7 @@ export const StatusContext = createContext<
   (screen: Screen, items: StatusItems) => void
 >(() => {});
 
-/** 画面の情報をステータスバーの左に出す（中身が変わったときだけ渡す）。 */
+/** 画面の情報をステータスバーの左に出す（内容が変わったときだけ渡す）。 */
 export function useScreenStatus(screen: Screen, items: StatusItems): void {
   const publish = useContext(StatusContext);
   const key = JSON.stringify(items);
@@ -110,7 +110,7 @@ export function StatusBar({
 }: Props) {
   const left: ReactNode[] = items.map((item, i) => (
     <span
-      // 中身は画面ごとに決まった並びなので、順番で見分ける。
+      // 内容は画面ごとに決まった並びなので、順番で見分ける。
       // biome-ignore lint/suspicious/noArrayIndexKey: 並びは画面ごとに決まっている
       key={i}
       className={[

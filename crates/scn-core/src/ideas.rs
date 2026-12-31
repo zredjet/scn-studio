@@ -1,9 +1,9 @@
-//! アイデアメモ（`ideas/*.md`、T2-6、D057）：メモの読み方、昇格先の解決、昇格と新しいメモの中身。
+//! アイデアメモ（`ideas/*.md`、T2-6、D057）：メモの読み方、昇格先の解決、昇格と新しいメモの内容。
 //!
 //! - メモは `ideas/` の直下の `.md`（ファイル名の順。隠しファイルと下のフォルダは読まない）。
 //! - フロントマターの `status`（未整理・採用・保留・没）、`tags`、`promoted_to`（`scene/<シーンID>` か
-//!   `<型ID>/<エントリのID>`）。`status` が無ければ未整理。知らない値も未整理として扱い、知らせる。
-//! - 書き換え（項目、本文、昇格）は `workspace` が受け持つ。ここでは書く中身だけを作る。
+//!   `<型ID>/<エントリのID>`）。`status` が無ければ未整理。知らない値も未整理として扱い、通知する。
+//! - 書き換え（項目、本文、昇格）は `workspace` が担当する。ここでは書く内容だけを作る。
 
 use std::fs;
 use std::path::Path;
@@ -57,7 +57,7 @@ pub enum IdeaTarget {
 pub struct Idea {
     /// 作品フォルダからのパス（`ideas/…`）。
     pub file: String,
-    /// ファイルの中身（書き換えのときに「知っている中身」として渡す）。UTF-8で読めなければ `None`。
+    /// ファイルの内容（書き換えのときに「知っている内容」として渡す）。UTF-8で読めなければ `None`。
     pub text: Option<String>,
     /// 状態（`STATUSES` のどれか）。
     pub status: String,
@@ -66,7 +66,7 @@ pub struct Idea {
     pub target: Option<IdeaTarget>,
     /// フロントマターの後ろの本文。
     pub body: String,
-    /// 読み方の知らせ（読めないフロントマター、知らない状態など）。
+    /// 読み方の通知（読めないフロントマター、知らない状態など）。
     pub problems: Vec<String>,
 }
 
@@ -81,7 +81,7 @@ pub enum Promotion {
         name: String,
     },
     /// 章（`story/` の下の `*.scn`）にスタブのシーンを足す（要約はメモの最初の行）。書く位置は既定で章の末尾。
-    /// プロット表示の未配置から溝へ置くときは、その位置と列のルート（T4-36）。
+    /// プロット表示の未配置から挿入位置へ置くときは、その位置と列のルート（T4-36）。
     Scene {
         file: String,
         id: String,
@@ -103,7 +103,7 @@ impl Promotion {
     }
 }
 
-/// `ideas/` の直下の `.md`（ファイル名の順）と、その中身（UTF-8で読めなければ `None`）。
+/// `ideas/` の直下の `.md`（ファイル名の順）と、その内容（UTF-8で読めなければ `None`）。
 pub fn idea_files(root: &Path) -> Vec<(String, Option<String>)> {
     let dir = root.join(IDEAS_DIR);
     if crate::project::ensure_inside_root(root, &dir).is_err() {
@@ -266,7 +266,7 @@ pub fn summary_line(body: &str) -> Option<String> {
 }
 
 /// 章の末尾に足すスタブのシーン（見出しと、要約だけのメタ情報）。前の行と空行で分ける。`text` は今の章の
-/// 中身で、改行は章の改行にそろえる。
+/// 内容で、改行は章の改行にそろえる。
 pub fn stub_scene(text: &str, title: &str, id: &str, summary: Option<&str>) -> String {
     crate::flowedit::stub_text(text, text.len(), title, id, summary, None, None)
 }
@@ -284,7 +284,7 @@ pub fn new_idea_file(root: &Path) -> String {
     }
 }
 
-/// 新しいメモの中身：`status: 未整理` と、タグ（あれば）と、本文（終わりに改行）。
+/// 新しいメモの内容：`status: 未整理` と、タグ（あれば）と、本文（終わりに改行）。
 pub fn new_idea_text(body: &str, tags: &[String]) -> Result<String, EditError> {
     let mut text = format!("---\nstatus: {UNSORTED}\n---\n");
     if !tags.is_empty() {

@@ -139,7 +139,7 @@ pub struct RelationEdge {
     pub scenes: Vec<RelationSceneRef>,
 }
 
-/// 参照先が欠けている関係・参照エントリの知らせ。
+/// 参照先が欠けている関係・参照エントリの通知。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RelationWarning {
     pub entry_id: String,
@@ -147,7 +147,7 @@ pub struct RelationWarning {
     pub message: String,
 }
 
-/// 拡張子と先頭 16 バイトのマジックヘッダの両方でラスター画像（PNG/JPEG/GIF/WebP/AVIF）であることを確かめる。
+/// 拡張子と先頭 16 バイトのマジックヘッダの両方でラスター画像（PNG/JPEG/GIF/WebP/AVIF）であることを確認する。
 fn is_verified_raster_image(path: &str) -> bool {
     let ext = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some(ext)

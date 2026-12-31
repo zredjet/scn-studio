@@ -1,10 +1,10 @@
 // フロー図のノードと辺を組み立てる（T1-9、D048）。xyflow に渡す前の、テストできる部分。
 //
-// - シーンの粒度：シーンをノードにし、ルート（メタ情報の `route`）ごとの帯で囲む（章とルートは入れ子に
+// - シーンの粒度：シーンをノードにし、ルート（メタ情報の `route`）ごとのレーンで囲む（章とルートは入れ子に
 //   ならないので、章はノードの中に書かない。章はファイルの一覧と、章の粒度で見る）。
 // - 章・ルートの粒度：まとまりをノードにし、まとまりの外へ出る辺だけをつなぐ（コアの `graph`）。
 // - 位置は、保存した位置（`layout.json`）を先に使い、無いノードだけ自動で置く。自動の配置は、開始の
-//   ノードから辺をたどった深さを横に、深さの中の順を縦に並べる（シーンの粒度では、ルートの帯ごとに縦へ積む）。
+//   ノードから辺をたどった深さを横に、深さの中の順を縦に並べる（シーンの粒度では、ルートのレーンごとに縦へ積む）。
 
 import { prettyExpr } from "../core/expr.ts";
 import type {
@@ -26,16 +26,16 @@ const GROUP_WIDTH = 200;
 const COLUMN_GAP = 48;
 const ROW = 84;
 /**
- * 条件と選択肢の札を出すときの段の間（T3-1、H3）。札は行き先のノードの手前に置くので、札（`.flow-edge-label`
+ * 条件と選択肢のラベルを出すときの段の間（T3-1、H3）。ラベルは行き先のノードの手前に置くので、ラベル（`.flow-edge-label`
  * の最大の幅）と、出元のそばの辺の縦の線が入るだけ空ける。
  */
 const LABEL_COLUMN_GAP = 176;
 
-/** 段の間（札を出すときは広げる）。 */
+/** 段の間（ラベルを出すときは広げる）。 */
 function columnGap(options: FlowOptions): number {
   return options.showConditions ? LABEL_COLUMN_GAP : COLUMN_GAP;
 }
-/** 帯の見出しの高さと、帯の内側の余白。 */
+/** レーンの見出しの高さと、レーンの内側の余白。 */
 const BAND_HEADER = 36;
 const BAND_PAD = 16;
 const BAND_GAP = 24;
@@ -48,7 +48,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   "ai-draft": "AI下書き",
 };
 
-/** ルートの無いシーンのまとまりの名前（帯と、ルートの粒度のノード）。 */
+/** ルートの無いシーンのまとまりの名前（レーンと、ルートの粒度のノード）。 */
 export const NO_ROUTE = "ルート未設定";
 
 export interface FlowNode {
@@ -58,7 +58,7 @@ export interface FlowNode {
   readonly y: number;
   readonly width: number;
   readonly height: number;
-  /** 位置を保存するときのキー（帯と無いシーンは保存しない）。 */
+  /** 位置を保存するときのキー（レーンと無いシーンは保存しない）。 */
   readonly key: string | null;
   readonly data: FlowNodeData;
 }
@@ -72,7 +72,7 @@ export interface FlowNodeData {
   readonly foot: string;
   readonly stub: boolean;
   readonly aiDraft: boolean;
-  /** シーンの状態の印（シーンのノードだけ。T4-18）。 */
+  /** シーンの状態のマーク（シーンのノードだけ。T4-18）。 */
   readonly mark?: SceneMark;
   readonly start: boolean;
   readonly ending: boolean;
@@ -85,7 +85,7 @@ export interface FlowEdge {
   readonly target: string;
   readonly label: string | null;
   /**
-   * 札の置き場所の順（同じ行き先に入る札の中で、0 から。札が無ければ 0）。行き先の手前で、線の上・下・上…と
+   * ラベルの置き場所の順（同じ行き先に入るラベルの中で、0 から。ラベルが無ければ 0）。行き先の手前で、線の上・下・上…と
    * 振り分けて重ねない（T3-1、H3）。
    */
   readonly labelSlot: number;
@@ -99,7 +99,7 @@ export interface FlowOptions {
   readonly selected: string | null;
   /** ルートで絞る（null ならすべて）。 */
   readonly route: string | null;
-  /** 条件と選択肢の札を出すか。 */
+  /** 条件と選択肢のラベルを出すか。 */
   readonly showConditions: boolean;
 }
 
@@ -157,7 +157,7 @@ export function rankOrder(
   return result;
 }
 
-/** 辺の札（条件と選択肢）。 */
+/** 辺のラベル（条件と選択肢）。 */
 export function edgeLabel(edge: GraphEdge): string | null {
   const cond = edge.cond_text === null ? null : prettyExpr(edge.cond_text);
   let text: string | null;
@@ -239,7 +239,7 @@ export interface GraphViewport {
   readonly zoom: number;
 }
 
-/** フロー図の座標の箱。 */
+/** フロー図の座標の矩形。 */
 export interface GraphBox {
   readonly x: number;
   readonly y: number;
@@ -249,7 +249,7 @@ export interface GraphBox {
 
 /**
  * 開いたときの表示（T4-13、U6）。全体を収めた表示 `fit` の縮尺が `zoom` より小さければ（節の文字が読めない）、
- * `zoom` の縮尺で、図の左端を窓の左に、開始のノード（無ければ図の上端）を縦の真ん中に置く表示を返す。
+ * `zoom` の縮尺で、図の左端をウィンドウの左に、開始のノード（無ければ図の上端）を縦の中央に置く表示を返す。
  * 収めた表示で読めるなら null（そのまま）。
  */
 export function readableViewport(
@@ -269,7 +269,7 @@ export function readableViewport(
   return { x, y, zoom };
 }
 
-/** シーンの粒度：シーンのノード、ルートの帯、無いシーンの仮のノード、辺。 */
+/** シーンの粒度：シーンのノード、ルートのレーン、無いシーンの仮のノード、辺。 */
 function sceneFlow(
   graph: SceneGraphData,
   summary: Summary,
@@ -308,7 +308,7 @@ function sceneFlow(
     groups.filter((g) => g.endings.length > 0).map((g) => g.id),
   );
 
-  // ルートの帯ごとに、自動の配置を縦へ積む。
+  // ルートのレーンごとに、自動の配置を縦へ積む。
   const bands: string[] = [];
   for (const g of groups) {
     const route = g.route ?? NO_ROUTE;
@@ -360,7 +360,7 @@ function sceneFlow(
     });
   }
 
-  // 帯は、中のノードを囲む（人が動かしたノードにもついていく）。
+  // レーンは、中のノードを囲む（人が動かしたノードにもついていく）。
   const bandOf = new Map(groups.map((g) => [g.id ?? "", g.route ?? NO_ROUTE]));
   const bandNodes: FlowNode[] = bands.map((band) => {
     const members = nodes.filter((n) => bandOf.get(n.id) === band);
@@ -545,7 +545,7 @@ export function buildFlow(
   return { nodes: flow.nodes, edges: withLabelSlots(flow.edges) };
 }
 
-/** 同じ行き先に入る札に、置き場所の順を振る（辺の順に 0、1、2…）。 */
+/** 同じ行き先に入るラベルに、置き場所の順を振る（辺の順に 0、1、2…）。 */
 export function withLabelSlots(edges: readonly FlowEdge[]): FlowEdge[] {
   const counts = new Map<string, number>();
   return edges.map((e) => {
@@ -557,8 +557,8 @@ export function withLabelSlots(edges: readonly FlowEdge[]): FlowEdge[] {
 }
 
 /**
- * 札の置き場所（行き先のノードの手前、線からの上下）。順 0 は線の上、1 は線の下、2 はその上…。戻り値は、行き先の
- * 点からの縦のずれ（札の下の端か上の端）と、札をどちら側に寄せるか。
+ * ラベルの置き場所（行き先のノードの手前、線からの上下）。順 0 は線の上、1 は線の下、2 はその上…。戻り値は、行き先の
+ * 点からの縦のずれ（ラベルの下の端か上の端）と、ラベルをどちら側に寄せるか。
  */
 export function labelPlacement(slot: number): {
   readonly above: boolean;
@@ -569,7 +569,7 @@ export function labelPlacement(slot: number): {
   return { above, shift: above ? -(LABEL_GAP + step) : LABEL_GAP + step };
 }
 
-/** 札と線の間、重ねた札の間。 */
+/** ラベルと線の間、重ねたラベルの間。 */
 const LABEL_GAP = 3;
 const LABEL_STEP = 20;
 

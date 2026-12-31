@@ -117,7 +117,7 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
     [buffers, saved, setCurrentFile, setProject, showSummary],
   );
 
-  /** F2：カーソルのところの名前を変える画面を開く。先に今の本文をコアへ送る（T2-8）。 */
+  /** F2：カーソル位置の名前を変える画面を開く。先に今の本文をコアへ送る（T2-8）。 */
   const onRename = useCallback(
     async (file: string, offset: number, text: string) => {
       try {
@@ -149,13 +149,13 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
       const symbol = renaming;
       if (symbol === null) return null;
       try {
-        // 外部の変更とぶつかっている章（選ぶ前）を書き換えると、まだ選んでいない外の変更が消えるので断る。
+        // 外部の変更と競合している章（選ぶ前）を書き換えると、まだ選んでいない外部の変更が消えるので拒否する。
         const preview = await renamePreview(symbol.target, next);
         const blocked = preview.story.filter((f) =>
           latest.current.conflicts.has(f),
         );
         if (blocked.length > 0)
-          return `${blocked.join("、")} は外部の変更とぶつかっています。選んでから名前を変えてください`;
+          return `${blocked.join("、")} は外部の変更と競合しています。選んでから名前を変えてください`;
         const result = await applyRename(symbol.target, next);
         const written = new Set(result.edit.story.map((c) => c.file));
         setDirty((set) => withoutFiles(set, written));
@@ -263,7 +263,7 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
         );
         setLayoutVersion((n) => n + 1);
         if (latest.current.currentFile === file) {
-          // 表示に要る分は、新しいファイル名で作る（`showSummary` は今のファイル名で作るため）。
+          // 表示に必要なデータは、新しいファイル名で作る（`showSummary` は今のファイル名で作るため）。
           latest.current.currentFile = to;
           setCurrentFile(to);
         }
@@ -289,7 +289,7 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
     ],
   );
 
-  /** 章を消す（確かめてから。T2-8）。 */
+  /** 章を消す（確認してから。T2-8）。 */
   const onDeleteChapter = useCallback(
     async (file: string) => {
       const scenes =

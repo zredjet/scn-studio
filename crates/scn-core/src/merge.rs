@@ -1,18 +1,18 @@
-//! 外部の変更とのマージ（T2-7、D058）：3方向のマージ（元＝読み込んだときの中身、自分、外）。
+//! 外部の変更とのマージ（T2-7、D058）：3方向のマージ（元＝読み込んだときの内容、自分、外部）。
 //!
-//! - 行を対応させる：`.scn` では、行IDのある行は行IDで、無い行は中身で（[`merge_scn`]）。設定ファイルのテキストは
-//!   中身だけで（[`merge_text`]）。対応は Myers の差分（`similar`）で求める。行IDで対応した行は、中身が変わって
-//!   いても同じ行として扱う（直した行と、隣の行の変更がぶつからない）。
-//! - 元から見た自分の変更と外の変更（元の行の範囲を、新しい行に置き換える）を並べ、元の範囲が重なるもの（と、
-//!   同じところへの行の追加どうし）を「ぶつかり」にする。隣り合うだけの変更は両方を取り込む。両方が同じに
-//!   変えたものは、ぶつからない。
-//! - ファイルの終わりの改行の有無は、行と別に3方向で決める（終わりの行の後ろに行を足しても、ぶつからない）。
-//! - ぶつかりは、選ぶまで両方を残す：`.scn` では自分の行を残し、外の行は `// ` を付けたコメントにして印で囲む
-//!   （行IDが2つにならず、解析も壊れない）。設定ファイルのテキストは `<<<<<<<` の印で囲む。
-//! - 片方が行IDのある行を動かし（消して別のところに足し）、もう片方がその行を直していれば、動かした先に直した
-//!   中身を置く（元の位置ではぶつけない）。それでも結果に、自分にも外にも無いほど同じ行IDが並べば（両方が動かした、
+//! - 行を対応させる：`.scn` では、行IDのある行は行IDで、無い行は内容で（[`merge_scn`]）。設定ファイルのテキストは
+//!   内容だけで（[`merge_text`]）。対応は Myers の差分（`similar`）で求める。行IDで対応した行は、内容が変わって
+//!   いても同じ行として扱う（直した行と、隣の行の変更が競合しない）。
+//! - 元から見た自分の変更と外部の変更（元の行の範囲を、新しい行に置き換える）を並べ、元の範囲が重なるもの（と、
+//!   同じ箇所への行の追加どうし）を「競合」にする。隣り合うだけの変更は両方を取り込む。両方が同じに
+//!   変えたものは、競合しない。
+//! - ファイルの終わりの改行の有無は、行と別に3方向で決める（終わりの行の後ろに行を足しても、競合しない）。
+//! - 競合は、選ぶまで両方を残す：`.scn` では自分の行を残し、外部の行は `// ` を付けたコメントにしてマーカーで囲む
+//!   （行IDが2つにならず、解析も壊れない）。設定ファイルのテキストは `<<<<<<<` のマーカーで囲む。
+//! - 片方が行IDのある行を動かし（消して別の位置に足し）、もう片方がその行を直していれば、動かした先に直した
+//!   内容を置く（元の位置ではぶつけない）。それでも結果に、自分にも外部にも無いほど同じ行IDが並べば（両方が動かした、
 //!   動かして直したなど）、後のものをコメントにする。行IDが2つにならないため（設計の原則5）。
-//! - 行IDは書き換えない（設計の原則5）。結果の行は、元・自分・外のどれかの行そのもの（と印のコメント）。
+//! - 行IDは書き換えない（設計の原則5）。結果の行は、元・自分・外部のどれかの行そのもの（とマーカーのコメント）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,15 +23,15 @@ use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 use crate::line::{Piece, RawLineId, is_indent, split_line_id};
 
-/// ぶつかりの選び方。
+/// 競合の選び方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Choice {
     /// 自分の変更。
     Mine,
-    /// 外の変更。
+    /// 外部の変更。
     Theirs,
-    /// 両方（自分の行を残し、外の行は印を付けて残す）。
+    /// 両方（自分の行を残し、外部の行はマークを付けて残す）。
     Both,
 }
 
@@ -41,7 +41,7 @@ pub enum Choice {
 pub enum Hunk {
     /// まとまった部分（変わらない行と、片方か両方の変更を取り込んだ行）。
     Merged { text: String },
-    /// ぶつかり：元・自分・外のその部分。
+    /// 競合：元・自分・外部のその部分。
     Conflict {
         base: String,
         mine: String,
@@ -56,25 +56,25 @@ const DIFF_DEADLINE: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Merge {
     pub hunks: Vec<Hunk>,
-    /// ぶつかりの数。
+    /// 競合の数。
     pub conflicts: usize,
-    /// 入力（元・自分・外）の見分け。画面に見せたマージと、当てるときのマージが同じ入力かを照らす。
+    /// 入力（元・自分・外部）の見分け。画面に見せたマージと、適用するときのマージが同じ入力かを照合する。
     pub token: String,
-    /// 行IDごとの、結果に並べてよい数（自分と外の多いほう）。超えたものはコメントにする。
+    /// 行IDごとの、結果に並べてよい数（自分と外部の多いほう）。超えたものはコメントにする。
     #[serde(skip)]
     id_limits: BTreeMap<String, usize>,
     /// 終わりの改行を取り除くか（マージした結果のファイルが、終わりに改行の無い形か）。
     #[serde(skip)]
     strip_final_newline: bool,
-    /// 印のコメントに使う改行。
+    /// マーカーのコメントに使う改行。
     #[serde(skip)]
     newline: &'static str,
-    /// `.scn` か（両方を選んだときの印が、コメントか `<<<<<<<` か）。
+    /// `.scn` か（両方を選んだときのマークが、コメントか `<<<<<<<` か）。
     #[serde(skip)]
     scn: bool,
 }
 
-/// 1行（改行を含む中身と、改行を除いた中身）。終わりの改行の無い最後の行には、改行を補ってある。
+/// 1行（改行を含む内容と、改行を除いた内容）。終わりの改行の無い最後の行には、改行を補ってある。
 #[derive(Debug, Clone)]
 struct Line<'a> {
     text: std::borrow::Cow<'a, str>,
@@ -119,7 +119,7 @@ fn split(text: &str) -> (Vec<Line<'_>>, bool, &'static str) {
     (lines, missing, newline)
 }
 
-/// 行の見分け：`ids` なら、コメントでない行の行ID（形の正しいもの）。無ければ改行を除いた中身。
+/// 行の見分け：`ids` なら、コメントでない行の行ID（形の正しいもの）。無ければ改行を除いた内容。
 fn key<'a>(line: &Line<'a>, ids: bool) -> Key<'a> {
     if ids && !line.body.trim_start_matches(is_indent).starts_with("//") {
         let trimmed = line.body.trim_end_matches(is_indent);
@@ -130,7 +130,7 @@ fn key<'a>(line: &Line<'a>, ids: bool) -> Key<'a> {
     Key::Text(line.body)
 }
 
-/// 自分か外の、ある行。
+/// 自分か外部の、ある行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LineRef {
     mine: bool,
@@ -152,7 +152,7 @@ struct SideDiff {
     matched: Vec<Option<usize>>,
 }
 
-/// 元と片方の差分から、変更を作る。行IDで対応した行の中身が変わっていれば、その1行の変更にする。
+/// 元と片方の差分から、変更を作る。行IDで対応した行の内容が変わっていれば、その1行の変更にする。
 fn changes(
     base: &[Line<'_>],
     base_keys: &[Key<'_>],
@@ -236,7 +236,7 @@ fn changes(
     }
 }
 
-/// 行の移動：`mover` が行IDのある行を（中身を変えずに）別のところへ動かし、`other` がその行を直していれば、
+/// 行の移動：`mover` が行IDのある行を（内容を変えずに）別の位置へ動かし、`other` がその行を直していれば、
 /// `other` の直した行を元の位置から外し、動かした先の行を `other` の直した行にする（元の位置ではぶつけない）。
 /// `other_mine` は `other` が自分の側か。
 fn follow_moves(
@@ -326,7 +326,7 @@ impl Builder {
     }
 
     fn conflict(&mut self, base: &str, mine: &str, theirs: &str) {
-        // 隣り合うぶつかりは1つにまとめる。
+        // 隣り合う競合は1つにまとめる。
         if let Some(Hunk::Conflict {
             base: b,
             mine: m,
@@ -347,7 +347,7 @@ impl Builder {
     }
 }
 
-/// 元の範囲 `start..end` に、片方の変更を当てた行。
+/// 元の範囲 `start..end` に、片方の変更を適用した行。
 fn version(
     base: &[Line<'_>],
     mine: &[Line<'_>],
@@ -376,7 +376,7 @@ fn version(
     out
 }
 
-/// 改行を除いた中身の並び（改行の違いだけなら、同じとみなす）。
+/// 改行を除いた内容の並び（改行の違いだけなら、同じとみなす）。
 fn bodies(text: &str) -> Vec<&str> {
     text.lines().collect()
 }
@@ -415,7 +415,7 @@ fn merge3(base: &str, mine: &str, theirs: &str, ids: bool) -> Merge {
     }
     let mut all = mine_diff.changes;
     all.extend(theirs_diff.changes);
-    // 元の位置の順。同じところなら、行の追加（範囲の空のもの）を先に、自分を先に。
+    // 元の位置の順。同じ箇所なら、行の追加（範囲の空のもの）を先に、自分を先に。
     all.sort_by_key(|c| (c.start, c.end, !c.mine));
 
     let mut builder = Builder {
@@ -432,7 +432,7 @@ fn merge3(base: &str, mine: &str, theirs: &str, ids: bool) -> Merge {
         let mut members: Vec<&Change> = vec![first];
         i += 1;
         while let Some(c) = all.get(i) {
-            // 元の範囲が重なる、または同じところに行を足す。
+            // 元の範囲が重なる、または同じ箇所に行を足す。
             let insertion_clash = c.start == c.end
                 && members
                     .iter()
@@ -484,7 +484,7 @@ fn merge3(base: &str, mine: &str, theirs: &str, ids: bool) -> Merge {
     } else {
         mine_missing
     };
-    // 結果に並べてよい行IDの数（自分と外の多いほう。元から重なっていたものは、そのまま残す）。
+    // 結果に並べてよい行IDの数（自分と外部の多いほう。元から重なっていたものは、そのまま残す）。
     let mut id_limits: BTreeMap<String, usize> = BTreeMap::new();
     if ids {
         for keys in [&mine_keys, &theirs_keys] {
@@ -514,18 +514,18 @@ fn merge3(base: &str, mine: &str, theirs: &str, ids: bool) -> Merge {
     }
 }
 
-/// `.scn` の3方向のマージ（行IDのある行は行IDで、無い行は中身で対応させる）。
+/// `.scn` の3方向のマージ（行IDのある行は行IDで、無い行は内容で対応させる）。
 pub fn merge_scn(base: &str, mine: &str, theirs: &str) -> Merge {
     merge3(base, mine, theirs, true)
 }
 
-/// 設定ファイルなど、行IDを見ないテキストの3方向のマージ（中身で対応させる）。
+/// 設定ファイルなど、行IDを見ないテキストの3方向のマージ（内容で対応させる）。
 pub fn merge_text(base: &str, mine: &str, theirs: &str) -> Merge {
     merge3(base, mine, theirs, false)
 }
 
 impl Merge {
-    /// ぶつかりを選んだ結果のテキスト。`choices` はぶつかりの順に1つずつ（数が合わなければ `None`）。
+    /// 競合を選んだ結果のテキスト。`choices` は競合の順に1つずつ（数が合わなければ `None`）。
     pub fn resolve(&self, choices: &[Choice]) -> Option<String> {
         if choices.len() != self.conflicts {
             return None;
@@ -551,7 +551,7 @@ impl Merge {
         Some(self.finish(self.unique_ids(out)))
     }
 
-    /// 自分にも外にも無いほど同じ行IDが並んだ行を、後のものからコメントにする（行の移動とぶつかりの選び方の
+    /// 自分にも外部にも無いほど同じ行IDが並んだ行を、後のものからコメントにする（行の移動と競合の選び方の
     /// 組み合わせで起きる）。
     fn unique_ids(&self, text: String) -> String {
         if !self.scn {
@@ -586,13 +586,13 @@ impl Merge {
         out
     }
 
-    /// すべてのぶつかりを「両方」にした結果（マージの既定）。
+    /// すべての競合を「両方」にした結果（マージの既定）。
     pub fn default_text(&self) -> String {
         self.resolve(&vec![Choice::Both; self.conflicts])
             .unwrap_or_default()
     }
 
-    /// ぶつかりを `<<<<<<< 自分の変更`・`=======`・`>>>>>>> 外の変更` の印で囲んだテキスト（ソース表示の下書き）。
+    /// 競合を `<<<<<<< 自分の変更`・`=======`・`>>>>>>> 外部の変更` のマーカーで囲んだテキスト（ソース表示の下書き）。
     pub fn with_markers(&self) -> String {
         let mut out = String::new();
         for hunk in &self.hunks {
@@ -606,24 +606,24 @@ impl Merge {
         self.finish(out)
     }
 
-    /// `<<<<<<<` の印で囲んだぶつかり。
+    /// `<<<<<<<` のマーカーで囲んだ競合。
     fn markers(&self, mine: &str, theirs: &str) -> String {
         let nl = self.newline;
         let mut out = format!("<<<<<<< 自分の変更{nl}");
         push_text(&mut out, mine, nl);
         push_text(&mut out, &format!("======={nl}"), nl);
         push_text(&mut out, theirs, nl);
-        push_text(&mut out, &format!(">>>>>>> 外の変更{nl}"), nl);
+        push_text(&mut out, &format!(">>>>>>> 外部の変更{nl}"), nl);
         out
     }
 
-    /// 両方を選んだときの、外の行のコメント（外で消されていれば、そのことの印）。
+    /// 両方を選んだときの、外部の行のコメント（外部で消されていれば、そのことのマーク）。
     fn comment_block(&self, theirs: &str) -> String {
         let nl = self.newline;
         if theirs.is_empty() {
-            return format!("// ▲ マージ：外の変更では、上の行が消されていた{nl}");
+            return format!("// ▲ マージ：外部の変更では、上の行が消されていた{nl}");
         }
-        let mut out = format!("// ▼ マージ：外の変更（コメントにして残した）{nl}");
+        let mut out = format!("// ▼ マージ：外部の変更（コメントにして残した）{nl}");
         for line in theirs.lines() {
             if line.is_empty() {
                 out.push_str("//");

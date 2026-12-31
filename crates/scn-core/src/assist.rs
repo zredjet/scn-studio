@@ -1,6 +1,6 @@
 //! 書いている最中の補助（アプリ、T1-8、D047）：文字数、今のシーンの情報（文脈パネル）、補完の材料。
 //!
-//! どれもIR・索引・プロジェクトの宣言から導く（テキストが正。設計の原則1）。
+//! どれもIR・索引・プロジェクトの宣言から導く（テキストを正式なデータとする。設計の原則1）。
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use crate::ir::{Ir, IrInline, Op};
 use crate::project::{Entry, Project};
 use crate::syntax::{BGM_STOP, DIRECTIVES, DirectiveInfo, POSITIONS};
 
-/// 表示する文字の数（D047）。ルビは親文字、傍点は中身を数え、インライン命令と変数の埋め込み、
+/// 表示する文字の数（D047）。ルビは親文字、傍点は内容を数え、インライン命令と変数の埋め込み、
 /// 空白（半角・全角・タブ）は数えない。全角も半角も1字に数える（はみ出しの数え方とは分ける）。
 pub fn display_chars(text: &[IrInline]) -> usize {
     text.iter()

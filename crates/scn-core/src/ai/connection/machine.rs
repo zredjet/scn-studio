@@ -16,7 +16,7 @@ fn deserialize_roles<'de, D>(deserializer: D) -> Result<BTreeMap<ModelRole, Role
 where
     D: Deserializer<'de>,
 {
-    // 未知の役割キー（将来版の未知フィールドや未知列挙値を含む）があっても ai.toml 全体の読み込みを壊さない（前方互換。T6-07、D104）。
+    // 未知の役割キー（将来のバージョンの未知フィールドや未知列挙値を含む）があっても ai.toml 全体の読み込みを壊さない（前方互換。T6-07、D104）。
     let raw = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
     let mut out = BTreeMap::new();
     for (k, v) in raw {
@@ -43,13 +43,13 @@ pub struct RoleProfile {
     /// `model` を保存した時点の接続先の種類（OpenAI 互換⇔Anthropic 切替時の誤送信を検知）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_provider: Option<Provider>,
-    /// 役割専用の考える量（Inherit / Off / Low / Medium / High）。
+    /// 役割専用の思考量（Inherit / Off / Low / Medium / High）。
     #[serde(default, skip_serializing_if = "EffortOverride::is_inherit")]
     pub effort: EffortOverride,
-    /// 任意：モデル差し替え時に接続先と異なる文脈長が必要な場合の上書き。
+    /// 任意：モデル差し替え時に接続先と異なるコンテキスト長が必要な場合の上書き。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
-    /// 任意：モデル差し替え時に接続先と異なる返す分の上限が必要な場合の上書き。
+    /// 任意：モデル差し替え時に接続先と異なる出力トークンの上限が必要な場合の上書き。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
 }
@@ -91,7 +91,7 @@ pub struct MachineSettings {
     pub tasks: BTreeMap<String, TaskOverride>,
 }
 
-/// 外部 CLI（呼び方ごと）の上書き（モデル・文脈の長さ・返す分の上限・構造化出力・考える量。D094）。
+/// 外部 CLI（呼び方ごと）の上書き（モデル・コンテキスト長・出力トークンの上限・構造化出力・思考量。D094）。
 /// API キー接続の上書きと混ざらず、呼び方を切り替えてもモデル名やトークン上限が別 CLI へ漏れ出さないようにする。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliOverride {
@@ -117,7 +117,7 @@ impl CliOverride {
     }
 }
 
-/// この端末での、接続先の種類・URL・モデル・文脈の長さ・返す分の上限の上書き。
+/// この端末での、接続先の種類・URL・モデル・コンテキスト長・出力トークンの上限の上書き。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Override {
     /// 接続の種類の上書き（`openai-compatible` か `anthropic`。D093）。
@@ -127,22 +127,22 @@ pub struct Override {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// 文脈の長さ（正の整数。T4-1）。
+    /// コンテキスト長（正の整数。T4-1）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
-    /// 返す分の上限（正の整数。T4-10）。
+    /// 出力トークンの上限（正の整数。T4-10）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
     /// 構造化出力を使うか（T4-2）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_output: Option<bool>,
-    /// 考える量（無ければ送らない。T4-28）。
+    /// 思考量（無ければ送らない。T4-28）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     /// 呼び方（無ければ API。T4-26、D094）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<Via>,
-    /// 互換用：旧版の Claude Code の CLI の場所（新形式では `cli_paths` を使う。T4-26）。
+    /// 互換用：旧バージョンの Claude Code の CLI の場所（新形式では `cli_paths` を使う。T4-26）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
     /// 呼び方ごとの CLI の場所（`claude-code`・`codex`・`agy`。無ければ探す。D094）。
@@ -168,7 +168,7 @@ impl Override {
             && self.via_overrides.is_empty()
     }
 
-    /// 指定した呼び方で使う CLI の場所（旧版の `cli` は `ClaudeCode` に引き継ぐ）。
+    /// 指定した呼び方で使う CLI の場所（旧バージョンの `cli` は `ClaudeCode` に引き継ぐ）。
     pub fn cli_for(&self, via: Via) -> Option<String> {
         if !via.is_cli() {
             return None;
@@ -180,7 +180,7 @@ impl Override {
         })
     }
 
-    /// 正規化した呼び方ごとの CLI の場所の一覧（旧版の `cli` も `ClaudeCode` に含める）。
+    /// 正規化した呼び方ごとの CLI の場所の一覧（旧バージョンの `cli` も `ClaudeCode` に含める）。
     pub fn normalized_cli_paths(&self) -> BTreeMap<Via, String> {
         let mut out = BTreeMap::new();
         for (&via, path) in &self.cli_paths {
@@ -198,7 +198,7 @@ impl Override {
         out
     }
 
-    /// 現在の `via` に対応する上書き（モデル・トークン上限・構造化出力・考える量）を返す。
+    /// 現在の `via` に対応する上書き（モデル・トークン上限・構造化出力・思考量）を返す。
     pub(super) fn effective_cli_override(&self, via: Via) -> Option<&CliOverride> {
         via.is_cli().then(|| self.via_overrides.get(&via)).flatten()
     }
@@ -244,23 +244,23 @@ pub enum TaskConnectionSource {
 /// クラウドへの送信の設定（D093：既定ですべて許可・確認なし。必要なら接続先ごとに無効化、または毎回確認を有効にできる）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudSettings {
-    /// 以前の版の許可リスト（互換のため読めるように残す。D093 以降は `blocked` を使う）。
+    /// 以前のバージョンの許可リスト（互換のため読めるように残す。D093 以降は `blocked` を使う）。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed: BTreeSet<String>,
-    /// この端末から送らないクラウドの行き先（[`super::Connection::endpoint`]。空ならすべて許可）。
+    /// この端末から送らないクラウドのエンドポイント（[`super::Connection::endpoint`]。空ならすべて許可）。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub blocked: BTreeSet<String>,
-    /// D094 以降の `cli <呼び方>` 行き先を明示的に許可した記録（旧版の `anthropic https://api.anthropic.com/v1` の
-    /// ブロックから昇格したとき、黙って許可に戻さないために使う）。
+    /// D094 以降の `cli <呼び方>` エンドポイントを明示的に許可した記録（旧バージョンの `anthropic https://api.anthropic.com/v1` の
+    /// ブロックから昇格したとき、通知なしに許可に戻さないために使う）。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cli_allowed: BTreeSet<String>,
-    /// クラウドへ送る前に毎回送る中身を確認するか（既定は false：1クリックで即実行）。
+    /// クラウドへ送る前に毎回送信内容を確認するか（既定は false：1クリックで即実行）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_before_send: bool,
 }
 
 impl MachineSettings {
-    /// 接続先の上書きを置き換える。空の値と0の文脈の長さ・返す分の上限は上書きしない（すべて無ければ上書きを
+    /// 接続先の上書きを置き換える。空の値と0のコンテキスト長・出力トークンの上限は上書きしない（すべて無ければ上書きを
     /// やめる）。外部 CLI が選ばれているときは、API の上書きを壊さずにその CLI 専用の上書き（`via_overrides`）を書く。
     pub fn set_override(&mut self, name: &str, value: Override) {
         let mut item = self.connections.get(name).cloned().unwrap_or_default();
@@ -295,7 +295,7 @@ impl MachineSettings {
     }
 
     /// 呼び方と CLI の場所を変える（T4-26、D094）。呼び方ごとに場所を保存し、別の CLI へ漏れ出さないようにする。
-    /// 旧版の `cli` フィールドは API へ戻すときも失わず `cli_paths[ClaudeCode]` へ移行する。ほかの上書きは残す。
+    /// 旧バージョンの `cli` フィールドは API へ戻すときも失わず `cli_paths[ClaudeCode]` へ移行する。ほかの上書きは残す。
     pub fn set_via(&mut self, name: &str, via: Via, cli: Option<&str>) {
         let mut item = self.connections.get(name).cloned().unwrap_or_default();
         // 旧形式の `cli` が残っていれば、`cli_paths[ClaudeCode]` へ退避してから消す。
@@ -321,7 +321,7 @@ impl MachineSettings {
     }
 
     /// すべてのタスクに一括で使う接続先を変える（空・None ならタスク定義どおり。D093）。
-    /// タスク個別の固定（`tasks`）は黙って消さず残す（解除は `clear_task_connections` で明示的に行う）。
+    /// タスク個別の固定（`tasks`）は通知なしに消さず残す（解除は `clear_task_connections` で明示的に行う）。
     pub fn set_active_connection(&mut self, connection: Option<&str>) {
         self.active_connection = non_empty(connection);
     }
@@ -458,13 +458,13 @@ impl MachineSettings {
         }
     }
 
-    /// クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。
+    /// クラウドへ送る前に毎回送信内容を確認するかを変える（D093）。
     pub fn set_cloud_confirm(&mut self, confirm: bool) {
         self.cloud.confirm_before_send = confirm;
     }
 }
 
-/// 端末の設定を読む。無ければ既定。読めなければ既定と、知らせる文。
+/// 端末の設定を読む。無ければ既定。読めなければ既定と、通知する文。
 pub fn read_machine_settings(path: &Path) -> (MachineSettings, Option<String>) {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

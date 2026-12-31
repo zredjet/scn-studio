@@ -419,7 +419,7 @@ export function EditorAiPanel({
           {currentScene?.is_stub && (
             <>
               <p className="t-small t-2">
-                このシーンはスタブです。要約と前後の流れ・登場キャラから本文を下書きできます（AI下書き印つき）。
+                このシーンはスタブです。要約と前後の流れ・登場キャラから本文を下書きできます（AI下書きマークつき）。
               </p>
               <QuickRun
                 runner={draftStubRunner}

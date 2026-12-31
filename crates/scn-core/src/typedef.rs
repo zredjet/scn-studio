@@ -1,7 +1,7 @@
 //! 設定DBの型定義のフォームでの編集（T2-10、D061）：`bible/types/<型>.yaml` の `fields` の項目を足す・直す
 //! （名前・型・選択肢）・並べ替える・消す。項目は1行の `- { key: …, label: …, type: … }` で書かれたものだけを
 //! 扱い、直した項目の行のほかは変えない。書き換えた後に読み直して、`fields` のほかは何も変わっていないことを
-//! 確かめる。複数行で書いた項目、1行の `fields: [ … ]` などは書かずに `EditError::Unsupported`（ソースで直す）。
+//! 確認する。複数行で書いた項目、1行の `fields: [ … ]` などは書かずに `EditError::Unsupported`（ソースで直す）。
 //! 項目の `key` は変えない（エントリが使っているため）。直す・動かす・消す項目は `key` で指す（アプリの項目の
 //! 一覧は、読めない項目を読み飛ばしているので、順番では指さない）。
 
@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::bible::{EditError, FieldType, newline_of, scalar_inline, yaml_scalar};
 
-/// 型を作るときの元（アプリの「＋ 型」。T4-9、D082）。テンプレートと今ある型は、項目ごと写した新しい型にする
+/// 型を作るときの元（アプリの「＋ 型」。T4-9、D082）。テンプレートと今ある型は、項目ごとコピーした新しい型にする
 /// （元とはつながらない）。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -23,11 +23,11 @@ pub enum TypeSource {
     Type { id: String },
 }
 
-/// 型定義の中身を、名前を `name` にし、`builtin` を除いたものにする（型のテンプレートと複製から型を作る。T4-9、
-/// D082）。ほかの行（項目、コメント）はそのまま写す。名前と `builtin` は、字下げの無い `name:`・`builtin:` の行
+/// 型定義の内容を、名前を `name` にし、`builtin` を除いたものにする（型のテンプレートと複製から型を作る。T4-9、
+/// D082）。ほかの行（項目、コメント）はそのままコピーする。名前と `builtin` は、字下げの無い `name:`・`builtin:` の行
 /// だけを扱う。`name:` の行が2つ以上あるとき、名前をブロック（`|`・`>`）で書いたときは
-/// `EditError::Unsupported`。`name:` の行が無ければ先頭に足す。先頭の BOM は写さない。書いた中身が元と同じ項目を
-/// 読めるかは、書く側（`workspace::create_type`）が読み直して確かめる。
+/// `EditError::Unsupported`。`name:` の行が無ければ先頭に足す。先頭の BOM はコピーしない。書いた内容が元と同じ項目を
+/// 読めるかは、書く側（`workspace::create_type`）が読み直して確認する。
 pub fn retitle_type(text: &str, name: &str) -> Result<String, EditError> {
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     let nl = newline_of(body);
@@ -334,7 +334,7 @@ pub fn edit_type(text: &str, edit: &TypeEdit) -> Result<String, EditError> {
                 return Err(EditError::Invalid(format!("項目 {key} がありません")));
             };
             check_item(label, ty, options)?;
-            // 項目にあった、ほかのキー（name・label・type・options 以外）は書き直せないので断る。
+            // 項目にあった、ほかのキー（name・label・type・options 以外）は書き直せないので拒否する。
             let extra = old.as_object().is_some_and(|m| {
                 m.keys()
                     .any(|k| !["key", "label", "type", "options"].contains(&k.as_str()))
@@ -452,7 +452,7 @@ mod tests {
         }
     }
 
-    /// 型のテンプレートと複製（T4-9）：名前の行を替え、`builtin` を除き、ほかの行はそのまま写す。
+    /// 型のテンプレートと複製（T4-9）：名前の行を替え、`builtin` を除き、ほかの行はそのままコピーする。
     #[test]
     fn retitles_types() {
         let character = "\u{feff}name: キャラクター\r\nbuiltin: character   # 組み込み\r\nfields:\r\n  - { key: speech, label: 口調メモ, type: longtext }\r\n";

@@ -268,7 +268,7 @@ export function plotRefineOptions(
   ];
 }
 
-/** 6. 箱の案（`plot_candidates`）：全体または 1 案。 */
+/** 6. カード案（`plot_candidates`）：全体または 1 案。 */
 export function plotCandidatesRefineOptions(
   candidates: readonly PlotCandidate[],
 ): RefineTargetOption[] {
@@ -279,7 +279,7 @@ export function plotCandidatesRefineOptions(
   const options: RefineTargetOption[] = [
     {
       id: "all",
-      label: "すべての箱の案をベースに",
+      label: "すべてのカード案をベースに",
       targetLabel: null,
       previous: all,
     },

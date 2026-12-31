@@ -1,4 +1,4 @@
-// コマンドパレット（⌘K・Mod-Shift-P。T2-8、D059。見本 12-overlays.html の 2、T4-20）：コマンドに加えて、シーン・
+// コマンドパレット（⌘K・Mod-Shift-P。T2-8、D059。モック 12-overlays.html の 2、T4-20）：コマンドに加えて、シーン・
 // 設定DBのエントリ・素材を種類ごとに探して開く。`>` で始めるとコマンドだけ。探し方は `palette.ts`。
 // 入力欄の変換を確定する Enter や矢印では動かない。
 
@@ -154,7 +154,7 @@ export function CommandPalette({
   );
 }
 
-/** 探す窓の1行（⌘K と ⌘P で同じ形）。 */
+/** 検索パレットの1行（⌘K と ⌘P で同じ形）。 */
 export function FinderRow({
   item,
   active,
