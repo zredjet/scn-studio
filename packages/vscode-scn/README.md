@@ -15,12 +15,12 @@
 
 作品フォルダ（`project.toml` のあるフォルダ）を VS Code のフォルダとして開く。言語サーバーは1つの作品フォルダを扱う。
 
-## 作る・確かめる
+## 作る・確認する
 
 ```sh
 pnpm -C packages/vscode-scn typecheck    # 型検査と、out/extension.cjs へのまとめ（esbuild。scripts/check-all に入っている）
 pnpm -C packages/vscode-scn test         # 文法と行IDのテスト（scripts/check-all に入っている）
-cargo build -p scn-cli && pnpm -C packages/vscode-scn test:vscode   # 拡張の起動のテスト（VS Code の窓が短い間開く）
+cargo build -p scn-cli && pnpm -C packages/vscode-scn test:vscode   # 拡張の起動のテスト（VS Code のウィンドウが短い間開く）
 ```
 
 拡張の起動のテストは、環境変数 `VSCODE_EXECUTABLE`（VS Code の実行ファイル）が無ければ、macOS の `/Applications/Visual Studio Code.app` を使い、それも無ければ安定版をダウンロードする。`scn` は環境変数 `SCN_BIN` か、リポジトリの `target/debug/scn`。
@@ -34,6 +34,6 @@ npx @vscode/vsce@4.0.0 package --no-dependencies
 code --install-extension vscode-scn-0.1.0.vsix
 ```
 
-`--no-dependencies` は、依存（`vscode-languageclient`）を `out/extension.cjs` にまとめてあるため。パッケージには、このフォルダの `LICENSE`（リポジトリの `LICENSE` の写し。MIT）が入る。リポジトリの `LICENSE` を変えたら、この写しも変える。GitHub Releases にも、組んだ `.vsix` を載せている（T4-32）。
+`--no-dependencies` は、依存（`vscode-languageclient`）を `out/extension.cjs` にまとめてあるため。パッケージには、このフォルダの `LICENSE`（リポジトリの `LICENSE` のコピー。MIT）が入る。リポジトリの `LICENSE` を変えたら、このコピーも変える。GitHub Releases にも、ビルドした `.vsix` を載せている（T4-32）。
 
 開発中は、VS Code でこのフォルダを開き、「実行とデバッグ」で拡張の開発ホストを起動してもよい（`launch.json` は置いていない。「拡張機能の開発ホスト」を選ぶ）。

@@ -197,7 +197,7 @@ pub struct IrOption {
     pub cond_text: Option<String>,
     /// 構文が崩れていれば `None`（E601）。
     pub cond: Option<IrExpr>,
-    /// 中身を実行してから飛ぶ先。
+    /// 内容を実行してから飛ぶ先。
     pub jump: Option<String>,
     pub body: Vec<Op>,
 }
@@ -299,7 +299,7 @@ pub struct IrDiagnostic {
 /// 章の見出し（`# ` の行。仕様書3節）。アプリのシーン一覧に出す（T4-18、U14）。IRには入れない。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChapterTitle {
-    /// プロジェクトの根からの相対パス。
+    /// プロジェクトのフォルダからの相対パス。
     pub file: String,
     /// 章見出しの文字。無ければ `None`。
     pub title: Option<String>,

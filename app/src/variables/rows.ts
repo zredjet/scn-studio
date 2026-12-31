@@ -72,7 +72,7 @@ export function namespaceOf(key: string): string {
   return dot < 0 ? key : key.slice(0, dot);
 }
 
-/** 問題で絞る（T4-18、見本 08-variables.html）：書いて読まない・使っていない・宣言されていない。 */
+/** 問題で絞る（T4-18、モック 08-variables.html）：書いて読まない・使っていない・宣言されていない。 */
 export type VariableProblem = "written-not-read" | "unused" | "undeclared";
 
 export const PROBLEM_LABEL: Readonly<Record<VariableProblem, string>> = {
@@ -152,7 +152,7 @@ export function locationLines(
   readonly text: string;
   readonly line: number | null;
 }[] {
-  // 章の中身は章ごとに1回だけバイトにする（多く使う変数でも、描くたびに章を何度も変換しない）。
+  // 章の内容は章ごとに1回だけバイトにする（多く使う変数でも、描くたびに章を何度も変換しない）。
   const encoded = new Map<string, Uint8Array | null>();
   const bytesOf = (file: string): Uint8Array | null => {
     if (!encoded.has(file)) {

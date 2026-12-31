@@ -47,7 +47,7 @@ fn round_trip() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 無ければ空で、知らせることも無い。
+/// 無ければ空で、通知することも無い。
 #[test]
 fn missing_file_is_empty() {
     let dir = temp_dir("missing");
@@ -58,7 +58,7 @@ fn missing_file_is_empty() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 壊れたファイル（JSONでない、表でない、UTF-8でない）は、空にして知らせる。表示は止めない。
+/// 壊れたファイル（JSONでない、表でない、UTF-8でない）は、空にして通知する。表示は止めない。
 #[test]
 fn broken_file_is_empty_with_problem() {
     let dir = temp_dir("broken");
@@ -72,7 +72,7 @@ fn broken_file_is_empty_with_problem() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 形の合わない値（数でない座標、表でない粒度）は、その分だけ読み飛ばして知らせる。知らないキーは黙って
+/// 形の合わない値（数でない座標、表でない粒度）は、その分だけ読み飛ばして通知する。知らないキーは通知なしに
 /// 読み飛ばす。無いシーンを指す位置は残す（シーンが戻ってきたときに使う）。
 #[test]
 fn bad_items_are_skipped() {
@@ -106,7 +106,7 @@ fn bad_items_are_skipped() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 外で `layout.json` が変わったら、アプリに読み直させる。自分で書いた変更の知らせは無視する
+/// 外部で `layout.json` が変わったら、アプリに読み直させる。自分で書いた変更の通知は無視する
 /// （読み直すと、動かしている途中のノードが戻るため）。
 #[test]
 fn external_layout_change() {
@@ -176,7 +176,7 @@ fn replace_clears_only_that_level() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 壊れたファイルは、ノードを動かしても上書きしない（マージの印などを消さない）。自動整列のときだけ
+/// 壊れたファイルは、ノードを動かしても上書きしない（競合マーカーなどを消さない）。自動整列のときだけ
 /// 書き直し、その後は正しいJSONになる。
 #[test]
 fn broken_file_is_overwritten_only_by_replace() {

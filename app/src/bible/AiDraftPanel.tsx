@@ -1,4 +1,4 @@
-// 設定DBの画面の「AIで下書き」（T4-5、D080）：足りない設定（未登録の話者、企画書の主要キャラ、参照先の無い参照）
+// 設定DBの画面の「AIで下書き」（T4-5、D080）：不足している設定（未登録の話者、企画書の主要キャラ、参照先の無い参照）
 // のエントリを作るか、選んだエントリの空いている項目を書く（タスク `draft_entries`）。書くのはコアで、値のある項目への
 // 案は並べて採用・却下させる。
 
@@ -17,7 +17,7 @@ import type {
 
 /** 設定DBの画面の AI（T4-5）。 */
 export interface BibleAi {
-  /** 対象のエントリ（パス。null なら足りない設定をまとめて）で実行するタスク。 */
+  /** 対象のエントリ（パス。null なら不足している設定をまとめて）で実行するタスク。 */
   readonly runner: (target: string | null) => TaskRunner;
   /** 最後の回の結果。 */
   readonly result: {
@@ -25,7 +25,7 @@ export interface BibleAi {
     readonly text: string;
     readonly ok: boolean;
     readonly fields: readonly FieldsWritten[];
-    /** 書かなかったもの・読まなかったもののわけ。 */
+    /** 書かなかったもの・読まなかったものの理由。 */
     readonly notes: readonly string[];
     /** JSON 自動修復で救済された新規エントリ作成候補（T6-04、D102）。 */
     readonly pendingEntries?: readonly EntryDraft[];
@@ -56,7 +56,9 @@ export function AiDraftRun({
     <QuickRun
       runner={runner}
       scene={null}
-      label={target === null ? "足りない設定をAIで作る" : "空欄をAIで下書き"}
+      label={
+        target === null ? "不足している設定をAIで作る" : "空欄をAIで下書き"
+      }
       disabledReason={
         runner.running !== null && runner.running.task !== runner.info.task.id
           ? "ほかのタスクを実行しています"

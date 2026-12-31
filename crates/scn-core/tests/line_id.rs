@@ -1,4 +1,4 @@
-//! 行IDの付与（仕様書9節、D041）。`scn fmt` の中身。
+//! 行IDの付与（仕様書9節、D041）。`scn fmt` の内容。
 //!
 //! 付けるのは I302 の出る行だけで、行の末尾に ` ^` と新しいIDを足すだけ。ほかのバイトは変えない。
 
@@ -42,7 +42,7 @@ fn insert_ids(original: &str, assigned: &[AssignedLineId]) -> String {
     text
 }
 
-/// 付けた結果を、元のプロジェクトに当てる。
+/// 付けた結果を、元のプロジェクトに適用する。
 fn apply(project: &Project, results: &[FileLineIds]) -> Project {
     let mut project = project.clone();
     for result in results {
@@ -80,7 +80,7 @@ fn codes_without_i302(project: &Project) -> BTreeMap<&'static str, usize> {
     counts
 }
 
-/// 付けた結果が、仕様書9節の付与のきまりに合っていることを確かめる。
+/// 付けた結果が、仕様書9節の付与のルールに合っていることを確認する。
 fn assert_assignment(project: &Project, results: &[FileLineIds]) {
     // I302 の出る行に、ちょうど1つずつ付ける。
     let expected = missing_line_id_ends(project);
@@ -130,7 +130,7 @@ fn assert_assignment(project: &Project, results: &[FileLineIds]) {
     assert_eq!(codes_without_i302(&after), codes_without_i302(project));
 }
 
-/// 完了条件：サンプルの写しに付けると、I302 の5行（どれも `ai-draft` のシーン）にだけ付く。
+/// 完了条件：サンプルのコピーに付けると、I302 の5行（どれも `ai-draft` のシーン）にだけ付く。
 #[test]
 fn sample_project() {
     let project = sample();
@@ -230,7 +230,7 @@ fn names(dir: &std::path::Path) -> Vec<String> {
 fn write_source_writes_exact_bytes() {
     let root = temp_root("exact");
     let text = "\u{feff}## a #s1\r\n　地の文😀 ^aaaa\r\n";
-    std::fs::write(root.join("story/a.scn"), "古い中身").unwrap();
+    std::fs::write(root.join("story/a.scn"), "古い内容").unwrap();
     scn_core::write_source(&root, "story/a.scn", text).unwrap();
     assert_eq!(
         std::fs::read(root.join("story/a.scn")).unwrap(),
@@ -245,14 +245,14 @@ fn write_source_writes_exact_bytes() {
 fn write_source_refuses_read_only() {
     let root = temp_root("readonly");
     let path = root.join("story/a.scn");
-    std::fs::write(&path, "元の中身").unwrap();
+    std::fs::write(&path, "元の内容").unwrap();
     let mut permissions = std::fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions.clone()).unwrap();
 
-    let error = scn_core::write_source(&root, "story/a.scn", "新しい中身").unwrap_err();
+    let error = scn_core::write_source(&root, "story/a.scn", "新しい内容").unwrap_err();
     assert!(error.to_string().contains("a.scn"), "{error}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "元の中身");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "元の内容");
     assert_eq!(names(&root.join("story")), ["a.scn"]);
 
     #[allow(clippy::permissions_set_readonly_false)]
@@ -266,9 +266,9 @@ fn write_source_refuses_read_only() {
 #[test]
 fn write_source_keeps_symlink() {
     let root = temp_root("symlink");
-    std::fs::write(root.join("real.scn"), "元の中身").unwrap();
+    std::fs::write(root.join("real.scn"), "元の内容").unwrap();
     std::os::unix::fs::symlink(root.join("real.scn"), root.join("story/a.scn")).unwrap();
-    scn_core::write_source(&root, "story/a.scn", "新しい中身").unwrap();
+    scn_core::write_source(&root, "story/a.scn", "新しい内容").unwrap();
     assert!(
         std::fs::symlink_metadata(root.join("story/a.scn"))
             .unwrap()
@@ -277,7 +277,7 @@ fn write_source_keeps_symlink() {
     );
     assert_eq!(
         std::fs::read_to_string(root.join("real.scn")).unwrap(),
-        "新しい中身"
+        "新しい内容"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

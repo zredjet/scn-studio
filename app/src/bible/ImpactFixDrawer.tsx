@@ -587,7 +587,7 @@ function SynopsisFixResult({
       if (res.kind === "conflict") {
         setReloadSeq((n) => n + 1);
         setError(
-          "あらすじが外部で変更されていたため採用を止め、最新の中身を読み込みました。",
+          "あらすじが外部で変更されていたため採用を止め、最新の内容を読み込みました。",
         );
       } else {
         onSetSynopsisUndo(findingKey, fixRun, {

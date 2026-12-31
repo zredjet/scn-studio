@@ -1,4 +1,4 @@
-//! AI タスク一覧・接続先選択・文脈下見・タスク実行・キャンセルの Tauri コマンド。
+//! AI タスク一覧・接続先選択・文脈事前確認・タスク実行・キャンセルの Tauri コマンド。
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -90,7 +90,7 @@ pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Res
                 "connection": conn.as_ref().ok().map(|c| json!({
                     "name": c.name,
                     "model": c.model_label(),
-                    // 人がクラウドへ送ることを確かめる単位（行き先とモデル。T4-1）。
+                    // 人がクラウドへ送ることを確認する単位（エンドポイントとモデル。T4-1）。
                     "destination": c.destination(),
                     "execution_signature": c.execution_signature(),
                     "effort": c.effort,
@@ -151,7 +151,7 @@ pub(crate) fn set_ai_task_connection(
     };
     if project.broken_ai_tasks.iter().any(|id| id == &task) {
         return Err(format!(
-            "ai/{task}.yaml の定義に誤りがあるため変更できません（検証の画面で確かめます）"
+            "ai/{task}.yaml の定義に誤りがあるため変更できません（検証の画面で確認します）"
         ));
     }
     if !ai::effective_tasks_for(&project)
@@ -199,7 +199,7 @@ pub(super) fn task_for_with_ir(
 ) -> Result<ai::AiTask, String> {
     if project.broken_ai_tasks.iter().any(|id| id == task) {
         return Err(format!(
-            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確認します）"
         ));
     }
     let tasks = ai::effective_tasks_for(project);
@@ -233,7 +233,7 @@ pub(super) fn task_for_with_ir(
             }
         };
     }
-    // ネタ出しでは、方向性と数（JSON。T4-29）。書いていなければ既定の数で頼む。
+    // ネタ出しでは、方向性と数（JSON。T4-29）。書いていなければ既定の数で依頼する。
     if definition.output == ai::TaskOutput::IdeaCandidates {
         let request: ai::IdeaRequest = match route.map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => {
@@ -243,7 +243,7 @@ pub(super) fn task_for_with_ir(
         };
         return Ok(ai::with_idea_request(definition, &request));
     }
-    // あらすじ（T4-37）と箱の案（T4-38）では、対象のルートと方向性（箱の案では位置と数も。JSON。ルートの名前
+    // あらすじ（T4-37）とカード案（T4-38）では、対象のルートと方向性（カード案では位置と数も。JSON。ルートの名前
     // だけでもよい）。`{` で始まる破損 JSON は生ルート名へフォールバックせず拒否する。
     if matches!(
         definition.output,
@@ -373,7 +373,7 @@ pub(super) fn task_for_with_ir(
             return Err("シーン修正案の依頼を指定してください".to_owned());
         }
     }
-    // 実制作タスク（T6-11・T6-12、D105）：`route` 欠落・不正時に黙ってフォールバックせず必ず検証する。
+    // 実制作タスク（T6-11・T6-12、D105）：`route` 欠落・不正時に通知なしにフォールバックせず必ず検証する。
     if definition.output == ai::TaskOutput::Translations {
         let _ = ai::parse_translate_request(route)?;
         return Ok(definition.clone());
@@ -603,7 +603,7 @@ fn resolve_prepared_task(
     })))
 }
 
-/// 実行する前に、組み立てた文脈（送る中身と見積もり）を見る。保存していない本文も含む。
+/// 実行する前に、組み立てた文脈（送信内容と見積もり）を見る。保存していない本文も含む。
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ai_prepare(
@@ -711,7 +711,7 @@ pub(crate) fn ai_prepare(
             "confirm_before_send": conn.confirm_before_send,
             // 構造化出力（返す形）を実際に付けて送るか（タスク単位で統一解決。T4-2・D094・D102）。
             "structured": conn.sends_structured_output_for_task(&definition),
-            // 考える量（T4-28・T6-07。役割オーバーレイ含む。無ければ null）。
+            // 思考量（T4-28・T6-07。役割オーバーレイ含む。無ければ null）。
             "effort": conn.effort,
         },
     }))

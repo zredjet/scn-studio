@@ -4,7 +4,7 @@
 //! - 状態は、ファイルあり（カタログの `file` が `assets/` の中の実在するファイルを指す）、仮素材（カタログにあるが
 //!   ファイルが無い）、未登録（本文で使われているがカタログに無い）。ファイルの読み方はプレビュー（D050）と同じ。
 //! - カタログの書き換えは、設定DB（D049）と同じく、YAMLを書き出し直さずにテキストの行を足すか1行を差し替え、
-//!   書いた後に読み直して、意図した変更だけが起きたことを確かめる（コメントや書き方を残すため）。
+//!   書いた後に読み直して、意図した変更だけが起きたことを確認する（コメントや書き方を残すため）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,7 +25,7 @@ pub const ORDERS_FILE: &str = "export/orders.csv";
 
 // ---- カタログに書かれたファイル ----
 
-/// カタログに書かれたファイル（`assets/` から数えたパス。立ち絵の差分は `dir` とつないだもの）と `loop`。
+/// カタログに書かれたファイル（`assets/` からの相対パス。立ち絵の差分は `dir` とつないだもの）と `loop`。
 /// 形の合わない値は読み飛ばす（読み込みの診断は E802 で出している）。
 #[derive(Debug, Default)]
 pub(crate) struct CatalogFiles {
@@ -137,7 +137,7 @@ pub(crate) fn catalog_files(root: &Path) -> CatalogFiles {
     out
 }
 
-/// 作品フォルダ配下の `assets/` から数えたパスを、実在するファイルの絶対パスにする。
+/// 作品フォルダ配下の `assets/` からの相対パスを、実在するファイルの絶対パスにする。
 /// `assets/` 自体が作品フォルダ外へのシンボリックリンクである場合や、外を指すパス・無いファイルは `None`。
 pub(crate) fn asset_file_in_root(root: &Path, relative: &str) -> Option<String> {
     let rel = Path::new(relative);
@@ -160,9 +160,9 @@ pub(crate) fn asset_file_in_root(root: &Path, relative: &str) -> Option<String> 
 }
 
 /// 素材の場所（素材の画面の「場所を開く」「パスをコピー」。T3-1、R191）：`assets`（作品フォルダの `assets/`）の中の
-/// `file`（`assets/` から数えたパス。カタログの書き方で `/` 区切り）。`file` が無ければ `assets` そのもの。無いファイルは、
+/// `file`（`assets/` からの相対パス。カタログの書き方で `/` 区切り）。`file` が無ければ `assets` そのもの。無いファイルは、
 /// いちばん近いある親のフォルダにする（`assets` より上には行かない）。外を指すパス（`..`、絶対のパス、外へのリンク）と、
-/// 確かめられないものは断る。区切りは OS のものにする。
+/// 確認できないものは拒否する。区切りは OS のものにする。
 pub fn asset_location(assets: &Path, file: Option<&str>) -> Result<PathBuf, String> {
     let mut target = assets.to_owned();
     if let Some(file) = file {
@@ -189,10 +189,10 @@ pub fn asset_location(assets: &Path, file: Option<&str>) -> Result<PathBuf, Stri
         }
     }
     if target.exists() {
-        let base = fs::canonicalize(assets)
-            .map_err(|e| format!("素材のフォルダを確かめられません：{e}"))?;
+        let base =
+            fs::canonicalize(assets).map_err(|e| format!("素材のフォルダを確認できません：{e}"))?;
         let real = fs::canonicalize(&target)
-            .map_err(|e| format!("{} を確かめられません：{e}", target.display()))?;
+            .map_err(|e| format!("{} を確認できません：{e}", target.display()))?;
         if !real.starts_with(&base) {
             return Err("素材のフォルダ（assets/）の外は開きません".to_owned());
         }
@@ -200,7 +200,7 @@ pub fn asset_location(assets: &Path, file: Option<&str>) -> Result<PathBuf, Stri
     Ok(target)
 }
 
-/// 作品フォルダの `assets/` の中の実在するファイルを、`assets/` から数えたパス（`/` 区切り）にする。
+/// 作品フォルダの `assets/` の中の実在するファイルを、`assets/` からの相対パス（`/` 区切り）にする。
 /// `assets/` 自体が作品フォルダ外へのシンボリックリンクである場合、シンボリックリンクのファイル、外を指すパス、
 /// 無いファイルは `None`。
 pub fn assets_relative(file: &Path, root: &Path) -> Option<String> {
@@ -531,7 +531,7 @@ pub fn copy_into_assets_non_destructive(
         };
         let candidate = canon_dest_dir.join(&candidate_name);
         if let Ok(meta) = fs::symlink_metadata(&candidate) {
-            // 同名の通常ファイルがすでにあり、中身が完全一致するなら安全に再利用する。
+            // 同名の通常ファイルがすでにあり、内容が完全一致するなら安全に再利用する。
             if !meta.file_type().is_symlink()
                 && meta.is_file()
                 && meta.len() == src_meta.len()
@@ -695,7 +695,7 @@ pub fn asset_list(project: &Project, root: &Path, index: &Index) -> AssetList {
     AssetList { rows, characters }
 }
 
-/// 立ち絵の差分のうち、ファイルの無いもの（仮素材）。キャラクターIDごと（設定DBの画面の印）。
+/// 立ち絵の差分のうち、ファイルの無いもの（仮素材）。キャラクターIDごと（設定DBの画面のマーク）。
 pub fn placeholder_expressions(project: &Project, root: &Path) -> BTreeMap<String, Vec<String>> {
     let files = catalog_files(root);
     let mut out = BTreeMap::new();
@@ -889,7 +889,7 @@ impl Line<'_> {
         self.text.len() - self.text.trim_start_matches(' ').len()
     }
 
-    /// 中身のある行か（空行とコメントの行でない）。
+    /// 内容のある行か（空行とコメントの行でない）。
     fn content(&self) -> bool {
         let t = self.text.trim();
         !t.is_empty() && !t.starts_with('#')
@@ -942,7 +942,7 @@ struct Region {
     to: usize,
 }
 
-/// まとまりの中の子（いちばん浅い字下げの、中身のある行）。キーと行の番号。
+/// まとまりの中の子（いちばん浅い字下げの、内容のある行）。キーと行の番号。
 fn children(lines: &[Line<'_>], region: Region) -> (Option<usize>, Vec<(String, usize)>) {
     let range = lines.get(region.from..region.to).unwrap_or_default();
     let indent = range.iter().filter(|l| l.content()).map(Line::indent).min();
@@ -1054,7 +1054,7 @@ fn parse(text: &str) -> Result<Yaml, CatalogEditError> {
     yaml_serde::from_str::<Yaml>(text).map_err(|e| CatalogEditError::Unreadable(e.to_string()))
 }
 
-/// 書き換えた後のテキストを読み直し、意図した値と同じか確かめる。
+/// 書き換えた後のテキストを読み直し、意図した値と同じか確認する。
 fn verify(after: String, expected: &Yaml) -> Result<String, CatalogEditError> {
     match parse(&after) {
         Ok(value) if value == *expected => Ok(after),
@@ -1144,7 +1144,7 @@ pub fn add_entry(
     added.push_str(": {}");
     added.push_str(newline);
 
-    // 足す位置：まとまりの最後の中身のある行の次（無ければ親の行の次、ファイルの終わり）。
+    // 足す位置：まとまりの最後の内容のある行の次（無ければ親の行の次、ファイルの終わり）。
     let last = (region.from..region.to)
         .rev()
         .find(|&i| lines.get(i).is_some_and(Line::content))
@@ -1269,9 +1269,9 @@ fn yaml_value_text(value: &Yaml) -> Option<String> {
     }
 }
 
-/// カタログの意味名に、ファイル（`assets/` から数えたパス）を割り当てる。背景・BGM・SE は
+/// カタログの意味名に、ファイル（`assets/` からの相対パス）を割り当てる。背景・BGM・SE は
 /// `{ file: … }`（`loop` などほかのキーは残す）。立ち絵の差分は、キャラクターに `dir` があれば `dir` から
-/// 数えたファイル名（`dir` の外のファイルは割り当てられない）、無ければ `assets/` から数えたパス。
+/// 数えたファイル名（`dir` の外のファイルは割り当てられない）、無ければ `assets/` からの相対パス。
 /// 意味名の行の値だけを差し替え、ほかの行は変えない。
 pub fn set_file(
     text: &str,

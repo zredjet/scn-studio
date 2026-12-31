@@ -1,10 +1,10 @@
-//! 環境設定の「この作品」の頁（T4-25、N6）：`project.toml` のキーを、コメントと並びを残して直す（`toml_edit`）。
+//! 環境設定の「この作品」のページ（T4-25、N6）：`project.toml` のキーを、コメントと並びを残して直す（`toml_edit`）。
 //!
 //! - 直せるのは決まったキーだけ（作品名、開始シーン、台詞の括弧、画面とメッセージウィンドウの大きさ、`[editor]`）。
 //!   ほかのキー（`format_version`・`[ai.*]` など）は変えない。
-//! - 値の形を確かめてから書く（正しくない値は書かない）。値を差し替えるときは、行末のコメントを残す。
-//! - 書いた後の中身を読み直し（[`crate::project::read_settings`]）、直したキーが書いた値で読めることと、新しい
-//!   診断（E802 など）が出ないことを確かめる。確かめられなければ書かない。
+//! - 値の形を確認してから書く（正しくない値は書かない）。値を差し替えるときは、行末のコメントを残す。
+//! - 書いた後の内容を読み直し（[`crate::project::read_settings`]）、直したキーが書いた値で読めることと、新しい
+//!   診断（E802 など）が出ないことを確認する。確認できなければ書かない。
 
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
@@ -12,10 +12,10 @@ use toml_edit::{DocumentMut, Item, Table, TableLike};
 use crate::project::{Settings, read_settings};
 use crate::syntax::ParseOptions;
 
-/// 1つのキーの直し方。`value` が `None`（JSON の null）なら消す。
+/// 1つのキーの修正方法。`value` が `None`（JSON の null）なら消す。
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct SettingEdit {
-    /// キーの道（`["title"]`、`["screen", "width"]`、`["dialogue", "brackets", "「」"]` など）。
+    /// キーの経路（`["title"]`、`["screen", "width"]`、`["dialogue", "brackets", "「」"]` など）。
     pub path: Vec<String>,
     pub value: Option<Value>,
 }
@@ -45,7 +45,7 @@ fn kind_of(path: &[&str]) -> Option<Kind> {
     })
 }
 
-/// `project.toml` の中身 `text` に、`edits` をまとめて当てた中身。直せないキー、正しくない値、読み直して確かめ
+/// `project.toml` の内容 `text` に、`edits` をまとめて適用した内容。直せないキー、正しくない値、読み直して確認
 /// られないときは、誤りの文。
 pub fn edit_project_toml(text: &str, edits: &[SettingEdit]) -> Result<String, String> {
     // 先頭の BOM は外して直し、書くときに戻す。
@@ -220,7 +220,7 @@ fn implicit_table() -> Table {
     table
 }
 
-/// 書いた後の中身を読み直し、直したキーが書いた値で読めて、新しい診断が出ないことを確かめる。
+/// 書いた後の内容を読み直し、直したキーが書いた値で読めて、新しい診断が出ないことを確認する。
 fn verify(before: &str, after: &str, edits: &[SettingEdit]) -> Result<(), String> {
     let (_, old) = read_settings(before);
     let (settings, new) = read_settings(after);

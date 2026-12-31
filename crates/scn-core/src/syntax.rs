@@ -100,7 +100,7 @@ fn slot(line_id: &RawLineId) -> LineIdSlot {
     }
 }
 
-/// 1つの枝（シーンの本文、選択肢の中身、`@if` の各枝）の要素の並び。
+/// 1つの枝（シーンの本文、選択肢の内容、`@if` の各枝）の要素の並び。
 #[derive(Default)]
 struct StmtList {
     stmts: Vec<Stmt>,
@@ -1076,7 +1076,7 @@ fn allowed_in_preamble(kind: &LineKind<'_>) -> bool {
 }
 
 /// 命令の一覧（仕様書10節）。エディタの補完に使う（T1-8）。日本語名・英語名・引数は、
-/// 下の `canonical_name`・`expected_args` とブロックの命令の名前に合わせる（テストで確かめる）。
+/// 下の `canonical_name`・`expected_args` とブロックの命令の名前に合わせる（テストで確認する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct DirectiveInfo {
     /// 日本語名。制御の命令（`if` など）は英語名と同じ。

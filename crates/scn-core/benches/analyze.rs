@@ -85,7 +85,7 @@ fn synthetic_project(lines: usize, files: usize) -> Project {
             text,
         });
     }
-    // 合成データがエラー無く読めることを確かめてから測る。
+    // 合成データがエラー無く読めることを確認してから測る。
     let ir = analyze(&project);
     assert!(
         ir.diagnostics.iter().all(|d| d.severity != "error"),

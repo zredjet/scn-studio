@@ -1,6 +1,6 @@
-//! Claude Code（CLI）で呼ぶ（T4-26、N3）：模擬の CLI で確かめる。実際の CLI もログインも使わない。
+//! Claude Code（CLI）で呼ぶ（T4-26、N3）：模擬の CLI で確認する。実際の CLI もログインも使わない。
 //!
-//! このテストの実行ファイルを `claude` という名前でつなぎ（ハードリンク、できなければ写す）、その名前で起動された
+//! このテストの実行ファイルを `claude` という名前でつなぎ（ハードリンク、できなければコピーする）、その名前で起動された
 //! ときは模擬の CLI として動く（`harness = false`。Windows と macOS で同じに動く）。模擬の CLI は、同じフォルダの
 //! `mode.txt` の返し方で返し、受け取った引数・標準入力・指示のファイル・作業のフォルダを書き残す。
 
@@ -16,7 +16,7 @@ use scn_core::ai::{
     self, AiError, CallOptions, ChatMessage, ChatRequest, Connection, Provider, Received, Role, Via,
 };
 
-/// テストの名前と中身（模擬の CLI の場所を受け取る）。
+/// テストの名前と内容（模擬の CLI の場所を受け取る）。
 type Case = (&'static str, fn(&Path));
 
 /// 模擬 CLI として起動されたときのディレクトリを求める。
@@ -307,7 +307,7 @@ fn streams_text_and_thinking(cli: &Path) {
     }
     let at = |flag: &str| args.iter().position(|a| *a == flag).unwrap();
     assert_eq!(args[at("--tools") + 1], "");
-    // 考える量を決めていなければ渡さない（T4-28）。
+    // 思考量を決めていなければ渡さない（T4-28）。
     assert!(!args.contains(&"--effort"));
     assert_eq!(args[at("--model") + 1], "claude-test");
     assert_eq!(args[at("--output-format") + 1], "stream-json");
@@ -343,7 +343,7 @@ fn whole_reply_without_deltas(cli: &Path) {
     mode(cli, "whole");
     let (result, received) = call(&connection(cli));
     let done = result.unwrap();
-    // 考えた中身（<think>）は本文から除き、ストリーム通知でも思考と本文を分離し、トークン数が無ければ見積もる（T6-05）。
+    // 思考内容（<think>）は本文から除き、ストリーム通知でも思考と本文を分離し、トークン数が無ければ見積もる（T6-05）。
     assert_eq!(done.text, "まとめて");
     assert_eq!(done.thinking_chars, 4);
     assert!(done.usage.estimated);
@@ -372,7 +372,7 @@ fn login_and_crash_errors(cli: &Path) {
 }
 
 fn refuses_tools_and_stops_after_result(cli: &Path) {
-    // 始まりの行にツールがあれば、送る中身が見せたものと違いうるので止める。
+    // 始まりの行にツールがあれば、送信内容が見せたものと違いうるので止める。
     mode(cli, "tools");
     let started = Instant::now();
     let error = call(&connection(cli)).0.unwrap_err();
@@ -449,7 +449,7 @@ fn version(cli: &Path) {
 }
 
 fn preview_and_machine_settings(cli: &Path) {
-    // 送る前の確かめには、CLI の起動の仕方と指示と依頼を見せる（キーは出さない）。
+    // 送る前の確認には、CLI の起動の仕方と指示と依頼を見せる（キーは出さない）。
     let preview = ai::request_preview(&connection(cli), &request());
     assert!(
         preview.contains("-p --safe-mode --output-format stream-json"),
@@ -543,7 +543,7 @@ blocked = ["anthropic https://api.anthropic.com/v1"]
     let (mut legacy, problem) = ai::read_machine_settings(&legacy_file);
     assert_eq!(problem, None);
     let legacy_conn = ai::resolve(&decl, &legacy).unwrap();
-    // 旧版のブロック設定が D094 へ昇格しても黙って解除されない（fail-closed）。
+    // 旧バージョンのブロック設定が D094 へ昇格しても通知なしに解除されない（fail-closed）。
     assert!(!legacy_conn.allowed);
     assert_eq!(legacy_conn.model, "sonnet");
     assert_eq!(legacy_conn.cli.as_deref(), Some("/legacy/claude"));
@@ -571,7 +571,7 @@ blocked = ["anthropic https://api.anthropic.com/v1"]
 }
 
 fn effort_flag(cli: &Path) {
-    // 考える量は --effort で渡す（T4-28）。
+    // 思考量は --effort で渡す（T4-28）。
     let dir = mode(cli, "stream");
     let mut conn = connection(cli);
     conn.effort = Some(ai::Effort::Medium);

@@ -665,7 +665,7 @@ export function RelationGraphView({
       return;
     }
     void confirm(
-      "相関図で動かした位置を捨てて、自動で並べ直しますか？",
+      "相関図で動かした位置を破棄して、自動で並べ直しますか？",
       "自動整列",
     ).then((ok) => {
       if (ok) run();
@@ -905,7 +905,7 @@ export function RelationGraphView({
                 </p>
               )}
               <p className="overview-hint">
-                人物ノードまたは関係の線・札をクリックすると詳細が出ます。ダブルクリックで設定DBへ即移動し、ノードの右の点から別ノードへドラッグすると新しい関係を作れます。
+                人物ノードまたは関係の線・ラベルをクリックすると詳細が出ます。ダブルクリックで設定DBへ即移動し、ノードの右の点から別ノードへドラッグすると新しい関係を作れます。
               </p>
               {graph.warnings.length > 0 && (
                 <div className="overview-detail-block">

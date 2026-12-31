@@ -38,22 +38,22 @@ pub struct ConnectionStatus {
     pub override_base_url: Option<String>,
     pub override_model: Option<String>,
     pub cloud: bool,
-    /// 行き先（URL を解決できたとき）。
+    /// エンドポイント（URL を解決できたとき）。
     pub endpoint: Option<String>,
-    /// 送り先（行き先・モデル・呼び方。解決でき、仮モデル名でないとき。接続テストの確認照合に使う。D093）。
+    /// 送信先（エンドポイント・モデル・呼び方。解決でき、仮モデル名でないとき。接続テストの確認照合に使う。D093）。
     pub destination: Option<String>,
     pub allowed: bool,
-    /// クラウドへ送る前に毎回送る中身を確認するか（D093）。
+    /// クラウドへ送る前に毎回送信内容を確認するか（D093）。
     pub confirm_before_send: bool,
     /// キーチェーンにキーがある。
     pub has_key: bool,
     /// キーが要る（Messages API。OpenAI 互換は、キーがあれば送る）。
     pub needs_key: bool,
-    /// 文脈の長さ（解決できたときだけ）、`project.toml` の値、この端末の上書き（T4-1）。
+    /// コンテキスト長（解決できたときだけ）、`project.toml` の値、この端末の上書き（T4-1）。
     pub context_tokens: Option<u64>,
     pub project_context_tokens: Option<u64>,
     pub override_context_tokens: Option<u64>,
-    /// 返す分の上限（解決できたときだけ。書いていなければ文脈の長さから決めた値）、`project.toml` の値、この端末の
+    /// 出力トークンの上限（解決できたときだけ。書いていなければコンテキスト長から決めた値）、`project.toml` の値、この端末の
     /// 上書き（T4-10）。
     pub output_tokens: Option<u64>,
     pub project_output_tokens: Option<u64>,
@@ -62,7 +62,7 @@ pub struct ConnectionStatus {
     pub structured_output: Option<bool>,
     pub project_structured_output: Option<bool>,
     pub override_structured_output: Option<bool>,
-    /// 考える量（この端末の上書き。T4-28）。
+    /// 思考量（この端末の上書き。T4-28）。
     pub effort: Option<Effort>,
     /// この端末での呼び方と、書いた CLI の場所（T4-26、D094）。
     pub via: Via,
@@ -73,14 +73,14 @@ pub struct ConnectionStatus {
     pub cli_supported: bool,
     /// 解決できない理由。
     pub problem: Option<String>,
-    /// URL の書き方の知らせ（パスが無い。[`missing_path_hint`]）。
+    /// URL の書き方の通知（パスが無い。[`missing_path_hint`]）。
     pub url_hint: Option<String>,
     pub is_default: bool,
-    /// 「接続を試す」で送る中身（解決できたときだけ）。
+    /// 「接続を試す」で送る内容（解決できたときだけ）。
     pub test_preview: Option<String>,
 }
 
-/// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ（組み込みの `local`・`cloud` も含む。D093）。
+/// 接続先の様子の一覧と、キーチェーンを読めなかったときの通知（組み込みの `local`・`cloud` も含む。D093）。
 /// `broken` に含まれる破損宣言は組み込みで置き換えず、誤りとしてそのまま見せる。
 pub fn connection_statuses_excluding(
     project_decls: &[AiConnectionDecl],
@@ -454,7 +454,7 @@ pub fn role_statuses_for(
     (statuses, key_problem)
 }
 
-/// 接続先の様子の一覧と、キーチェーンを読めなかったときの知らせ（組み込みの `local`・`cloud` も常に含む。D093）。
+/// 接続先の様子の一覧と、キーチェーンを読めなかったときの通知（組み込みの `local`・`cloud` も常に含む。D093）。
 pub fn connection_statuses(
     project_decls: &[AiConnectionDecl],
     machine: &MachineSettings,

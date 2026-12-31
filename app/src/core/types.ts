@@ -51,7 +51,7 @@ export interface IrEdge {
   readonly span: ByteSpan;
 }
 
-/** スタブのシーンを書く位置（コアの `flowedit::StubPlace`。プロット表示の溝。T4-34）。 */
+/** スタブのシーンを書く位置（コアの `flowedit::StubPlace`。プロット表示の挿入位置。T4-34）。 */
 export type StubPlace =
   | { readonly kind: "end" }
   | { readonly kind: "before"; readonly scene: string }
@@ -106,7 +106,7 @@ export interface Synopsis {
   /** 結ぶルート（null はルートの無いシーンの列）。 */
   readonly route: string | null;
   readonly body: string;
-  /** ファイルの中身（書くときに、読んだときの中身として渡す）。 */
+  /** ファイルの内容（書くときに、読んだときの内容として渡す）。 */
   readonly text: string;
 }
 
@@ -194,7 +194,7 @@ export interface LoadedLayout {
   readonly state: "ok" | "invalid" | "unreadable";
 }
 
-/** 表示に要る分（診断、シーンの一覧、辺）。入力が止まるたびに受け取る（D042）。 */
+/** 表示に必要なデータ（診断、シーンの一覧、辺）。入力が止まるたびに受け取る（D042）。 */
 export interface Summary {
   readonly start_scene: string | null;
   readonly scenes: readonly SceneSummary[];
@@ -239,7 +239,7 @@ export interface OpenedProject {
 
 /**
  * `save_file` の結果。`text` は書いた本文（保存のときに付けた行IDを含む。D045）。
- * まだ取り込んでいない外部の変更があれば、書かずに `conflict`（`deleted` なら外で消された）。
+ * まだ取り込んでいない外部の変更があれば、書かずに `conflict`（`deleted` なら外部で消された）。
  */
 export type SavedFile =
   | {
@@ -248,21 +248,21 @@ export type SavedFile =
       readonly assigned: number;
       /** 人が直した AI の行として、出自を `ai-edited` に書き足した行ID（T3-4）。 */
       readonly provenance: readonly string[];
-      /** 出自の記録を読めなかった・書けなかったわけ（保存は済んでいる）。 */
+      /** 出自の記録を読めなかった・書けなかった理由（保存は済んでいる）。 */
       readonly provenance_problem: string | null;
       readonly summary: Summary;
       readonly checks: readonly IrDiagnostic[];
     }
   | { readonly kind: "conflict"; readonly deleted: boolean };
 
-/** `reload_file` の結果。外で消されていれば `text` は null。 */
+/** `reload_file` の結果。外部で消されていれば `text` は null。 */
 export interface ReloadedFile {
   readonly text: string | null;
   readonly summary: Summary;
   readonly checks: readonly IrDiagnostic[];
 }
 
-/** `keep_mine` の結果。`disk` はディスクの中身（外の中身。消されていれば null）。 */
+/** `keep_mine` の結果。`disk` はディスクの内容（外部の内容。消されていれば null）。 */
 export interface KeptFile {
   readonly disk: string | null;
   readonly summary: Summary;
@@ -289,17 +289,17 @@ export type Change =
   | { readonly kind: "unreadable"; readonly file: string }
   | { readonly kind: "layout" }
   | { readonly kind: "settings" }
-  /** アイデアメモ（`ideas/*.md`）が外で変わった（T2-6）。 */
+  /** アイデアメモ（`ideas/*.md`）が外部で変わった（T2-6）。 */
   | { readonly kind: "ideas" }
-  /** あらすじ（`plot/*.md`）が外で変わった（T4-36）。 */
+  /** あらすじ（`plot/*.md`）が外部で変わった（T4-36）。 */
   | { readonly kind: "plot" }
   | { readonly kind: "provenance" }
   /** 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった（T3-8）。 */
   | { readonly kind: "proposals" }
-  /** 行コメント（`notes/comments.yaml`）または多言語翻訳（`i18n/*.yaml`）が外で変わった（T5-15）。 */
+  /** 行コメント（`notes/comments.yaml`）または多言語翻訳（`i18n/*.yaml`）が外部で変わった（T5-15）。 */
   | { readonly kind: "notes" };
 
-/** `workspace-changed` の知らせ。 */
+/** `workspace-changed` の通知。 */
 export interface WorkspaceChanged {
   readonly changes: readonly Change[];
   readonly brackets: readonly Bracket[];
@@ -459,13 +459,13 @@ export interface Entry {
 /** エントリのファイル（読めなかったものを含む）。 */
 export interface EntryFile {
   readonly path: string;
-  /** ファイルの中身。UTF-8で読めなければ null。 */
+  /** ファイルの内容。UTF-8で読めなければ null。 */
   readonly text: string | null;
   /** 読めたエントリ。読めなければ（E801・E802）null。 */
   readonly entry: Entry | null;
 }
 
-/** 設定DBの中身（`read_bible`）。 */
+/** 設定DBの内容（`read_bible`）。 */
 export interface BibleData {
   readonly character_type: string;
   readonly types: readonly EntryType[];
@@ -529,7 +529,7 @@ export interface BibleWritten extends SettingsWrittenExtra {
   readonly checks: readonly IrDiagnostic[];
 }
 
-/** 設定を書いた後に付いてくるもの（T4-3）：AI の項目と、その出自を書けなかったわけ。 */
+/** 設定を書いた後に付いてくるもの（T4-3）：AI の項目と、その出自を書けなかった理由。 */
 export interface SettingsWrittenExtra {
   readonly ai_fields?: readonly AiFieldRecord[];
   readonly provenance_problem?: string | null;
@@ -673,9 +673,9 @@ export interface EntryAiContext {
   }[];
 }
 
-/** 変数の画面の中身（`read_variables`）。 */
+/** 変数の画面の内容（`read_variables`）。 */
 export interface VariablesData {
-  /** `variables.yaml` の中身（無ければ null）。 */
+  /** `variables.yaml` の内容（無ければ null）。 */
   readonly text: string | null;
   readonly rows: readonly VariableRow[];
 }
@@ -689,7 +689,7 @@ export interface VariablesWritten {
   readonly checks: readonly IrDiagnostic[];
 }
 
-/** 環境設定の「この作品」の頁に出す `project.toml` の値（T4-25、N6）。無いキーは null（括弧は既定の「」）。 */
+/** 環境設定の「この作品」のページに出す `project.toml` の値（T4-25、N6）。無いキーは null（括弧は既定の「」）。 */
 export interface ProjectSettings {
   readonly title: string | null;
   readonly start_scene: string | null;
@@ -708,13 +708,13 @@ export interface ProjectSettings {
   readonly problems: readonly string[];
 }
 
-/** `project.toml` の1つのキーの直し方（コアの `projectedit::SettingEdit`）。`value` が null なら消す。 */
+/** `project.toml` の1つのキーの修正方法（コアの `projectedit::SettingEdit`）。`value` が null なら消す。 */
 export interface SettingEdit {
   readonly path: readonly string[];
   readonly value: string | number | boolean | null;
 }
 
-/** `project.toml` を直した後に受け取るもの（外で変わったときの知らせと同じものと、読み直した値）。 */
+/** `project.toml` を直した後に受け取るもの（外部で変わったときの通知と同じものと、読み直した値）。 */
 export interface ProjectSettingsWritten {
   readonly edit: EntryEdit;
   readonly settings: ProjectSettings;
@@ -748,13 +748,13 @@ export interface Coverage {
   readonly total: number;
 }
 
-/** 考える量（コアの `ai::Effort`。T4-28）。 */
+/** 思考量（コアの `ai::Effort`。T4-28）。 */
 export type AiEffort = "low" | "medium" | "high";
 
 /** 用途別の役割プロファイル（コアの `ai::ModelRole`。T6-07、D104）。 */
 export type AiModelRole = "fast" | "writing" | "precise";
 
-/** 役割・比較スロットにおける考える量の上書き（コアの `ai::EffortOverride`。T6-07・T6-09、D104）。 */
+/** 役割・比較スロットにおける思考量の上書き（コアの `ai::EffortOverride`。T6-07・T6-09、D104）。 */
 export type AiEffortOverride = "inherit" | "off" | "low" | "medium" | "high";
 
 /** AI 呼び出しのトークン使用量（コアの `ai::Usage`。T6-02・T6-08）。 */
@@ -816,7 +816,7 @@ export type AiRunTargetOverride =
 /** この端末での呼び方（コアの `ai::Via`。T4-26、D094）。 */
 export type AiVia = "api" | "claude-code" | "codex" | "agy";
 
-/** 外部 CLI を確かめた結果（`ai_cli_check`。T4-26、D094）。 */
+/** 外部 CLI を確認した結果（`ai_cli_check`。T4-26、D094）。 */
 export interface AiCliCheck {
   readonly path: string;
   readonly version: string;
@@ -824,7 +824,7 @@ export interface AiCliCheck {
   readonly logged_in: boolean | null;
 }
 
-/** 接続先に入っているモデルの一覧（`ai_models`。T4-23）。`base_url` は頼んだ URL。 */
+/** 接続先に入っているモデルの一覧（`ai_models`。T4-23）。`base_url` は依頼した URL。 */
 export interface AiModels {
   readonly base_url: string;
   /** 名前の順。読めなければ null。 */
@@ -838,7 +838,7 @@ export interface EndingReach {
   readonly scene: string;
   readonly reached: boolean;
   readonly states: number;
-  /** 選択肢のいちばん少ない道で選ぶ選択肢の表示文。 */
+  /** 選択肢のいちばん少ない経路で選ぶ選択肢の表示文。 */
   readonly example: readonly string[];
   /** 着いたときの、流れに関わる変数の値（多ければ先頭だけ）。 */
   readonly values: Readonly<
@@ -897,11 +897,11 @@ export interface AiConnection {
   readonly cloud: boolean;
   /** 行き先（キーとクラウドの制限の単位）。解決できなければ null。 */
   readonly endpoint: string | null;
-  /** 送り先（行き先・モデル・呼び方。解決でき仮モデル名でないとき。接続テストの確認照合に使う。D093）。 */
+  /** 送信先（行き先・モデル・呼び方。解決でき仮モデル名でないとき。接続テストの確認照合に使う。D093）。 */
   readonly destination: string | null;
   /** この端末から送ってよい（ローカル・クラウドとも既定で真。環境設定で無効にできる）。 */
   readonly allowed: boolean;
-  /** クラウドへ送る前に毎回送る中身を確認するか（既定は偽）。 */
+  /** クラウドへ送る前に毎回送信内容を確認するか（既定は偽）。 */
   readonly confirm_before_send: boolean;
   readonly has_key: boolean;
   readonly needs_key: boolean;
@@ -912,12 +912,12 @@ export interface AiConnection {
   readonly cli_paths?: Readonly<Partial<Record<AiVia, string>>>;
   /** 外部 CLI（Claude Code・Codex・AGY）を選べる接続先か（D094）。 */
   readonly cli_supported: boolean;
-  /** 文脈の長さ（解決できたときだけ）、project.toml の値、この端末の上書き（T4-1）。 */
+  /** コンテキスト長（解決できたときだけ）、project.toml の値、この端末の上書き（T4-1）。 */
   readonly context_tokens: number | null;
   readonly project_context_tokens: number | null;
   readonly override_context_tokens: number | null;
   /**
-   * 返す分の上限（解決できたときだけ。書いていなければ文脈の長さから決めた値）、project.toml の値、この端末の
+   * 出力トークンの上限（解決できたときだけ。書いていなければコンテキスト長から決めた値）、project.toml の値、この端末の
    * 上書き（T4-10）。
    */
   readonly output_tokens: number | null;
@@ -927,14 +927,14 @@ export interface AiConnection {
   readonly structured_output: boolean | null;
   readonly project_structured_output: boolean | null;
   readonly override_structured_output: boolean | null;
-  /** 考える量（この端末の上書き。無ければ送らない。T4-28）。 */
+  /** 思考量（この端末の上書き。無ければ送らない。T4-28）。 */
   readonly effort: AiEffort | null;
   /** 解決できない理由。 */
   readonly problem: string | null;
-  /** URL の書き方の知らせ（パスが無い。コアの `missing_path_hint`、T3-1）。 */
+  /** URL の書き方の通知（パスが無い。コアの `missing_path_hint`、T3-1）。 */
   readonly url_hint: string | null;
   readonly is_default: boolean;
-  /** 「接続を試す」で送る中身。 */
+  /** 「接続を試す」で送る内容。 */
   readonly test_preview: string | null;
 }
 
@@ -946,7 +946,7 @@ export interface AiConnections {
   readonly has_active_roles?: boolean;
   /** この端末で全タスク一括に選んだ接続先（null なら役割またはタスク定義どおり。D093・D104）。 */
   readonly active_connection: string | null;
-  /** クラウドへ送る前に毎回送る中身を確認するか（D093。既定は偽）。 */
+  /** クラウドへ送る前に毎回送信内容を確認するか（D093。既定は偽）。 */
   readonly cloud_confirm: boolean;
   /** タスク個別の接続先・役割の上書きの件数（D093・D104）。 */
   readonly task_override_count: number;
@@ -970,7 +970,7 @@ export interface AiTestResult {
     readonly estimated: boolean;
   };
   readonly stop_reason: string | null;
-  /** 考えた中身の字数（本文から除いたもの。T4-2）。 */
+  /** 思考内容の字数（本文から除いたもの。T4-2）。 */
   readonly thinking_chars: number;
   readonly elapsed_ms: number;
 }
@@ -1020,11 +1020,11 @@ export interface AiTaskInfo {
   readonly connection: {
     readonly name: string;
     readonly model: string;
-    /** 送り先（行き先とモデル）。人がクラウドへ送ることを確かめる単位（T4-1）。 */
+    /** 送信先（エンドポイントとモデル）。人がクラウドへ送ることを確認する単位（T4-1）。 */
     readonly destination: string;
-    /** 実行条件フィンガープリント（モデル・考える量・文脈長・構造化出力を含む。T6-07、D104）。 */
+    /** 実行条件フィンガープリント（モデル・思考量・コンテキスト長・構造化出力を含む。T6-07、D104）。 */
     readonly execution_signature?: string;
-    /** 解決済みの考える量（役割オーバーレイ適用後。T6-07）。 */
+    /** 解決済みの思考量（役割オーバーレイ適用後。T6-07）。 */
     readonly effort?: AiEffort | null;
     readonly cloud: boolean;
     readonly allowed: boolean;
@@ -1068,7 +1068,7 @@ export interface AiAssembled {
   readonly task: string;
   readonly scene: string | null;
   readonly context_tokens: number;
-  /** 返す分の上限（`max_tokens`。T4-10）。 */
+  /** 出力トークンの上限（`max_tokens`。T4-10）。 */
   readonly output_tokens: number;
   readonly limit: number;
   readonly sections: readonly {
@@ -1104,11 +1104,11 @@ export interface AiProductionPrepareMeta {
   readonly disclosure_categories: readonly string[];
 }
 
-/** 実行する前に見る中身（実行可能な状態。`ai_prepare`）。 */
+/** 実行する前に見る内容（実行可能な状態。`ai_prepare`）。 */
 export interface AiPreparedReady {
   readonly nothing_to_do?: false;
   readonly nothing_to_do_reason?: null;
-  /** 送る中身の要約値。クラウドへは、これを添えて頼んだときだけ送る（コアが組み立て直して照らす）。 */
+  /** 送信内容の要約値。クラウドへは、これを添えて依頼したときだけ送る（コアが組み立て直して照合する）。 */
   readonly digest: string;
   readonly assembled: AiAssembled;
   /** 適用された役割プロファイル（無ければ null。T6-07）。 */
@@ -1118,16 +1118,16 @@ export interface AiPreparedReady {
   readonly connection: {
     readonly name: string;
     readonly model: string;
-    /** 送り先（行き先・モデル・呼び方）。接続先が変わった古い下見を見分ける（D093）。 */
+    /** 送信先（行き先・モデル・呼び方）。接続先が変わった古い事前確認を見分ける（D093）。 */
     readonly destination: string;
-    /** 実行条件フィンガープリント（考える量・予算変化も検知。T6-07、D104）。 */
+    /** 実行条件フィンガープリント（思考量・予算変化も検知。T6-07、D104）。 */
     readonly execution_signature?: string;
     readonly cloud: boolean;
     readonly allowed: boolean;
     readonly confirm_before_send?: boolean;
     /** 構造化出力（返す形の JSON Schema）を付けて送る（T4-2）。 */
     readonly structured: boolean;
-    /** 考える量（T4-28・T6-07。無ければ送らない）。 */
+    /** 思考量（T4-28・T6-07。無ければ送らない）。 */
     readonly effort: AiEffort | null;
   };
 }
@@ -1143,7 +1143,7 @@ export interface AiPreparedNoTargets {
   readonly production_meta?: null;
 }
 
-/** 実行する前に見る中身（`ai_prepare`）。 */
+/** 実行する前に見る内容（`ai_prepare`）。 */
 export type AiPrepared = AiPreparedReady | AiPreparedNoTargets;
 
 /** AIの指摘（コアの `ai::Finding`）。 */
@@ -1183,7 +1183,7 @@ export interface AiRunOutcome {
   readonly entries: EntriesDraft | null;
   /** あらすじ（`output: plot`。T4-37）。書くのは別（`write_plot_draft`）。 */
   readonly plot: string | null;
-  /** 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作。 */
+  /** カード案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作。 */
   readonly plot_candidates: readonly PlotCandidate[];
   /** 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。 */
   readonly field_candidates: readonly FieldCandidate[];
@@ -1249,7 +1249,7 @@ export interface BranchProposal {
     readonly summary: string | null;
   }[];
   readonly reason: string | null;
-  /** 採用できないわけ。 */
+  /** 採用できない理由。 */
   readonly problems: readonly string[];
 }
 
@@ -1269,7 +1269,7 @@ export interface IdeaCandidate {
   readonly tags: readonly string[];
 }
 
-/** 箱の案（コアの `ai::PlotCandidate`。T4-38）。 */
+/** カード案（コアの `ai::PlotCandidate`。T4-38）。 */
 export interface PlotCandidate {
   readonly title: string;
   /** 1行の要約。 */
@@ -1405,13 +1405,13 @@ export interface EntrySnapshotResult {
   readonly provenance_problem: string | null;
 }
 
-/** 箱の案を出す位置（コアの `ai::PlotAt`。T4-38）：その箱の差し替え・直前・直後。 */
+/** カード案を出す位置（コアの `ai::PlotAt`。T4-38）：そのカードの差し替え・直前・直後。 */
 export type PlotAt =
   | { readonly kind: "replace"; readonly scene: string }
   | { readonly kind: "before"; readonly scene: string }
   | { readonly kind: "after"; readonly scene: string };
 
-/** ネタ出しの頼み（コアの `ai::IdeaRequest`。T4-29）。 */
+/** ネタ出しの依頼（コアの `ai::IdeaRequest`。T4-29）。 */
 export interface IdeaRequest {
   readonly direction: string;
   readonly count: number;
@@ -1621,7 +1621,7 @@ export type PlotDraft =
       readonly route: string | null;
       readonly current: string;
       readonly proposed: string;
-      /** 案を見せたときのあらすじの中身（採用のときに比べる）。 */
+      /** 案を見せたときのあらすじの内容（採用のときに比べる）。 */
       readonly seen: string | null;
     };
 
@@ -1656,7 +1656,7 @@ export interface AiProposal {
   readonly reason: string | null;
 }
 
-/** 提案を今の本文と照らしたもの（コアの `ai::ProposalView`）。 */
+/** 提案を今の本文と照合したもの（コアの `ai::ProposalView`）。 */
 export interface AiProposalView {
   readonly proposal: AiProposal;
   readonly file: string | null;
@@ -1762,17 +1762,17 @@ export type AutoEvent =
   | { readonly kind: "stage"; readonly stage: AutoStageName }
   | { readonly kind: "stage_done"; readonly stage: AutoStage };
 
-/** 自律の企画と設定の段（コアの `ai::AutoStages`。T4-6）。 */
+/** 自律の企画と設定の段階（コアの `ai::AutoStages`。T4-6）。 */
 export interface AutoStages {
   readonly concept: boolean;
   readonly entries: boolean;
   readonly entries_after: boolean;
 }
 
-/** 段の名前（前段の企画書・前段の設定・章の後の設定）。 */
+/** 段階の名前（前段の企画書・前段の設定・章の後の設定）。 */
 export type AutoStageName = "concept" | "entries" | "entries_after";
 
-/** 段の結果（コアの `ai::AutoStage`。T4-6）。 */
+/** 段階の結果（コアの `ai::AutoStage`。T4-6）。 */
 export interface AutoStage {
   readonly stage: AutoStageName;
   readonly task: string;
@@ -1797,10 +1797,10 @@ export interface AutoResult {
     readonly cached_tokens?: number;
     readonly budget: number | null;
     readonly stopped: string | null;
-    /** 企画と設定の段の結果（行った順。T4-6）。 */
+    /** 企画と設定の段階の結果（行った順。T4-6）。 */
     readonly stages: readonly AutoStage[];
   };
-  /** 企画と設定の段で書いたとき、読み直した設定から作ったもの（T4-6）。 */
+  /** 企画と設定の段階で書いたとき、読み直した設定から作ったもの（T4-6）。 */
   readonly settings:
     | ({
         readonly assist: AssistData;
@@ -1828,13 +1828,13 @@ export interface AiBranches {
   readonly branches: readonly string[];
 }
 
-/** 変数ごとの、調べた道で出た値（コアの `playthrough::VariableValues`。T4-24）。 */
+/** 変数ごとの、調べた経路で出た値（コアの `playthrough::VariableValues`。T4-24）。 */
 export interface VariableValues {
   /** 値の順。多ければ先に出たものだけ。 */
   readonly values: readonly (boolean | number | string)[];
   /** 値が多くて、書ききれなかった。 */
   readonly more: boolean;
-  /** 流れに関わる変数か（関わらない変数は、まとめた道の先で出る値を数えないことがある）。 */
+  /** 流れに関わる変数か（関わらない変数は、まとめた経路の先で出る値を数えないことがある）。 */
   readonly flow: boolean;
 }
 
@@ -1847,7 +1847,7 @@ export interface Playthrough {
   readonly scenes: Coverage;
   readonly options: Coverage;
   readonly endings: readonly EndingReach[];
-  /** 変数ごとの、調べた道で出た値（名前の順。T4-24）。 */
+  /** 変数ごとの、調べた経路で出た値（名前の順。T4-24）。 */
   readonly variables: Readonly<Record<string, VariableValues>>;
   readonly diagnostics: readonly IrDiagnostic[];
 }
@@ -1907,9 +1907,9 @@ export interface ScriptSheet {
     /** 基準にあって、今の台本に無い行ID。 */
     readonly removed_ids: readonly string[];
   } | null;
-  /** 収録の基準を読めなかったわけ。 */
+  /** 収録の基準を読めなかった理由。 */
   readonly baseline_problem: string | null;
-  /** 行コメントを読めなかったわけ（T5-15）。 */
+  /** 行コメントを読めなかった理由（T5-15）。 */
   readonly comments_problem?: string | null;
 }
 
@@ -1999,7 +1999,7 @@ export interface Route {
   readonly message: string | null;
 }
 
-/** プレビューへの再生の頼み（メインウィンドウの画面にも、別ウィンドウにも渡す）。`seq` で見分ける。 */
+/** プレビューへの再生の依頼（メインウィンドウの画面にも、別ウィンドウにも渡す）。`seq` で見分ける。 */
 export type PreviewRequest =
   /** 最初から再生する。 */
   | { readonly seq: number; readonly kind: "start" }
@@ -2016,14 +2016,14 @@ export type PreviewRequest =
 /** 通読の文中の記法（IR と同じ形）。 */
 type ReadingInline = import("./ir.ts").IrInline;
 
-/** 通読する道（コアの `route::ReadingTarget`。T2-5、D056）。 */
+/** 通読する経路（コアの `route::ReadingTarget`。T2-5、D056）。 */
 export type ReadingTarget =
   | { readonly kind: "common" }
   | { readonly kind: "route"; readonly name: string }
   | { readonly kind: "ending"; readonly id: string }
   | { readonly kind: "steps"; readonly steps: readonly RouteStep[] };
 
-/** 通読の道の候補（コアの `route::ReadingChoice`）。 */
+/** 通読の経路の候補（コアの `route::ReadingChoice`）。 */
 export interface ReadingChoice {
   readonly label: string;
   readonly target: ReadingTarget;
@@ -2069,7 +2069,7 @@ export type ReadingItem =
     }
   | { readonly kind: "ending"; readonly id: string | null };
 
-/** 通読の結果（コアの `route::Reading` と、道の名前）。 */
+/** 通読の結果（コアの `route::Reading` と、経路の名前）。 */
 export interface ReadingResult {
   readonly label: string;
   readonly reading: {
@@ -2103,7 +2103,7 @@ export type IdeaTarget =
 /** アイデアメモ1枚（コアの `ideas::Idea`、T2-6）。 */
 export interface Idea {
   readonly file: string;
-  /** ファイルの中身（UTF-8で読めなければ null）。 */
+  /** ファイルの内容（UTF-8で読めなければ null）。 */
   readonly text: string | null;
   /** `未整理`・`採用`・`保留`・`没`。 */
   readonly status: string;
@@ -2127,7 +2127,7 @@ export type Promotion =
       readonly file: string;
       readonly id: string;
       readonly title: string;
-      /** 書く位置（省くと章の末尾）と、メタ情報の route（プロット表示の未配置から溝へ置くとき。T4-36）。 */
+      /** 書く位置（省くと章の末尾）と、メタ情報の route（プロット表示の未配置から挿入位置へ置くとき。T4-36）。 */
       readonly place?: StubPlace;
       readonly route?: string | null;
     };
@@ -2167,7 +2167,7 @@ export interface ConceptScene {
 
 /** 企画書の画面のデータ（コアの `concept::ConceptData`、T2-6）。 */
 export interface ConceptData {
-  /** `concept.md` の中身（無ければ null）。 */
+  /** `concept.md` の内容（無ければ null）。 */
   readonly text: string | null;
   readonly problems: readonly string[];
   /** フロントマターの値（フォームの入力欄の値）。 */
@@ -2214,14 +2214,14 @@ export type MergeHunk =
 export interface MergeView {
   readonly hunks: readonly MergeHunk[];
   readonly conflicts: number;
-  /** 入力（元・自分・外）の見分け。当てるときに返す。 */
+  /** 入力（元・自分・外部）の見分け。適用するときに返す。 */
   readonly token: string;
 }
 
-/** ぶつかりの選び方（コアの `merge::Choice`）。 */
+/** 競合の選び方（コアの `merge::Choice`）。 */
 export type MergeChoice = "mine" | "theirs" | "both";
 
-/** マージを当てた結果。 */
+/** マージを適用した結果。 */
 export interface MergeApplied {
   readonly text: string;
   readonly disk: string | null;
@@ -2240,7 +2240,7 @@ export type RenameTarget =
       readonly id: string;
     };
 
-/** カーソルのところの、名前を変えられるもの（コアの `rename::Symbol`）。 */
+/** カーソル位置の、名前を変えられるもの（コアの `rename::Symbol`）。 */
 export interface RenameSymbol {
   readonly target: RenameTarget;
   readonly current: string;
@@ -2257,7 +2257,7 @@ export interface RenamePreview {
   readonly places: readonly RenamePlace[];
   readonly settings: readonly string[];
   readonly moves: readonly { readonly from: string; readonly to: string }[];
-  /** 知らせ（変えないもの、変わってしまうもの）。 */
+  /** 通知（変えないもの、変わってしまうもの）。 */
   readonly notes: readonly string[];
 }
 
@@ -2280,7 +2280,7 @@ export interface RenameWritten extends Omit<BibleWritten, "edit"> {
   };
 }
 
-/** 道の文字数と、読み終えるまでの目安（コアの `route::RouteStat`）。 */
+/** 経路の文字数と、読み終えるまでの目安（コアの `route::RouteStat`）。 */
 export interface RouteStat {
   readonly label: string;
   readonly route: string | null;
@@ -2315,7 +2315,7 @@ export interface WritePreview {
   readonly lines: readonly string[];
 }
 
-/** 本文に書き足した結果（章と、表示に要る分）。 */
+/** 本文に書き足した結果（章と、表示に必要なデータ）。 */
 export interface StoryWrittenResult {
   readonly file: string;
   readonly text: string;
@@ -2361,7 +2361,7 @@ export interface PluginItem {
 
 /**
  * プラグインと PDF の組版の実行の結果。`needs_approval`（コマンドの1行）があれば、まだ何もしていない
- * （人に確かめてから、確かめたこととして呼び直す）。
+ * （人に確認してから、確認したこととして呼び直す）。
  */
 export interface PluginRun {
   readonly needs_approval?: string;
@@ -2880,7 +2880,7 @@ export interface FindingRecord {
   readonly finding: AiFinding;
 }
 
-/** AI 別ウィンドウでの書き込みをメインウィンドウへ知らせる通知（T5-17・T6-09・T6-10）。 */
+/** AI 別ウィンドウでの書き込みをメインウィンドウへ送る通知（T5-17・T6-09・T6-10）。 */
 export type AiWindowMutation =
   | { readonly kind: "settings" }
   | { readonly kind: "ideas" }

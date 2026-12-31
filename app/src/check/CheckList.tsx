@@ -20,7 +20,7 @@ interface Props {
   readonly onRegister?: (name: string) => void;
   /** 本文のファイルのほかに、選んで開けるファイル（設定DBのエントリ、変数）。 */
   readonly canOpen?: (file: string) => boolean;
-  /** ファイルの今の中身（行の番号を出すため。無ければ出さない。T4-13、U17）。 */
+  /** ファイルの今の内容（行の番号を出すため。無ければ出さない。T4-13、U17）。 */
   readonly textOf?: (file: string) => string | undefined;
   /** シーン（本文の診断にシーンのIDを添えるため）。 */
   readonly scenes?: readonly SceneSummary[];

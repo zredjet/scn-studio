@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # サンプル（houkago、amayadori）を Ren'Py へ書き出し、Ren'Py の SDK で lint し、自動プレイ（testcase）で
-# すべてのエンディングまで進めることを確かめる（macOS用。T2-2、D053）。
+# すべてのエンディングまで進めることを確認する（macOS用。T2-2、D053）。
 # 自動プレイはゲームのウィンドウを短い間開く（画面の無い設定では Ren'Py のテストが進まない）。
 #
 # 使い方：scripts/renpy-check [Ren'Py の SDK のフォルダ]
 #   SDK は、引数、環境変数 RENPY_SDK、/Applications/renpy-8.5.2-sdk の順に探す。
-#   書き出し先は target/renpy-check/<サンプル名>。日本語のフォントは SDK の sdk-fonts/ から写す。
+#   書き出し先は target/renpy-check/<サンプル名>。日本語のフォントは SDK の sdk-fonts/ からコピーする。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -28,7 +28,7 @@ for name in houkago amayadori; do
     cp "$sdk/sdk-fonts/SourceHanSansLite.ttf" "$out/game/"
   fi
 
-  # lint は誤りがあっても0で終わるので、誤りの行（game/…）が無いことを確かめる。
+  # lint は誤りがあっても0で終わるので、誤りの行（game/…）が無いことを確認する。
   "$sdk/renpy.sh" "$out" lint > "$out/lint.txt" 2>&1
   if grep -q '^game/' "$out/lint.txt"; then
     cat "$out/lint.txt" >&2

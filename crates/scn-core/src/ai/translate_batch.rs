@@ -40,7 +40,7 @@ use crate::ir::Ir;
 use crate::project::{Project, ensure_inside_root};
 use crate::provenance::now as timestamp_now;
 
-/// 一括翻訳チェックポイントのスキーマ版。
+/// 一括翻訳チェックポイントのスキーマバージョン。
 pub const TRANSLATE_BATCH_SCHEMA_VERSION: u32 = 1;
 /// `.cache/` 読込上限（16 MiB）を下回る書込前サイズ上限（15 MiB）。
 pub const MAX_TRANSLATE_BATCH_BYTES: usize = 15 * 1024 * 1024;
@@ -345,7 +345,7 @@ pub fn read_translate_batch_checkpoint(
         CacheRead::Ok(cp) => {
             if cp.schema_version != TRANSLATE_BATCH_SCHEMA_VERSION {
                 return Err(format!(
-                    ".cache/{file_name} は対応していない版（v{}）のため再開できません（クリアしてやり直してください）",
+                    ".cache/{file_name} は対応していないバージョン（v{}）のため再開できません（クリアしてやり直してください）",
                     cp.schema_version
                 ));
             }
@@ -379,7 +379,7 @@ pub fn save_translate_batch_checkpoint_checked(
         .map_err(|e| format!("翻訳チェックポイントを直列化できません：{e}"))?;
     if bytes.len() > MAX_TRANSLATE_BATCH_BYTES {
         return Err(format!(
-            "翻訳チェックポイントのサイズ（{} bytes）が上限（{} bytes）を超えているため保存できません。採用済みの分を反映してクリアしてください",
+            "翻訳チェックポイントのサイズ（{} bytes）が上限（{} bytes）を超えているため保存できません。採用済みの案を反映してクリアしてください",
             bytes.len(),
             MAX_TRANSLATE_BATCH_BYTES
         ));

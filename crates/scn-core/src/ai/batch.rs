@@ -42,7 +42,7 @@ use crate::project::Project;
 pub const BATCH_STATE_FILE_NAME: &str = "ai-batch-state.json";
 /// 作品フォルダからの相対パス。
 pub const BATCH_STATE_FILE: &str = ".cache/ai-batch-state.json";
-/// チェックポイントスキーマ版。
+/// チェックポイントスキーマバージョン。
 pub const BATCH_SCHEMA_VERSION: u32 = 1;
 /// 一時的な通信／タイムアウト失敗の連続許容回数（サーキットブレーカー）。
 pub const MAX_CONSECUTIVE_TRANSIENT_ERRORS: usize = 3;
@@ -224,7 +224,7 @@ pub struct BatchItemRecord {
 pub struct BatchCheckpoint {
     pub schema_version: u32,
     pub batch_id: String,
-    /// チェックポイント保存ごとに単調増加する版番号（同時再開や古いプランによる巻き戻しを防ぐ）。
+    /// チェックポイント保存ごとに単調増加するバージョン番号（同時再開や古いプランによる巻き戻しを防ぐ）。
     #[serde(default)]
     pub revision: u64,
     pub started_at: String,
@@ -302,7 +302,7 @@ pub struct BatchPlan {
     pub plan_id: String,
     /// このプランを実行したときに使う確定済みバッチ ID（再開時は既存 `batch_id` と一致）。
     pub batch_id: String,
-    /// 再開時に期待する既存チェックポイントの版番号（新規バッチなら `None`）。
+    /// 再開時に期待する既存チェックポイントのバージョン番号（新規バッチなら `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_checkpoint_revision: Option<u64>,
     pub scope: BatchScope,
@@ -591,7 +591,7 @@ pub fn plan_batch(
     for id in task_ids {
         if project.broken_ai_tasks.iter().any(|b| b == id) {
             return Err(format!(
-                "ai/{id}.yaml の定義に誤りがあるため一括点検できません（検証画面で確かめます）"
+                "ai/{id}.yaml の定義に誤りがあるため一括点検できません（検証画面で確認します）"
             ));
         }
         let task = all_tasks
@@ -891,7 +891,7 @@ fn evaluate_outcome_status(
             BatchItemStatus::Failed {
                 code: "truncated".to_owned(),
                 message:
-                    "応答が出力上限で途中で切れたため確定できませんでした（返す分の上限を増やして再実行してください）"
+                    "応答が出力上限で途中で切れたため確定できませんでした（出力トークンの上限を増やして再実行してください）"
                         .to_owned(),
             },
             Vec::new(),
@@ -1402,7 +1402,7 @@ pub fn read_batch_checkpoint(root: &Path) -> Result<Option<BatchCheckpoint>, Str
         CacheRead::Ok(cp) => {
             if cp.schema_version != BATCH_SCHEMA_VERSION {
                 return Err(format!(
-                    "{BATCH_STATE_FILE} は対応していない版（v{}）のため再開できません（クリアしてやり直します）",
+                    "{BATCH_STATE_FILE} は対応していないバージョン（v{}）のため再開できません（クリアしてやり直します）",
                     cp.schema_version
                 ));
             }

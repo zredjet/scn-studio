@@ -4,7 +4,7 @@
   background: var(--app-bg);
 }
 
-/* 見本 v1（06・06b。T4-19）：明るい作業領域に暗い舞台。見出しの帯は作業領域の上だけで、右の欄は ADV では
+/* モック v1（06・06b。T4-19）：明るい作業領域に暗い舞台。ヘッダーバーは作業領域の上だけで、右パネルは ADV では
    デバッグ、縦書きではシーンの一覧。 */
 .preview-screen-body {
   display: flex;
@@ -41,7 +41,7 @@
   accent-color: var(--accent);
 }
 
-/* 知らせと、本文が変わった後の帯（見出しの下に幅いっぱい）。 */
+/* 通知と、本文が変わった後のレーン（見出しの下に幅いっぱい）。 */
 .preview-band {
   flex-wrap: wrap;
   align-items: center;
@@ -328,7 +328,7 @@
   margin: 0;
 }
 
-/* 右の欄（デバッグ。見本 06 の「いまの位置」「変数」「ジャンプ」「選択肢」「ログ」） */
+/* 右パネル（デバッグ。モック 06 の「いまの位置」「変数」「ジャンプ」「選択肢」「ログ」） */
 .preview-debug-wrap {
   display: flex;
   flex-direction: column;
@@ -501,13 +501,13 @@
   white-space: nowrap;
 }
 
-/* エディタの、プレビュー中の行の印（「エディタと同期」）。 */
+/* エディタの、プレビュー中の行のマーク（「エディタと同期」）。 */
 .cm-preview-line {
   background: var(--accent-tint);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-/* ---- 縦書きビュー（T2-5、D056。見本 06b-preview-vertical.html。T4-19） ---- */
+/* ---- 縦書きビュー（T2-5、D056。モック 06b-preview-vertical.html。T4-19） ---- */
 
 .vertical-route {
   width: 160px;
@@ -603,7 +603,7 @@
 .v-rt {
   position: absolute;
   top: 50%;
-  /* 親文字の箱は行の高さぶんの幅で、字の中心にそろう。字の中心から字の幅の半分（このルビの文字の大きさで
+  /* 親文字のボックスは行の高さぶんの幅で、字の中心にそろう。字の中心から字の幅の半分（このルビの文字の大きさで
      1em）だけ右に置く。 */
   left: calc(50% + 1em);
   transform: translateY(-50%);

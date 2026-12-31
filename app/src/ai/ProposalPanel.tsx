@@ -1,4 +1,4 @@
-// 提案と行ごとの採用（T3-8、D069）：提案を今の本文と照らし（コアの `view_proposals`）、行ごとに文字の差分を見せて、
+// 提案と行ごとの採用（T3-8、D069）：提案を今の本文と照合し（コアの `view_proposals`）、行ごとに文字の差分を見せて、
 // 採用・却下する。採用はコア（`adopt_proposals`）が、採用できる行だけを字下げと行IDを残して置き換え、保存して、
 // 出自を記録する。人の行を直接書き換えないために、採用はこの画面のボタンからだけ行う。
 
@@ -14,7 +14,7 @@ import {
 
 interface Props {
   readonly set: ProposalSet;
-  /** 本文が変わった回数（照らし直す）。 */
+  /** 本文が変わった回数（再照合する）。 */
   readonly version: number;
   /** 採用する（ファイルごとにまとめて保存する）。結果の文を返す。 */
   readonly onAdopt: (
@@ -39,17 +39,17 @@ export function ProposalPanel({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  /** 提案の中身（まとまりは `id` で見分ける。描くたびに作り直されるまとまりで照らし直さない）。 */
+  /** 提案の内容（まとまりは `id` で見分ける。描くたびに作り直されるまとまりで再照合しない）。 */
   const proposals = useRef(set.proposals);
   proposals.current = set.proposals;
-  // まとまりが変わったら、知らせを忘れる（却下はまとまりの id ごとに App が持つ）。
+  // まとまりが変わったら、通知を忘れる（却下はまとまりの id ごとに App が持つ）。
   useEffect(() => {
     void set.id;
     setMessage(null);
-    // 照らし直しが届くまで、前のまとまりのカードで採用させない。
+    // 再照合が届くまで、前のまとまりのカードで採用させない。
     setViews(null);
   }, [set.id]);
-  // 今の本文と照らす（まとまりが変わったとき、本文が変わったとき）。
+  // 今の本文と照合する（まとまりが変わったとき、本文が変わったとき）。
   useEffect(() => {
     void set.id;
     void version;
@@ -70,7 +70,7 @@ export function ProposalPanel({
 
   if (error !== null) return <p className="notice notice-warn">{error}</p>;
   if (views === null)
-    return <p className="context-faint">提案を本文と照らしています…</p>;
+    return <p className="context-faint">提案を本文と照合しています…</p>;
   if (views.length === 0)
     return <p className="context-empty">提案はありません。</p>;
   const ready = adoptableIndexes(views, rejected);

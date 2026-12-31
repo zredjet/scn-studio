@@ -1,5 +1,5 @@
 # まとめての検査（scripts/check-all）を macOS と Windows で走らせる（D090）。
-# Rust の版は rust-toolchain.toml、pnpm の版は package.json の packageManager に従う。
+# Rust のバージョンは rust-toolchain.toml、pnpm のバージョンは package.json の packageManager に従う。
 name: CI
 
 on:
@@ -37,7 +37,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Rust（rust-toolchain.toml の版を入れる）
+      - name: Rust（rust-toolchain.toml のバージョンを入れる）
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2

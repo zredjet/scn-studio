@@ -99,7 +99,7 @@ test("生コードの中は字句に分けない。全角の ＠ と \\ で始�
   ]);
 });
 
-/** 壊れた入力や小説の体裁の行でも、行の種類が Lezer と同じ（期待値は Lezer の lineKinds で確かめたもの）。 */
+/** 壊れた入力や小説の体裁の行でも、行の種類が Lezer と同じ（期待値は Lezer の lineKinds で確認したもの）。 */
 const LEZER_CASES: readonly [string, readonly string[]][] = [
   // 本文の `---` は地の文（見出しの直後だけがメタ情報）。
   [

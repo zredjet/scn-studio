@@ -1,5 +1,5 @@
 //! AIの接続（T3-5）：模擬のサーバー（標準ライブラリの `TcpListener`）で、OpenAI 互換と Messages API の呼び出し、
-//! 誤り（つなげない、認証、タイムアウト、途中の誤り）、取り消し、トークン数、クラウドの規則、キーの置き場所を確かめる。
+//! 誤り（つなげない、認証、タイムアウト、途中の誤り）、取り消し、トークン数、クラウドの規則、キーの保存場所を確認する。
 //! 実際の LLM は呼ばない。
 
 use std::fs;
@@ -19,7 +19,7 @@ use scn_core::load_project;
 use scn_core::project::AiConnectionDecl;
 use serde_json::Value;
 
-/// 模擬のサーバーが受け取った頼み。
+/// 模擬のサーバーが受け取った依頼。
 #[derive(Debug, Clone, Default)]
 struct Received {
     /// 1行目（`POST /v1/chat/completions HTTP/1.1`）。
@@ -46,7 +46,7 @@ impl Received {
 enum Reply {
     /// ヘッダーと本文を、分けて書く（間に `delay` を置く）。
     Chunks(Vec<Vec<u8>>, Duration),
-    /// 頼みを読んだ後、何も返さずに待つ。
+    /// 依頼を読んだ後、何も返さずに待つ。
     Silent(Duration),
 }
 
@@ -60,7 +60,7 @@ impl Mock {
         format!("http://{}/v1", self.addr)
     }
 
-    /// 頼みが届いていれば、その中身（少し待つ）。
+    /// 依頼が届いていれば、その内容（少し待つ）。
     fn try_received(&self, wait: Duration) -> Option<Received> {
         let until = Instant::now() + wait;
         loop {
@@ -81,7 +81,7 @@ impl Mock {
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("模擬のサーバーに頼みが届いていない");
+        panic!("模擬のサーバーに依頼が届いていない");
     }
 }
 
@@ -229,7 +229,7 @@ fn call_with(
     (result, deltas)
 }
 
-/// 届いた文字と、考えた中身か（T4-2）。
+/// 届いた文字と、思考内容か（T4-2）。
 fn call_all(
     conn: &Connection,
     key: Option<&str>,
@@ -243,7 +243,7 @@ fn call_all(
     (result, received)
 }
 
-/// OpenAI 互換の SSE の差分（`delta` の中身）。
+/// OpenAI 互換の SSE の差分（`delta` の内容）。
 fn delta_event(delta: &str) -> String {
     format!("data: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n")
 }
@@ -383,7 +383,7 @@ fn anthropic_streaming() {
 
 #[test]
 fn http_errors() {
-    // 認証の誤り。サーバーが文にキーを入れて返しても、知らせる文にはキーを出さない。
+    // 認証の誤り。サーバーが文にキーを入れて返しても、通知する文にはキーを出さない。
     let mock = serve(json_reply(
         "401 Unauthorized",
         r#"{"error":{"message":"Incorrect API key provided: sk-secret-123","type":"invalid_request_error"}}"#,
@@ -439,7 +439,7 @@ fn http_errors() {
         AiError::Server("Overloaded".to_owned())
     );
 
-    // 終わりの印が無いまま切れた。
+    // 終わりのマークが無いまま切れた。
     let mock = serve(sse(
         &["data: {\"choices\":[{\"delta\":{\"content\":\"は\"}}]}\n\n"],
         Duration::ZERO,
@@ -459,8 +459,8 @@ fn http_errors() {
     ));
 }
 
-/// URL にパス（`/v1` など）が無いまま「その場所は無い」と返されたら、`/v1` を足すよう知らせる（LM Studio の
-/// 「Reachable at」をそのまま貼ったときなど。T3-1）。パスがあれば知らせない。
+/// URL にパス（`/v1` など）が無いまま「その場所は無い」と返されたら、`/v1` を足すよう通知する（LM Studio の
+/// 「Reachable at」をそのまま貼ったときなど。T3-1）。パスがあれば通知しない。
 #[test]
 fn hint_missing_v1() {
     let lm_studio = r#"{"error":"Unexpected endpoint or method. (POST /chat/completions)"}"#;
@@ -478,7 +478,7 @@ fn hint_missing_v1() {
     assert!(!error.to_string().contains("/v1 まで"), "{error}");
 }
 
-/// 別の URL へ移るよう返されても、ついて行かない（キーと本文を移り先へ送らない）。
+/// 別の URL へ移るよう返されても、従わない（キーと本文を移り先へ送らない）。
 #[test]
 fn redirects_are_not_followed() {
     let target = serve(json_reply(
@@ -505,8 +505,8 @@ fn cannot_connect() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let conn = local(Provider::OpenaiCompatible, format!("http://{addr}/v1"));
-    // Windows は閉じたポートへの接続を断るまでに2秒ほどかかる（SYN を送り直す）。待つ時間（つなぐまでと、
-    // つなぐ間も数える次のデータまで）は本番と同じにする（短いと、断られる前に時間切れになる）。
+    // Windows は閉じたポートへの接続を拒否するまでに2秒ほどかかる（SYN を送り直す）。待つ時間（つなぐまでと、
+    // つなぐ間も数える次のデータまで）は本番と同じにする（短いと、拒否される前に時間切れになる）。
     let options = CallOptions::default();
     let cancel = AtomicBool::new(false);
     let error = ai::complete(&conn, None, &request(), &options, &cancel, &mut |_| {}).unwrap_err();
@@ -570,7 +570,7 @@ fn cancel_between_data() {
     assert_eq!(result.unwrap_err(), AiError::Cancelled);
 }
 
-/// 端末の上書き（URL・モデル・文脈の長さ）。
+/// 端末の上書き（URL・モデル・コンテキスト長）。
 fn over(base_url: Option<&str>, model: Option<&str>, context_tokens: Option<u64>) -> ai::Override {
     ai::Override {
         provider: None,
@@ -658,7 +658,7 @@ fn resolve_connections() {
         assert!(problem.contains(needle), "{problem}");
     }
 
-    // 端末の上書き（名前ごと）と、クラウドの無効化／許可（行き先ごと。D093）。
+    // 端末の上書き（名前ごと）と、クラウドの無効化／許可（エンドポイントごと。D093）。
     let mut machine = MachineSettings::default();
     machine.set_override(
         "local",
@@ -696,7 +696,7 @@ fn resolve_connections() {
     assert!(machine.connections.is_empty());
 }
 
-/// 文脈の長さ（T3-6）：書いた値、無ければ接続の種類の既定。
+/// コンテキスト長（T3-6）：書いた値、無ければ接続の種類の既定。
 #[test]
 fn context_tokens() {
     let machine = MachineSettings::default();
@@ -719,8 +719,8 @@ fn context_tokens() {
     assert_eq!(ai::context_limit(200_000), 195_904);
 }
 
-/// 返す分の上限（T4-10）：端末の上書き → `project.toml` → 既定（文脈の長さの4分の1、多くて4096）の順。0 は上書き
-/// しない。文脈の長さだけの組み立ては今までと同じ。
+/// 出力トークンの上限（T4-10）：端末の上書き → `project.toml` → 既定（コンテキスト長の4分の1、多くて4096）の順。0 は上書き
+/// しない。コンテキスト長だけの組み立ては今までと同じ。
 #[test]
 fn output_tokens() {
     let mut machine = MachineSettings::default();
@@ -813,10 +813,10 @@ fn local_or_cloud() {
     }
 }
 
-/// クラウドへは、許可した行き先にだけ送る。キーの要る接続でキーが無い、http でクラウドへキーを送る、は送る前に断る。
+/// クラウドへは、許可したエンドポイントにだけ送る。キーの要る接続でキーが無い、http でクラウドへキーを送る、は送る前に拒否する。
 #[test]
 fn cloud_rules() {
-    // つなげない行き先（送れば Connect の誤りになる）。
+    // つなげないエンドポイント（送れば Connect の誤りになる）。
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -911,7 +911,7 @@ fn files_under(dir: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
-/// キーは、キーの置き場所（キーチェーン）にだけ置く。画面に渡す様子にも、端末の設定にも、作品フォルダにも出ない。
+/// キーは、キーの保存場所（キーチェーン）にだけ置く。画面に渡す様子にも、端末の設定にも、作品フォルダにも出ない。
 #[test]
 fn keys_stay_in_keystore() {
     let key = "sk-ant-secret-0123456789";
@@ -943,7 +943,7 @@ fn keys_stay_in_keystore() {
     assert_eq!(local.project_model.as_deref(), Some("qwen3"));
     assert_eq!(cloud.url_hint, None);
     assert_eq!(local.url_hint, None);
-    // 端末の上書きで、パスの無い URL（LM Studio の「Reachable at」）にすると知らせる（T3-1）。
+    // 端末の上書きで、パスの無い URL（LM Studio の「Reachable at」）にすると通知する（T3-1）。
     let mut root_url = machine.clone();
     root_url.set_override("local", over(Some("http://127.0.0.1:1234/"), None, None));
     let (statuses, _) = ai::connection_statuses(decls, &root_url, &keys);
@@ -962,7 +962,7 @@ fn keys_stay_in_keystore() {
 
     let settings_dir = temp_dir("machine");
     let path = settings_dir.join("app").join(ai::MACHINE_SETTINGS_FILE);
-    // 無効化したクラウド行き先は ai.toml に記録される（キーは書かない）。
+    // 無効化したクラウドエンドポイントは ai.toml に記録される（キーは書かない）。
     machine.set_cloud_allowed(&endpoint, false);
     ai::write_machine_settings(&path, &machine).unwrap();
     let written = fs::read_to_string(&path).unwrap();
@@ -985,7 +985,7 @@ fn keys_stay_in_keystore() {
     assert!(keys.set(&endpoint, "  ").is_err());
     assert!(keys.set(&endpoint, "a\nb").is_err());
 
-    // 読めない端末の設定は、既定で読んで知らせる。
+    // 読めない端末の設定は、既定で読んで通知する。
     fs::write(&path, "cloud = 3\n").unwrap();
     let (read, problem) = ai::read_machine_settings(&path);
     assert_eq!(read, MachineSettings::default());
@@ -1023,7 +1023,7 @@ fn sample_connections() {
 }
 
 /// タスクの接続先の決め方（T4-1）：この端末の上書き、タスクの定義の `model`、既定の接続先の順。上書きの接続先が
-/// 無ければ、定義へ戻さずに知らせる。文脈の長さも端末で上書きできる。
+/// 無ければ、定義へ戻さずに通知する。コンテキスト長も端末で上書きできる。
 #[test]
 fn task_connection_order() {
     let project = temp_dir("task-connection");
@@ -1077,13 +1077,13 @@ fn task_connection_order() {
     machine.set_task_connection("tone_check", Some("  "));
     assert!(!machine.tasks.contains_key("tone_check"));
 
-    // 作品に無い接続先を選んでいれば、定義の接続先（クラウド）へ戻さずに知らせる。
+    // 作品に無い接続先を選んでいれば、定義の接続先（クラウド）へ戻さずに通知する。
     machine.set_task_connection("concept_questions", Some("gone"));
     let error = ai::task_connection(decls, &machine, questions).unwrap_err();
     assert!(error.contains("gone"), "{error}");
     assert!(error.contains("この端末"), "{error}");
 
-    // 文脈の長さ：宣言、端末の上書き、既定。
+    // コンテキスト長：宣言、端末の上書き、既定。
     machine.set_task_connection("concept_questions", None);
     assert!(machine.tasks.is_empty());
     let lan = decls.iter().find(|d| d.name == "lan").unwrap();
@@ -1101,7 +1101,7 @@ fn task_connection_order() {
         (lan_conn.context_tokens, lan_conn.model.as_str()),
         (16384, "gemma3")
     );
-    // 上書きした文脈の長さで文脈を組む（入りきらなければ断る）。
+    // 上書きしたコンテキスト長で文脈を組む（入りきらなければ拒否する）。
     machine.set_task_connection("concept_questions", Some("local"));
     let ir = scn_core::analyze(&loaded);
     let sources = ai::read_sources(&project);
@@ -1135,7 +1135,7 @@ fn task_connection_order() {
     assert_eq!(lan_status.project_context_tokens, Some(4096));
     assert_eq!(lan_status.override_context_tokens, Some(16384));
 
-    // 端末の設定のファイルに書いて読み直す（返す分の上限も。T4-10）。
+    // 端末の設定のファイルに書いて読み直す（出力トークンの上限も。T4-10）。
     machine.set_task_connection("concept_questions", Some("lan"));
     machine.set_override(
         "lan",
@@ -1156,8 +1156,8 @@ fn task_connection_order() {
     let _ = fs::remove_dir_all(&settings_dir);
 }
 
-/// 考えるモデル（T4-2）：本文の初めの `<think>…</think>` を除いて読む（書き込みの途中でタグが分かれても）。
-/// 進み具合では、考えている間の文字を「考えた中身」として知らせる。
+/// 推論モデル（T4-2）：本文の初めの `<think>…</think>` を除いて読む（書き込みの途中でタグが分かれても）。
+/// 進み具合では、思考中の文字を「思考内容」として通知する。
 #[test]
 fn thinking_removed_from_stream() {
     let mut events: Vec<String> = ["<thi", "nk>\n考え", "中</th", "ink>\n\nはい"]
@@ -1183,7 +1183,7 @@ fn thinking_removed_from_stream() {
         "{received:?}"
     );
 
-    // 考えた中身の無い応答は、そのまま（`<` で始まっても）。
+    // 思考内容の無い応答は、そのまま（`<` で始まっても）。
     let events = [
         delta_event("{\"content\":\"<b>はい</b>\"}"),
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
@@ -1208,7 +1208,7 @@ fn thinking_close_only_and_whole() {
         ("考えた\n</think>\n\nはい", "はい", 3),
         ("  <thinking>うーん</thinking>はい", "はい", 3),
         ("<think>閉じない", "", 4),
-        // 考えを止めたモデルの空の考え（数えない）。
+        // 思考を無効にしたモデルの空の思考（数えない）。
         ("<think>\n\n</think>\n\nはい", "はい", 0),
         // 閉じだけの `</thinking>`。
         ("うーん</thinking>はい", "はい", 3),
@@ -1228,7 +1228,7 @@ fn thinking_close_only_and_whole() {
     }
 }
 
-/// `reasoning_content`・`reasoning`（OpenAI 互換の拡張）は本文に入れず、考えた中身として数える。
+/// `reasoning_content`・`reasoning`（OpenAI 互換の拡張）は本文に入れず、思考内容として数える。
 #[test]
 fn reasoning_content_is_not_text() {
     let events = [
@@ -1263,7 +1263,7 @@ fn reasoning_content_is_not_text() {
     assert_eq!((done.text.as_str(), done.thinking_chars), ("はい", 3));
 }
 
-/// 考えるだけで長さの上限に達し、答えが空なら、タスクの実行では誤り（`ensure_answer`）。
+/// 思考だけで長さの上限に達し、回答が空なら、タスクの実行では誤り（`ensure_answer`）。
 #[test]
 fn thinking_only_is_no_answer() {
     let events = [
@@ -1291,12 +1291,15 @@ fn thinking_only_is_no_answer() {
     assert!(
         error
             .to_string()
-            .contains("返す分の上限（4096 トークン）に達し"),
+            .contains("出力トークンの上限（4096 トークン）に達し"),
         "{error}"
     );
     let error = ai::ensure_answer(&done, None).unwrap_err();
-    assert!(error.to_string().contains("返す分の上限に達し"), "{error}");
-    // 答えがあれば、空の答えでも考えていなければ誤りにしない。
+    assert!(
+        error.to_string().contains("出力トークンの上限に達し"),
+        "{error}"
+    );
+    // 回答があれば、空の答えでも考えていなければ誤りにしない。
     let ok = Completion {
         text: "はい".to_owned(),
         thinking_chars: 10,
@@ -1314,7 +1317,7 @@ fn schema_request() -> ChatRequest {
     }
 }
 
-/// 構造化出力（T4-2）：接続先で有効にし、返す形のあるタスクの頼みにだけ `response_format` を付ける（OpenAI 互換だけ）。
+/// 構造化出力（T4-2）：接続先で有効にし、返す形のあるタスクの依頼にだけ `response_format` を付ける（OpenAI 互換だけ）。
 #[test]
 fn structured_output_request() {
     let reply = || {
@@ -1335,7 +1338,7 @@ fn structured_output_request() {
         format["json_schema"]["schema"]["properties"]["findings"]["type"],
         "array"
     );
-    // 返す形の無い頼み（接続を試す、下書き）には付けない。
+    // 返す形の無い依頼（接続を試す、下書き）には付けない。
     let mock = serve(reply());
     let mut conn = local(Provider::OpenaiCompatible, mock.base_url());
     conn.structured_output = true;
@@ -1346,7 +1349,7 @@ fn structured_output_request() {
     let conn = local(Provider::OpenaiCompatible, mock.base_url());
     call(&conn, None, &schema_request()).0.unwrap();
     assert!(mock.received().json().get("response_format").is_none());
-    // 送る中身の見せ方にも出る。
+    // 送信内容の見せ方にも出る。
     let mut shown = local(
         Provider::OpenaiCompatible,
         "http://localhost:1/v1".to_owned(),
@@ -1377,7 +1380,7 @@ fn structured_output_request() {
     }
 }
 
-/// 構造化出力を断られたら（400・422）、切るよう知らせる。有効にしていなければ知らせない。
+/// 構造化出力を拒否されたら（400・422）、切るよう通知する。有効にしていなければ通知しない。
 #[test]
 fn structured_output_refused() {
     let refused =
@@ -1518,7 +1521,7 @@ fn list_models_supports_cloud_and_anthropic_with_guards() {
         ]
     );
 
-    // 無効化・http+キーのクラウド（OpenAI 互換・Anthropic とも）・キー無し Anthropic・Claude Code CLI は送らずに断る。
+    // 無効化・http+キーのクラウド（OpenAI 互換・Anthropic とも）・キー無し Anthropic・Claude Code CLI は送らずに拒否する。
     let mock = serve(json_reply("200 OK", r#"{"data":[]}"#));
     let mut blocked = local(Provider::OpenaiCompatible, mock.base_url());
     blocked.cloud = true;
@@ -1562,7 +1565,7 @@ fn list_models_supports_cloud_and_anthropic_with_guards() {
 
 #[test]
 fn list_models_errors() {
-    // パスの無い URL で「無い」と返されたら、/v1 の知らせを添える。
+    // パスの無い URL で「無い」と返されたら、/v1 の通知を添える。
     let mock = serve(json_reply("404 Not Found", r#"{"error":"not found"}"#));
     let conn = local(Provider::OpenaiCompatible, format!("http://{}", mock.addr));
     let error = ai::list_models(&conn, None, &quick()).unwrap_err();
@@ -1589,7 +1592,7 @@ fn list_models_errors() {
     let error = ai::list_models(&conn, None, &quick()).unwrap_err();
     assert!(matches!(error, AiError::Protocol(_)), "{error:?}");
 
-    // 別の URL へ移るよう返されても、ついて行かない。
+    // 別の URL へ移るよう返されても、従わない。
     let target = serve(json_reply("200 OK", r#"{"data":[{"id":"x"}]}"#));
     let text = format!(
         "HTTP/1.1 302 Found\r\nLocation: {}/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1666,12 +1669,12 @@ fn effort_is_sent_per_provider() {
     call(&conn, Some("ak-test"), &request()).0.unwrap();
     let sent = mock.received().json();
     assert_eq!(sent["output_config"]["effort"], "low");
-    // 考える機能も入れる（考える量を選んだときだけ）。
+    // 思考機能も入れる（思考量を選んだときだけ）。
     assert_eq!(sent["thinking"]["type"], "adaptive");
-    // 送る中身の確かめにも出る。
+    // 送信内容の確認にも出る。
     assert!(ai::request_preview(&conn, &request()).contains("\"effort\": \"low\""));
 
-    // 断られたら、考える量を既定にするよう添える。
+    // 拒否されたら、思考量を既定にするよう添える。
     let mock = serve(json_reply(
         "400 Bad Request",
         r#"{"error":{"message":"unknown field reasoning_effort"}}"#,
@@ -1680,14 +1683,14 @@ fn effort_is_sent_per_provider() {
     conn.effort = Some(ai::Effort::Medium);
     let error = call(&conn, None, &request()).0.unwrap_err();
     assert!(
-        matches!(&error, AiError::Http { status: 400, message } if message.contains("考える量")),
+        matches!(&error, AiError::Http { status: 400, message } if message.contains("思考量")),
         "{error:?}"
     );
 }
 
 #[test]
 fn effort_in_machine_settings() {
-    // 端末の上書きの考える量は、ほかの上書きと一緒に書き、呼び方と CLI の場所は残す（T4-28）。
+    // 端末の上書きの思考量は、ほかの上書きと一緒に書き、呼び方と CLI の場所は残す（T4-28）。
     let mut machine = MachineSettings::default();
     machine.set_via("cloud", ai::Via::ClaudeCode, Some("/opt/claude"));
     machine.set_override(
@@ -1709,7 +1712,7 @@ fn effort_in_machine_settings() {
     assert!(text.contains("effort = \"high\""), "{text}");
     let back: MachineSettings = toml::from_str(&text).unwrap();
     assert_eq!(back, machine);
-    // 上書きをやめると、考える量も送らない。
+    // 上書きをやめると、思考量も送らない。
     machine.set_override("cloud", ai::Override::default());
     assert_eq!(ai::resolve(&d, &machine).unwrap().effort, None);
 }
@@ -2056,7 +2059,7 @@ impl KeyStore for FailingKeys {
     }
 }
 
-/// tri-review 回帰テスト：破損した ai/*.yaml と [ai.<名前>] を組み込みで黙って置き換えない。
+/// tri-review 回帰テスト：破損した ai/*.yaml と [ai.<名前>] を組み込みで通知なしに置き換えない。
 #[test]
 fn broken_project_ai_files_are_not_masked_by_builtins() {
     let dir = temp_dir("broken-ai");
@@ -2096,7 +2099,7 @@ fn broken_project_ai_files_are_not_masked_by_builtins() {
         "{:?}",
         cloud_st.problem
     );
-    // model: cloud を指すタスクも、破損した [ai.cloud] から黙って local へフォールバックせずエラーを返す。
+    // model: cloud を指すタスクも、破損した [ai.cloud] から通知なしに local へフォールバックせずエラーを返す。
     let cloud_task = eff_tasks.iter().find(|t| t.id == "draft_plot").unwrap();
     assert_eq!(cloud_task.model.as_deref(), Some("cloud"));
     let err = ai::task_connection_for(
@@ -2156,7 +2159,7 @@ fn fallback_and_default_connection_safety_boundaries() {
     assert_eq!(conn.name, "lmstudio");
     assert_eq!(source, ai::TaskConnectionSource::Default);
 
-    // 2. タスクが未知の接続先名（lan-private）を指すときは、黙って local へフォールバックせずエラーにする。
+    // 2. タスクが未知の接続先名（lan-private）を指すときは、通知なしに local へフォールバックせずエラーにする。
     let unknown_task = ai::parse_task(
         "private",
         "ai/private.yaml",

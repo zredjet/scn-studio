@@ -59,7 +59,7 @@ export function SyncPanel({
   onReject,
 }: Props) {
   const [file, setFile] = useState(chapters[0] ?? "");
-  // 確かめたのは、選んでいた章と送り先（接続先を選び直したら外れる。T4-1）。
+  // 確認したのは、選んでいた章と送信先（接続先を選び直したら外れる。T4-1）。
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [problems, setProblems] = useState<ReadonlyMap<string, string>>(
     new Map(),
@@ -112,7 +112,7 @@ export function SyncPanel({
               シーンについて、シーンごとに文脈（
               {info.task.context.map((c) => c.kind).join("、")}
               ）を送る（{count}
-              回）ことを確かめました（キャッシュ効率化のため、文脈に収まる場合は全キャラクター・全用語・全ルートあらすじを含めて送ることがあります）
+              回）ことを確認しました（キャッシュ効率化のため、文脈に収まる場合は全キャラクター・全用語・全ルートあらすじを含めて送ることがあります）
             </span>
           </label>
         )}

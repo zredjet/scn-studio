@@ -34,7 +34,7 @@ impl Serialize for Span {
     }
 }
 
-/// 書き出したとおりの `[start, end]` から読む（アプリから道を受け取るとき）。
+/// 書き出したとおりの `[start, end]` から読む（アプリから経路を受け取るとき）。
 impl<'de> Deserialize<'de> for Span {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let [start, end] = <[usize; 2]>::deserialize(deserializer)?;

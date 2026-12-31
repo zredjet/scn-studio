@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{AppState, json_response, to_json};
 
-/// 環境設定の接続先の一覧。キーそのものは渡さない（あるかどうかだけ）。キーチェーンを読む（確認の窓が
+/// 環境設定の接続先の一覧。キーそのものは渡さない（あるかどうかだけ）。キーチェーンを読む（確認ダイアログが
 /// 出ることがある）ので、メインスレッドでは動かさない。
 #[tauri::command(async)]
 pub(crate) fn ai_connections(
@@ -45,7 +45,7 @@ pub(crate) fn ai_connections(
 /// 役割別モデルプロファイル（高速／執筆／精密）を設定・解除する（T6-07、D104）。
 /// `connection` が空・None なら解除する。`model` 指定時は対象接続先の現在の `via`・`provider` を紐づけて保存し、
 /// 後日 API⇔CLI 切替時のモデル誤送信を fail-closed 検知する。
-/// 考える量やトークン上限のみの変更でモデルを変更していない場合（`confirm_model != Some(true)`）は、
+/// 思考量やトークン上限のみの変更でモデルを変更していない場合（`confirm_model != Some(true)`）は、
 /// 既存の `expected_via`・`expected_provider` を保持して不一致モデルの暗黙再承認を防ぐ。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -122,7 +122,7 @@ pub(crate) fn set_ai_role_profile(
     })
 }
 
-/// この端末での、接続先の種類（D093）・URL・モデル・文脈の長さ（T4-1）・返す分の上限（T4-10）・構造化出力（T4-2）の上書き。
+/// この端末での、接続先の種類（D093）・URL・モデル・コンテキスト長（T4-1）・出力トークンの上限（T4-10）・構造化出力（T4-2）の上書き。
 /// 空なら上書きをやめる。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -188,7 +188,7 @@ pub(crate) fn clear_ai_task_connections(
     update_ai_settings(&state, &app, MachineSettings::clear_task_connections)
 }
 
-/// クラウドへ送る前に毎回送る中身を確認するかを変える（D093。既定は偽）。
+/// クラウドへ送る前に毎回送信内容を確認するかを変える（D093。既定は偽）。
 #[tauri::command]
 pub(crate) fn set_ai_cloud_confirm(
     confirm: bool,
@@ -212,8 +212,8 @@ pub(crate) fn set_ai_via(
     update_ai_settings(&state, &app, |m| m.set_via(&name, via, cli.as_deref()))
 }
 
-/// 外部 CLI（Claude Code・Codex・AGY）を確かめる（見つかった場所と版と、ログインの様子。T4-26、D094）。
-/// ログインの様子が分からないときは null を返し、「接続を試す」で確かめる。
+/// 外部 CLI（Claude Code・Codex・AGY）を確認する（見つかった場所とバージョンと、ログインの様子。T4-26、D094）。
+/// ログインの様子が分からないときは null を返し、「接続を試す」で確認する。
 #[tauri::command]
 pub(crate) async fn ai_cli_check(via: ai::Via, cli: Option<String>) -> Result<Value, String> {
     let Some(default_name) = via.cli_name() else {
@@ -226,7 +226,7 @@ pub(crate) async fn ai_cli_check(via: ai::Via, cli: Option<String>) -> Result<Va
         })?;
         let version = ai::cli_version_for(via, &path, std::time::Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
-        // ログインしているか（LLM は呼ばない。分からなければ null で、「接続を試す」で確かめる）。
+        // ログインしているか（LLM は呼ばない。分からなければ null で、「接続を試す」で確認する）。
         let logged_in = ai::cli_logged_in_for(via, &path, std::time::Duration::from_secs(15));
         Ok(json!({
             "path": path.display().to_string(),
@@ -235,10 +235,10 @@ pub(crate) async fn ai_cli_check(via: ai::Via, cli: Option<String>) -> Result<Va
         }))
     })
     .await
-    .map_err(|e| format!("CLI を確かめられません：{e}"))?
+    .map_err(|e| format!("CLI を確認できません：{e}"))?
 }
 
-/// この端末から、クラウドの行き先へ送ることを許可する・やめる。
+/// この端末から、クラウドのエンドポイントへ送ることを許可する・やめる。
 #[tauri::command]
 pub(crate) fn set_ai_cloud_allowed(
     endpoint: String,
@@ -287,7 +287,7 @@ pub(crate) fn delete_ai_key(
 }
 
 /// 接続先に入っているモデルの一覧（OpenAI 互換・Anthropic API・AGY CLI。T4-23、D093、D094）。
-/// この端末での上書きを当てた接続先へ頼み（model が無くてもよい）、照合キー（`base_url`）と一緒に返す。
+/// この端末での上書きを適用した接続先へ依頼し（model が無くてもよい）、照合キー（`base_url`）と一緒に返す。
 #[tauri::command]
 pub(crate) async fn ai_models(
     name: String,
@@ -333,7 +333,7 @@ pub(crate) async fn ai_models(
 
 /// 接続を試す：決まった短い問い（`ai::test_request`）を送り、応答とトークン数と時間を返す。
 /// 呼び出しは別のスレッドで行い、その間もほかのコマンドが動く。`run` は画面が付けた回の番号（取り消しに使う）。
-/// `confirmed_destination` はクラウド確認が有効なときに人が確かめた送り先（`Connection::destination`）。
+/// `confirmed_destination` はクラウド確認が有効なときに人が確認した送信先（`Connection::destination`）。
 #[tauri::command]
 pub(crate) async fn ai_test(
     name: String,
@@ -362,7 +362,7 @@ pub(crate) async fn ai_test(
         && confirmed_destination.as_deref() != Some(conn.destination().as_str())
     {
         return Err(format!(
-            "{} はクラウド（{} · {}）へ送ります。送る中身を確かめてから試します",
+            "{} はクラウド（{} · {}）へ送ります。送信内容を確認してから試します",
             conn.name,
             conn.endpoint,
             conn.model_label()

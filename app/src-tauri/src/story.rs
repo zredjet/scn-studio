@@ -38,10 +38,10 @@ use crate::{
     remember_recent, title_of, to_json, with_ir,
 };
 
-/// ファイルの監視の知らせを、まとめて取り込むまで待つ時間。
+/// ファイルの監視の通知を、まとめて取り込むまで待つ時間。
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// 作品フォルダを開き、本文と、表示に要る分と、検証の段階1の診断を返す。ファイルの監視を始め、
+/// 作品フォルダを開き、本文と、表示に必要なデータと、検証の段階1の診断を返す。ファイルの監視を始め、
 /// 最近開いたものに加える。フロントの型は `OpenedProject`。
 #[tauri::command]
 pub(crate) fn open_project(
@@ -65,7 +65,7 @@ pub(crate) fn open_project(
     let editor_settings = workspace.project().settings.editor;
     let assist_data = completion_data(workspace.project());
     let watcher = watch(&app, &root)?;
-    // workspace と session_id を同一ロック内で原子的に差し替え、旧作品セッションの実行を全窓キャンセルする（D104）。
+    // workspace と session_id を同一ロック内で原子的に差し替え、旧作品セッションの実行を全ウィンドウキャンセルする（D104）。
     let session_id = {
         let mut ws_guard = locked(&state.workspace)?;
         let next_session = state.workspace_session.fetch_add(1, Ordering::AcqRel) + 1;
@@ -128,7 +128,7 @@ pub(crate) fn create_project(
     open_project(path, app, state)
 }
 
-/// 保存していない編集中の本文で、プロジェクト全体を解析し直し、表示に要る分を返す。
+/// 保存していない編集中の本文で、プロジェクト全体を解析し直し、表示に必要なデータを返す。
 /// 本文は状態に残すので、別のファイルを編集しても、それまでの編集は解析に含まれる。
 /// `scene` があれば、そのシーンの情報（文脈パネル）も返す。
 #[tauri::command]
@@ -157,9 +157,9 @@ pub(crate) fn parse_buffer(
     response
 }
 
-/// 本文を保存する（D045：行IDの無い行に行IDを付ける）。書いた本文と、表示に要る分と、検証の段階1の診断を返す。
-/// まだ取り込んでいない外部の変更があれば、書かずに衝突を返す。`disk` は、フロントが知っているディスクの中身
-/// （コアが取り込んだ外部の変更の知らせを、フロントがまだ受け取っていなければ、それとも違うので衝突になる）。
+/// 本文を保存する（D045：行IDの無い行に行IDを付ける）。書いた本文と、表示に必要なデータと、検証の段階1の診断を返す。
+/// まだ取り込んでいない外部の変更があれば、書かずに衝突を返す。`disk` は、フロントが知っているディスクの内容
+/// （コアが取り込んだ外部の変更の通知を、フロントがまだ受け取っていなければ、それとも違うので衝突になる）。
 /// フロントの型は `SavedFile`。
 #[tauri::command]
 pub(crate) fn save_file(
@@ -202,7 +202,7 @@ pub(crate) fn save_file(
     }
 }
 
-/// 外部の変更と衝突したファイルを「読み込み直す」。外で消されていれば `text` は null。
+/// 外部の変更と衝突したファイルを「読み込み直す」。外部で消されていれば `text` は null。
 #[tauri::command]
 pub(crate) fn reload_file(file: String, state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -217,7 +217,7 @@ pub(crate) fn reload_file(file: String, state: State<'_, AppState>) -> Result<Re
 }
 
 /// 外部の変更と衝突したファイルで「自分の変更を残す」。`text` は、エディタの今の本文。
-/// ディスクの中身（外の中身。消されていれば null）と、表示に要る分と、検証の段階1の診断を返す。
+/// ディスクの内容（外部の内容。消されていれば null）と、表示に必要なデータと、検証の段階1の診断を返す。
 #[tauri::command]
 pub(crate) fn keep_mine(
     file: String,
@@ -228,7 +228,7 @@ pub(crate) fn keep_mine(
     let mut guard = locked(&state.workspace)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    // アプリが覚えていた元（知らせの途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
+    // アプリが覚えていた元（通知の途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
     if let Some(base) = &base {
         workspace.remember_base(&file, base);
     }
@@ -241,8 +241,8 @@ pub(crate) fn keep_mine(
     json_response(&json!({ "disk": disk, "summary": summary, "checks": checks }))
 }
 
-/// 外部の変更とのマージの結果（T2-7、D058）：まとまった部分とぶつかり。`base` は、アプリが覚えている元
-/// （知らせの途中の競合のとき）。
+/// 外部の変更とのマージの結果（T2-7、D058）：まとまった部分と競合。`base` は、アプリが覚えている元
+/// （通知の途中の競合のとき）。
 #[tauri::command]
 pub(crate) fn merge_view(
     file: String,
@@ -257,8 +257,8 @@ pub(crate) fn merge_view(
     json_response(&to_json(&merge, "マージの結果")?)
 }
 
-/// マージを当てる（ぶつかりごとに選んだもの）。`token` は見せたマージの見分けで、入力が変わっていれば断る。
-/// マージした本文と、ディスクの中身（外の中身）と、表示に要る分と、検証の段階1の診断を返す。
+/// マージを適用する（競合ごとに選んだもの）。`token` は見せたマージの見分けで、入力が変わっていれば拒否する。
+/// マージした本文と、ディスクの内容（外部の内容）と、表示に必要なデータと、検証の段階1の診断を返す。
 #[tauri::command]
 pub(crate) fn apply_merge(
     file: String,
@@ -284,7 +284,7 @@ pub(crate) fn apply_merge(
     }))
 }
 
-/// 設定ファイルのソース表示の3方向のマージ（行IDを見ない）。ぶつかりは `<<<<<<<` の印で囲んだテキストにする。
+/// 設定ファイルのソース表示の3方向のマージ（行IDを見ない）。競合は `<<<<<<<` のマーカーで囲んだテキストにする。
 #[tauri::command]
 pub(crate) fn merge_source(base: String, mine: String, theirs: String) -> Result<Response, String> {
     let merge = merge_text(&base, &mine, &theirs);
@@ -387,7 +387,7 @@ pub(crate) async fn relation_graph(state: State<'_, AppState>) -> Result<Respons
     json_response(&graph)
 }
 
-/// フロー図の配置（`layout.json`）を読む。壊れていても止めず、読めた分と、読み飛ばしたことを返す。
+/// フロー図の配置（`layout.json`）を読む。壊れていても止めず、読み取れた部分と、読み飛ばしたことを返す。
 #[tauri::command]
 pub(crate) fn read_layout(state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
@@ -436,7 +436,7 @@ pub(crate) fn add_chapter(name: String, state: State<'_, AppState>) -> Result<Re
 
 // ---- フロー図からの編集（T2-9、D060） ----
 
-/// 書き足した章と、表示に要る分と、検証の段階1の診断。
+/// 書き足した章と、表示に必要なデータと、検証の段階1の診断。
 fn story_written(
     workspace: &Workspace,
     written: &scn_core::workspace::StoryWritten,
@@ -452,8 +452,8 @@ fn story_written(
     }))
 }
 
-/// スタブのシーンを足す（フロー図の「＋ スタブ」は章の末尾、プロット表示の溝は前のカードの直後か先頭のカード
-/// の直前。T4-34）。`ai_draft` は AI の箱の案から足すとき（`status: ai-draft`。T4-38）。
+/// スタブのシーンを足す（フロー図の「＋ スタブ」は章の末尾、プロット表示の挿入位置は前のカードの直後か先頭のカード
+/// の直前。T4-34）。`ai_draft` は AI のカード案から足すとき（`status: ai-draft`。T4-38）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_stub(
@@ -504,7 +504,7 @@ fn story_changed(
     }))
 }
 
-/// プロット表示で動かした・消した・戻した章と、表示に要る分（T4-35）。
+/// プロット表示で動かした・消した・戻した章と、表示に必要なデータ（T4-35）。
 fn plot_edited(
     workspace: &Workspace,
     written: &[scn_core::workspace::StoryWritten],
@@ -544,7 +544,7 @@ pub(crate) fn move_scene_preview(
     json_response(&to_json(&preview, "動かす行")?)
 }
 
-/// シーンの塊を動かす（プロット表示。章をまたいでもよい。T4-35）。
+/// シーンのブロックを動かす（プロット表示。章をまたいでもよい。T4-35）。
 #[tauri::command]
 pub(crate) fn move_scene(
     scene: String,
@@ -614,7 +614,7 @@ pub(crate) fn delete_stub(
     )
 }
 
-/// プロット表示の操作を取り消す（書いた後のままなら前の中身に戻す。T4-35）。
+/// プロット表示の操作を取り消す（書いた後のままなら前の内容に戻す。T4-35）。
 /// 設定DBエントリ／企画書の取り消しは出自復元を伴う `restore_bible_files` を使う。
 #[tauri::command]
 pub(crate) fn restore_files(
@@ -723,7 +723,7 @@ pub(crate) fn add_flow_edge(
 
 // ---- 名前の変更と章（T2-8、D059） ----
 
-/// カーソルのところ（バイト位置）の、名前を変えられるもの（F2）。無ければ null。
+/// カーソル位置（バイト位置）の、名前を変えられるもの（F2）。無ければ null。
 #[tauri::command]
 pub(crate) fn symbol_at(
     file: String,
@@ -963,7 +963,7 @@ pub(crate) fn history_story_diff(
     }))
 }
 
-/// ファイルの監視を始める。知らせは少し待ってまとめ、コアの `Workspace` で取り込み、
+/// ファイルの監視を始める。通知は少し待ってまとめ、コアの `Workspace` で取り込み、
 /// 変わったものがあれば `workspace-changed` をフロントへ送る。
 fn watch(app: &AppHandle, root: &Path) -> Result<RecommendedWatcher, String> {
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
@@ -1003,7 +1003,7 @@ fn watch(app: &AppHandle, root: &Path) -> Result<RecommendedWatcher, String> {
     Ok(watcher)
 }
 
-/// 外部の変更を取り込み、変わったものがあればフロントへ知らせる。
+/// 外部の変更を取り込み、変わったものがあればフロントへ通知する。
 fn take_changes(app: &AppHandle, paths: &BTreeSet<PathBuf>) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut guard = locked(&state.workspace)?;
@@ -1030,5 +1030,5 @@ fn take_changes(app: &AppHandle, paths: &BTreeSet<PathBuf>) -> Result<(), String
         "checks": checks,
     });
     app.emit("workspace-changed", payload)
-        .map_err(|e| format!("画面に知らせられません：{e}"))
+        .map_err(|e| format!("画面に通知できません：{e}"))
 }

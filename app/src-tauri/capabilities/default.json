@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "メイン・プレビュー・AI別ウィンドウの権限（自前のタイトルバーで窓を動かす・しまう・最大化する。T4-17。画面の倍率。T4-30。AI別窓。T5-17）",
+  "description": "メイン・プレビュー・AI別ウィンドウの権限（自前のタイトルバーでウィンドウを動かす・しまう・最大化する。T4-17。画面の倍率。T4-30。AI別ウィンドウ。T5-17）",
   "windows": ["main", "preview", "ai"],
   "permissions": [
     "core:default",

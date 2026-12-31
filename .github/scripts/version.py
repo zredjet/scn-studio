@@ -1,5 +1,5 @@
-"""リリースの版を読む（T4-32）。Cargo.toml・tauri.conf.json・package.json の版がそろっているかと、タグで
-動いたときはタグ（v<版>）と合うかを確かめ、`version=<版>` を出す（GitHub Actions の出力に書く）。
+"""リリースのバージョンを読む（T4-32）。Cargo.toml・tauri.conf.json・package.json のバージョンがそろっているかと、タグで
+動いたときはタグ（v<バージョン>）と合うかを確認し、`version=<バージョン>` を出す（GitHub Actions の出力に書く）。
 
 使い方：python3 .github/scripts/version.py <ref_type> <ref_name>
 """
@@ -29,11 +29,11 @@ def main() -> int:
     if len(versions) != 1:
         for path, version in found.items():
             print(f"{path}: {version}", file=sys.stderr)
-        print("版がそろっていません", file=sys.stderr)
+        print("バージョンがそろっていません", file=sys.stderr)
         return 1
     version = versions.pop()
     if ref_type == "tag" and ref_name != f"v{version}":
-        print(f"タグ {ref_name} が版 {version} と合いません（v{version} にする）", file=sys.stderr)
+        print(f"タグ {ref_name} がバージョン {version} と合いません（v{version} にする）", file=sys.stderr)
         return 1
     print(f"version={version}")
     return 0

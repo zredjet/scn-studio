@@ -1,9 +1,9 @@
-//! 企画書と設定DBの下書き（T4-4・T4-5、D080）：応答（JSON の対応表）の読み方、空いている項目にだけ書く中身と、値のある
+//! 企画書と設定DBの下書き（T4-4・T4-5、D080）：応答（JSON の対応表）の読み方、空いている項目にだけ書く内容と、値のある
 //! 項目への提案（項目の単位）。書くのはワークスペース（[`crate::workspace::Workspace::write_concept_draft`]）。
 //!
 //! - 空いている項目：キーが無い、`null`、空の文字列、空のリスト・対応表。本文は空か、ひな形のまま。
 //! - 値のある項目（人が書いた項目も AI が書いた項目も）には書かず、今の値と案を並べた提案にする（原則6）。
-//! - 書き換えは設定DBのフォームと同じ（直したキーの行だけ。`bible::set_field`）。読み直して確かめる。
+//! - 書き換えは設定DBのフォームと同じ（直したキーの行だけ。`bible::set_field`）。読み直して確認する。
 
 use std::collections::BTreeMap;
 
@@ -83,7 +83,7 @@ fn positive(value: &Value) -> Option<u64> {
     value.as_u64().filter(|&n| n > 0)
 }
 
-/// 応答の文から企画書の下書きを読む（T4-4）。形の合わない値と知らないキーは読まずに、知らせる文を返す。
+/// 応答の文から企画書の下書きを読む（T4-4）。形の合わない値と知らないキーは読まずに、通知する文を返す。
 /// 対応表として読めなければ `None` と、応答の文（読めなかった行として見せる）。
 pub fn parse_concept_draft(text: &str) -> (Option<ConceptDraft>, Vec<String>) {
     let (draft, notes, _) = parse_concept_draft_report(text);
@@ -113,7 +113,7 @@ pub(super) fn parse_concept_draft_report(
     let mut draft = ConceptDraft::default();
     let mut notes = Vec::new();
     for (key, value) in &map {
-        // strict JSON Schema で任意項目が null で返ったときは未指定として黙って飛ばす（D094）。
+        // strict JSON Schema で任意項目が null で返ったときは未指定として通知なしに飛ばす（D094）。
         if value.is_null() {
             continue;
         }
@@ -305,18 +305,18 @@ fn template_body(body: &str) -> bool {
     body.is_empty() || body == body_of(CONCEPT_TEMPLATE).trim()
 }
 
-/// 下書きを書いた中身（書いた項目と、値のある項目への提案）。
+/// 下書きを書いた内容（書いた項目と、値のある項目への提案）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldsPlan {
     pub text: String,
     /// 書いた項目（キー。本文は [`BODY_KEY`]）。
     pub written: Vec<String>,
     pub proposals: Vec<FieldProposal>,
-    /// 書けなかった項目のわけ。
+    /// 書けなかった項目の理由。
     pub notes: Vec<String>,
 }
 
-/// 企画書（今の中身。無ければ `None`）に下書きを書いた中身（T4-4）。読めない企画書なら `Err`。
+/// 企画書（今の内容。無ければ `None`）に下書きを書いた内容（T4-4）。読めない企画書なら `Err`。
 pub fn plan_concept_write(
     file: &str,
     current: Option<&str>,
@@ -350,7 +350,7 @@ pub fn plan_concept_proposals(
     )
 }
 
-/// 文書（企画書かエントリ）に、項目（`keys` の順）と本文の下書きを書いた中身：空いている項目と、書いてよい本文
+/// 文書（企画書かエントリ）に、項目（`keys` の順）と本文の下書きを書いた内容：空いている項目と、書いてよい本文
 /// （`body_writable`）にだけ書き、値のある項目は値が違えば案にする。`propose_all` が真のときは空いている項目も含め
 /// すべて案にし、本文を書き換えない。読めない文書なら `Err`。
 fn plan_fields(
@@ -417,7 +417,7 @@ fn edit_note(file: &str, key: &str, e: &EditError) -> String {
 
 // ---- 設定の下書き（T4-5） ----
 
-/// 足りない設定の1つ（文脈の `missing_entries`）。
+/// 不足している設定の1つ（文脈の `missing_entries`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MissingEntry {
     pub type_id: String,
@@ -425,7 +425,7 @@ pub struct MissingEntry {
     pub id: Option<String>,
     /// 決まっている名前（未登録の話者の書き方）。
     pub name: Option<String>,
-    /// わけ（「本文の未登録の話者（2回）」など）。
+    /// 理由（「本文の未登録の話者（2回）」など）。
     pub reason: String,
 }
 
@@ -439,7 +439,7 @@ fn type_name<'a>(project: &'a Project, type_id: &'a str) -> &'a str {
         .map_or(type_id, |t| t.name.as_str())
 }
 
-/// 足りない設定（T4-5）：本文の未登録の話者（W202。出た順、回数）、企画書の `main_characters` にあってエントリの
+/// 不足している設定（T4-5）：本文の未登録の話者（W202。出た順、回数）、企画書の `main_characters` にあってエントリの
 /// 無いキャラクター、エントリの参照先の無い参照（W806。シーンへの参照は除く）。重なるものは1つにする。
 pub fn missing_entries(project: &Project, ir: &Ir, concept: Option<&str>) -> Vec<MissingEntry> {
     let character = project.bible.character_type().to_owned();
@@ -607,14 +607,14 @@ pub(crate) fn types_text(project: &Project) -> Option<String> {
     Some(format!("## 設定DBの型\n\n{}", blocks.join("\n\n")))
 }
 
-/// 文脈の節「足りない設定」の文（T4-5）。足りない設定も空いている項目も無ければ `None`。
+/// 文脈の節「不足している設定」の文（T4-5）。不足している設定も空いている項目も無ければ `None`。
 pub(crate) fn missing_text(project: &Project, ir: &Ir, concept: Option<&str>) -> Option<String> {
     let missing = missing_entries(project, ir, concept);
     let empty = empty_fields(project);
     if missing.is_empty() && empty.is_empty() {
         return None;
     }
-    let mut out = String::from("## 足りない設定\n");
+    let mut out = String::from("## 不足している設定\n");
     if missing.is_empty() {
         out.push_str("\n（ありません）\n");
     } else {
@@ -703,7 +703,7 @@ fn entry_items(text: &str) -> Option<Vec<Value>> {
 }
 
 /// 応答の文から設定の下書きを読む（T4-5）。読まないもの（型の無い型、IDの形、名前、同じ型とIDの2つ目、型に無い
-/// 項目、`id`・`name`・`status` の項目、型に合わない値、空の値）は知らせる。
+/// 項目、`id`・`name`・`status` の項目、型に合わない値、空の値）は通知する。
 pub fn parse_entries_draft(text: &str, project: &Project) -> (Option<EntriesDraft>, Vec<String>) {
     let (draft, notes, _) = parse_entries_draft_report(text, project);
     (draft, notes)
@@ -730,7 +730,7 @@ pub(super) fn parse_entries_draft_report(
         };
         return (None, unread, kind);
     };
-    // ドメイン（プロジェクトの型定義）で弾く前に、スキーマ必須キー（type・id・name）を満たす項目が 1 件以上あるか判定する。
+    // ドメイン（プロジェクトの型定義）で除外する前に、スキーマ必須キー（type・id・name）を満たす項目が 1 件以上あるか判定する。
     let schema_valid_count = items
         .iter()
         .filter(|item| {
@@ -969,7 +969,7 @@ pub fn character_overlap(project: &Project, draft: &EntryDraft) -> Option<String
     })
 }
 
-/// 今あるエントリに書く中身（T4-5）：型の項目（型の定義の順）と `name`、空の本文。
+/// 今あるエントリに書く内容（T4-5）：型の項目（型の定義の順）と `name`、空の本文。
 pub fn plan_entry_write(
     project: &Project,
     file: &str,
@@ -1021,7 +1021,7 @@ pub fn plan_entry_proposals(
     )
 }
 
-/// 新しいエントリの中身（T4-5）：`id`・`name`・`status: ai-draft`・項目（型の定義の順）・本文。書いた項目
+/// 新しいエントリの内容（T4-5）：`id`・`name`・`status: ai-draft`・項目（型の定義の順）・本文。書いた項目
 /// （`name`・項目・本文）も返す。
 pub fn new_entry_text(
     project: &Project,
@@ -1049,7 +1049,7 @@ pub fn new_entry_text(
     Ok((text, written))
 }
 
-/// 対象のエントリを選んで頼むタスク（T4-5）：依頼の後ろに、対象のエントリと空いている項目を書き足す。対象が
+/// 対象のエントリを選んで依頼するタスク（T4-5）：依頼の後ろに、対象のエントリと空いている項目を書き足す。対象が
 /// 設定DBのエントリでなければ `Err`。
 pub fn with_entry_target(task: &AiTask, project: &Project, path: &str) -> Result<AiTask, String> {
     let entry = project

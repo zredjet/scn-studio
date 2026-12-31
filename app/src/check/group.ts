@@ -57,7 +57,7 @@ export function countBySeverity(
 /**
  * W202 のうち、話者が設定DBに無いもの（2人以上に当てはまるものは除く。登録しても解決しないため）の
  * 話者名。当てはまらなければ null。コアの診断の文で見分ける（文がそろっていることは、コアのテスト
- * `crates/scn-core/tests/assist.rs` の `unregistered_speaker_message` で確かめる）。
+ * `crates/scn-core/tests/assist.rs` の `unregistered_speaker_message` で確認する）。
  */
 export function unregisteredSpeaker(d: IrDiagnostic): string | null {
   if (d.code !== "W202") return null;
@@ -74,7 +74,7 @@ export interface DiagnosticPlace {
 }
 
 /**
- * 1つのファイルの診断の位置を、そのファイルの中身から求める（`diagnostics` と同じ順）。改行（`\n`）は UTF-8 で
+ * 1つのファイルの診断の位置を、そのファイルの内容から求める（`diagnostics` と同じ順）。改行（`\n`）は UTF-8 で
  * 1バイトなので、診断のバイト位置までの改行を数える。シーンは、そのファイルで診断の位置より前（同じ位置も）で
  * 始まる、いちばん後ろのシーン。
  */

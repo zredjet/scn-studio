@@ -284,7 +284,7 @@ fn rename_character_id() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 名前が正しくない、もう使われている、外で変わっているときは、何も変えない。
+/// 名前が正しくない、もう使われている、外部で変わっているときは、何も変えない。
 #[test]
 fn rename_refusals() {
     let root = copy_sample("houkago", "refuse");
@@ -343,7 +343,7 @@ fn rename_refusals() {
             "{target:?} {new}"
         );
     }
-    // 章が外で変わっていてまだ取り込んでいない。
+    // 章が外部で変わっていてまだ取り込んでいない。
     let mut ws = Workspace::open(&root).unwrap();
     let chapter = read(&root, "story/chapter01.scn");
     fs::write(
@@ -356,7 +356,7 @@ fn rename_refusals() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// F2：カーソルのところの名前。
+/// F2：カーソル位置の名前。
 #[test]
 fn symbols() {
     let root = sample("houkago");
@@ -436,7 +436,7 @@ fn chapters() {
 }
 
 /// 新しい名前が本文で使えないとき（話者として書けない、名前空間として書けない）と、本文の別のものを取り込むとき
-/// （まだ登録していない話者、行き先の無いジャンプ）は断る。
+/// （まだ登録していない話者、行き先の無いジャンプ）は拒否する。
 #[test]
 fn rename_refuses_unusable_names() {
     let root = copy_sample("houkago", "unusable");
@@ -527,7 +527,7 @@ fn rename_follows_resolution() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 設定ファイルの古いキーを、ほかの行を変えずに書き換えられなければ断る（flow の書き方など）。Ren'Py の
+/// 設定ファイルの古いキーを、ほかの行を変えずに書き換えられなければ拒否する（flow の書き方など）。Ren'Py の
 /// 出力プロファイルの `variables` のキーも書き換える。
 #[test]
 fn rename_settings_must_follow() {
@@ -547,7 +547,7 @@ fn rename_settings_must_follow() {
     )
     .unwrap();
     assert!(read(&root, "export/renpy.yaml").contains("\n  akari.信頼: aka_love\n"));
-    // Ren'Py のキャラクターを flow で書いたプロファイル：書き換えられないので断る。
+    // Ren'Py のキャラクターを flow で書いたプロファイル：書き換えられないので拒否する。
     let profile = read(&root, "export/renpy.yaml");
     fs::write(
         root.join("export/renpy.yaml"),
@@ -569,7 +569,7 @@ fn rename_settings_must_follow() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 書くファイルが読み取り専用なら、何も書かずに断る。エントリのファイルを移した元の知らせは無視する。
+/// 書くファイルが読み取り専用なら、何も書かずに拒否する。エントリのファイルを移した元の通知は無視する。
 #[test]
 fn rename_checks_before_writing() {
     let root = copy_sample("houkago", "readonly");
@@ -609,7 +609,7 @@ fn rename_checks_before_writing() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 「」を書いていない作品（`[dialogue.brackets]` が『』だけ）でも、作品の括弧で話者として書けるかを確かめる。
+/// 「」を書いていない作品（`[dialogue.brackets]` が『』だけ）でも、作品の括弧で話者として書けるかを確認する。
 #[test]
 fn rename_uses_project_brackets() {
     let root =

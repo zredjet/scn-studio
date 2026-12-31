@@ -2,10 +2,10 @@
 
 import type { EndingReach, Playthrough } from "../core/types.ts";
 
-/** 道の例で、前の周回のエンディングからもう一度始めたところの印（コアの `REPLAY_MARK`）。 */
+/** 経路の例で、前の周回のエンディングからもう一度始めた位置のマーク（コアの `REPLAY_MARK`）。 */
 export const REPLAY_MARK = "〔周回〕";
 
-/** 選択肢の表示文を「」で囲む（もう「」で囲まれた台詞の形と、周回の印なら、そのまま。コアの `quote` と同じ）。 */
+/** 選択肢の表示文を「」で囲む（もう「」で囲まれた台詞の形と、周回のマークなら、そのまま。コアの `quote` と同じ）。 */
 export function quote(label: string): string {
   return label === REPLAY_MARK ||
     (label.startsWith("「") && label.endsWith("」"))
@@ -13,7 +13,7 @@ export function quote(label: string): string {
     : `「${label}」`;
 }
 
-/** 道の例の文（コアの `example_text` と同じ。多ければ12個まで）。 */
+/** 経路の例の文（コアの `example_text` と同じ。多ければ12個まで）。 */
 export function exampleText(labels: readonly string[]): string {
   if (labels.length === 0) return "選択肢を選ばずに";
   const shown = labels.slice(0, 12).map(quote);
@@ -55,7 +55,7 @@ export interface Stage2State {
 export interface PossibleValues {
   /** 値の文（`0〜3`・`false | true`・`"共通" | "灯"`）。値が出ていなければ null。 */
   readonly text: string | null;
-  /** 添える知らせ（段階2を調べていない、出ない値があり得る、など）。 */
+  /** 添える通知（段階2を調べていない、出ない値があり得る、など）。 */
   readonly notes: readonly string[];
   /** 検証の画面へ行くボタンを出すか（調べていない・捨てた・誤り）。 */
   readonly openCheck: boolean;
@@ -78,7 +78,7 @@ export function valueRangeText(
   return shown.join(" | ");
 }
 
-/** 変数の取りうる値。段階2を調べていなければ、検証の画面で調べるよう知らせる。 */
+/** 変数の取りうる値。段階2を調べていなければ、検証の画面で調べるよう通知する。 */
 export function possibleValues(
   stage2: Stage2State,
   key: string,
@@ -90,8 +90,8 @@ export function possibleValues(
       stage2.error !== null
         ? `段階2を調べられませんでした：${stage2.error}`
         : stage2.discarded
-          ? "本文が変わったので、前の段階2の結果は捨てました。検証の画面で調べ直すと出ます"
-          : "検証の画面の「段階2を調べる」で、調べた道で出た値が出ます";
+          ? "本文が変わったので、前の段階2の結果は破棄しました。検証の画面で調べ直すと出ます"
+          : "検証の画面の「段階2を調べる」で、調べた経路で出た値が出ます";
     return { text: null, notes: [why], openCheck: true };
   }
   const seen = stage2.report.variables[key];
@@ -101,13 +101,13 @@ export function possibleValues(
   if (seen === undefined)
     return {
       text: null,
-      notes: ["調べた道では値が出ませんでした", ...notes],
+      notes: ["調べた経路では値が出ませんでした", ...notes],
       openCheck: false,
     };
   if (seen.more) notes.push("値が多いので、先に出たものだけを並べています");
   if (!seen.flow)
     notes.push(
-      "流れ（条件）に関わらない変数なので、出ない値があるかもしれません（関わる変数が同じ道は、まとめて調べます）",
+      "流れ（条件）に関わらない変数なので、出ない値があるかもしれません（関わる変数が同じ経路は、まとめて調べます）",
     );
   return {
     text: valueRangeText(seen.values, seen.more),

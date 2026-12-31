@@ -1,4 +1,4 @@
-// 検証の画面の判断のテスト（T4-19、U19）：直し方の表が仕様書の診断の一覧を覆っていること、重さで絞る、
+// 検証の画面の判断のテスト（T4-19、U19）：修正方法の表が仕様書の診断の一覧を覆っていること、重大度で絞る、
 // 種類ごと・ファイルごと・シーンごとのまとめ方、行き先、該当の行。
 
 import assert from "node:assert/strict";
@@ -38,7 +38,7 @@ function scene(id: string, file: string, at: number): SceneSummary {
   };
 }
 
-test("直し方の表は、仕様書の診断の一覧のコードをすべて覆う（種類・名前・説明・直し方がある）", () => {
+test("修正方法の表は、仕様書の診断の一覧のコードをすべて覆う（種類・名前・説明・修正方法がある）", () => {
   const spec = readFileSync(
     new URL("../../docs/spec/scn-format-v0.md", import.meta.url),
     "utf8",
@@ -51,7 +51,7 @@ test("直し方の表は、仕様書の診断の一覧のコードをすべて�
     assert.ok(CATEGORIES.includes(info.category));
     assert.notEqual(info.title, "");
     assert.notEqual(info.about, "");
-    assert.ok(info.fixes.length > 0, `${code} に直し方が無い`);
+    assert.ok(info.fixes.length > 0, `${code} に修正方法が無い`);
   }
   // 表に無いコードは、名前をコードにして書式に入れる。
   assert.deepEqual(codeInfo("X999"), {
@@ -62,7 +62,7 @@ test("直し方の表は、仕様書の診断の一覧のコードをすべて�
   });
 });
 
-test("重さで絞る", () => {
+test("重大度で絞る", () => {
   const list = [
     diag("E501", "story/a.scn", 1, "error"),
     diag("W503", "story/a.scn", 2),
@@ -112,7 +112,7 @@ test("種類ごと・ファイルごと・シーンごとにまとめる（同�
     ["variables.yaml", ["W605"]],
   ]);
   assert.equal(sceneOf(scenes, diag("W101", "story/a.scn", 5)), null);
-  // 本文でないファイルのまとまりは、重さではなく名前の順。
+  // 本文でないファイルのまとまりは、重大度ではなく名前の順。
   const heavy = [diag("E801", "variables.yaml", 0, "error"), ...list];
   assert.deepEqual(
     view(groupProblems(heavy, "file", files, scenes)).map(([label]) => label),

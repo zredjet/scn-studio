@@ -110,7 +110,7 @@ test("入力欄の選び方：型に合わない値の形は読むだけにす�
   assert.equal(widgetOf(kind("multiselect"), "学校"), "readonly");
 });
 
-test("入力を値にする：空は文字列なら空の文字列、ほかは null。数と日付は確かめる", () => {
+test("入力を値にする：空は文字列なら空の文字列、ほかは null。数と日付は確認する", () => {
   assert.deepEqual(parseInput(kind("text"), " わたし "), {
     ok: true,
     value: " わたし ",
@@ -211,7 +211,7 @@ test("診断を項目に結びつける：キーの位置が同じもの", () =>
 });
 
 test("書く時点の値に対する足し引き（続けて押しても取りこぼさない）", () => {
-  // 1つ目の×で a が消えた後の値に、2つ目の×（c）を当てる。
+  // 1つ目の×で a が消えた後の値に、2つ目の×（c）を適用する。
   assert.deepEqual(withoutItem(withoutItem(["a", "b", "c"], "a"), "c"), ["b"]);
   assert.deepEqual(withoutItem(["a", "a"], "a"), ["a"]);
   assert.deepEqual(withoutItem(undefined, "a"), []);
@@ -242,7 +242,7 @@ test("フロントマターの後ろの本文（コアの body_of と同じ読�
   assert.equal(bodyOfText("---  \nid: a\n---\t\n"), "");
 });
 
-test("立ち絵の差分の新しい名前（＋ 差分を追加）：空、空白、もうある名前は断る", () => {
+test("立ち絵の差分の新しい名前（＋ 差分を追加）：空、空白、もうある名前は拒否する", () => {
   assert.equal(expressionNameProblem(" 照れ ", ["笑顔"]), null);
   assert.equal(expressionNameProblem("  ", []), "差分の名前を入れます");
   assert.match(expressionNameProblem("照れ 顔", []) ?? "", /空白/);
@@ -279,7 +279,7 @@ test("AIに渡す内容の文：部分と字数、渡るシーン、タスクご
   );
 });
 
-test("項目の出自の印（T4-3）：ai は実線、ai-edited は点線。文でも見せる", () => {
+test("項目の出自のマーク（T4-3）：ai は実線、ai-edited は点線。文でも見せる", () => {
   const map = fieldOrigins([
     { file: "concept.md", key: "logline", origin: "ai" },
     {

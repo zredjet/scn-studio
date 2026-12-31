@@ -56,7 +56,7 @@ pub struct FindingFixSceneRequest {
     pub code: Option<String>,
     /// 指摘・診断メッセージ（必須）。
     pub message: String,
-    /// 直し方のヒントや補足（任意）。
+    /// 修正方法のヒントや補足（任意）。
     #[serde(default)]
     pub hint: Option<String>,
     /// true のとき `line` に一致する 1 行のみを `DiffScope::LineIds` で許可する。
@@ -1219,7 +1219,7 @@ fn resolve_w504(
         if s.id == target_scene.id || !reachable.contains(&s.id) {
             continue;
         }
-        // 末尾が @エンディング または無条件ジャンプのみのシーンは事前に弾く（重い insert_choice 試行を削減）。
+        // 末尾が @エンディング または無条件ジャンプのみのシーンは事前に除外する（重い insert_choice 試行を削減）。
         let ends_with_ending = matches!(s.ops.last(), Some(crate::ir::Op::Ending { .. }));
         let has_direct_jump = matches!(s.ops.last(), Some(crate::ir::Op::Jump { .. }));
         if ends_with_ending || has_direct_jump {

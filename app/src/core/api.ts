@@ -1,4 +1,4 @@
-// コアの呼び出し（Tauriの invoke）と、Tauriの機能（ダイアログ、知らせ、ウィンドウ）。
+// コアの呼び出し（Tauriの invoke）と、Tauriの機能（ダイアログ、通知、ウィンドウ）。
 // コンポーネントから直接 invoke を呼ばない（.claude/rules/frontend.md）。
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -187,7 +187,7 @@ export function createProject(path: string): Promise<OpenedProject> {
 }
 
 /**
- * 保存していない編集中の本文で、プロジェクト全体を解析し直す。表示に要る分だけを受け取る。
+ * 保存していない編集中の本文で、プロジェクト全体を解析し直す。表示に必要なデータだけを受け取る。
  * `scene` を渡すと、そのシーンの情報（文脈パネル）も受け取る。
  */
 export function parseBuffer(
@@ -212,7 +212,7 @@ export async function sceneInfo(scene: string): Promise<SceneInfo | null> {
 
 // ---- 設定DBと変数（T1-10、D049） ----
 
-/** 設定DBの中身。 */
+/** 設定DBの内容。 */
 export function readBible(): Promise<BibleData> {
   return invoke<BibleData>("read_bible");
 }
@@ -223,8 +223,8 @@ export function entryUsage(path: string): Promise<EntryUsage | null> {
 }
 
 /**
- * エントリの1つの項目を直す（直したキーの値だけを差し替える）。`seen` は画面が知っているファイルの中身。
- * 外でその項目も変わっていれば、書かずに衝突になる。
+ * エントリの1つの項目を直す（直したキーの値だけを差し替える）。`seen` は画面が知っているファイルの内容。
+ * 外部でその項目も変わっていれば、書かずに衝突になる。
  */
 export function setEntryField(
   path: string,
@@ -263,8 +263,8 @@ export function createEntry(
 }
 
 /**
- * スタブのシーンを足す（フロー図は章の末尾。T2-9。プロット表示の溝は、前のカードの直後か先頭のカードの直前で、
- * ルートは列の値。T4-34）。`aiDraft` は AI の箱の案から足すとき（`status: ai-draft`。T4-38）。
+ * スタブのシーンを足す（フロー図は章の末尾。T2-9。プロット表示の挿入位置は、前のカードの直後か先頭のカードの直前で、
+ * ルートは列の値。T4-34）。`aiDraft` は AI のカード案から足すとき（`status: ai-draft`。T4-38）。
  */
 export function addStub(
   file: string,
@@ -324,7 +324,7 @@ export function moveScenePreview(
   });
 }
 
-/** シーンの塊を動かす（プロット表示。章をまたいでもよい。T4-35）。 */
+/** シーンのブロックを動かす（プロット表示。章をまたいでもよい。T4-35）。 */
 export function moveScene(
   scene: string,
   file: string,
@@ -357,7 +357,7 @@ export function deleteStub(
   return invoke<PlotEditedResult>("delete_stub", { scene, keepMemo });
 }
 
-/** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の中身と出自に戻す。T4-35・T5-05・T6-06）。 */
+/** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の内容と出自に戻す。T4-35・T5-05・T6-06）。 */
 export function restoreFiles(
   changes: readonly FileChange[],
   priorLineProvenance?: readonly PriorLineProvenance[],
@@ -414,7 +414,7 @@ export function addFlowEdge(edge: FlowEdge): Promise<StoryWrittenResult> {
   return invoke<StoryWrittenResult>("add_flow_edge", { edge });
 }
 
-/** カーソルのところ（バイト位置）の、名前を変えられるもの（F2。T2-8）。 */
+/** カーソル位置（バイト位置）の、名前を変えられるもの（F2。T2-8）。 */
 export function symbolAt(
   file: string,
   offset: number,
@@ -465,8 +465,8 @@ export function routeStats(): Promise<RouteStat[]> {
 }
 
 /**
- * 外部の変更とのマージの結果（T2-7）。`base` は画面が覚えている元（知らせの途中の競合で、読み込み直す前の
- * 中身）。null ならコアが知っている元を使う。
+ * 外部の変更とのマージの結果（T2-7）。`base` は画面が覚えている元（通知の途中の競合で、読み込み直す前の
+ * 内容）。null ならコアが知っている元を使う。
  */
 export function mergeView(
   file: string,
@@ -476,8 +476,8 @@ export function mergeView(
 }
 
 /**
- * マージを当てる（ぶつかりごとに選んだもの）。結果は保存していない変更として開く。`token` は見せたマージの
- * 見分けで、その後に本文か外の中身が変わっていれば断られる。
+ * マージを適用する（競合ごとに選んだもの）。結果は保存していない変更として開く。`token` は見せたマージの
+ * 見分けで、その後に本文か外部の内容が変わっていれば拒否される。
  */
 export function applyMerge(
   file: string,
@@ -488,7 +488,7 @@ export function applyMerge(
   return invoke<MergeApplied>("apply_merge", { file, base, choices, token });
 }
 
-/** 設定ファイルのソース表示の3方向のマージ。ぶつかりは `<<<<<<<` の印で囲む。 */
+/** 設定ファイルのソース表示の3方向のマージ。競合は `<<<<<<<` のマーカーで囲む。 */
 export function mergeSource(
   base: string,
   mine: string,
@@ -514,7 +514,7 @@ export function createIdea(
   return invoke<{ file: string; text: string }>("create_idea", { body, tags });
 }
 
-/** アイデアメモを昇格する。`seen` は画面が知っているメモの中身。 */
+/** アイデアメモを昇格する。`seen` は画面が知っているメモの内容。 */
 export function promoteIdea(
   path: string,
   seen: string,
@@ -529,7 +529,7 @@ export function readSynopses(): Promise<Synopses> {
 }
 
 /**
- * あらすじの本文を書く（`file` が null なら `route` のあらすじを作る。`seen` は画面が読んだときの中身。外で
+ * あらすじの本文を書く（`file` が null なら `route` のあらすじを作る。`seen` は画面が読んだときの内容。外で
  * 変わっていれば書かずに `conflict`。T4-36）。
  */
 export function writeSynopsis(
@@ -541,7 +541,7 @@ export function writeSynopsis(
   return invoke<SynopsisWritten>("write_synopsis", { file, route, seen, body });
 }
 
-/** 企画書の画面の中身。 */
+/** 企画書の画面の内容。 */
 export function readConcept(): Promise<ConceptData> {
   return invoke<ConceptData>("read_concept");
 }
@@ -551,12 +551,12 @@ export function createConcept(): Promise<BibleWritten> {
   return invoke<BibleWritten>("create_concept");
 }
 
-/** 型定義のファイルの中身（T2-10）。 */
+/** 型定義のファイルの内容（T2-10）。 */
 export function typeText(typeId: string): Promise<string> {
   return invoke<string>("type_text", { typeId });
 }
 
-/** 型定義を編集する（項目を足す・直す・動かす・消す）。`seen` は書く前に読んだ中身。 */
+/** 型定義を編集する（項目を足す・直す・動かす・消す）。`seen` は書く前に読んだ内容。 */
 export function editType(
   typeId: string,
   edit: TypeEdit,
@@ -565,7 +565,7 @@ export function editType(
   return invoke<BibleWritten>("edit_type", { typeId, edit, seen });
 }
 
-/** 型を作る（`source` は元にするもの。テンプレートと今ある型は項目ごと写す。T4-9）。 */
+/** 型を作る（`source` は元にするもの。テンプレートと今ある型は項目ごとコピーする。T4-9）。 */
 export function createType(
   typeId: string,
   name: string,
@@ -579,7 +579,7 @@ export function typeTemplates(): Promise<TypeTemplate[]> {
   return invoke<TypeTemplate[]>("type_templates");
 }
 
-/** `project.toml` の、環境設定の頁で直せる値（T4-25）。 */
+/** `project.toml` の、環境設定のページで直せる値（T4-25）。 */
 export function projectSettings(): Promise<ProjectSettings> {
   return invoke<ProjectSettings>("project_settings");
 }
@@ -615,7 +615,7 @@ export function addVariable(
   return invoke<VariablesWritten>("add_variable", { key, ty, values });
 }
 
-/** 変数の画面の中身。 */
+/** 変数の画面の内容。 */
 export function readVariables(): Promise<VariablesData> {
   return invoke<VariablesData>("read_variables");
 }
@@ -629,8 +629,8 @@ export function writeVariables(
 }
 
 /**
- * 本文を保存する。行IDの無い行に行IDが付く（D045）。`disk` は、画面が知っているディスクの中身（外で消されて
- * いれば null）。コアの知っている中身と違えば（外部の変更の知らせの途中）、書かずに衝突になる。
+ * 本文を保存する。行IDの無い行に行IDが付く（D045）。`disk` は、画面が知っているディスクの内容（外部で消されて
+ * いれば null）。コアの知っている内容と違えば（外部の変更の通知の途中）、書かずに衝突になる。
  */
 export function saveFile(
   file: string,
@@ -640,14 +640,14 @@ export function saveFile(
   return invoke<SavedFile>("save_file", { file, text, disk });
 }
 
-/** 外部の変更と衝突したファイルを、外の中身で読み込み直す。 */
+/** 外部の変更と衝突したファイルを、外部の内容で読み込み直す。 */
 export function reloadFile(file: string): Promise<ReloadedFile> {
   return invoke<ReloadedFile>("reload_file", { file });
 }
 
 /**
- * 外部の変更と衝突したファイルで、自分の変更（`text`）を残す。外で消されていれば、保存で作り直す。
- * ディスクの中身（外の中身）を受け取る。
+ * 外部の変更と衝突したファイルで、自分の変更（`text`）を残す。外部で消されていれば、保存で作り直す。
+ * ディスクの内容（外部の内容）を受け取る。
  */
 export function keepMine(
   file: string,
@@ -746,7 +746,7 @@ export function devReport(text: string): Promise<void> {
   return invoke<void>("dev_report", { text });
 }
 
-/** 外部の変更の知らせを受け取る。 */
+/** 外部の変更の通知を受け取る。 */
 export function onWorkspaceChanged(
   handler: (event: WorkspaceChanged) => void,
 ): Promise<UnlistenFn> {
@@ -755,7 +755,7 @@ export function onWorkspaceChanged(
   );
 }
 
-/** 外部の変更を取り込めなかった知らせを受け取る。 */
+/** 外部の変更を取り込めなかった通知を受け取る。 */
 export function onWorkspaceError(
   handler: (message: string) => void,
 ): Promise<UnlistenFn> {
@@ -828,7 +828,7 @@ export function aiConnections(): Promise<AiConnections> {
   return invoke<AiConnections>("ai_connections");
 }
 
-/** この端末での、接続先の URL・モデル・文脈の長さ・返す分の上限の上書き（空ならやめる。T4-1、T4-10）。 */
+/** この端末での、接続先の URL・モデル・コンテキスト長・出力トークンの上限の上書き（空ならやめる。T4-1、T4-10）。 */
 export function setAiOverride(
   name: string,
   provider: AiProvider | null,
@@ -884,7 +884,7 @@ export function clearAiTaskConnections(): Promise<void> {
   return invoke<void>("clear_ai_task_connections");
 }
 
-/** クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。 */
+/** クラウドへ送る前に毎回送信内容を確認するかを変える（D093）。 */
 export function setAiCloudConfirm(confirm: boolean): Promise<void> {
   return invoke<void>("set_ai_cloud_confirm", { confirm });
 }
@@ -963,7 +963,7 @@ export function previewEntriesDraft(
   });
 }
 
-/** AI の下書きの項目の案を採用する（人の操作。T4-4・T6-06）。`seen` は案を見せたときの中身。 */
+/** AI の下書きの項目の案を採用する（人の操作。T4-4・T6-06）。`seen` は案を見せたときの内容。 */
 export function adoptFieldProposal(
   proposal: FieldProposal,
   seen: string,
@@ -1095,7 +1095,7 @@ export function setAiTaskConnection(
   return invoke<void>("set_ai_task_connection", { task, connection, role });
 }
 
-/** この端末から、クラウドの行き先へ送ることを許可する・やめる。 */
+/** この端末から、クラウドのエンドポイントへ送ることを許可する・やめる。 */
 export function setAiCloudAllowed(
   endpoint: string,
   allowed: boolean,
@@ -1112,7 +1112,7 @@ export function deleteAiKey(endpoint: string): Promise<void> {
   return invoke<void>("delete_ai_key", { endpoint });
 }
 
-/** 接続を試す（決まった短い問いを送る）。`run` は回の番号（取り消しに使う）。`confirmedDestination` はクラウド確認時に人が確かめた送り先。 */
+/** 接続を試す（決まった短い問いを送る）。`run` は回の番号（取り消しに使う）。`confirmedDestination` はクラウド確認時に人が確認した送信先。 */
 export function testAiConnection(
   name: string,
   run: number,
@@ -1121,7 +1121,7 @@ export function testAiConnection(
   return invoke<AiTestResult>("ai_test", { name, run, confirmedDestination });
 }
 
-/** 接続先に入っているモデルの一覧（ローカルの OpenAI 互換の接続先だけ。名前の順と、頼んだ URL。T4-23）。 */
+/** 接続先に入っているモデルの一覧（ローカルの OpenAI 互換の接続先だけ。名前の順と、依頼した URL。T4-23）。 */
 export function aiModels(name: string): Promise<AiModels> {
   return invoke<AiModels>("ai_models", { name });
 }
@@ -1135,7 +1135,7 @@ export function setAiVia(
   return invoke<void>("set_ai_via", { name, via, cli });
 }
 
-/** 外部 CLI（Claude Code・Codex・AGY）を確かめる（見つかった場所と版。`cli` が null なら探す。T4-26、D094）。 */
+/** 外部 CLI（Claude Code・Codex・AGY）を確認する（見つかった場所とバージョン。`cli` が null なら探す。T4-26、D094）。 */
 export function aiCliCheck(
   via: AiVia,
   cli: string | null,
@@ -1194,7 +1194,7 @@ export function aiTaskList(): Promise<{
   }>("ai_tasks");
 }
 
-/** 実行する前に、組み立てた文脈（送る中身と見積もり）を見る（リファイン・指摘修正ヒント・ターゲット指定対応。T6-05〜T6-09）。 */
+/** 実行する前に、組み立てた文脈（送信内容と見積もり）を見る（リファイン・指摘修正ヒント・ターゲット指定対応。T6-05〜T6-09）。 */
 export function prepareAiTask(
   task: string,
   scene: string | null,
@@ -1218,8 +1218,8 @@ export function prepareAiTask(
 }
 
 /**
- * AIタスクを実行する（T3-7・T6-05〜T6-09）。`run` は回の番号（取り消しに使う）。`digest` は人が確かめた送る中身の
- * 要約値（クラウドの接続先では、これと同じ中身のときだけ送る）。
+ * AIタスクを実行する（T3-7・T6-05〜T6-09）。`run` は回の番号（取り消しに使う）。`digest` は人が確認した送信内容の
+ * 要約値（クラウドの接続先では、これと同じ内容のときだけ送る）。
  */
 export function runAiTask(
   task: string,
@@ -1384,7 +1384,7 @@ export function restoreSceneSummaryCache(
   );
 }
 
-/** 章のシーンの要約をまとめて作り直す（T3-10）。`confirmedCloud` は人が確かめたクラウドの送り先（T4-1）。 */
+/** 章のシーンの要約をまとめて作り直す（T3-10）。`confirmedCloud` は人が確認したクラウドの送信先（T4-1）。 */
 export function runAiSummarize(
   task: string,
   file: string,
@@ -1421,7 +1421,7 @@ export function proposalFiles(): Promise<readonly AiProposalFile[]> {
   return invoke<readonly AiProposalFile[]>("proposal_files");
 }
 
-/** 提案を今の本文（保存していない本文も）と照らす。 */
+/** 提案を今の本文（保存していない本文も）と照合する。 */
 export function viewProposals(
   proposals: readonly AiProposal[],
 ): Promise<readonly AiProposalView[]> {
@@ -1429,7 +1429,7 @@ export function viewProposals(
 }
 
 /**
- * 提案を採用する（人の操作）。`text` は今の本文、`disk` は知っているディスクの中身。採用できる行だけを置き換えて
+ * 提案を採用する（人の操作）。`text` は今の本文、`disk` は知っているディスクの内容。採用できる行だけを置き換えて
  * 保存し、採用した行の出自を `ai` として記録する。
  */
 export function adoptProposals(
@@ -1510,7 +1510,7 @@ export function applyW406Quickfix(
 }
 
 /**
- * 生成の下書きをスタブのシーンに書き込む（T3-9）。`text` は今の本文、`disk` は知っているディスクの中身。
+ * 生成の下書きをスタブのシーンに書き込む（T3-9）。`text` は今の本文、`disk` は知っているディスクの内容。
  * 差し込んだ行にだけ行IDを付けて保存し、出自を `ai` と記録する。
  */
 export function writeAiDraft(
@@ -1693,8 +1693,8 @@ export function onAiBatchChanged(
 }
 
 /**
- * 自律で章のスタブを下書きにする（T3-9）。`branch` なら Git のブランチで行う。`confirmedCloud` は人が確かめた
- * クラウドの送り先（T4-1）。
+ * 自律で章のスタブを下書きにする（T3-9）。`branch` なら Git のブランチで行う。`confirmedCloud` は人が確認した
+ * クラウドの送信先（T4-1）。
  */
 export function runAiAuto(
   task: string,
@@ -1803,7 +1803,7 @@ export function runPlaythrough(): Promise<Playthrough> {
   return invoke<Playthrough>("playthrough");
 }
 
-/** 台本（書き出す前に中身を見る）。`withComments` が true なら `notes/comments.yaml` を備考へ含める（T5-15）。 */
+/** 台本（書き出す前に内容を見る）。`withComments` が true なら `notes/comments.yaml` を備考へ含める（T5-15）。 */
 export function scriptSheet(
   aiDrafts = true,
   withComments = false,
@@ -1830,7 +1830,7 @@ export function exportScript(
 }
 
 /**
- * 素材の場所（T3-1、H5）：`file`（`assets/` から数えたパス）が null なら素材のフォルダ（`assets/`）。ファイルが無ければ
+ * 素材の場所（T3-1、H5）：`file`（`assets/` からの相対パス）が null なら素材のフォルダ（`assets/`）。ファイルが無ければ
  * いちばん近いある親のフォルダ。`reveal` なら OS のファイルの画面（Finder、エクスプローラー）で開く。絶対のパスを返す。
  */
 export function assetLocation(
@@ -1841,9 +1841,9 @@ export function assetLocation(
 }
 
 /**
- * 文字をクリップボードに写す（ボタンを押したその場で呼ぶ）。まず見えない入力欄で選んで写し（WebView でも、押した
- * その場なら写せる）、だめならクリップボードの API で。どちらもできなければ false（画面にパスを見せているので、手で
- * 写せる）。
+ * 文字をクリップボードにコピーする（ボタンを押したその場で呼ぶ）。まず見えない入力欄で選んでコピー（WebView でも、押した
+ * その場ならコピーできる）、だめならクリップボードの API で。どちらもできなければ false（画面にパスを見せているので、手で
+ * コピーできる）。
  */
 export async function copyText(text: string): Promise<boolean> {
   const area = document.createElement("textarea");
@@ -1855,7 +1855,7 @@ export async function copyText(text: string): Promise<boolean> {
   area.select();
   let copied = false;
   try {
-    // 古い書き方だが、押したその場で同期に写せる。
+    // 古い書き方だが、押したその場で同期にコピーできる。
     copied = document.execCommand("copy");
   } catch {
     copied = false;
@@ -1883,7 +1883,7 @@ export function addCatalogEntries(
   return invoke<CatalogWritten>("add_catalog_entries", { items });
 }
 
-/** カタログの意味名に、選んだファイルを割り当てる（`assets/` の中だけ。コアで確かめる）。 */
+/** カタログの意味名に、選んだファイルを割り当てる（`assets/` の中だけ。コアで確認する）。 */
 export function assignAssetFile(
   item: AssetKey,
   path: string,
@@ -1991,7 +1991,7 @@ export interface RenpyResult {
   /** 書き出し先（Ren'Py のプロジェクトのフォルダ）。 */
   readonly path: string;
   readonly files: number;
-  /** 知らせ（仮素材、対応の無いトランジション、行き止まり、フォントなど）。 */
+  /** 通知（仮素材、対応の無いトランジション、行き止まり、フォントなど）。 */
   readonly warnings: readonly string[];
   /** 出力プロファイル（export/renpy.yaml）の誤り。読み飛ばして書き出した。 */
   readonly problems: readonly string[];
@@ -2053,19 +2053,19 @@ export function isPreviewWindow(): boolean {
   }
 }
 
-/** プレビューを別ウィンドウで開く（開いていれば前に出し、頼みを渡す）。 */
+/** プレビューを別ウィンドウで開く（開いていれば前に出し、依頼を渡す）。 */
 export function openPreviewWindow(
   request: PreviewRequest | null,
 ): Promise<void> {
   return invoke<void>("open_preview_window", { request });
 }
 
-/** 別ウィンドウを開いたときの再生の頼みを受け取る（一度だけ）。 */
+/** 別ウィンドウを開いたときの再生の依頼を受け取る（一度だけ）。 */
 export function takePreviewRequest(): Promise<PreviewRequest | null> {
   return invoke<PreviewRequest | null>("take_preview_request");
 }
 
-/** 別ウィンドウ：再生の頼みを受け取る。 */
+/** 別ウィンドウ：再生の依頼を受け取る。 */
 export function onPreviewRequest(
   handler: (request: PreviewRequest) => void,
 ): Promise<UnlistenFn> {
@@ -2074,14 +2074,14 @@ export function onPreviewRequest(
   );
 }
 
-/** 別ウィンドウのプレビュー中の行（エディタの印に使う）。 */
+/** 別ウィンドウのプレビュー中の行（エディタのマークに使う）。 */
 export interface PreviewLinePayload {
   readonly file: string;
   readonly lineId: string | null;
   readonly span: readonly [number, number];
 }
 
-/** 別ウィンドウ → メインウィンドウ：プレビュー中の行（null で印を消す）。 */
+/** 別ウィンドウ → メインウィンドウ：プレビュー中の行（null でマークを消す）。 */
 export function sendPreviewLine(
   line: PreviewLinePayload | null,
 ): Promise<void> {
@@ -2152,7 +2152,7 @@ export function revealProject(): Promise<void> {
 
 // ---- 通読（縦書きビュー）とプレーンテキスト（T2-5、D056） ----
 
-/** 通読の道の候補（共通、ルート、エンディング）。 */
+/** 通読の経路の候補（共通、ルート、エンディング）。 */
 export function readingChoices(): Promise<ReadingChoice[]> {
   return invoke<ReadingChoice[]>("reading_choices");
 }
@@ -2170,7 +2170,7 @@ export function readRoute(
   });
 }
 
-/** 通読の道を EPUB（`print` なら縦書きPDFを組む印刷用の HTML）に書き出す（T3-13）。 */
+/** 通読の経路を EPUB（`print` なら縦書きPDFを組む印刷用の HTML）に書き出す（T3-13）。 */
 /** EPUB と縦書きPDFの出力プロファイル（export/book.yaml）の書き方と注記（チェックの初めの値。T3-13）。 */
 export function bookSettings(): Promise<BookSettings> {
   return invoke<BookSettings>("book_settings");
@@ -2185,7 +2185,7 @@ export interface BookSettings {
 
 /**
  * EPUB か印刷用の HTML を書き出す（T3-13）。`typeset` なら、印刷用の HTML の後に `pdf_command` で PDF を組む
- * （T3-14。確かめていなければ `needs_approval` を返す。`approved` に人が見たコマンドの1行を渡すと、それが今の
+ * （T3-14。確認していなければ `needs_approval` を返す。`approved` に人が見たコマンドの1行を渡すと、それが今の
  * コマンドと同じときだけ実行する）。
  */
 export function exportBook(
@@ -2214,7 +2214,7 @@ export function exportPlugins(): Promise<PluginItem[]> {
 }
 
 /**
- * プラグインで書き出す（T3-14）。外部コマンドは、この端末で確かめていなければ `needs_approval` を返す。
+ * プラグインで書き出す（T3-14）。外部コマンドは、この端末で確認していなければ `needs_approval` を返す。
  * `approved` に人が見たコマンドの1行を渡すと、それが今のコマンドと同じときだけ実行する。
  */
 export function exportPlugin(
@@ -2225,7 +2225,7 @@ export function exportPlugin(
   return invoke<PluginRun>("export_plugin", { name, aiDrafts, approved });
 }
 
-/** 通読の道を `export/text/<道の名前>.txt` に書き出す（`lang` 指定時は `i18n/<lang>.yaml` を適用。T5-15）。 */
+/** 通読の経路を `export/text/<経路の名前>.txt` に書き出す（`lang` 指定時は `i18n/<lang>.yaml` を適用。T5-15）。 */
 export function exportText(
   target: ReadingTarget,
   notes: boolean,
@@ -2307,7 +2307,7 @@ export function historyStoryDiff(
   });
 }
 
-/** 設定DBエントリ・企画書の過去版（Git／退避）と現在の項目差分（T5-11、D099）。 */
+/** 設定DBエントリ・企画書の過去のバージョン（Git／退避）と現在の項目差分（T5-11、D099）。 */
 export function historyEntryDiff(
   file: string,
   source: HistorySourceRef,

@@ -27,7 +27,7 @@ pub struct AssignedLineId {
 /// 行IDを付けたファイル。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLineIds {
-    /// プロジェクトの根からの相対パス（`Project::files` の `path`）。
+    /// プロジェクトのフォルダからの相対パス（`Project::files` の `path`）。
     pub path: String,
     /// 行IDを付けた後の本文。
     pub text: String,

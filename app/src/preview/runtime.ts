@@ -1,4 +1,4 @@
-// 簡易ADVプレビューのランタイム（T1-11、D050）：IRを解釈し、止まるところ（台詞・地の文、選択肢、
+// 簡易ADVプレビューのランタイム（T1-11、D050）：IRを解釈し、停止位置（台詞・地の文、選択肢、
 // エンディングなど）まで進める。React と DOM に依存しない（テストでサンプルを通して遊ぶため）。
 //
 // - 状態は書き換えずに新しく作る（「戻る」のために前の状態を残せる）。
@@ -50,7 +50,7 @@ export interface ChoiceItem {
   readonly condText: string | null;
 }
 
-/** 止まったところ。 */
+/** 停止位置。 */
 export type Stop =
   | {
       readonly kind: "line";
@@ -74,9 +74,9 @@ export type Stop =
       readonly span: IrSpan;
       readonly id: string | null;
     }
-  /** スタブのシーンに入った（1回知らせてから、そのシーンの命令を続ける）。 */
+  /** スタブのシーンに入った（1回通知してから、そのシーンの命令を続ける）。 */
   | { readonly kind: "stub"; readonly span: IrSpan }
-  /** AI下書きのシーンの台詞と地の文を飛ばした（含めないとき。1回知らせる）。 */
+  /** AI下書きのシーンの台詞と地の文を飛ばした（含めないとき。1回通知する）。 */
   | { readonly kind: "ai_skipped"; readonly span: IrSpan }
   /** 出口の無いままシーンが終わった（W503）。 */
   | { readonly kind: "dead_end"; readonly span: IrSpan }
@@ -103,11 +103,11 @@ export interface LogEntry {
   readonly chosen: boolean;
 }
 
-/** 実行中のブロック（シーンの命令列、選択肢の中身、条件の枝）。 */
+/** 実行中のブロック（シーンの命令列、選択肢の内容、条件の枝）。 */
 interface Frame {
   readonly ops: readonly Op[];
   readonly index: number;
-  /** 中身を実行し終えたら飛ぶ先（選択肢の行の `-> ID`）。 */
+  /** 内容を実行し終えたら飛ぶ先（選択肢の行の `-> ID`）。 */
   readonly after: string | null;
 }
 
@@ -124,11 +124,11 @@ export interface State {
   readonly stop: Stop;
   readonly events: readonly StageEvent[];
   readonly log: readonly LogEntry[];
-  /** 知らせ（誤りのある条件、書けなかった `@設定`、範囲の外の値など）。新しいものが後ろ。 */
+  /** 通知（誤りのある条件、書けなかった `@設定`、範囲の外の値など）。新しいものが後ろ。 */
   readonly warnings: readonly string[];
   /** AI下書きのシーンを含めるか。 */
   readonly includeAiDrafts: boolean;
-  /** このシーンに入ってから、スタブ・AI下書きを知らせたか。 */
+  /** このシーンに入ってから、スタブ・AI下書きを通知したか。 */
   readonly noticed: boolean;
 }
 
@@ -256,7 +256,7 @@ function enter(
   };
 }
 
-/** 止まりから先へ進める（台詞・地の文、知らせ、待ち）。選択肢とエンディングでは進まない。 */
+/** 停止位置から先へ進める（台詞・地の文、通知、待ち）。選択肢とエンディングでは進まない。 */
 export function next(prog: Program, state: State): State {
   switch (state.stop.kind) {
     case "line":
@@ -274,7 +274,7 @@ export function choose(prog: Program, state: State, index: number): State {
   return chooseTo(prog, state, index, null).state;
 }
 
-/** 選択肢を選び、`until` の命令の手前か、止まるところまで実行する。 */
+/** 選択肢を選び、`until` の命令の手前か、停止位置まで実行する。 */
 function chooseTo(
   prog: Program,
   state: State,
@@ -334,7 +334,7 @@ export function jumpTo(prog: Program, state: State, scene: string): State {
   );
 }
 
-/** 変数の値を変える（デバッグの欄）。選択肢で止まっていれば、選べるかどうかを決め直す。 */
+/** 変数の値を変える（デバッグパネル）。選択肢で止まっていれば、選べるかどうかを決め直す。 */
 export function setVariable(state: State, key: string, value: Value): State {
   const vars = new Map(state.vars);
   vars.set(key, value);
@@ -393,12 +393,12 @@ interface Ran {
   readonly hit: boolean;
 }
 
-/** 止まるところまで命令を実行する。 */
+/** 停止位置まで命令を実行する。 */
 function run(prog: Program, initial: State): State {
   return runTo(prog, initial, null).state;
 }
 
-/** 止まるところか、`until` の命令の手前まで実行する。 */
+/** 停止位置か、`until` の命令の手前まで実行する。 */
 function runTo(prog: Program, initial: State, until: RouteTarget | null): Ran {
   let state = initial;
   const done = (s: State): Ran => ({ state: s, hit: false });
@@ -406,7 +406,7 @@ function runTo(prog: Program, initial: State, until: RouteTarget | null): Ran {
     if (state.stop.kind === "missing_scene" && state.frames.length === 0) {
       return done(state);
     }
-    // 目的の命令の手前（シーンに入ったときの知らせより先に調べる。知らせは再生を始めてから出す）。
+    // 目的の命令の手前（シーンに入ったときの通知より先に調べる。通知は再生を始めてから出す）。
     if (until !== null && state.scene === until.scene) {
       const at = state.frames[state.frames.length - 1];
       const op = at?.ops[at.index];
@@ -418,7 +418,7 @@ function runTo(prog: Program, initial: State, until: RouteTarget | null): Ran {
         return { state, hit: true };
       }
     }
-    // シーンに入ったときの知らせ（スタブ、含めないAI下書き）。
+    // シーンに入ったときの通知（スタブ、含めないAI下書き）。
     if (
       !state.noticed &&
       state.frames.length === 1 &&
@@ -774,7 +774,7 @@ export function autoChoice(
   );
 }
 
-/** 止まりが、続けて進められるもの（台詞・地の文、待ち、知らせ）か。 */
+/** 停止位置が、続けて進められるもの（台詞・地の文、待ち、通知）か。 */
 export function canAdvance(stop: Stop): boolean {
   return (
     stop.kind === "line" ||
@@ -814,11 +814,11 @@ export function skip(
   return s;
 }
 
-/** 道の再生の結果。 */
+/** 経路の再生の結果。 */
 export type Replayed =
   | {
       readonly ok: true;
-      /** 目的の命令から、最初の止まりまで進めた状態（ここから再生する）。 */
+      /** 目的の命令から、最初の停止位置まで進めた状態（ここから再生する）。 */
       readonly state: State;
       /** 目的の命令の手前の状態（変数はコアの `route` と同じになる）。 */
       readonly at: State;
@@ -826,9 +826,9 @@ export type Replayed =
   | { readonly ok: false; readonly error: string };
 
 /**
- * カーソル位置から再生（T2-4、D055）：開始シーンから始め、道（コアの `route` の最短経路）の選択肢を順に選んで
- * 速送りし、目的の命令の手前で止めてから、最初の止まりまで進める。台詞・地の文・待ち・知らせは飛ばし、
- * バックログには残す。道が合わなければ（本文が変わった、評価が違う）誤り。
+ * カーソル位置から再生（T2-4、D055）：開始シーンから始め、経路（コアの `route` の最短経路）の選択肢を順に選んで
+ * 速送りし、目的の命令の手前で止めてから、最初の停止位置まで進める。台詞・地の文・待ち・通知は飛ばし、
+ * バックログには残す。経路が合わなければ（本文が変わった、評価が違う）誤り。
  */
 export function replay(
   prog: Program,
@@ -873,7 +873,7 @@ export function replay(
         ) {
           return {
             ok: false,
-            error: `道が本文と合いません（${state.scene} の選択肢）。本文が変わったかもしれません`,
+            error: `経路が本文と合いません（${state.scene} の選択肢）。本文が変わったかもしれません`,
           };
         }
         next += 1;
@@ -958,7 +958,7 @@ export function resumeAt(
     return state.calls.length > 0
       ? warn(
           resumed,
-          "本文が変わったので、@呼出 の呼び出し元へは戻りません（デバッグの欄から始め直せます）",
+          "本文が変わったので、@呼出 の呼び出し元へは戻りません（デバッグパネルから始め直せます）",
         )
       : resumed;
   }
@@ -966,7 +966,7 @@ export function resumeAt(
 }
 
 /**
- * バックログの選んだ選択肢から、道（選択肢の順）を作る（縦書きビューの「プレビューで選んだ道」。T2-5）。
+ * バックログの選んだ選択肢から、経路（選択肢の順）を作る（縦書きビューの「プレビューで選んだ経路」。T2-5）。
  * 選択肢の行の位置で、その `@選択` と何番目かを探す。
  */
 export function stepsFromLog(

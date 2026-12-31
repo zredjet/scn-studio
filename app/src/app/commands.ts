@@ -145,7 +145,7 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
           {
             id: "open-ai-window",
             label: "AI ワークスペースを別ウィンドウで開く",
-            keywords: "ai window detach 別窓 ワークスペース ウィンドウ",
+            keywords: "ai window detach 別ウィンドウ ワークスペース ウィンドウ",
             run: onOpenAiWindow,
           } satisfies Command,
         ]
@@ -192,7 +192,7 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     },
     {
       id: "rename",
-      label: "名前を変える（カーソルのところ）",
+      label: "名前を変える（カーソル位置）",
       keywords: "rename F2",
       keys: "F2",
       screens: ["text"],

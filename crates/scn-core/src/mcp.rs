@@ -30,7 +30,7 @@ use crate::{LineIndex, Severity, analyze, analyze_with_chapters};
 
 /// 1 行の JSON-RPC 入力サイズ上限（16 MiB）。
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
-/// 既定の対応プロトコル版。
+/// 既定の対応プロトコルバージョン。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 /// `search_story` の既定・最大件数。
 const DEFAULT_SEARCH_LIMIT: usize = 50;
@@ -759,7 +759,7 @@ impl McpServer {
             }
         }
 
-        // 途中で失敗しても、すでにディスクへ書き終えた分の出自は必ず記録する（`scn fmt` と同じ）。
+        // 途中で失敗しても、すでにディスクへ書き終えた内容の出自は必ず記録する（`scn fmt` と同じ）。
         let mut provenance_recorded = 0usize;
         let mut provenance_error: Option<String> = None;
         if !check_only

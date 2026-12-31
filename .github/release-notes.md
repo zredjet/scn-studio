@@ -1,11 +1,11 @@
-分岐する物語（ADV・ビジュアルノベル）のための執筆ツール scn-studio の {{VERSION}} です。開発中の版で、名前は仮です。使い方は [README](https://github.com/zredjet/scn-studio#readme) と [アプリの使い方](https://github.com/zredjet/scn-studio/blob/main/docs/guide/app.md) を見てください。
+分岐する物語（ADV・ビジュアルノベル）のための執筆ツール scn-studio の {{VERSION}} です。開発中のバージョンで、名前は仮です。使い方は [README](https://github.com/zredjet/scn-studio#readme) と [アプリの使い方](https://github.com/zredjet/scn-studio/blob/main/docs/guide/app.md) を見てください。
 
 > [!IMPORTANT]
 > **インストーラーはなく、署名もしていません。** ZIP を展開してそのまま使います。初めて開くときに、OS が「開発元を確認できない」と警告します。開き方は下の「macOS で開く」「Windows で開く」を見てください。
 
 ## ダウンロード
 
-| ファイル | 中身 |
+| ファイル | 内容 |
 | --- | --- |
 | `scn-studio_{{VERSION}}_macos_arm64.zip` | アプリ（macOS、Apple Silicon。Intel の Mac では動きません） |
 | `scn-studio_{{VERSION}}_windows_x64.zip` | アプリ（Windows、x64） |
@@ -23,7 +23,7 @@ Windows の x64 と ARM64 は、「設定 → システム → バージョン�
 3. 「システム設定 → プライバシーとセキュリティ」を開き、下の方にある「"scn-studio" は…ブロックされました」の横の「このまま開く」を押します。パスワードを入れ、出てきた確認で「このまま開く」を押します。
 4. 2回目からは、ふつうにダブルクリックで開けます。
 
-「壊れているため開けません」と出たときや、上の手順で開けないときは、ターミナルで次を実行してから開きます（ダウンロードした印を外します）。
+「壊れているため開けません」と出たときや、上の手順で開けないときは、ターミナルで次を実行してから開きます（ダウンロードした属性を外します）。
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/scn-studio.app
@@ -40,7 +40,7 @@ xattr -dr com.apple.quarantine /Applications/scn-studio.app
 - 画面の表示に Microsoft Edge WebView2 ランタイムを使います。Windows 11 には入っています。Windows 10 で起動しないときは、Microsoft の「WebView2 ランタイム（Evergreen）」を入れてください。
 - 「スマート アプリ コントロール」が有効な Windows 11 では、署名の無いアプリは起動できません。
 - コマンド `scn.exe` は、`PATH` の通ったフォルダに置くか、フォルダごと `PATH` に足します。
-- Windows では、アプリの操作と日本語入力をまだ実機で確かめていません。困ったことがあれば Issue で知らせてください。
+- Windows では、アプリの操作と日本語入力をまだ実機で確認していません。困ったことがあれば Issue で知らせてください。
 
 ## VS Code 拡張
 
@@ -58,5 +58,5 @@ code --install-extension scn-studio-vscode_{{VERSION}}.vsix
 
 ## 制限
 
-- 自動更新はありません。新しい版は、このページから同じ手順で入れ直します。
+- 自動更新はありません。新しいバージョンは、このページから同じ手順で入れ直します。
 - 書体は同梱していません。OS の明朝体とゴシック体を使います。

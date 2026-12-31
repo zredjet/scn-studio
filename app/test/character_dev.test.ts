@@ -743,7 +743,7 @@ describe("characterDev (T4-39 / D095 + tri-review regressions)", () => {
     const singleIdea = impactFindingToIdea("灯", firstFinding);
     assert.deepEqual(singleIdea.tags, ["影響スキャン", "灯"]);
     assert.match(singleIdea.body, /story\/chapter01\.scn（\^k3fa）/);
-    assert.match(singleIdea.body, /直し方のヒント：『僕』に直す/);
+    assert.match(singleIdea.body, /修正方法のヒント：『僕』に直す/);
 
     const bundleIdea = impactFindingsBundleToIdea("灯", findings);
     assert.equal(bundleIdea.title, "灯の設定変更・影響範囲メモ（3件）");
@@ -928,7 +928,7 @@ describe("characterDev (T4-39 / D095 + tri-review regressions)", () => {
       },
       {
         key: "hint",
-        label: "仕込む中身",
+        label: "仕込む内容",
         type: "longtext",
         kind: { kind: "longtext" },
         options: [],

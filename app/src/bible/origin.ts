@@ -1,5 +1,5 @@
-// 企画書と設定DBの項目の出自の印（T4-3、D080）：AI が書いた項目（`ai`）と、人が直した AI の項目（`ai-edited`）。
-// エディタの AI の行の印と同じく、`ai` は実線、`ai-edited` は点線（色だけで分けず、文でも見せる）。
+// 企画書と設定DBの項目の出自のマーク（T4-3、D080）：AI が書いた項目（`ai`）と、人が直した AI の項目（`ai-edited`）。
+// エディタの AI の行のマークと同じく、`ai` は実線、`ai-edited` は点線（色だけで分けず、文でも見せる）。
 
 /** 項目の今の出自。 */
 export type FieldOrigin = "ai" | "ai-edited";
@@ -26,7 +26,7 @@ export function fieldOrigins(
   return map;
 }
 
-/** 項目の印の文と、印の class（無ければ null）。 */
+/** 項目のマークの文と、マークの class（無ければ null）。 */
 export function originMark(origin: FieldOrigin | null | undefined): {
   readonly text: string;
   readonly title: string;
@@ -50,7 +50,7 @@ export function originMark(origin: FieldOrigin | null | undefined): {
   }
 }
 
-/** AI が作ったエントリ（フロントマターの `status: ai-draft`。人が消すか変えれば確かめたとみなす）。 */
+/** AI が作ったエントリ（フロントマターの `status: ai-draft`。人が消すか変えれば確認したとみなす）。 */
 export function isAiDraftEntry(
   fields: Readonly<Record<string, unknown>> | null | undefined,
 ): boolean {

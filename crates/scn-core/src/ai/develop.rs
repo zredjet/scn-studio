@@ -337,7 +337,7 @@ fn normalize_requested_keys(defs: &[&FieldDef], raw: &[String]) -> Vec<String> {
     out
 }
 
-/// 「守る項目（`keep_keys`）」を厳密に正規化する。未知のキーや同じ表示名で曖昧なラベルは黙って捨てずエラーにする（fail-closed。T4-40）。
+/// 「守る項目（`keep_keys`）」を厳密に正規化する。未知のキーや同じ表示名で曖昧なラベルは通知なしに捨てずエラーにする（fail-closed。T4-40）。
 fn resolve_keep_keys(defs: &[&FieldDef], raw: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for k in raw {

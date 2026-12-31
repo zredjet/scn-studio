@@ -1,7 +1,7 @@
 // 型定義の編集（T2-10、D061）：設定DBの型（`bible/types/<型>.yaml`）の項目を、名前・型・選択肢を直す、
-// 並べ替える、消す、足す。書くのはコア（直した項目の行だけを差し替え、読み直して確かめる）。項目は key で
-// 指し、画面に出している型定義を読んだときの中身を添える（外で変わっていれば、コアが書かずに知らせる）。
-// 1行の `- { … }` で書かれていない型定義は、書かずにソースで直すよう知らせる。
+// 並べ替える、消す、足す。書くのはコア（直した項目の行だけを差し替え、読み直して確認する）。項目は key で
+// 指し、画面に出している型定義を読んだときの内容を添える（外部で変わっていれば、コアが書かずに通知する）。
+// 1行の `- { … }` で書かれていない型定義は、書かずにソースで直すよう通知する。
 // 項目の key は変えない（エントリが使っているため）。
 
 import { useEffect, useRef, useState } from "react";
@@ -47,11 +47,11 @@ export function TypeEditor({ type, types, onWritten, onClose }: Props) {
     readonly type: string;
     readonly options: string;
   }>({ key: "", label: "", type: "text", options: "" });
-  /** 画面に出している型定義のファイルの中身（設定DBを読み直すたびに取り直す）。 */
+  /** 画面に出している型定義のファイルの内容（設定DBを読み直すたびに取り直す）。 */
   const seen = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
-    // 取り直している間は前の中身のまま（その間に書いても、外の変更とのぶつかりを確かめられる）。
+    // 取り直している間は前の内容のまま（その間に書いても、外部の変更との競合を確認できる）。
     typeText(type.id)
       .then((text) => {
         if (live) seen.current = text;
@@ -76,7 +76,7 @@ export function TypeEditor({ type, types, onWritten, onClose }: Props) {
       else if (result.kind === "conflict") {
         seen.current = result.text;
         setMessage(
-          "外で型定義が変わっていたので、書いていません。今の中身を確かめて、もう一度直してください",
+          "外部で型定義が変わっていたので、書いていません。今の内容を確認して、もう一度直してください",
         );
       }
       return false;
@@ -111,7 +111,7 @@ export function TypeEditor({ type, types, onWritten, onClose }: Props) {
       </header>
       <p className="type-editor-note">
         名前・型・選択肢を直すと、その項目の行だけを書き換えます。項目を消しても、エントリに書いた値は消しません。
-        id と name は、どの型にもある決まりの項目です。
+        id と name は、どの型にもある固定の項目です。
       </p>
       {message !== null && (
         <p className="bible-field-error" role="alert">
@@ -233,7 +233,7 @@ function TypeFieldRow({
   readonly onRemove: () => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(field));
-  /** 最後に書いた中身（Enter の後にフォーカスが外れても、同じものを2回書かない）。 */
+  /** 最後に書いた内容（Enter の後にフォーカスが外れても、同じものを2回書かない）。 */
   const sent = useRef<string | null>(null);
   const signature = (d: Draft) =>
     JSON.stringify([d.label.trim(), d.type, parseOptions(d.options)]);

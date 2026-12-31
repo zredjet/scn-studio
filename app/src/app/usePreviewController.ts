@@ -71,14 +71,14 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
   /** 簡易ADVプレビューのデータ（プレビューの画面を開いている間だけ持つ）。 */
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  /** プレビューの画面へ渡す再生の頼み（T2-4：「ここから再生」、フローの「このシーンから」）。 */
+  /** プレビューの画面へ渡す再生の依頼（T2-4：「ここから再生」、フローの「このシーンから」）。 */
   const [previewRequest, setPreviewRequest] = useState<PreviewRequest | null>(
     null,
   );
   /** プレビューを別ウィンドウで開いているか。 */
   const [previewWindow, setPreviewWindow] = useState(false);
   const requestSeq = useRef(0);
-  /** プレビュー中の行（エディタに印を付ける位置）。 */
+  /** プレビュー中の行（エディタにマークを付ける位置）。 */
   const [previewMarker, setPreviewMarker] = useState<{
     readonly file: string;
     readonly offset: number;
@@ -113,8 +113,8 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
   );
 
   /**
-   * 「エディタへ戻る」：本文の画面へ戻る。プレビュー中の行の印があれば、その行のファイルを開く（カーソルは
-   * 動かさない。印の行へはエディタがスクロールする）。
+   * 「エディタへ戻る」：本文の画面へ戻る。プレビュー中の行のマークがあれば、その行のファイルを開く（カーソルは
+   * 動かさない。マークの行へはエディタがスクロールする）。
    */
   const closePreview = useCallback(() => {
     const marker = previewMarkerRef.current;
@@ -129,7 +129,7 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
     setScreen("text");
   }, [buffers, latest, setAnalysis, setCurrentFile, setScreen]);
 
-  /** エディタに、プレビュー中の行の印を付ける（null で消す）。 */
+  /** エディタに、プレビュー中の行のマークを付ける（null で消す）。 */
   const onPreviewLine = useCallback(
     (line: PreviewLine | null) => {
       if (line === null) {
@@ -144,7 +144,7 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
     [buffers],
   );
 
-  /** 再生の頼みを、別ウィンドウ（開いていれば）か、メインウィンドウのプレビューの画面に渡す（T2-4）。 */
+  /** 再生の依頼を、別ウィンドウ（開いていれば）か、メインウィンドウのプレビューの画面に渡す（T2-4）。 */
   const sendPreview = useCallback(
     (make: (seq: number) => PreviewRequest) => {
       requestSeq.current += 1;
@@ -162,7 +162,7 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
     [leaveSettings, setError, setScreen],
   );
 
-  /** ある行（エディタの位置）から再生するための頼み（バイト位置にする。最短経路はプレビューが求める）。 */
+  /** ある行（エディタの位置）から再生するための依頼（バイト位置にする。最短経路はプレビューが求める）。 */
   const atRequest = useCallback(
     (file: string, offset: number) =>
       (seq: number): PreviewRequest => {
@@ -202,7 +202,7 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
     sendPreview((seq) => ({ seq, kind: "scene", scene: first.id }));
   }, [lastCursor, latest, playHere, sendPreview]);
 
-  /** プレビューを別ウィンドウで開く。プレビュー中の行（「エディタと同期」の印）があれば、その行から。 */
+  /** プレビューを別ウィンドウで開く。プレビュー中の行（「エディタと同期」のマーク）があれば、その行から。 */
   const openWindow = useCallback(() => {
     const marker = previewMarkerRef.current;
     requestSeq.current += 1;
@@ -234,13 +234,13 @@ export function usePreviewController(opts: UsePreviewControllerOptions) {
     return () => window.removeEventListener("keydown", onKey);
   }, [latest, playAtCursor]);
 
-  // 別ウィンドウから：プレビュー中の行の印、エディタで見せる、閉じた。
+  // 別ウィンドウから：プレビュー中の行のマーク、エディタで見せる、閉じた。
   useEffect(() => {
     const subs = [
       listenPreviewLine((line) => onPreviewLine(line)),
       listenShowInEditor((line) => {
         void focusThisWindow();
-        // 本体の窓がソース表示に保存していない変更を持っていれば、捨ててよいかを聞いてから移る（T4-12、U2）。
+        // 本体のウィンドウがソース表示に保存していない変更を持っていれば、捨ててよいかを聞いてから移る（T4-12、U2）。
         leaveSettings(() => showPreviewLine(line));
       }),
       onPreviewWindowClosed(() => {

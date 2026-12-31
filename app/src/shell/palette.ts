@@ -1,5 +1,5 @@
 // コマンドパレット（Mod-Shift-P・⌘K。T2-8、D059）の判断：コマンドの絞り込みと、シーン・設定DBのエントリ・素材を
-// 種類ごとに探すこと（T4-20、見本 12-overlays.html の 2）。React と DOM に依存させない（テストする）。
+// 種類ごとに探すこと（T4-20、モック 12-overlays.html の 2）。React と DOM に依存させない（テストする）。
 
 import { displayName, KIND_LABEL, rowId } from "../assets/model.ts";
 import { entryName } from "../bible/fields.ts";
@@ -107,7 +107,7 @@ export function keyForScreen(screen: string): string | null {
 
 // ---- 何でも探す（⌘K。T4-20） ----
 
-/** 探す窓の項目の種類（並べる順）。 */
+/** 検索パレットの項目の種類（並べる順）。 */
 export type FindKind = "scene" | "entry" | "asset" | "command";
 
 export const FIND_ORDER: readonly FindKind[] = [
@@ -127,13 +127,13 @@ export const FIND_LABEL: Readonly<Record<FindKind, string>> = {
 /** 1つの種類で見せる数（コマンドだけを探すときと、何も打っていないときのコマンドは全部）。 */
 export const FIND_LIMIT = 5;
 
-/** 名前の後ろの札（AI下書き・仮素材・未登録）。 */
+/** 名前の後ろのラベル（AI下書き・仮素材・未登録）。 */
 export interface FindTag {
   readonly text: string;
   readonly tone: "ai" | "ph" | "warn";
 }
 
-/** 探す窓の1行。開き方（`target`）は App が決める。 */
+/** 検索パレットの1行。開き方（`target`）は App が決める。 */
 export interface FindItem {
   readonly kind: FindKind;
   readonly key: string;
@@ -143,7 +143,7 @@ export interface FindItem {
   /** 右に寄せる控えめな文（ルートと章・ファイル・使用回数・キー）。 */
   readonly trail: string;
   readonly tag: FindTag | null;
-  /** シーンの状態の印（シーンだけ）。 */
+  /** シーンの状態のマーク（シーンだけ）。 */
   readonly mark: SceneMark | null;
   /** 絞り込みに使う文（小文字）。 */
   readonly hay: string;
@@ -256,7 +256,7 @@ export function commandItems(
 }
 
 /**
- * 種類ごとに探す（見本 12 の 2）。空白で区切った語がすべて含まれるものを、シーン・設定・素材・コマンドの順に、
+ * 種類ごとに探す（モック 12 の 2）。空白で区切った語がすべて含まれるものを、シーン・設定・素材・コマンドの順に、
  * 種類ごとに `FIND_LIMIT` 件まで。`>` で始めるとコマンドだけ（全部）。何も打っていなければコマンドだけ（全部）。
  */
 export function findGroups(

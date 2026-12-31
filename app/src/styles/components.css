@@ -1,4 +1,4 @@
-/* 部品（見本 v1。docs/ui/mockups/scn-ui.css の部品を写したもの。docs/ui/decisions-v1.md の U07〜U12）。
+/* 部品（モック v1。docs/ui/mockups/scn-ui.css の部品をコピーしたもの。docs/ui/decisions-v1.md の U07〜U12）。
    色・文字の大きさ・間隔・角丸・高さは tokens.css の変数だけを使う。白の文字は主のボタンの上だけ（tokens.md 11節）。
    画面ごとの調整は app.css に書く。 */
 
@@ -19,7 +19,7 @@ kbd {
   color: inherit;
 }
 
-/* 見出しの既定（画面の名前は h1、節は h2、その下は本文の大きさの太字）。画面ごとの指定が勝つ。 */
+/* 見出しの既定（画面の名前は h1、節は h2、その下は本文の大きさの太字）。画面ごとの指定が優先される。 */
 h1 {
   font-size: var(--fs-h1);
   line-height: 26px;
@@ -37,7 +37,7 @@ h4 {
   font-weight: 600;
 }
 
-/* ユーティリティ（見本 v1 と同じもの） */
+/* ユーティリティ（モック v1 と同じもの） */
 .grow {
   flex: 1;
   min-width: 0;
@@ -190,7 +190,7 @@ h4 {
   color: var(--text-3);
 }
 
-/* 札（1つの形と、意味ごとの色・線） */
+/* ラベル（1つの形と、意味ごとの色・線） */
 .tag {
   display: inline-flex;
   align-items: center;
@@ -298,7 +298,7 @@ h4 {
   font-weight: 600;
 }
 
-/* 注意の帯（画面の状態だけに使う。点線は使わない） */
+/* 警告バナー（画面の状態だけに使う。点線は使わない） */
 .notice {
   display: flex;
   align-items: flex-start;
@@ -650,8 +650,8 @@ h4 {
   overflow: hidden;
 }
 
-/* アプリの追加：重ね表示の置き場（見本 12-overlays.html。T4-20）。ダイアログは真ん中、探す窓は上から 72px。
-   幅は 320・480・600・960 の4つ（窓が狭ければ縮める）。 */
+/* アプリの追加：重ね表示の保存場所（モック 12-overlays.html。T4-20）。ダイアログは中央、検索パレットは上から 72px。
+   幅は 320・480・600・960 の4つ（ウィンドウが狭ければ縮める）。 */
 .overlay-layer {
   position: fixed;
   inset: 0;

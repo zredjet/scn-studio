@@ -1,14 +1,14 @@
-//! 任意の入力でパニックしないことを確かめる（`proptest`）。
+//! 任意の入力でパニックしないことを確認する（`proptest`）。
 //!
 //! 行の断片をでたらめに組み合わせた入力、途中で切った入力、任意の文字列を解析し、
-//! パニックしないこと、診断とASTのスパンが範囲内で文字の境界にあることを確かめる。
+//! パニックしないこと、診断とASTのスパンが範囲内で文字の境界にあることを確認する。
 //! 構文解析だけでなく、意味解析とIR（`analyze`）、索引、検証の段階1（`check`）も通す。
-//! 行IDの付与（`scn fmt`）も、同じ入力で確かめる（足した部分のほかはバイトが変わらない、など）。
+//! 行IDの付与（`scn fmt`）も、同じ入力で確認する（足した部分のほかはバイトが変わらない、など）。
 //! 素材の一覧と発注リスト（`assets`）、カーソル位置から再生の最短経路（`route`）、検証の段階2（`playthrough`）、
 //! Ren'Py への書き出し（`renpy`）、アイデアメモと企画書（`ideas`・`concept`）、名前の変更（`rename`）も、同じ入力で
-//! パニックしないことを確かめる。
+//! パニックしないことを確認する。
 //! 変数の宣言と型定義のフォームの書き換え（`vardecl`・`typedef`）と、台本の Excel 形式（`script_xlsx`）は、
-//! YAML の断片を組み合わせた入力と任意の文字列で確かめる。
+//! YAML の断片を組み合わせた入力と任意の文字列で確認する。
 
 use crate::support;
 
@@ -141,7 +141,7 @@ fn check(source: &str) {
         at += line.len();
     }
 
-    // 通読とプレーンテキスト（道の候補のすべて）。
+    // 通読とプレーンテキスト（経路の候補のすべて）。
     for choice in reading_choices(&ir) {
         let reading = read(&windowed, &ir, &choice.target, &Default::default());
         let _ = plain_text(&windowed, &reading, &choice.label, true);
@@ -149,14 +149,14 @@ fn check(source: &str) {
     let reading = read(&windowed, &ir, &ReadingTarget::Common, &Default::default());
     let _ = plain_text(&windowed, &reading, "共通", false);
 
-    // アイデアメモとして読む、スタブのシーンを足す（前の中身は変えない）、企画書の画面のデータ。
+    // アイデアメモとして読む、スタブのシーンを足す（前の内容は変えない）、企画書の画面のデータ。
     let idea = read_idea("ideas/x.md", Some(source));
     let summary = summary_line(&idea.body);
     let stub = stub_scene(source, "題", "zz_stub", summary.as_deref());
     assert!(stub.contains("## 題 #zz_stub"));
     let _ = concept_data(&fixture_root(), &windowed, &ir);
 
-    // 名前の変更：どの位置でもカーソルのところの名前を探せる。見つかったものの変更を組み立てても落ちない。
+    // 名前の変更：どの位置でもカーソル位置の名前を探せる。見つかったものの変更を組み立てても落ちない。
     let file = windowed.files[0].path.clone();
     for offset in (0..=source.len())
         .filter(|i| source.is_char_boundary(*i))
@@ -184,7 +184,7 @@ fn check(source: &str) {
         "flag.y",
     );
 
-    // フロー図からの書き足し（どのシーンからでも、落ちずに断るか書き足す。書き足しは前の中身を残す）。
+    // フロー図からの書き足し（どのシーンからでも、落ちずに拒否するか書き足す。書き足しは前の内容を残す）。
     let ids: Vec<String> = ir.scenes.iter().map(|s| s.id.clone()).collect();
     for from in ids.iter().take(4) {
         for to in ids.iter().take(2) {
@@ -411,7 +411,7 @@ fn type_edit() -> impl Strategy<Value = TypeEdit> {
     ]
 }
 
-/// 書き換えが通れば、結果は YAML として読める（読めなければ書き換えない約束）。
+/// 書き換えが通れば、結果は YAML として読める（読めなければ書き換えない規約）。
 fn settings_edits(text: &str, edit: &TypeEdit) {
     for (key, field, value) in [
         ("flag.a", "default", serde_json::json!(3)),

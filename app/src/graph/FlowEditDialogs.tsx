@@ -1,7 +1,7 @@
 // フロー図からの編集の欄（T2-9、D060）：スタブのシーンを足す、引いた辺をジャンプか選択肢として書き足す。
 // 書き足しはコアが行う（人が書いた行は変えない）。書き込む行は、足す前にコア（`stub_preview`・
-// `flow_edge_preview`。足すときと同じ中身）に聞いてダイアログの中で見せる（見本 12-overlays.html の 3、T4-20）。
-// 変換を確定する Enter では足さない。フォームの暗黙の送信に頼らない。プロット表示の溝（T4-34）からは、章・位置・
+// `flow_edge_preview`。足すときと同じ内容）に聞いてダイアログの中で見せる（モック 12-overlays.html の 3、T4-20）。
+// 変換を確定する Enter では足さない。フォームの暗黙の送信に頼らない。プロット表示の挿入位置（T4-34）からは、章・位置・
 // ルートを決めて開く（`at`）。
 
 import { type KeyboardEvent, useEffect, useState } from "react";
@@ -43,7 +43,7 @@ function useWritePreview(
     readonly preview: WritePreview | null;
     readonly problem: string | null;
   }>({ key: null, preview: null, problem: null });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 聞く中身は `key` で決まる
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 聞く内容は `key` で決まる
   useEffect(() => {
     if (key === null) return;
     let live = true;
@@ -97,7 +97,7 @@ function WriteLines({
   );
 }
 
-/** プロット表示の溝から足すときの、決まった章・位置・ルート（T4-34）。 */
+/** プロット表示の挿入位置から足すときの、決まった章・位置・ルート（T4-34）。 */
 export interface StubAt {
   readonly file: string;
   readonly place: StubPlace;
@@ -123,13 +123,13 @@ export function StubDialog({
   readonly dirtyChapters: ReadonlySet<string>;
   readonly defaultChapter: string | null;
   readonly sceneIds: readonly string[];
-  /** 溝から開いたとき（章を選ばせず、その位置とルートで足す）。 */
+  /** 挿入位置から開いたとき（章を選ばせず、その位置とルートで足す）。 */
   readonly at?: StubAt | null;
   /** 決まったシーンID（仮のカードから、無いシーンへのジャンプをつなぎ直す。T4-35）。 */
   readonly fixedId?: string | null;
   /** 未配置のメモから置くとき（題名の初めの値と、要約はメモの最初の行。T4-36）。 */
   readonly memo?: { readonly file: string; readonly body: string } | null;
-  /** AI の箱の案から足すとき（題名と要約の初めの値。`status: ai-draft` で書く。T4-38）。 */
+  /** AI のカード案から足すとき（題名と要約の初めの値。`status: ai-draft` で書く。T4-38）。 */
   readonly candidate?: {
     readonly title: string;
     readonly summary: string;
@@ -163,7 +163,7 @@ export function StubDialog({
   // メモから置くときの要約は、メモの最初の行（コアの昇格と同じ。欄では直さない）。
   const [typed, setSummary] = useState(candidate?.summary ?? "");
   const summary = memo === null ? typed : (memoSummary(memo.body) ?? "");
-  /** 足すときに断られたわけ（そのときの欄の中身。打ち直したら出さない）。 */
+  /** 足すときに拒否された理由（そのときの欄の内容。打ち直したら出さない）。 */
   const [failed, setFailed] = useState<{
     readonly key: string;
     readonly message: string;
@@ -189,7 +189,7 @@ export function StubDialog({
       candidate !== null,
     ),
   );
-  // 書き込む行を見せてから足す（見本 12 の 3）。
+  // 書き込む行を見せてから足す（モック 12 の 3）。
   const ready = !busy && key !== null && written.preview !== null;
   const submit = () => {
     if (!ready) return;
@@ -206,7 +206,7 @@ export function StubDialog({
         memo !== null
           ? `メモを置く（${at?.label ?? "章の末尾"}）`
           : candidate !== null
-            ? `AIの箱の案を足す（${at?.label ?? "章の末尾"}）`
+            ? `AIのカード案を足す（${at?.label ?? "章の末尾"}）`
             : at === null
               ? "スタブを足す"
               : `スタブを足す（${at.label}）`
@@ -310,8 +310,8 @@ export function StubDialog({
           filled
             ? "書き込む行を求めています…"
             : at !== null
-              ? `名前を打つと、${at.label}に書き込む行が出ます。`
-              : "名前を打つと、章の末尾に書き込む行が出ます。保存していない変更のある章には足せません。"
+              ? `名前を入力すると、${at.label}に書き込む行が出ます。`
+              : "名前を入力すると、章の末尾に書き込む行が出ます。保存していない変更のある章には足せません。"
         }
       />
       {failed !== null && failed.key === key && (
@@ -341,7 +341,7 @@ export function EdgeDialog({
 }) {
   const [kind, setKind] = useState<"jump" | "choice">("jump");
   const [label, setLabel] = useState("");
-  /** 足すときに断られたわけ（そのときの欄の中身。打ち直したら出さない）。 */
+  /** 足すときに拒否された理由（そのときの欄の内容。打ち直したら出さない）。 */
   const [failed, setFailed] = useState<{
     readonly key: string;
     readonly message: string;
@@ -356,7 +356,7 @@ export function EdgeDialog({
         : { kind, from, to, label: trimHalf(label) },
     ),
   );
-  // 書き込む行を見せてから足す（見本 12 の 3）。
+  // 書き込む行を見せてから足す（モック 12 の 3）。
   const ready = !busy && key !== null && written.preview !== null;
   const submit = () => {
     if (!ready) return;
@@ -440,7 +440,7 @@ export function EdgeDialog({
         waiting={
           filled
             ? "書き込む行を求めています…"
-            : "選択肢の表示文を打つと、書き込む行が出ます。"
+            : "選択肢の表示文を入力すると、書き込む行が出ます。"
         }
       />
       {failed !== null && failed.key === key && (

@@ -1,6 +1,6 @@
 // フロー図のノード（xyflow の自前のノード。docs/ui/mockups/03-flow.html）。提案ノードは T3-10。
 // シーン：3行（ID、題名、字数と状態）。スタブは灰色の点線、AI下書きは緑青の実線（色だけで区別しない）。
-// まとまり（章・ルート）：3行（ファイル名か「ルート」、題名、シーンの数と字数）。帯：ルートの見出しと枠。
+// まとまり（章・ルート）：3行（ファイル名か「ルート」、題名、シーンの数と字数）。レーン：ルートの見出しと枠。
 
 import { Handle, type NodeProps, Position } from "@xyflow/react";
 import { SceneMarkView } from "../scenes/SceneMark.tsx";
@@ -19,7 +19,7 @@ function Marks({ data }: { readonly data: FlowNodeData }) {
   return (
     <span className="flow-marks">
       {data.start && <span className="flow-mark start">開始</span>}
-      {/* 見本 03 のとおり短く（ノードの幅に収める。T4-21）。 */}
+      {/* モック 03 のとおり短く（ノードの幅に収める。T4-21）。 */}
       {data.ending && (
         <span className="flow-mark ending" title="エンディング">
           <span aria-hidden="true">エンド</span>

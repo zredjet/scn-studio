@@ -1,4 +1,4 @@
-// タイプライタースクロール（T2-8、D059）：打つ・動かすたびに、カーソルの行を画面の縦の真ん中に置く。
+// タイプライタースクロール（T2-8、D059）：打つ・動かすたびに、カーソルの行を画面の縦の中央に置く。
 // 変換中は動かさない（.claude/rules/frontend.md）。見た目だけを変え、本文は変えない。
 
 import type { Extension } from "@codemirror/state";
@@ -7,7 +7,7 @@ import { EditorView } from "@codemirror/view";
 /** 人の操作（入力、削除、カーソルの移動、選択）で、カーソルが動いたか。 */
 const USER_EVENTS = ["input", "delete", "select", "move", "undo", "redo"];
 
-/** カーソルの行を縦の真ん中に寄せる（次の描画で。変換中なら寄せない）。 */
+/** カーソルの行を縦の中央に寄せる（次の描画で。変換中なら寄せない）。 */
 function center(view: EditorView): void {
   requestAnimationFrame(() => {
     if (view.composing) return;

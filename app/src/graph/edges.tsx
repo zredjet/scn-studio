@@ -1,6 +1,6 @@
-// フロー図の辺（T3-1、H3）：角の丸い折れ線（smoothstep）の縦の線を出元のそばに寄せ、条件と選択肢の札を行き先の
-// ノードの手前（線の上か下）に置く。同じシーンから出る辺が縦の線を共有しても、札はそれぞれの行き先への横の線の
-// 上に乗るので重ならない。札の置き場所の順は `graph/model.ts` の `withLabelSlots`・`labelPlacement`。
+// フロー図の辺（T3-1、H3）：角の丸い折れ線（smoothstep）の縦の線を出元のそばに寄せ、条件と選択肢のラベルを行き先の
+// ノードの手前（線の上か下）に置く。同じシーンから出る辺が縦の線を共有しても、ラベルはそれぞれの行き先への横の線の
+// 上に乗るので重ならない。ラベルの置き場所の順は `graph/model.ts` の `withLabelSlots`・`labelPlacement`。
 
 import {
   BaseEdge,
@@ -14,13 +14,13 @@ import { labelPlacement } from "./model.ts";
 export interface LabeledEdgeData extends Record<string, unknown> {
   readonly label: string | null;
   readonly slot: number;
-  /** 選んだノードから出る辺（札の色を変える）。 */
+  /** 選んだノードから出る辺（ラベルの色を変える）。 */
   readonly out: boolean;
 }
 
 /** 出元のそばの縦の線の位置（出元の右の端から）。 */
 const TRUNK = 20;
-/** 札と矢印の間（矢印の大きさの分）。 */
+/** ラベルと矢印の間（矢印の大きさ）。 */
 const ARROW = 14;
 
 export function LabeledEdge({

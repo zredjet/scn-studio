@@ -1,4 +1,4 @@
-// 環境設定の頁（T4-25、N6。見本 11 の一覧のうち、今ある設定の頁）：このアプリの「文字と表示」「キーの割り当て」と、
+// 環境設定のページ（T4-25、N6。モック 11 の一覧のうち、今ある設定のページ）：このアプリの「文字と表示」「キーの割り当て」と、
 // この作品（project.toml）の「作品の情報」「メッセージウィンドウ」「エディタ」。欄を離れたとき（変換中でない
 // Enter、選んだとき）に保存する（Z1）。何を書くかは `project.ts`、書くのはコア。
 
@@ -35,10 +35,10 @@ import {
   windowTogglePlan,
 } from "./project.ts";
 
-/** 表示の好み（この端末に覚える。App の `ViewPrefs`）。 */
+/** 表示設定（この端末に保存する。App の `ViewPrefs`）。 */
 export type ViewPrefsValue = ViewPrefs;
 
-/** 欄の1行（見本 11 の pf-row：左にラベル、右に欄と説明）。 */
+/** 欄の1行（モック 11 の pf-row：左にラベル、右に欄と説明）。 */
 function Row({
   label,
   children,
@@ -100,7 +100,7 @@ function TextField({
 
 // ---- このアプリ ----
 
-/** 文字と表示（この端末に覚える）。 */
+/** 文字と表示（この端末に保存する）。 */
 export function DisplayPage({
   view,
   onView,
@@ -110,7 +110,7 @@ export function DisplayPage({
 }) {
   return (
     <div className="prefs-form">
-      <p className="hint">この端末に覚えます（作品ごとではありません）。</p>
+      <p className="hint">この端末に保存します（作品ごとではありません）。</p>
       <Row label="テーマ">
         <select
           className="select"
@@ -167,7 +167,7 @@ export function DisplayPage({
             checked={view.focus}
             onChange={(e) => onView({ focus: e.target.checked })}
           />
-          本文の画面で、左端のバーと横の欄を隠す（
+          本文の画面で、左端のバーと左右のパネルを隠す（
           {keyLabel("Mod-Shift-F", IS_MAC)}）
         </label>
       </Row>
@@ -219,7 +219,7 @@ export function KeysPage() {
 
 export type ProjectPageKind = "project" | "window" | "editor";
 
-/** この作品の頁。`onEdit` は書いて、書けなかったわけ（書けたら null）を返す。 */
+/** この作品のページ。`onEdit` は書いて、書けなかった理由（書けたら null）を返す。 */
 export function ProjectPage({
   kind,
   settings,
@@ -310,7 +310,7 @@ function ProjectInfo({
         <TextField
           label="作品名"
           value={settings.title ?? ""}
-          placeholder="（フォルダ名で見せます）"
+          placeholder="（フォルダ名を表示します）"
           width={320}
           onCommit={(text) => run(titlePlan(settings, text))}
         />
@@ -415,7 +415,7 @@ function WindowSize({
   const [win, setWin] = useState(windowOf(settings));
   const screenKey = JSON.stringify(settings.screen);
   const windowKey = JSON.stringify(settings.message_window);
-  // 保存した値（や外で直した値）が変わったら、欄も合わせる。
+  // 保存した値（や外部で直した値）が変わったら、欄も合わせる。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 値の変わり目だけで合わせる
   useEffect(() => setScreen(screenOf(settings)), [screenKey]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 値の変わり目だけで合わせる
@@ -504,7 +504,7 @@ function WindowSize({
         </div>
         <span className="hint">
           プレビューのメッセージウィンドウにも使います（調べないときは
-          3行×24字で見せます）
+          3行×24字で表示します）
         </span>
       </Row>
     </>

@@ -1,7 +1,7 @@
 //! 外部 CLI（Claude Code・Codex・AGY）を呼び出すための共通部品（T4-26、D094）。
 //!
 //! - PATH の補完（macOS の GUI アプリはシェルの PATH を受け継がないため、よく入る場所と CLI の隣のフォルダを足す）。
-//! - Windows ではコンソールの窓を出さず（`CREATE_NO_WINDOW`）、止めるときは子プロセスごと止める（`taskkill /T /F`）。
+//! - Windows ではコンソールのウィンドウを出さず（`CREATE_NO_WINDOW`）、止めるときは子プロセスごと止める（`taskkill /T /F`）。
 //! - Unix（macOS）でも独立プロセスグループ（`process_group(0)`）で起動し、キャンセル・タイムアウト・安全停止時に
 //!   ラッパー配下の子プロセスごと停止する。
 //! - 呼び出しごとに一意・非公開（Unix `0o700`）な空の作業フォルダおよび一時フォルダを `create_dir` で新規作成し
@@ -31,7 +31,7 @@ const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 /// 終わりの行を受け取った後、CLI が終わるのを待つ固定の上限時間。
 pub(crate) const AFTER_RESULT: Duration = Duration::from_secs(2);
-/// Windows の `CREATE_NO_WINDOW`（コンソールの窓を出さない）。
+/// Windows の `CREATE_NO_WINDOW`（コンソールのウィンドウを出さない）。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -49,7 +49,7 @@ pub(crate) fn validate_cli_model(model: &str) -> Result<(), AiError> {
     Ok(())
 }
 
-/// 実行ファイルとして使えるか（Unix では実行権限ビットも確かめる）。
+/// 実行ファイルとして使えるか（Unix では実行権限ビットも確認する）。
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -372,7 +372,7 @@ pub(crate) fn run_version(
         Ok(version)
     } else {
         Err(AiError::Server(format!(
-            "{label} の CLI（{}）が版を返しませんでした（{}）",
+            "{label} の CLI（{}）がバージョンを返しませんでした（{}）",
             cli.display(),
             output.status
         )))

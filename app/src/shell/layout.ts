@@ -1,17 +1,17 @@
-// 骨格の幅の決まり（docs/ui/decisions-v1.md の U01・U06、T4-17）：狭い窓の境と、右の欄を出すかどうか。
-// 右の欄の開け閉めは画面ごとに覚える（D086）。狭い窓（1280 より狭い）では閉じて始め、開くと作業領域の上に重ねる。
+// 骨格の幅のルール（docs/ui/decisions-v1.md の U01・U06、T4-17）：狭いウィンドウの境と、右パネルを出すかどうか。
+// 右パネルの開け閉めは画面ごとに覚える（D086）。狭いウィンドウ（1280 より狭い）では閉じて始め、開くと作業領域の上に重ねる。
 // 重ねた欄は覚えず、Esc・外を押す・もう一度ボタン・画面の移動で閉じる。
 
 import type { Screen } from "./LeftBar.tsx";
 
-/** これより狭い窓では、右の欄を閉じて始め、一覧を 220 にする（U06）。 */
+/** これより狭いウィンドウでは、右パネルを閉じて始め、一覧を 220 にする（U06）。 */
 export const NARROW_WIDTH = 1280;
 
 export function isNarrow(width: number): boolean {
   return width < NARROW_WIDTH;
 }
 
-/** 右の欄のある画面（環境設定と 2 カラムワークベンチの AI 実行は右の欄を持たない。U19・D097）。 */
+/** 右パネルのある画面（環境設定と 2 カラムワークベンチの AI 実行は右パネルを持たない。U19・D097）。 */
 export const CONTEXT_SCREENS: ReadonlySet<Screen> = new Set<Screen>([
   "check",
   "export",
@@ -59,15 +59,15 @@ export type PanelPreset = "standard" | "half" | "wide";
 export type PanelWidths = Readonly<Partial<Record<Screen, number>>>;
 
 export interface PanelState {
-  /** 広い窓で、右の欄を閉じている画面（覚える）。 */
+  /** 広いウィンドウで、右パネルを閉じている画面（覚える）。 */
   readonly closed: ReadonlySet<Screen>;
-  /** 狭い窓で、右の欄を重ねて開いているか（覚えない）。 */
+  /** 狭いウィンドウで、右パネルを重ねて開いているか（覚えない）。 */
   readonly drawer: boolean;
   /** AI フォーカスモード（対象 40% : AI パネル 60%、左一覧を隠す。覚えない。D097）。 */
   readonly aiFocus?: boolean;
 }
 
-/** 右の欄の出し方：並べる・重ねる・出さない。 */
+/** 右パネルの出し方：並べる・重ねる・出さない。 */
 export type PanelMode = "docked" | "drawer" | "hidden";
 
 export function isAiFocusActive(screen: Screen, state: PanelState): boolean {
@@ -85,7 +85,7 @@ export function panelMode(
   return state.closed.has(screen) ? "hidden" : "docked";
 }
 
-/** 右の欄の開け閉め（タイトルバーのボタンと ⌥⌘B）。右の欄の無い画面では何もしない。 */
+/** 右パネルの開け閉め（タイトルバーのボタンと ⌥⌘B）。右パネルの無い画面では何もしない。 */
 export function togglePanel(
   state: PanelState,
   screen: Screen,
@@ -118,7 +118,7 @@ export function exitAiFocus(state: PanelState): PanelState {
   return state.aiFocus === true ? { ...state, aiFocus: false } : state;
 }
 
-/** 右の欄を出す（出力の画面でカードを選んだとき。設定と書き出すボタンが右の欄にあるため。T4-19）。 */
+/** 右パネルを出す（出力の画面でカードを選んだとき。設定と書き出すボタンが右パネルにあるため。T4-19）。 */
 export function showPanel(
   state: PanelState,
   screen: Screen,
@@ -139,7 +139,7 @@ export function closeDrawer(state: PanelState): PanelState {
 }
 
 /**
- * 窓の幅が変わった。狭くなったら重ねた欄は閉じて始め、1280 以上に広げたら今の画面の右の欄を必ず出す
+ * ウィンドウの幅が変わった。狭くなったら重ねた欄は閉じて始め、1280 以上に広げたら今の画面の右パネルを必ず出す
  * （decisions-v1.md の「決めた」の2）。AI フォーカス中はそのまま 2 ペインを維持する。
  */
 export function resized(
@@ -157,7 +157,7 @@ export function resized(
   return { ...state, closed, drawer: false };
 }
 
-/** 作業領域（中央＋右パネル）に使える幅を窓幅から見積もる。 */
+/** 作業領域（中央＋右パネル）に使える幅をウィンドウ幅から見積もる。 */
 export function workspaceWidthFor(
   windowWidth: number,
   screen: Screen,
@@ -171,7 +171,7 @@ export function workspaceWidthFor(
   return Math.max(0, windowWidth - RAIL_WIDTH - list);
 }
 
-/** 右パネルの最大幅（窓幅の 65% と、中央の最小幅を残した値のうち小さい方）。 */
+/** 右パネルの最大幅（ウィンドウ幅の 65% と、中央の最小幅を残した値のうち小さい方）。 */
 export function maxContextWidth(
   windowWidth: number,
   screen: Screen,

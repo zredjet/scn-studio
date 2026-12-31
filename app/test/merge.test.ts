@@ -1,5 +1,5 @@
 // マージの画面の判断（editor/merge.ts、T2-7、D058）のテスト：まとまった部分の畳み方、選び方の既定、
-// 印の残り。
+// マーカーの残り。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -24,13 +24,13 @@ const view: MergeView = {
   token: "0123456789abcdef",
 };
 
-test("選び方の既定は「両方」（ぶつかりの数だけ）", () => {
+test("選び方の既定は「両方」（競合の数だけ）", () => {
   assert.deepEqual(defaultChoices(view), ["both", "both"]);
   assert.deepEqual(defaultChoices({ hunks: [], conflicts: 0, token: "0" }), []);
 });
 
-test("まとまった部分は、ぶつかりの前後の数行だけ見せ、間は数で畳む", () => {
-  // 最初の部分：前にぶつかりが無いので、後ろの2行だけ。
+test("まとまった部分は、競合の前後の数行だけ見せ、間は数で畳む", () => {
+  // 最初の部分：前に競合が無いので、後ろの2行だけ。
   assert.deepEqual(contextOf("a\nb\nc\nd\ne\nf\ng\n", false, true, 2), {
     head: [],
     omitted: 5,
@@ -62,11 +62,13 @@ test("行に分ける（終わりの改行は行を作らない。CRLF も）", 
   assert.deepEqual(linesOf("\n"), [""]);
 });
 
-test("ソース表示の印が残っているか", () => {
+test("ソース表示のマーカーが残っているか", () => {
   assert.ok(
-    hasMergeMarkers("a\n<<<<<<< 自分の変更\nb\n=======\nc\n>>>>>>> 外の変更\n"),
+    hasMergeMarkers(
+      "a\n<<<<<<< 自分の変更\nb\n=======\nc\n>>>>>>> 外部の変更\n",
+    ),
   );
-  assert.ok(hasMergeMarkers("a\r\n>>>>>>> 外の変更"));
+  assert.ok(hasMergeMarkers("a\r\n>>>>>>> 外部の変更"));
   assert.ok(!hasMergeMarkers("a\n<<<<<<< 別のもの\n"));
   assert.ok(!hasMergeMarkers("a\nb\n"));
 });

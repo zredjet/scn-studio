@@ -423,7 +423,7 @@ export function App() {
     (file: string, mode: ViewMode) => {
       setModes((map) => new Map(map).set(file, mode));
       void setViewMode(file, mode).catch((e: unknown) =>
-        whenIdle(() => setError(`表示を覚えられません：${String(e)}`)),
+        whenIdle(() => setError(`表示を保存できません：${String(e)}`)),
       );
     },
     [whenIdle],
@@ -1393,7 +1393,7 @@ export function App() {
     selectScreen: session.selectScreen,
   });
 
-  // 今のブランチ（タイトルバー）：作品を開いたときと、窓に戻ってきたときに読む。
+  // 今のブランチ（タイトルバー）：作品を開いたときと、ウィンドウに戻ってきたときに読む。
   const branchRoot = project?.root ?? null;
   useEffect(() => {
     if (branchRoot === null) {
@@ -1609,7 +1609,7 @@ export function App() {
                 <button
                   type="button"
                   className="error-close"
-                  aria-label="誤りの知らせを閉じる"
+                  aria-label="誤りの通知を閉じる"
                   onClick={() => setError(null)}
                 >
                   閉じる
@@ -2218,7 +2218,7 @@ export function App() {
                             onBranchDelete={async (name) => {
                               const expected = project.sessionId;
                               const ok = await confirm(
-                                `AI のブランチ ${name} を、取り込まずに捨てます。元に戻せません。`,
+                                `AI のブランチ ${name} を、取り込まずに破棄します。元に戻せません。`,
                                 "AIのブランチを破棄",
                               );
                               if (!ok) return false;

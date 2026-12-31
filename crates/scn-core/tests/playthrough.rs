@@ -105,7 +105,7 @@ fn dump(diagnostics: &[IrDiagnostic], report: &Playthrough, dir: &Path) -> Strin
             values.join(" ")
         ));
     }
-    // 変数ごとの、調べた道で出た値（T4-24）。流れに関わらない変数には印。
+    // 変数ごとの、調べた経路で出た値（T4-24）。流れに関わらない変数にはマーク。
     for (var, seen) in &report.variables {
         out.push_str(&format!(
             "変数 {var}：{}{}{}\n",
@@ -179,7 +179,7 @@ fn playthrough_fixture_list_matches_files() {
 }
 
 /// 完了条件：ゲートの短編の3つのエンディングに選択肢だけで着き、段階2の診断は出ない（`scn check` で0件の
-/// 約束）。サンプル「放課後の灯」の bad_end には選択肢だけでは着かない（D050）。houkago の README の
+/// 規約）。サンプル「放課後の灯」の bad_end には選択肢だけでは着かない（D050）。houkago の README の
 /// 「段階2で出る診断」のとおりに出る。
 #[test]
 fn samples() {
@@ -218,7 +218,7 @@ fn samples() {
     crate::assert_snapshot!("sample_houkago", dump(&diagnostics, &report, &dir));
 }
 
-/// 状態の上限：分かれ道が多すぎる作品でも止まらずに終わり、調べきれなかったことを書く。「無い」と言う診断
+/// 状態の上限：経路の分岐が多すぎる作品でも止まらずに終わり、調べきれなかったことを書く。「無い」と言う診断
 /// （W506・W507・W509）は出さない。
 #[test]
 fn state_limit() {
@@ -252,7 +252,7 @@ fn state_limit() {
             .limit
             .as_deref()
             .unwrap()
-            .contains("分かれ道が多すぎる")
+            .contains("経路の分岐が多すぎる")
     );
     assert!(
         report
@@ -282,7 +282,7 @@ fn temp_playthrough(tag: &str, variables: &str, story: &str) -> Playthrough {
 }
 
 /// よくある形で上限に当たる作品（ハブを回るたびに数える）でも、上限まで調べて速く終わる（エンディングに
-/// 着くたびに道の例を作り直さない、伏線の道を探すときに道を複製しない）。
+/// 着くたびに経路の例を作り直さない、伏線の経路を探すときに経路を複製しない）。
 #[test]
 fn hub_counting_stops_quickly() {
     let started = std::time::Instant::now();
@@ -297,11 +297,11 @@ fn hub_counting_stops_quickly() {
             .limit
             .as_deref()
             .unwrap()
-            .contains("分かれ道が多すぎる")
+            .contains("経路の分岐が多すぎる")
     );
     let good = report.endings.iter().find(|e| e.id == "good").unwrap();
     assert!(good.reached && good.example.len() == 6, "{good:?}");
-    // 値は20個まで書き、書ききれなかった変数を知らせる。
+    // 値は20個まで書き、書ききれなかった変数を通知する。
     assert_eq!(good.values["akari.好感度"].len(), 20);
     assert_eq!(good.more, ["akari.好感度"]);
     // 変数ごとの出た値は50個まで（T4-24）。

@@ -19,7 +19,7 @@ body {
   line-height: 1.5;
 }
 
-/* 骨格（docs/ui/decisions-v1.md の U01〜U06、見本 v1 の scn-ui.css。T4-17） */
+/* 骨格（docs/ui/decisions-v1.md の U01〜U06、モック v1 の scn-ui.css。T4-17） */
 .app {
   position: relative;
   display: flex;
@@ -29,7 +29,7 @@ body {
   background: var(--app-bg);
 }
 
-/* タイトルバー（自前で描く。macOS は信号機のボタンの分を左に空け、Windows は右端に窓の操作） */
+/* タイトルバー（自前で描く。macOS は信号機のボタンの幅を左に空け、Windows は右端にウィンドウの操作） */
 .tb {
   flex: 0 0 var(--h-titlebar);
   display: grid;
@@ -193,7 +193,7 @@ body {
   border: 1.5px solid var(--chrome-text-2);
 }
 
-/* 実行中の回る印 */
+/* 実行中の回るマーク */
 .spin {
   display: inline-block;
   width: 10px;
@@ -232,7 +232,7 @@ body {
   border-bottom-left-radius: 0;
 }
 
-/* タイトルバーから開くポップオーバーとメニュー（幅 320。見本 12-overlays.html の 1） */
+/* タイトルバーから開くポップオーバーとメニュー（幅 320。モック 12-overlays.html の 1） */
 .tb-pop {
   position: absolute;
   top: calc(100% + 6px);
@@ -387,7 +387,7 @@ body {
   background: var(--panel-bg-2);
 }
 
-/* Windows の窓の操作（枠を消したので自前で置く） */
+/* Windows のウィンドウの操作（枠を消したので自前で置く） */
 .tb-win {
   display: flex;
   align-self: stretch;
@@ -548,7 +548,7 @@ body {
   background: var(--chrome-line);
 }
 
-/* 作業の場所（右の欄を重ねるときの基準） */
+/* 作業の場所（右パネルを重ねるときの基準） */
 .workspace {
   position: relative;
   display: flex;
@@ -568,7 +568,7 @@ body {
   display: none;
 }
 
-/* 一覧（248。狭い窓では 220）と右の欄（300。狭い窓では閉じ、開くと 320 で重ねる）。U01・U06 */
+/* 一覧（248。狭いウィンドウでは 220）と右パネル（300。狭いウィンドウでは閉じ、開くと 320 で重ねる）。U01・U06 */
 /* 画面ごとの欄の幅の指定より強くする（.app を付ける）。 */
 .app .list-column {
   flex: 0 0 var(--w-list);
@@ -733,7 +733,7 @@ body {
   grid-template-columns: minmax(0, 1fr) minmax(160px, 280px) minmax(0, 1fr);
 }
 
-/* 検証の画面（見本 09-check.html。T4-19） */
+/* 検証の画面（モック 09-check.html。T4-19） */
 .check-screen-body {
   display: flex;
   flex: 1;
@@ -1076,7 +1076,7 @@ body {
   color: var(--danger);
 }
 
-/* 本文の検索と置換の欄（見本 02b の findbar。CodeMirror の上の欄。T4-20） */
+/* 本文の検索と置換の欄（モック 02b の findbar。CodeMirror の上の欄。T4-20） */
 .findbar {
   display: flex;
   flex-direction: column;
@@ -1117,7 +1117,7 @@ body {
   width: 132px;
 }
 
-/* すべての章の検索の結果（右の欄。見本 02b。T4-22） */
+/* すべての章の検索の結果（右パネル。モック 02b。T4-22） */
 .found-file {
   display: flex;
   flex-direction: column;
@@ -1163,7 +1163,7 @@ body {
   padding: 0 16px;
 }
 
-/* 探す窓（⌘K・⌘P。見本 12-overlays.html の 2。T4-20） */
+/* 検索パレット（⌘K・⌘P。モック 12-overlays.html の 2。T4-20） */
 .finder-search {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border-soft);
@@ -1279,7 +1279,7 @@ body {
   font-size: var(--fs-small);
 }
 
-/* 本文の画面の一覧（U14、見本 02-editor.html。T4-18） */
+/* 本文の画面の一覧（U14、モック 02-editor.html。T4-18） */
 .scene-list {
   display: flex;
   flex-direction: column;
@@ -1467,7 +1467,7 @@ body {
   color: var(--accent-strong);
 }
 
-/* シーンの状態の印（形で分ける。U11） */
+/* シーンの状態のマーク（形で分ける。U11） */
 .st {
   display: inline-flex;
   flex: none;
@@ -1645,7 +1645,7 @@ body {
   background: var(--panel-bg-2);
 }
 
-/* 作業領域の見出しの帯（高さ 48。U01） */
+/* 作業領域のヘッダーバー（高さ 48。U01） */
 .work-head {
   flex: 0 0 var(--h-workhead);
   display: flex;
@@ -1699,7 +1699,7 @@ body {
   width: 260px;
 }
 
-/* 表示の切り替え（見本 v1 の .seg。fieldset なので枠と余白を消す） */
+/* 表示の切り替え（モック v1 の .seg。fieldset なので枠と余白を消す） */
 .mode-switch {
   display: inline-flex;
   flex: none;
@@ -1851,7 +1851,7 @@ body {
 
 .flow-toolbar {
   gap: var(--sp-3);
-  /* 狭い窓で入りきらなければ、折り返さずに横へ送る（グラフ／プロットの切り替えを足した。T4-34） */
+  /* 狭いウィンドウで入りきらなければ、折り返さずに横へ送る（グラフ／プロットの切り替えを足した。T4-34） */
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1860,7 +1860,7 @@ body {
   flex: none;
 }
 
-/* 拡大率（見出しの帯。T4-18） */
+/* 拡大率（ヘッダーバー。T4-18） */
 .zoom-control {
   display: inline-flex;
   align-items: center;
@@ -1955,7 +1955,7 @@ body {
   font-size: var(--fs-caption);
 }
 
-/* 長いID（仮のID `_anon_…` など）は「…」で縮め、印は縮めない（T4-21）。 */
+/* 長いID（仮のID `_anon_…` など）は「…」で縮め、マークは縮めない（T4-21）。 */
 .flow-node-id {
   min-width: 0;
   overflow: hidden;
@@ -2043,7 +2043,7 @@ body {
   color: var(--accent-strong);
 }
 
-/* ルートの帯（ノードの後ろ。動かさない） */
+/* ルートのレーン（ノードの後ろ。動かさない） */
 .flow-band {
   box-sizing: border-box;
   width: 100%;
@@ -2088,11 +2088,11 @@ body {
   stroke-dasharray: 2 4;
 }
 
-/* 辺の札（条件と選択肢）。行き先のノードの手前に置く（graph/edges.tsx。T3-1、H3） */
+/* 辺のラベル（条件と選択肢）。行き先のノードの手前に置く（graph/edges.tsx。T3-1、H3） */
 .flow-edge-label {
   position: absolute;
   box-sizing: border-box;
-  /* 段の間（graph/model.ts の LABEL_COLUMN_GAP）から、矢印と出元のそばの縦の線の分を引いた幅 */
+  /* 段の間（graph/model.ts の LABEL_COLUMN_GAP）から、矢印と出元のそばの縦の線の幅を引いた幅 */
   max-width: 132px;
   padding: 0 6px;
   overflow: hidden;
@@ -2112,7 +2112,7 @@ body {
 }
 
 /* 凡例 */
-/* 凡例は図の左下に置く（見本 03-flow.html） */
+/* 凡例は図の左下に置く（モック 03-flow.html） */
 .flow-legend {
   position: absolute;
   bottom: 16px;
@@ -2165,7 +2165,7 @@ body {
   border: 1.5px dashed var(--stub-line);
 }
 
-/* フローの右の欄 */
+/* フローの右パネル */
 .flow-panel {
   display: flex;
   flex-direction: column;
@@ -2342,7 +2342,7 @@ body {
   font-family: var(--font-mono);
 }
 
-/* 一覧の行をボタンで作るとき（見本の .lrow を押せる要素に） */
+/* 一覧の行をボタンで作るとき（モックの .lrow を押せる要素に） */
 button.lrow {
   width: 100%;
   border: 0;
@@ -2350,7 +2350,7 @@ button.lrow {
   text-align: left;
 }
 
-/* 一覧と右の欄の中の見出しと区切り（見本 v1 の panel-head・section・kv・empty） */
+/* 一覧と右パネルの中の見出しと区切り（モック v1 の panel-head・section・kv・empty） */
 .panel-head {
   display: flex;
   align-items: center;
@@ -2509,7 +2509,7 @@ button.sb-btn:hover {
   font-weight: 600;
 }
 
-/* 設定DBの一覧（型とエントリを1つの一覧に。見本 04-bible.html、T4-18） */
+/* 設定DBの一覧（型とエントリを1つの一覧に。モック 04-bible.html、T4-18） */
 .bible-list {
   display: flex;
   flex-direction: column;
@@ -2942,7 +2942,7 @@ button.sb-btn:hover {
   color: var(--warn-strong);
 }
 
-/* 札の「×」：見える大きさは 18 のまま、押せる範囲を 28 にする（余白を負のマージンで打ち消す） */
+/* ラベルの「×」：見える大きさは 18 のまま、押せる範囲を 28 にする（余白を負のマージンで打ち消す） */
 .bible-chip button {
   width: var(--h-control-sm);
   height: var(--h-control-sm);
@@ -3540,7 +3540,7 @@ button.sb-btn:hover {
 
 /* ---- 変数の画面（T1-10、D049。モックが無いので「紐づく変数」の表に合わせる） ---- */
 
-/* 変数の画面（見本 08-variables.html。T4-18） */
+/* 変数の画面（モック 08-variables.html。T4-18） */
 .variables-table-scroll {
   display: flex;
   flex: 1;
@@ -3706,7 +3706,7 @@ button.sb-btn:hover {
 
 /* ---- 出力の画面（T1-12、D051） ---- */
 
-/* 出力の画面（見本 10-export.html。T4-19） */
+/* 出力の画面（モック 10-export.html。T4-19） */
 .export-screen-body {
   display: flex;
   flex: 1;
@@ -3798,7 +3798,7 @@ button.sb-btn:hover {
   gap: 10px;
 }
 
-/* 右の欄：選んだ形の設定。書き出すボタンは欄の下に1つ（U18） */
+/* 右パネル：選んだ形の設定。書き出すボタンは欄の下に1つ（U18） */
 .export-side {
   display: flex;
   flex-direction: column;
@@ -3876,7 +3876,7 @@ button.sb-btn:hover {
   white-space: pre-wrap;
 }
 
-/* ---- 素材カタログの画面（T2-3、D054。見本 v1 の 05-assets.html、T4-18） ---- */
+/* ---- 素材カタログの画面（T2-3、D054。モック v1 の 05-assets.html、T4-18） ---- */
 
 .assets-screen-body {
   display: flex;
@@ -3938,7 +3938,7 @@ button.sb-btn:hover {
   margin: 8px 16px 0;
 }
 
-/* キャラ×差分の表（見本 v1 の .mx） */
+/* キャラ×差分の表（モック v1 の .mx） */
 .mx {
   border-collapse: separate;
   border-spacing: 4px;
@@ -4266,7 +4266,7 @@ button.sb-btn:hover {
   cursor: pointer;
 }
 
-/* メモのカード（部品の card。見本 01-ideas.html） */
+/* メモのカード（部品の card。モック 01-ideas.html） */
 .idea-card {
   gap: 8px;
   padding: 10px 12px;
@@ -4400,7 +4400,7 @@ button.sb-btn:hover {
   gap: 6px;
 }
 
-/* 企画書の欄（見本 01-ideas.html の右の 440。T4-19） */
+/* 企画書の欄（モック 01-ideas.html の右の 440。T4-19） */
 .concept-panel {
   display: flex;
   flex: 0 1 440px;
@@ -4524,7 +4524,7 @@ button.sb-btn:hover {
   font-size: var(--fs-small);
 }
 
-/* ---- マージ（T2-7、D058。見本 12-overlays.html の 4、幅 960。T4-20） ---- */
+/* ---- マージ（T2-7、D058。モック 12-overlays.html の 4、幅 960。T4-20） ---- */
 
 .merge-columns {
   display: grid;
@@ -4613,7 +4613,7 @@ button.sb-btn:hover {
   font-size: var(--fs-base);
 }
 
-/* ---- 保存していない変更の確認（見本 12-overlays.html の 3。T4-20） ---- */
+/* ---- 保存していない変更の確認（モック 12-overlays.html の 3。T4-20） ---- */
 
 .dialog-foot > .unsaved-discard {
   margin-right: auto;
@@ -4639,7 +4639,7 @@ button.sb-btn:hover {
   align-items: center;
 }
 
-/* ---- 書き込む行・変わる場所（名前の変更・スタブ・辺。見本 12-overlays.html の 3。T4-20） ---- */
+/* ---- 書き込む行・変わる場所（名前の変更・スタブ・辺。モック 12-overlays.html の 3。T4-20） ---- */
 
 .write-places {
   display: flex;
@@ -4723,7 +4723,7 @@ button.sb-btn:hover {
   font-size: var(--fs-small);
 }
 
-/* 取りうる値（検証の段階2。見本 08。T4-24） */
+/* 取りうる値（検証の段階2。モック 08。T4-24） */
 .variables-values {
   margin: 0;
   font-size: var(--fs-small);
@@ -4885,7 +4885,7 @@ button.sb-btn:hover {
   font-size: var(--fs-small);
 }
 
-/* ---- AIが書いた行の印（T3-4、D065） ---- */
+/* ---- AIが書いた行のマーク（T3-4、D065） ---- */
 
 .cm-ai-line {
   box-shadow: inset 3px 0 0 var(--ai-line);
@@ -4902,7 +4902,7 @@ button.sb-btn:hover {
   background-size: 3px 100%;
 }
 
-/* 執筆表示では、行の左の溝（40）に「AI」の札を出す（U13。人が直した行は点線の札）。 */
+/* 執筆表示では、行の左のガター（40）に「AI」のラベルを出す（U13。人が直した行は点線のラベル）。 */
 .cm-writing .cm-ai-line,
 .cm-writing .cm-ai-edited-line {
   position: relative;
@@ -4930,7 +4930,7 @@ button.sb-btn:hover {
   background: var(--paper);
 }
 
-/* 企画書と設定DBの、AI が書いた項目の印（T4-3）。行の印と同じく、人が直したものは点線。 */
+/* 企画書と設定DBの、AI が書いた項目のマーク（T4-3）。行のマークと同じく、人が直したものは点線。 */
 .bible-field.field-origin {
   padding-left: 9px;
   box-shadow: inset 3px 0 0 var(--ai-line);
@@ -4961,7 +4961,7 @@ button.sb-btn:hover {
   border-style: dotted;
 }
 
-/* 自律の企画と設定の段（T4-6） */
+/* 自律の企画と設定の段階（T4-6） */
 .ai-auto-stages {
   display: flex;
   flex-direction: column;
@@ -5068,7 +5068,7 @@ button.sb-btn:hover {
   padding: 0;
 }
 
-/* AI の下書きの結果の見出し（知らせと「結果を閉じる」。T4-27） */
+/* AI の下書きの結果の見出し（通知と「結果を閉じる」。T4-27） */
 .ai-result-head {
   display: flex;
   gap: 8px;
@@ -5085,7 +5085,7 @@ button.sb-btn:hover {
 }
 
 /* 環境設定（AIの接続先。T3-5、D066） */
-/* 環境設定（見本 11-preferences.html。T4-19。右の欄は持たない） */
+/* 環境設定（モック 11-preferences.html。T4-19。右パネルは持たない） */
 .preferences-body {
   display: flex;
   flex: 1;
@@ -5137,12 +5137,12 @@ button.sb-btn:hover {
   margin: 0;
 }
 
-/* 頁を切り替えても AI の接続先の欄の書きかけを残すので、隠すだけ（T4-25） */
+/* ページを切り替えても AI の接続先の欄の書きかけを残すので、隠すだけ（T4-25） */
 .preferences-scroll[hidden] {
   display: none;
 }
 
-/* 環境設定の頁の欄（見本 11 の pf-row：左にラベル、右に欄と説明。T4-25） */
+/* 環境設定のページの欄（モック 11 の pf-row：左にラベル、右に欄と説明。T4-25） */
 .prefs-form {
   display: flex;
   flex-direction: column;
@@ -5309,7 +5309,7 @@ button.sb-btn:hover {
   font-size: var(--fs-small);
 }
 
-/* 接続先のカードの中の節（この端末での上書き・キー。見本 11 の pf の行に合わせ、枠は持たない。T4-19） */
+/* 接続先のカードの中の節（この端末での上書き・キー。モック 11 の pf の行に合わせ、枠は持たない。T4-19） */
 .ai-override,
 .ai-key {
   display: flex;
@@ -5536,7 +5536,7 @@ button.sb-btn:hover {
   background: var(--paper);
 }
 
-/* AI実行（見本 07-ai.html。T4-19）：左にタスクと履歴、真ん中に実行、右に実行の設定 */
+/* AI実行（モック 07-ai.html。T4-19）：左にタスクと履歴、中央に実行、右に実行の設定 */
 .ai-screen-body {
   display: flex;
   flex: 1;
@@ -6105,7 +6105,7 @@ button.sb-btn:hover {
   padding-left: 20px;
 }
 
-/* 企画の右の欄（AI。見本 01-ideas.html）：タスクごとに名前・説明・ボタン */
+/* 企画の右パネル（AI。モック 01-ideas.html）：タスクごとに名前・説明・ボタン */
 .concept-ai {
   display: flex;
   flex-direction: column;
@@ -6253,7 +6253,7 @@ button.sb-btn:hover {
   gap: 8px;
 }
 
-/* プロット表示（フロー画面の切り替え。T4-34、D092）：ルートの列、章の帯、カード、溝 */
+/* プロット表示（フロー画面の切り替え。T4-34、D092）：ルートの列、章のレーン、カード、挿入位置 */
 .plot-view {
   flex: 1;
   min-height: 0;
@@ -6316,7 +6316,7 @@ button.sb-btn:hover {
   padding-top: var(--sp-1);
 }
 
-/* 溝：カードの間は押せる帯だけを置き、セルの上に来たときに文字を見せる（空のセルはいつも見せる） */
+/* 挿入位置：カードの間は押せるレーンだけを置き、セルの上に来たときに文字を見せる（空のセルはいつも見せる） */
 .plot-slot {
   height: 20px;
   padding: 0;
@@ -6440,7 +6440,7 @@ button.sb-btn:hover {
   padding: var(--sp-5) 0;
 }
 
-/* プロット表示で動かす・消す（T4-35）：動かす先の溝、ドラッグ、カードの操作、仮のカード、確かめの欄 */
+/* プロット表示で動かす・消す（T4-35）：動かす先の挿入位置、ドラッグ、カードの操作、仮のカード、確認の欄 */
 .plot-view.is-moving .plot-slot:not(:disabled) {
   height: 28px;
   border-color: var(--accent-border);
@@ -6653,7 +6653,7 @@ button.sb-btn:hover {
   gap: 6px;
 }
 
-/* プロットへの AI 支援（T4-37）：右の欄の AI の欄と、列に重ねる骨格の候補 */
+/* プロットへの AI 支援（T4-37）：右パネルの AI の欄と、列に重ねる骨格の候補 */
 .plot-ai {
   display: flex;
   flex-direction: column;
@@ -6687,7 +6687,7 @@ button.sb-btn:hover {
   list-style: none;
 }
 
-/* 右の欄の AI のまとまり（あらすじ・箱・点検・ネタ出し。T4-38） */
+/* 右パネルの AI のまとまり（あらすじ・カード・点検・ネタ出し。T4-38） */
 .plot-ai-group {
   display: flex;
   flex-direction: column;
@@ -7136,7 +7136,7 @@ button.sb-btn:hover {
   }
 }
 
-/* AI フォーカス（T5-03・D097）：左一覧を自動折りたたみ、「対象 40% : AI パネル 60%」の 2 ペインへ（狭い窓でも同じ）。 */
+/* AI フォーカス（T5-03・D097）：左一覧を自動折りたたみ、「対象 40% : AI パネル 60%」の 2 ペインへ（狭いウィンドウでも同じ）。 */
 .app[data-ai-focus="on"] .list-column,
 .app[data-ai-focus="on"] .ideas-main {
   display: none;
@@ -7185,7 +7185,7 @@ button.sb-btn:hover {
   container-name: ai-card;
 }
 
-/* 520px 以上：複数案・質問・ネタ出し・プロット箱案の 2 列グリッド、影響範囲カード 4 列 */
+/* 520px 以上：複数案・質問・ネタ出し・プロットカード案の 2 列グリッド、影響範囲カード 4 列 */
 @container ctx-panel (min-width: 520px) {
   .char-dev-cards-grid:has(> :nth-child(2)),
   .char-dev-questions-grid:has(> :nth-child(2)),

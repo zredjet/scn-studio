@@ -1,4 +1,4 @@
-// プレビューの音量とミュート（preview/sound.ts、T3-1、H5）のテスト：覚えた値の読み方、鳴らす大きさ、つまみ。
+// プレビューの音量とミュート（preview/sound.ts、T3-1、H5）のテスト：保存した値の読み方、鳴らす大きさ、つまみ。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import {
   withPercent,
 } from "../src/preview/sound.ts";
 
-test("覚えた値を読む。無い・壊れている・範囲の外は既定か端にそろえる", () => {
+test("保存した値を読む。無い・壊れている・範囲の外は既定か端にそろえる", () => {
   assert.deepEqual(parseSoundPrefs(null), DEFAULT_SOUND);
   assert.deepEqual(parseSoundPrefs("{壊れた"), DEFAULT_SOUND);
   assert.deepEqual(parseSoundPrefs('{"volume":0.4,"muted":true}'), {

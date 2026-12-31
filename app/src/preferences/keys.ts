@@ -1,4 +1,4 @@
-// 環境設定の「キーの割り当て」の頁（T4-25、N6）：今あるキーの一覧（見るだけ。変えられない）。キーの書き方は
+// 環境設定の「キーの割り当て」のページ（T4-25、N6）：今あるキーの一覧（見るだけ。変えられない）。キーの書き方は
 // `shell/palette.ts` の `keyLabel` で OS に合わせる。キーを足したら、ここにも足す。
 
 import { SCREEN_KEYS } from "../shell/palette.ts";
@@ -41,11 +41,11 @@ export function keyGroups(): readonly KeyGroup[] {
         { keys: "Mod-Shift-P", label: "検索とコマンド" },
         { keys: "Mod-P", label: "シーンを開く" },
         { keys: "F5", label: "ここから再生" },
-        { keys: "Alt-Mod-B", label: "右の欄を開く・閉じる" },
+        { keys: "Alt-Mod-B", label: "右パネルを開く・閉じる" },
         { keys: "Alt-Mod-A", label: "AI フォーカスを切り替える" },
         { keys: "Mod-O", label: "作品を開く" },
         { keys: "Mod-N", label: "新しい作品を作る" },
-        { keys: "Esc", label: "重ね表示（ダイアログ・探す窓）を閉じる" },
+        { keys: "Esc", label: "重ね表示（ダイアログ・検索パレット）を閉じる" },
       ],
     },
     {
@@ -63,7 +63,7 @@ export function keyGroups(): readonly KeyGroup[] {
         { keys: "Mod-F", label: "検索と置換" },
         { keys: "Mod-G", label: "次を探す" },
         { keys: "Mod-Shift-G", label: "前を探す" },
-        { keys: "F2", label: "名前を変える（カーソルのところ）" },
+        { keys: "F2", label: "名前を変える（カーソル位置）" },
         { keys: "F12", label: "定義へ移る" },
         { keys: "Mod-Shift-F", label: "集中モード" },
         { keys: "Mod-Z", label: "取り消す" },

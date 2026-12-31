@@ -11,14 +11,14 @@
 //!   粒度ごとに一覧で出す（D044）。
 //! - `scn new <dir> [--title 作品名]`：新しい作品フォルダを作る（D044）。
 //! - `scn format-doc [project-dir] [--check]`：`FORMAT.md` と `SCN.md`（コマンドの使い方。T4-8、D082）を、今の
-//!   ツールの版で書き直す（D044）。
+//!   ツールのバージョンで書き直す（D044）。
 //! - `scn export script [project-dir] [--format csv|xlsx] [--baseline] [-o file]`：台本を CSV か Excel 形式で
 //!   書き出す（D051、D061）。収録の基準（`export/script-baseline.json`）があれば、変わった台詞を再収録候補にする。
 //! - `scn export renpy [project-dir] [-o dir]`：Ren'Py のスクリプトを書き出す（D053）。
 //! - `scn export tyrano [project-dir] [-o dir]`：ティラノスクリプトのシナリオを書き出す（D072）。
 //! - `scn export utage [project-dir] [-o dir]`：宴のシナリオと設定のシート（Excel 形式）を書き出す（D073）。
 //! - `scn export epub|pdf [project-dir] [--route 名前 | --ending ID] [--horizontal] [--no-notes] [-o file]`：
-//!   道ごとの EPUB と、縦書きPDFを組むための印刷用の HTML を書き出す（D074）。
+//!   経路ごとの EPUB と、縦書きPDFを組むための印刷用の HTML を書き出す（D074）。
 //! - `scn export pdf … --typeset`：印刷用の HTML を書いた後に、`export/book.yaml` の `pdf_command` で PDF を組む
 //!   （D075）。
 //! - `scn export <プロファイル名> [project-dir] [-o 書き出し先] [--no-ai-drafts]`：作品フォルダの出力プロファイル
@@ -85,7 +85,7 @@ enum Command {
     },
     /// プロジェクト全体のIRを、標準出力にJSONで出す
     Ir {
-        /// プロジェクトのフォルダ（project.toml のあるところ）
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）
         project: PathBuf,
         /// 整形しない（字下げと改行の無い）JSONで出す。入れ子の深い本文でも大きくならない
         #[arg(long)]
@@ -93,7 +93,7 @@ enum Command {
     },
     /// プロジェクト全体を検証し、診断を `ファイル:行:列 コード メッセージ ^行ID` の形で出す
     Check {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 検証の段階。2 なら自動巡回（条件を実行して、選べない選択肢や着かないシーンを調べる）と表記の検査も行い、
@@ -106,7 +106,7 @@ enum Command {
     },
     /// シーン、辺、条件、変数の読み書きを、粒度ごとに一覧で出す
     Graph {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// まとめる粒度
@@ -124,12 +124,12 @@ enum Command {
         #[arg(long)]
         title: Option<String>,
     },
-    /// FORMAT.md（形式の仕様と作品フォルダの規約）と SCN.md（コマンドの使い方）を、今のツールの版で書き直す
+    /// FORMAT.md（形式の仕様と作品フォルダの規約）と SCN.md（コマンドの使い方）を、今のツールのバージョンで書き直す
     FormatDoc {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
-        /// 書き直さずに、古いか（無いか）だけを確かめる。どちらかが古ければ終了コード1
+        /// 書き直さずに、古いか（無いか）だけを確認する。どちらかが古ければ終了コード1
         #[arg(long)]
         check: bool,
     },
@@ -144,7 +144,7 @@ enum Command {
     /// 作品専用の MCP サーバーを標準入出力（stdio JSON-RPC 2.0）で動かす（外部 AI エージェントから
     /// 検証・逆引き・影響スキャン・設定DB安全更新・行ID付与・出自記録を呼ぶ。T5-16、D101）
     Mcp {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 読み取り専用モード（設定DB更新・行ID付与・出自記録ツールを無効にする）
@@ -163,7 +163,7 @@ enum Command {
     },
     /// 行IDの無い行に行IDを付け、付けた行IDを `ファイル:行:列 ^ID` の形で出す。整形はしない
     Fmt {
-        /// プロジェクトのフォルダ（project.toml のあるところ）
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）
         project: PathBuf,
         /// 書き換えずに、行IDの無い行を出す。あれば終了コード1
         #[arg(long)]
@@ -181,7 +181,7 @@ enum Command {
     },
     /// AIが書いた行（出自の記録で ai か ai-edited の行）の一覧を出す。`--record` で設定DB・企画書等の項目出自も追記できる
     Provenance {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// JSONで出す
@@ -214,16 +214,16 @@ enum AiCommand {
     Context {
         /// タスクの名前（`ai/<名前>.yaml` の名前）
         task: String,
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 今のシーンのID（文脈に scene・previous_summaries を入れるタスクで）
         #[arg(long)]
         scene: Option<String>,
-        /// 文脈の長さ（トークン数）。省くと、タスクの接続先の context_tokens
+        /// コンテキスト長（トークン数）。省くと、タスクの接続先の context_tokens
         #[arg(long)]
         tokens: Option<u64>,
-        /// 返す分の上限（トークン数）。省くと、タスクの接続先の output_tokens（無ければ文脈の長さの4分の1、多くて
+        /// 出力トークンの上限（トークン数）。省くと、タスクの接続先の output_tokens（無ければコンテキスト長の4分の1、多くて
         /// 4096）
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         output_tokens: Option<u64>,
@@ -270,7 +270,7 @@ enum AiCommand {
 enum ExportCommand {
     /// 台本（収録と校正の表）を CSV（UTF-8 の BOM 付き、CRLF）か Excel 形式で書き出す
     Script {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 形式
@@ -301,7 +301,7 @@ enum ExportCommand {
     },
     /// 発注リスト（まだファイルの無い素材の表）を CSV（UTF-8 の BOM 付き、CRLF）で書き出す
     Orders {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 書き出す先。省くと作品フォルダの export/orders.csv。`-` なら標準出力
@@ -311,7 +311,7 @@ enum ExportCommand {
     /// ルート単位の通読用のテキスト（ルビはなろう・カクヨム記法）を書き出す。`--route` も `--ending` も無ければ、
     /// 共通（ルートの無い作品は通し）とすべてのルートを export/text/ に書く
     Text {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// ルートの名前（シーンのメタ情報の route）
@@ -329,19 +329,19 @@ enum ExportCommand {
         /// 多言語翻訳ファイル（i18n/<言語>.yaml）の訳文を適用して書き出す（T5-15）
         #[arg(long, value_name = "LANG")]
         lang: Option<String>,
-        /// 書き出すファイル（`--route` か `--ending` で1つの道を選んだときだけ使える）。省くと
-        /// export/text/<道の名前>.txt。`-` なら標準出力
+        /// 書き出すファイル（`--route` か `--ending` で1つの経路を選んだときだけ使える）。省くと
+        /// export/text/<経路の名前>.txt。`-` なら標準出力
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
-    /// 道（共通・ルート・エンディング）ごとの EPUB 3 を、出力プロファイル（export/book.yaml）に従って書き出す
+    /// 経路（共通・ルート・エンディング）ごとの EPUB 3 を、出力プロファイル（export/book.yaml）に従って書き出す
     Epub(BookArgs),
     /// 縦書きPDFを組むための印刷用の HTML（CSS の @page）を書き出す。PDF は Vivliostyle などで組む
     Pdf(BookArgs),
     /// Ren'Py のスクリプトを、出力プロファイル（export/renpy.yaml）に従って書き出す。書き出し先の
     /// game/scn/ を作り直す
     Renpy {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 書き出し先（Ren'Py のプロジェクトのフォルダ）。省くとプロファイルの output（既定は export/renpy）
@@ -354,7 +354,7 @@ enum ExportCommand {
     /// ティラノスクリプトのシナリオを、出力プロファイル（export/tyrano.yaml）に従って書き出す。書き出し先の
     /// data/scenario/scn/ と素材の data/*/scn/ を作り直す
     Tyrano {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 書き出し先（ティラノスクリプトのプロジェクトのフォルダ）。省くとプロファイルの output（既定は
@@ -368,7 +368,7 @@ enum ExportCommand {
     /// 宴のシナリオ（シーンごとのシート）と設定のシート（Character・Texture・Sound・Param）を、出力プロファイル
     /// （export/utage.yaml）に従って Excel 形式で書き出す。書き出し先をまるごと作り直す
     Utage {
-        /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+        /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
         #[arg(default_value = ".")]
         project: PathBuf,
         /// 書き出し先。省くとプロファイルの output（既定は export/utage）
@@ -391,7 +391,7 @@ enum ExportCommand {
              テキストを書く。command：IR の JSON を標準入力で渡して外部コマンドを実行する）"
 )]
 struct PluginArgs {
-    /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+    /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
     #[arg(default_value = ".")]
     project: PathBuf,
     /// 書き出し先（テンプレートはファイルで、`-` なら標準出力。外部コマンドはフォルダ）。省くとプロファイルの
@@ -406,7 +406,7 @@ struct PluginArgs {
 /// `scn export epub`・`scn export pdf` の引数。
 #[derive(clap::Args)]
 struct BookArgs {
-    /// プロジェクトのフォルダ（project.toml のあるところ）。省くと今のフォルダ
+    /// プロジェクトのフォルダ（project.toml のあるフォルダ）。省くと今のフォルダ
     #[arg(default_value = ".")]
     project: PathBuf,
     /// ルートの名前（シーンのメタ情報の route）
@@ -424,8 +424,8 @@ struct BookArgs {
     /// AI下書き（status: ai-draft）のシーンの台詞と地の文を省く（流れは残し、省いたことを地の文で示す）
     #[arg(long)]
     no_ai_drafts: bool,
-    /// 書き出すファイル（`--route` か `--ending` で1つの道を選んだときだけ使える）。省くと
-    /// export/epub/<道の名前>.epub（PDF は export/pdf/<道の名前>.html）。`-` なら標準出力
+    /// 書き出すファイル（`--route` か `--ending` で1つの経路を選んだときだけ使える）。省くと
+    /// export/epub/<経路の名前>.epub（PDF は export/pdf/<経路の名前>.html）。`-` なら標準出力
     #[arg(long, short)]
     output: Option<PathBuf>,
     /// 印刷用の HTML を書いた後に、export/book.yaml の pdf_command を実行して PDF（HTML と同じ名前の .pdf）を組む
@@ -677,7 +677,7 @@ fn exit_code(diagnostics: &[IrDiagnostic]) -> u8 {
 }
 
 /// 書き出しの結果を、終了コードにする。パイプの先が閉じた（`scn ir … | head` など）ときは
-/// 黙って書くのをやめ、終了コードは診断に従う（D037）。
+/// エラーを出さずに書き込みをやめ、終了コードは診断に従う（D037）。
 fn finish(written: io::Result<()>, code: u8) -> Result<u8, CliError> {
     match written {
         Ok(()) => Ok(code),
@@ -827,7 +827,7 @@ fn analyze_in_project(root: &Path, file: &Path, text: String) -> Result<Vec<Show
                 .join("/")
         })
         .unwrap_or_default();
-    // 読み込んだあとで中身が変わっていても、表示と解析に同じ中身を使う。
+    // 読み込んだあとで内容が変わっていても、表示と解析に同じ内容を使う。
     match project.files.iter_mut().find(|f| f.path == relative) {
         Some(existing) => existing.text.clone_from(&text),
         None => {
@@ -874,7 +874,7 @@ fn analyze_in_project(root: &Path, file: &Path, text: String) -> Result<Vec<Show
     Ok(groups)
 }
 
-/// 引数のパスから、プロジェクトの根を、引数と同じ書き方で求める
+/// 引数のパスから、プロジェクトのフォルダを、引数と同じ書き方で求める
 /// （`samples/houkago/story/a.scn` と `story/a.scn` なら `samples/houkago`）。求められなければ `None`。
 fn typed_root(file: &Path, relative: &str) -> Option<PathBuf> {
     let mut root = file.to_path_buf();
@@ -911,7 +911,7 @@ fn run_ir(dir: &Path, compact: bool) -> Result<u8, CliError> {
 enum ScriptFormatArg {
     /// CSV（UTF-8 の BOM 付き、CRLF）
     Csv,
-    /// Excel 形式（.xlsx。欄はすべて文字列）
+    /// Excel 形式（.xlsx。セルはすべて文字列）
     Xlsx,
 }
 
@@ -1000,7 +1000,7 @@ fn run_export_script(
     };
     if sheet.missing_line_ids > 0 {
         eprintln!(
-            "scn: 行IDの無い（または形の合わない）台詞が {} 行あります。ボイスファイル名を空にしました（scn check で確かめ、scn fmt で行IDを付けられます）",
+            "scn: 行IDの無い（または形の合わない）台詞が {} 行あります。ボイスファイル名を空にしました（scn check で確認し、scn fmt で行IDを付けられます）",
             sheet.missing_line_ids
         );
     }
@@ -1010,7 +1010,7 @@ fn run_export_script(
         .filter(|d| d.severity == Severity::Error.as_str())
         .count();
     if errors > 0 {
-        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確認できます）");
     }
     if split_by_character {
         let files =
@@ -1085,7 +1085,7 @@ fn run_export_orders(dir: &Path, output: Option<&Path>) -> Result<u8, CliError> 
         .filter(|d| d.severity == Severity::Error.as_str())
         .count();
     if errors > 0 {
-        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確認できます）");
     }
     let path = match output {
         Some(path) if path == Path::new("-") => {
@@ -1158,7 +1158,7 @@ fn run_export_text(
     let single = route.is_some() || ending.is_some();
     if output.is_some() && targets.len() > 1 {
         return Err(CliError::Refused(
-            "-o は --route か --ending と一緒に使います（1つの道だけを書き出すとき）".to_owned(),
+            "-o は --route か --ending と一緒に使います（1つの経路だけを書き出すとき）".to_owned(),
         ));
     }
     let mut out = io::stdout().lock();
@@ -1167,7 +1167,7 @@ fn run_export_text(
         let reading = read(&project, &ir, target, &Variables::new());
         let label = target_label(&ir, target);
         if let Some(message) = &reading.message {
-            // 1つの道を指定して着けなければ、書き出せないので2。まとめて書くときは、着けない道を飛ばす。
+            // 1つの経路を指定して着けなければ、書き出せないので2。まとめて書くときは、着けない経路を飛ばす。
             if single {
                 return Err(CliError::Refused(format!("{label}：{message}")));
             }
@@ -1221,7 +1221,7 @@ fn run_export_text(
     Ok(code)
 }
 
-/// `scn export epub`・`scn export pdf`：道ごとに EPUB か印刷用の HTML を書き出す（道の選び方は `export text` と
+/// `scn export epub`・`scn export pdf`：経路ごとに EPUB か印刷用の HTML を書き出す（経路の選び方は `export text` と
 /// 同じ）。
 fn run_export_book(args: &BookArgs, print: bool) -> Result<u8, CliError> {
     use scn_core::book::{
@@ -1280,7 +1280,7 @@ fn run_export_book(args: &BookArgs, print: bool) -> Result<u8, CliError> {
     let single = args.route.is_some() || args.ending.is_some();
     if args.output.is_some() && !single {
         return Err(CliError::Refused(
-            "-o は --route か --ending と一緒に使います（1つの道だけを書き出すとき）".to_owned(),
+            "-o は --route か --ending と一緒に使います（1つの経路だけを書き出すとき）".to_owned(),
         ));
     }
     let modified = scn_core::provenance::now();
@@ -1330,7 +1330,7 @@ fn run_export_book(args: &BookArgs, print: bool) -> Result<u8, CliError> {
             eprintln!("scn: --typeset で {BOOK_PROFILE} の pdf_command を実行して PDF を組みます");
         } else {
             eprintln!(
-                "scn: PDF は CSS 組版の道具で組みます（例：vivliostyle build <HTML> -o <PDF>。\
+                "scn: PDF は CSS 組版ツールで組みます（例：vivliostyle build <HTML> -o <PDF>。\
                  {BOOK_PROFILE} の pdf_command に書けば --typeset で組めます）"
             );
         }
@@ -1447,7 +1447,7 @@ fn run_export_renpy(dir: &Path, output: Option<&Path>, no_ai_drafts: bool) -> Re
         .filter(|d| d.severity == Severity::Error.as_str())
         .count();
     if errors > 0 {
-        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確認できます）");
     }
     let base = write_renpy(dir, &profile, &export, output).map_err(CliError::Project)?;
     finish(
@@ -1484,7 +1484,7 @@ fn run_export_tyrano(
         .filter(|d| d.severity == Severity::Error.as_str())
         .count();
     if errors > 0 {
-        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確認できます）");
     }
     let base = write_tyrano(dir, &profile, &export, output).map_err(CliError::Project)?;
     finish(
@@ -1517,7 +1517,7 @@ fn run_export_utage(dir: &Path, output: Option<&Path>, no_ai_drafts: bool) -> Re
         .filter(|d| d.severity == Severity::Error.as_str())
         .count();
     if errors > 0 {
-        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確かめられます）");
+        eprintln!("scn: エラーの診断が {errors} 件あります（scn check で確認できます）");
     }
     let base = write_utage(dir, &profile, &export, output).map_err(CliError::Project)?;
     finish(
@@ -1536,7 +1536,7 @@ fn run_export_utage(dir: &Path, output: Option<&Path>, no_ai_drafts: bool) -> Re
 /// 行IDを付けた（`--check` では、付ける）行。行と列は1から数える（列は文字の数）。
 #[derive(Serialize, Clone)]
 struct FmtEntry {
-    /// 引数のフォルダにプロジェクトの根からの相対パスをつなげたもの（`.` なら相対パスだけ）。
+    /// 引数のフォルダにプロジェクトのフォルダからの相対パスをつなげたもの（`.` なら相対パスだけ）。
     file: String,
     line: usize,
     column: usize,
@@ -1657,7 +1657,7 @@ fn run_fmt(
                 scn_core::provenance::PROVENANCE_FILE
             ),
             Ok(()) => {}
-            // 書き込みの誤りが先にあれば、それを返す（出自の誤りは知らせるだけ）。
+            // 書き込みの誤りが先にあれば、それを返す（出自の誤りは通知するだけ）。
             Err(e) if failure.is_some() => eprintln!("scn: 出自を記録できませんでした：{e}"),
             Err(e) => return Err(CliError::Project(e)),
         }
@@ -1709,7 +1709,7 @@ struct CliProvenance<'a> {
     text: &'a str,
 }
 
-/// `scn ai context`：タスクの文脈を組み立てて出す。あらまし（節、削った節、知らせ）は標準エラーに、指示と依頼は
+/// `scn ai context`：タスクの文脈を組み立てて出す。あらまし（節、削った節、通知）は標準エラーに、指示と依頼は
 /// 標準出力に。実行できない（入りきらない、シーンが要る）ときは終了コード1。
 /// `tokens`・`output_tokens` は `--tokens`・`--output-tokens`（省くと接続先の値）。
 #[allow(clippy::too_many_arguments)]
@@ -1753,7 +1753,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
     let project = load_project(dir).map_err(CliError::Project)?;
     if project.broken_ai_tasks.iter().any(|id| id == task_id) {
         return Err(CliError::Refused(format!(
-            "ai/{task_id}.yaml に誤りがあるため読めません（scn check で確かめます）"
+            "ai/{task_id}.yaml に誤りがあるため読めません（scn check で確認します）"
         )));
     }
     let tasks = ai::effective_tasks_for(&project);
@@ -1784,7 +1784,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         Some(Err(problem)) => {
             if tokens.is_none() {
                 eprintln!(
-                    "{problem}。文脈の長さを {} とします",
+                    "{problem}。コンテキスト長を {} とします",
                     ai::DEFAULT_CONTEXT_TOKENS
                 );
             }
@@ -1793,7 +1793,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         None => {
             if tokens.is_none() {
                 eprintln!(
-                    "接続先「{}」が project.toml にありません。文脈の長さを {} とします",
+                    "接続先「{}」が project.toml にありません。コンテキスト長を {} とします",
                     name.as_deref().unwrap_or("（なし）"),
                     ai::DEFAULT_CONTEXT_TOKENS
                 );
@@ -2040,7 +2040,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
                     ..Default::default()
                 },
             ),
-            // 箱の案（T4-38）は、そのルートの列で、--scene の箱の差し替えの案。
+            // カード案（T4-38）は、そのルートの列で、--scene のカードの差し替えの案。
             Some(route) if task.output == ai::TaskOutput::PlotCandidates => ai::with_plot_request(
                 task,
                 &ai::PlotRequest {
@@ -2061,7 +2061,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
             ),
             Some(_) => {
                 eprintln!(
-                    "{} はルートの骨格・あらすじ・箱の案・ネタ出しのタスクではないので、--route を使いません",
+                    "{} はルートの骨格・あらすじ・カード案・ネタ出しのタスクではないので、--route を使いません",
                     task.id
                 );
                 task.clone()
@@ -2072,7 +2072,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
     let structured = match resolved_conn.as_ref() {
         Some(c) => c.sends_structured_output_for_task(task),
         // `base_url` が端末側 `ai.toml` にあるなどで完全解決できない場合も、`project.toml` 側の
-        // `structured_output = true` 指定を尊重して下見の指示形式を揃える（T6-03）。
+        // `structured_output = true` 指定を尊重して事前確認の指示形式を揃える（T6-03）。
         None => selected_decl.is_some_and(|d| {
             d.structured_output == Some(true) && ai::output_schema_for_task(task).is_some()
         }),
@@ -2102,7 +2102,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         return finish(writeln!(out, "{text}"), code);
     }
     eprintln!(
-        "タスク {}（{}）、文脈の長さ {}、返す分 {}、上限 {}、見積もり {}",
+        "タスク {}（{}）、コンテキスト長 {}、出力トークンの上限 {}、上限 {}、見積もり {}",
         task.id,
         task.name,
         assembled.context_tokens,
@@ -2122,7 +2122,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
         eprintln!("  {how}：{}（{}）{}", t.title, t.item, t.tokens);
     }
     for n in &assembled.notes {
-        eprintln!("  知らせ：{n}");
+        eprintln!("  通知：{n}");
     }
     if let Some(problem) = &assembled.problem {
         eprintln!("実行できません：{problem}");
@@ -2143,7 +2143,7 @@ fn run_ai_context(dir: &Path, task_id: &str, args: AiContextArgs<'_>) -> Result<
 
 /// 作品専用の MCP サーバーを標準入出力（stdio JSON-RPC 2.0）で動かす（T5-16、D101）。
 fn run_mcp(dir: &Path, read_only: bool) -> Result<u8, CliError> {
-    // 起動時に作品フォルダ（project.toml 存在）を確かめる。
+    // 起動時に作品フォルダ（project.toml 存在）を確認する。
     let _ = load_project(dir).map_err(CliError::Project)?;
     let server = scn_core::mcp::McpServer::new(dir.to_owned(), read_only);
     let stdin = io::stdin();
@@ -2310,7 +2310,7 @@ fn run_provenance(dir: &Path, json: bool, output: Option<&Path>) -> Result<u8, C
     finish(written, SUCCESS)
 }
 
-/// 出力するパス。引数のフォルダに、プロジェクトの根からの相対パスをつなげる（`.` なら相対パスだけ）。
+/// 出力するパス。引数のフォルダに、プロジェクトのフォルダからの相対パスをつなげる（`.` なら相対パスだけ）。
 fn display_path(dir: &Path, relative: &str) -> String {
     if dir == Path::new(".") {
         relative.to_owned()
@@ -2319,7 +2319,7 @@ fn display_path(dir: &Path, relative: &str) -> String {
     }
 }
 
-/// フォルダに、プロジェクトの根からの相対パス（区切りは `/`）をつなげて見せる。区切りは混ぜない：Windows では、
+/// フォルダに、プロジェクトのフォルダからの相対パス（区切りは `/`）をつなげて見せる。区切りは混ぜない：Windows では、
 /// フォルダを `/` で書いたときだけ `/` でつなぎ、ほかは `\` にそろえる（ほかの OS は `Path::join` と同じ）。
 fn join_display(dir: &Path, relative: &str) -> String {
     let dir = dir.display().to_string();
@@ -2549,7 +2549,7 @@ fn print_playthrough(report: &scn_core::playthrough::Playthrough) {
             if seen.flow {
                 ""
             } else {
-                "（流れに関わらないので、まとめた道の先の値は数えていません）"
+                "（流れに関わらないので、まとめた経路の先の値は数えていません）"
             }
         );
     }
@@ -2714,11 +2714,11 @@ fn run_format_doc(dir: &Path, check: bool) -> Result<u8, CliError> {
         for name in scn_core::scaffold::GENERATED_DOCS {
             if stale.contains(&name) {
                 eprintln!(
-                    "{} は、今のツールの版と違います（scn format-doc で書き直します）",
+                    "{} は、今のツールのバージョンと違います（scn format-doc で書き直します）",
                     shown(name)
                 );
             } else {
-                eprintln!("{} は、今のツールの版と同じです", shown(name));
+                eprintln!("{} は、今のツールのバージョンと同じです", shown(name));
             }
         }
         return Ok(if stale.is_empty() {
@@ -2733,7 +2733,7 @@ fn run_format_doc(dir: &Path, check: bool) -> Result<u8, CliError> {
             eprintln!("{} を書き直しました", shown(name));
         } else {
             eprintln!(
-                "{} は、今のツールの版と同じです（書き直していません）",
+                "{} は、今のツールのバージョンと同じです（書き直していません）",
                 shown(name)
             );
         }

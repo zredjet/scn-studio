@@ -1,22 +1,22 @@
 // 本文のエディタ（CodeMirror 6）。
 //
-// 日本語入力の約束（.claude/rules/frontend.md）：
+// 日本語入力の規約（.claude/rules/frontend.md）：
 // - 変換中は、解析の依頼をしない。入力が止まって200ミリ秒たち、変換中でなければ依頼する。
 // - 変換中は、解析の結果（診断の下線）を反映しない。変換が終わってから反映する。
 // - 変換中は、本文を置き換えない（保存で付いた行ID、外部の変更の読み込み直し）。変換が終わってから置き換える。
 // - 変換中は、保存しない。保存のキーが押されていれば、変換が終わってから保存する。
-// - 補完の窓、括弧の補い、正規化は、変換を確定した後にだけ動かす（complete.ts、typing.ts）。変換が始まったら
-//   補完の窓を閉じる。basicSetup は使わず、拡張を1つずつ選ぶ。
-// 状態の作り方（本文を黙って変えないこと）は state.ts にある。
+// - 補完ウィンドウ、括弧の補い、正規化は、変換を確定した後にだけ動かす（complete.ts、typing.ts）。変換が始まったら
+//   補完ウィンドウを閉じる。basicSetup は使わず、拡張を1つずつ選ぶ。
+// 状態の作り方（本文を通知なしに変えないこと）は state.ts にある。
 //
 // 保存は1つずつ行う。保存を待つ間の編集は消さず、保存で付いた行IDをその後の本文に入れる（replace.ts の
 // savedChanges）。保存を待つ間にもう一度保存のキーが押されたら、終わってからもう一度保存する。
 //
 // 表示は、執筆表示とソース表示を切り替える（D046）。切り替えても本文は変わらない（飾りと行番号が変わるだけ）。
 //
-// 定義へ移る（F12、Mod-クリック。navigate.ts）、クイックオープン（Mod-P）、カーソルのあるシーンの知らせ
-// （文脈パネルとステータスバー）も、ここからアプリへ知らせる（D047）。ここから再生（F5。T2-4）は、変換中は
-// 知らせない。
+// 定義へ移る（F12、Mod-クリック。navigate.ts）、クイックオープン（Mod-P）、カーソルのあるシーンの通知
+// （文脈パネルとステータスバー）も、ここからアプリへ通知する（D047）。ここから再生（F5。T2-4）は、変換中は
+// 通知しない。
 
 import { closeCompletion } from "@codemirror/autocomplete";
 import { isolateHistory } from "@codemirror/commands";
@@ -83,7 +83,7 @@ import { typewriterScroll } from "./typewriter.ts";
 import { runAfterCommit, type TypingOptions, typingAssist } from "./typing.ts";
 import { refreshWriting, sceneTitles } from "./writing.ts";
 
-/** カーソルが止まってから、カーソルのある位置を知らせるまでの時間（ミリ秒）。 */
+/** カーソルが止まってから、カーソルのある位置を通知するまでの時間（ミリ秒）。 */
 const CURSOR_DELAY_MS = 150;
 
 /** 入力が止まってから解析を依頼するまでの時間（ミリ秒）。 */
@@ -126,7 +126,7 @@ export interface EditorSelectionSnapshot {
   readonly afterCursor: string;
 }
 
-/** エディタへのインライン編集（言い換え反映・続き挿入・履歴部分復元。通常の `⌘Z` Undo 履歴へ積む。T5-07・T5-11）。 */
+/** エディタへのインライン編集（言い換え反映・続き挿入・履歴部分復元。通常の `⌘Z` Undo 履歴に追加する。T5-07・T5-11）。 */
 export interface EditorInlineEdit {
   readonly file: string;
   readonly seq: number;
@@ -151,20 +151,20 @@ export interface Replace {
   readonly file: string;
   readonly text: string;
   /**
-   * エディタの本文がこれのときだけ置き換える（知らせが届いてから置き換えるまでに編集していれば、置き換えずに
+   * エディタの本文がこれのときだけ置き換える（通知が届いてから置き換えるまでに編集していれば、置き換えずに
    * `onReplaceSkipped` を呼ぶ）。null ならいつも置き換える。
    */
   readonly expected: string | null;
-  /** 同じ中身でもう一度置き換えるときのための通し番号。 */
+  /** 同じ内容でもう一度置き換えるときのための通し番号。 */
   readonly seq: number;
 }
 
 /** 待っている保存。 */
 interface Saving {
   readonly file: string;
-  /** 保存を頼んだ本文。 */
+  /** 保存を依頼した本文。 */
   readonly base: string;
-  /** 保存を頼んでからの編集。 */
+  /** 保存を依頼してからの編集。 */
   since: ChangeSet;
   /** 保存を待つ間に別のファイルへ切り替えたときの、そのファイルの最後の本文と改行。 */
   detached: { readonly doc: Text; readonly lineBreak: string } | null;
@@ -178,7 +178,7 @@ interface Props {
   readonly file: string;
   /** そのファイルを開いたときの本文（保存していない編集を含む）。 */
   readonly text: string;
-  /** ディスクの中身。これと違えば、保存していない変更がある（改行の種類はエディタにそろえて比べる）。 */
+  /** ディスクの内容。これと違えば、保存していない変更がある（改行の種類はエディタにそろえて比べる）。 */
   readonly savedText: string;
   readonly brackets: readonly Bracket[];
   /** 表示（執筆表示かソース表示か）。 */
@@ -196,17 +196,17 @@ interface Props {
   readonly onIdle: (file: string, text: string) => void;
   /** 変換が始まった（true）、終わった（false）。 */
   readonly onComposingChange: (composing: boolean) => void;
-  /** 保存していない変更があるか（人が編集したら、すぐに true を知らせる）。 */
+  /** 保存していない変更があるか（人が編集したら、すぐに true を通知する）。 */
   readonly onDirty: (file: string, dirty: boolean) => void;
   /** 保存する（変換中は呼ばない）。書いた本文を返す。保存できなければ null。 */
   readonly onSave: (file: string, text: string) => Promise<string | null>;
-  /** 読み込み直しの知らせが届いてから置き換えるまでに編集していたので、置き換えなかった。 */
+  /** 読み込み直しの通知が届いてから置き換えるまでに編集していたので、置き換えなかった。 */
   readonly onReplaceSkipped: (file: string, text: string) => void;
   /** 表示の切り替えのキーが押された。 */
   readonly onToggleView: (file: string) => void;
-  /** カーソルが止まった（エディタの位置）。変換中は知らせない。 */
+  /** カーソルが止まった（エディタの位置）。変換中は通知しない。 */
   readonly onCursor: (file: string, offset: number) => void;
-  /** 選択範囲・カーソル前後文脈の通知（T5-07 右パネル AI 支援用。変換中は知らせない）。 */
+  /** 選択範囲・カーソル前後文脈の通知（T5-07 右パネル AI 支援用。変換中は通知しない）。 */
   readonly onSelection?: (snapshot: EditorSelectionSnapshot | null) => void;
   /** 作品セッションの通し番号（作品切替後の古いインライン編集再生を防ぐ）。 */
   readonly openSeq?: number;
@@ -241,22 +241,22 @@ interface Props {
   readonly onPlayHere?: (file: string, offset: number) => void;
   /** 名前の変更のキー（F2）が押された（エディタの位置と、今の本文。T2-8）。 */
   readonly onRename?: (file: string, offset: number, text: string) => void;
-  /** タイプライタースクロール（カーソルの行を縦の真ん中に置く。T2-8）。 */
+  /** タイプライタースクロール（カーソルの行を縦の中央に置く。T2-8）。 */
   readonly typewriter?: boolean;
-  /** AIが書いた行（行IDから、今の出自 `ai`・`ai-edited`。T3-4）。印を付ける。 */
+  /** AIが書いた行（行IDから、今の出自 `ai`・`ai-edited`。T3-4）。マークを付ける。 */
   readonly aiLines?: ReadonlyMap<string, string>;
-  /** AIの指摘のある行（行IDから、指摘の文。T3-7）。印を付ける。 */
+  /** AIの指摘のある行（行IDから、指摘の文。T3-7）。マークを付ける。 */
   readonly aiFindings?: ReadonlyMap<string, string>;
-  /** 行コメントのある行（行IDからコメント。T5-15）。印を付ける。 */
+  /** 行コメントのある行（行IDからコメント。T5-15）。マークを付ける。 */
   readonly commentLines?: ReadonlyMap<string, LineComment>;
-  /** プレビュー中の行（「エディタと同期」。T1-11）。ほかのファイルなら印を付けない。 */
+  /** プレビュー中の行（「エディタと同期」。T1-11）。ほかのファイルならマークを付けない。 */
   readonly previewLine?: {
     readonly file: string;
     readonly offset: number;
   } | null;
-  /** 検索と置換の欄を開く頼み（見出しの帯の検索のボタン。増えたら開く。T4-18）。 */
+  /** 検索と置換の欄を開く依頼（ヘッダーバーの検索のボタン。増えたら開く。T4-18）。 */
   readonly openSearch?: number;
-  /** 保存を頼む（変わったら今のファイルを保存する。保存の確認の「保存する」。T4-20）。 */
+  /** 保存を依頼する（変わったら今のファイルを保存する。保存の確認の「保存する」。T4-20）。 */
   readonly saveRequest?: number;
   /** このエディタが画面に表示されているか（非表示中に戻ってきた古い定義移動応答を抑止する）。 */
   readonly visible?: boolean;
@@ -411,11 +411,11 @@ export function Editor({
   const committed = useRef<{ from: number; to: number } | null>(null);
   /** 変換中に届いて、まだ反映していない診断。 */
   const deferred = useRef<Analysis | null>(null);
-  /** 変換中に届いて、まだ当てていない置き換え。 */
+  /** 変換中に届いて、まだ適用していない置き換え。 */
   const deferredReplace = useRef<Replace | null>(null);
   /** エディタに今入っている本文のファイルと、最後に解析へ送った（または読み込んだ）本文。 */
   const loaded = useRef<{ file: string; sent: string } | null>(null);
-  /** 保存していない変更があると知らせたか。 */
+  /** 保存していない変更があると通知したか。 */
   const dirtyReported = useRef(false);
   const saving = useRef<Saving | null>(null);
   /** 保存を待つ間に、もう一度保存のキーが押された。 */
@@ -484,7 +484,7 @@ export function Editor({
     find,
   };
 
-  /** 検索の欄が App へ知らせる先（いつも最新の props を呼ぶ。T4-22）。 */
+  /** 検索の欄が App へ通知する先（いつも最新の props を呼ぶ。T4-22）。 */
   const findContextValue: FindContext = {
     onFindAll: (spec) => props.current.find?.onFindAll(spec),
     onNeedRanges: () => props.current.find?.onNeedRanges(),
@@ -545,7 +545,7 @@ export function Editor({
     editor: props.current.editorSettings,
   });
 
-  /** カーソルが止まったら、その位置と選択スナップショットを知らせる。変換中は知らせない。 */
+  /** カーソルが止まったら、その位置と選択スナップショットを通知する。変換中は通知しない。 */
   const scheduleCursor = () => {
     if (cursorTimer.current !== null) clearTimeout(cursorTimer.current);
     cursorTimer.current = setTimeout(() => {
@@ -634,7 +634,7 @@ export function Editor({
     return true;
   };
 
-  /** エディタが足す拡張（入力補助、補完、定義へ移る操作、カーソルの知らせ）。 */
+  /** エディタが足す拡張（入力補助、補完、定義へ移る操作、カーソルの通知）。 */
   const extras = (): Extension => [
     previewLine(),
     aiLineSet.current.of(aiLines.of(props.current.aiLineMap)),
@@ -710,7 +710,7 @@ export function Editor({
           : event.ctrlKey && !event.metaKey;
         if (!modClick || event.altKey || event.shiftKey) return false;
         if (isComposing(v) || !props.current.visible) return false;
-        // 執筆表示のジャンプの札（シーンIDの印がある）。
+        // 執筆表示のジャンプのラベル（シーンIDのマークがある）。
         const target = event.target as HTMLElement | null;
         const ref =
           target?.closest<HTMLElement>("[data-scene-ref]")?.dataset.sceneRef;
@@ -751,7 +751,7 @@ export function Editor({
       },
     );
 
-  /** 保存していない変更があるかを、本文とディスクの中身を比べて知らせる。 */
+  /** 保存していない変更があるかを、本文とディスクの内容を比べて通知する。 */
   const reportDirty = () => {
     const v = view.current;
     const current = loaded.current;
@@ -951,7 +951,7 @@ export function Editor({
       props.current.onSelection?.(null);
       const v = view.current;
       if (v !== null) {
-        // 変換中は補完の窓・ホバー辞書を出さない（.claude/rules/frontend.md）。
+        // 変換中は補完ウィンドウ・ホバー辞書を出さない（.claude/rules/frontend.md）。
         closeCompletion(v);
         v.dispatch({ effects: closeHoverTooltips });
         const from = v.state.selection.main.from;
@@ -970,7 +970,7 @@ export function Editor({
       setTimeout(() => {
         // 変換中に見送った執筆表示の飾りを作り直す。
         view.current?.dispatch({ effects: refreshWriting.of(null) });
-        // 確定した文字の後の入力補助（括弧の補い、正規化）と、補完の窓。確定した文字だけを対象にし、
+        // 確定した文字の後の入力補助（括弧の補い、正規化）と、補完ウィンドウ。確定した文字だけを対象にし、
         // カーソルが確定した文字の後ろに無ければ（確定と同時に別の場所をクリックしたなど）動かさない。
         const v = view.current;
         const range = committed.current;
@@ -1062,7 +1062,7 @@ export function Editor({
     reportRef.current();
   }, [file]);
 
-  // ディスクの中身が変わったら（保存、読み込み直し）、保存していない変更があるかを知らせ直す。
+  // ディスクの内容が変わったら（保存、読み込み直し）、保存していない変更があるかを再度通知する。
   useEffect(() => {
     if (savedText !== undefined) reportRef.current();
   }, [savedText]);
@@ -1097,14 +1097,14 @@ export function Editor({
     applyFindRef.current();
   }, [file, findBody, findSceneStart, findSceneEnd, findSceneSource]);
 
-  // AIが書いた行の印を入れ替える。
+  // AIが書いた行のマークを入れ替える。
   useEffect(() => {
     view.current?.dispatch({
       effects: aiLineSet.current.reconfigure(aiLines.of(aiLineMap)),
     });
   }, [aiLineMap]);
 
-  // AIの指摘の行の印を入れ替える。
+  // AIの指摘の行のマークを入れ替える。
   useEffect(() => {
     view.current?.dispatch({
       effects: aiFindingSet.current.reconfigure(
@@ -1113,7 +1113,7 @@ export function Editor({
     });
   }, [aiFindingMap]);
 
-  // 行コメントの行の印を入れ替える（T5-15）。
+  // 行コメントの行のマークを入れ替える（T5-15）。
   useEffect(() => {
     view.current?.dispatch({
       effects: commentLineSet.current.reconfigure(
@@ -1340,8 +1340,8 @@ export function Editor({
     if (focus.quiet !== true) v.focus();
   }, [focus]);
 
-  // 検索と置換の欄を開く（⌘F と同じ）。作り直したとき（作品を開き直したときなど）は、前の頼みでは開かない。
-  // 保存を頼まれた（変換中なら変換が終わってから。`startSave` が待つ）。
+  // 検索と置換の欄を開く（⌘F と同じ）。作り直したとき（作品を開き直したときなど）は、前の依頼では開かない。
+  // 保存を依頼された（変換中なら変換が終わってから。`startSave` が待つ）。
   const saveSeen = useRef(saveRequest);
   useEffect(() => {
     if (saveRequest === saveSeen.current) return;
@@ -1357,10 +1357,10 @@ export function Editor({
     openSearchPanel(v);
   }, [openSearch]);
 
-  // プレビュー中の行に印を付ける（カーソルもフォーカスも動かさない）。
+  // プレビュー中の行にマークを付ける（カーソルもフォーカスも動かさない）。
   const previewAt = preview?.file === file ? preview.offset : null;
   useEffect(() => {
-    // ファイルを替えると状態を作り直すので、印も付け直す。
+    // ファイルを替えると状態を作り直すので、マークも付け直す。
     void file;
     const v = view.current;
     if (v === null) return;

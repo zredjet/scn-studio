@@ -502,7 +502,7 @@ function CandidateCards({
                               aria-expanded={false}
                               onClick={() => toggleOpen(key)}
                             >
-                              中身を見る
+                              内容を見る
                             </button>
                           </header>
                         </div>
@@ -695,7 +695,7 @@ export function CharacterDevPanel({
     if (idx >= 0) subtabRefs.current[idx]?.focus();
   }, [focusTabSeq, activeTab, visibleSubtabs]);
 
-  // エントリやタブを切り替えたら前のメモ保存の警告帯を消す。
+  // エントリやタブを切り替えたら前のメモ保存の警告バナーを消す。
   useEffect(() => {
     void entry.path;
     void activeTab;

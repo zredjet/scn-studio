@@ -145,7 +145,7 @@ fn resolve_by_line_id() {
     assert_eq!(unknown.scene.as_deref(), Some("s012"));
 }
 
-/// 模擬の OpenAI 互換サーバー：頼みを1つ受け取り、決めた本文をまとめて返す。
+/// 模擬の OpenAI 互換サーバー：依頼を1つ受け取り、決めた本文をまとめて返す。
 fn serve(body: &str) -> (String, Arc<Mutex<String>>) {
     serve_ending(body, "stop")
 }
@@ -260,13 +260,13 @@ fn run_review_task() {
         ),
         (900, 40)
     );
-    // 送ったのは組み立てた文脈（本文と行ID）と、返す分の上限。
+    // 送ったのは組み立てた文脈（本文と行ID）と、出力トークンの上限。
     let sent: serde_json::Value = serde_json::from_str(&received.lock().unwrap()).unwrap();
     let user = sent["messages"][1]["content"].as_str().unwrap();
     assert!(user.contains("灯「やっと来た。遅いよ」 ^k3f9"), "{user}");
     assert_eq!(sent["max_tokens"], 2048);
 
-    // 返す分の上限を接続先で決めれば、それを送る（T4-10）。
+    // 出力トークンの上限を接続先で決めれば、それを送る（T4-10）。
     let (url, received) = serve("[]");
     let conn = Connection {
         context_tokens: 32768,
@@ -289,7 +289,7 @@ fn run_review_task() {
     .unwrap();
     let sent: serde_json::Value = serde_json::from_str(&received.lock().unwrap()).unwrap();
     assert_eq!(sent["max_tokens"], 16384);
-    // 文脈の長さ以上なら、送らずに実行できない理由にする。
+    // コンテキスト長以上なら、送らずに実行できない理由にする。
     let (url, received) = serve("[]");
     let conn = Connection {
         context_tokens: 8192,
@@ -311,7 +311,7 @@ fn run_review_task() {
     )
     .unwrap_err();
     assert!(
-        matches!(&error, RunError::Context(m) if m.contains("返す分の上限（8192）")),
+        matches!(&error, RunError::Context(m) if m.contains("出力トークンの上限（8192）")),
         "{error:?}"
     );
     assert!(received.lock().unwrap().is_empty());
@@ -352,7 +352,7 @@ fn run_summary_task() {
 }
 
 /// 実行できない：自律（章を選んで実行する）、対象のシーンを文脈に入れない提案ノード、シーンが要るのに無い。
-/// 送る前に断る。
+/// 送る前に拒否する。
 #[test]
 fn run_refuses_before_sending() {
     let project = houkago();
@@ -454,7 +454,7 @@ fn parse_pretty_array_after_preamble() {
     );
 }
 
-/// クラウドの接続先：既定では確認なしで実行でき、送信前確認を有効にしたときだけ人が確かめた中身（要約値）を要る（D093）。
+/// クラウドの接続先：既定では確認なしで実行でき、送信前確認を有効にしたときだけ人が確認した内容（要約値）を要る（D093）。
 #[test]
 fn cloud_runs_need_confirmed_content() {
     let project = houkago();
@@ -511,7 +511,7 @@ fn cloud_runs_need_confirmed_content() {
     assert_eq!(error, RunError::Unconfirmed);
     assert_eq!(*received_mismatch.lock().unwrap(), "");
 
-    // 送信前確認を有効（confirm_before_send = true）にしたときは、確かめた要約値と同じときだけ送る。
+    // 送信前確認を有効（confirm_before_send = true）にしたときは、確認した要約値と同じときだけ送る。
     let (url, received) = serve("");
     let mut conn = connection(url);
     conn.cloud = true;
@@ -533,7 +533,7 @@ fn cloud_runs_need_confirmed_content() {
         .unwrap_err();
         assert_eq!(error, RunError::Unconfirmed);
     }
-    assert_eq!(*received.lock().unwrap(), "", "確かめていない中身を送った");
+    assert_eq!(*received.lock().unwrap(), "", "確認していない内容を送った");
     let assembled = ai::assemble(
         &project,
         &ir,
@@ -543,7 +543,7 @@ fn cloud_runs_need_confirmed_content() {
         conn.context_tokens,
     );
     let digest = ai::content_digest(&conn, &assembled);
-    // 別のシーンの中身を確かめても、送らない。
+    // 別のシーンの内容を確認しても、送らない。
     let other = ai::assemble(
         &project,
         &ir,
@@ -553,7 +553,7 @@ fn cloud_runs_need_confirmed_content() {
         conn.context_tokens,
     );
     assert_ne!(ai::content_digest(&conn, &other), digest);
-    // Claude Code で呼ぶなら要約値が変わる（API で確かめた中身を、確かめ直さずに CLI で送らない。T4-26）。
+    // Claude Code で呼ぶなら要約値が変わる（API で確認した内容を、再確認せずに CLI で送らない。T4-26）。
     let via_cli = Connection {
         via: scn_core::ai::Via::ClaudeCode,
         ..conn.clone()
@@ -645,8 +645,8 @@ fn run_generate_task() {
     assert!(received.lock().unwrap().contains("文体見本"));
 }
 
-/// 構造化出力（T4-2）：接続先で有効にすると、指摘のタスクは返す形（`{"findings": [...]}`）を付けて頼み、考えた中身
-/// （`<think>`）を除いて読む。考えるだけで長さの上限に達したら、答えの無い誤りにする。
+/// 構造化出力（T4-2）：接続先で有効にすると、指摘のタスクは返す形（`{"findings": [...]}`）を付けて依頼し、思考内容
+/// （`<think>`）を除いて読む。思考だけで長さの上限に達したら、回答の無い誤りにする。
 #[test]
 fn structured_findings_and_thinking() {
     let project = houkago();
@@ -709,10 +709,11 @@ fn structured_findings_and_thinking() {
         ),
         "{error:?}"
     );
-    // 誤りの文に、返す分の上限と直し方（返す分の上限を増やす）を書く（T4-10）。
+    // 誤りの文に、出力トークンの上限と修正方法（出力トークンの上限を増やす）を書く（T4-10）。
     let text = error.to_string();
     assert!(
-        text.contains("返す分の上限（2048 トークン）") && text.contains("「返す分の上限」を増やす"),
+        text.contains("出力トークンの上限（2048 トークン）")
+            && text.contains("「出力トークンの上限」を増やす"),
         "{text}"
     );
 }

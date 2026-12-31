@@ -2,24 +2,24 @@
 // 文の途中に残ったりしないようにする。ソース表示の扱いは下（行の分割と結合のときだけ）。
 //
 // - カーソルは行IDに入らない（行IDの手前で止まる。行IDの手前で → を押すと次の行の頭へ移る）。
-// - 人の編集の後、編集にかかった行の行IDを、仕様書9節のきまりに合わせて置き直す：
-//   - 行を分割したら、前半（元の行の中身の頭がある行）が元のIDを引き継ぐ。後半は行IDなし（保存のときに付く）。
-//     行頭の字下げ（半角空白、タブ、段落頭の全角空白）の後ろで分割したときは、中身のある後半が引き継ぐ
+// - 人の編集の後、編集にかかった行の行IDを、仕様書9節のルールに合わせて置き直す：
+//   - 行を分割したら、前半（元の行の内容の頭がある行）が元のIDを引き継ぐ。後半は行IDなし（保存のときに付く）。
+//     行頭の字下げ（半角空白、タブ、段落頭の全角空白）の後ろで分割したときは、内容のある後半が引き継ぐ
 //     （Home で字下げの後ろへ移ってから Enter を押すのは、上に行を足す操作なので）。
 //   - 台詞の括弧の中での改行は分割ではなく、同じ台詞が複数行になるだけなので、行IDは閉じ括弧のある行
 //     （台詞の最後の行。仕様書6節）に残す（D046）。
 //   - 行を結合したら、先頭の行のIDを残す。ほかの行のIDは消す。
-//   - 行の中身を書き換えても、IDは変えない。行IDだけを消す編集は、行IDを戻す。
-//   - 行を消したとき、中身が空になったときは、IDも消す。
+//   - 行の内容を書き換えても、IDは変えない。行IDだけを消す編集は、行IDを戻す。
+//   - 行を消したとき、内容が空になったときは、IDも消す。
 // - 行IDの手前で Delete を押すと、次の行と結合する（行IDを消さない）。
 // 変換中の編集、取り消しとやり直し、プログラムによる置き換え（保存で付いた行ID、読み込み直し）には手を出さない。
 //
 // ソース表示（T1-8、D047）：行IDが見えるので、行の分割と結合（改行を足す・消す編集）のときだけ、
-// 仕様書9節のきまりどおりに置き直す。行IDの文字を書き換える編集（重なった行IDを直すなど）は妨げず、
+// 仕様書9節のルールどおりに置き直す。行IDの文字を書き換える編集（重なった行IDを直すなど）は妨げず、
 // カーソルも止めない。
 //
-// 執筆表示で写す（コピー）ときは、行IDを外す（貼り付けた行には、保存のときに新しい行IDが付く）。
-// 切り取りは行の移動なので、行IDごと写す（設計の原則5。D047）。
+// 執筆表示でコピーする（コピー）ときは、行IDを外す（貼り付けた行には、保存のときに新しい行IDが付く）。
+// 切り取りは行の移動なので、行IDごとコピーする（設計の原則5。D047）。
 //
 // 行IDの位置は、Lezer の構文木の `LineId`（前の空白を含む）から取る。見た目のための文法だが、行IDの形は
 // コアと同じ規則（仕様書9節）で切り出している。
@@ -80,7 +80,7 @@ interface OldId {
   /** 元の行の頭。 */
   readonly lineFrom: number;
   /**
-   * 行IDを引き継ぐ行を決める位置：台詞の行なら閉じ括弧、ほかは中身の頭（行頭の半角空白・タブ・全角空白の
+   * 行IDを引き継ぐ行を決める位置：台詞の行なら閉じ括弧、ほかは内容の頭（行頭の半角空白・タブ・全角空白の
    * 後ろの、最初の文字）。この位置が変更の後にある行が、行IDを引き継ぐ。
    */
   readonly anchor: number;
@@ -149,7 +149,7 @@ function touchedIds(state: EditorState, changes: ChangeSet): OldId[] {
   return result;
 }
 
-/** 行が改行ごと消されたか（中身だけを消して空の行が残ったときは、消されていない）。 */
+/** 行が改行ごと消されたか（内容だけを消して空の行が残ったときは、消されていない）。 */
 function lineRemoved(changes: ChangeSet, old: OldId): boolean {
   let removed = false;
   changes.iterChanges((fromA, toA) => {
@@ -200,7 +200,7 @@ export function lineIdFixes(
   );
   if (olds.length === 0) return [];
   const placed: Placed[] = olds.map((old) => {
-    // 引き継ぐ位置が消されたら（中身を消したなど）、行の頭で決める。
+    // 引き継ぐ位置が消されたら（内容を消したなど）、行の頭で決める。
     const head = lineRemoved(changes, old)
       ? null
       : (changes.mapPos(old.anchor, 1, MapMode.TrackDel) ??
@@ -243,7 +243,7 @@ export function lineIdFixes(
     if (heir === null) continue;
     const line = doc.line(n);
     const at = heir.at;
-    // 行IDの文字を除いた中身が空（半角空白とタブだけ）なら、この行の行IDを消す（行を消したとみなす）。
+    // 行IDの文字を除いた内容が空（半角空白とタブだけ）なら、この行の行IDを消す（行を消したとみなす）。
     // 全角空白は本文として扱う。
     const content = [...present]
       .sort((a, b) => b.from - a.from)
@@ -286,7 +286,7 @@ function dedupe(changes: Replacement[]): Replacement[] {
     .sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
-/** 履歴部分復元のように通常 Undo に積むが、行IDの再配置は行わないトランザクション印（T5-11）。 */
+/** 履歴部分復元のように通常 Undo 履歴に追加するが、行IDの再配置は行わないトランザクションマーク（T5-11）。 */
 export const historyRestore = Annotation.define<boolean>();
 
 /**
@@ -432,7 +432,7 @@ function idsAround(state: EditorState, from: number, to: number): IdRange[] {
 /**
  * 検索と置換（ユーザーイベント `input.replace`・`input.replace.all`。T4-14、U9）では、行ID（前の空白を含む）の
  * 文字を変えない（設計の原則5）。`changeFilter` は transactionFilter（行IDの置き直し）より先に動き、選択と効果も
- * 写すので、置換で行を分けたり結合したりしたときは、その後に `guard`・`sourceGuard` が仕様書9節どおりに置き直す。
+ * コピーするので、置換で行を分けたり結合したりしたときは、その後に `guard`・`sourceGuard` が仕様書9節どおりに置き直す。
  * 執筆表示でもソース表示でも同じ。
  */
 const replaceFilter = EditorState.changeFilter.of((tr) => {
@@ -505,7 +505,7 @@ const searchOutsideIds = EditorState.transactionExtender.of((tr) => {
 });
 
 /**
- * 写す文字（執筆表示のコピー）：選んだ範囲から行IDを外す。範囲が空なら、カーソルのある行を写す
+ * コピーする文字（執筆表示のコピー）：選んだ範囲から行IDを外す。範囲が空なら、カーソルのある行をコピーする
  * （CodeMirror と同じ）。テストから直接使う。
  */
 export function copyWithoutLineIds(state: EditorState): string {
@@ -540,7 +540,7 @@ export function copyWithoutLineIds(state: EditorState): string {
     .join(state.lineBreak);
 }
 
-/** 執筆表示のコピー：行IDを外して写す。切り取りは CodeMirror に任せる（行IDごと写す）。 */
+/** 執筆表示のコピー：行IDを外してコピーする。切り取りは CodeMirror に任せる（行IDごとコピーする）。 */
 const copyHandler = EditorView.domEventHandlers({
   copy(event, view) {
     const data = event.clipboardData;

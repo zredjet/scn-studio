@@ -1,5 +1,5 @@
-// AIの指摘の行の印（T3-7、D068）：指摘のある行（行末の行IDで引く）に、緑青の薄い地と点の下線を付け、
-// ツールチップに指摘を出す。見た目だけを変え、本文は変えない。変換中は作り直さず、前の印をずらすだけにする。
+// AIの指摘の行のマーク（T3-7、D068）：指摘のある行（行末の行IDで引く）に、緑青の薄い地と点の下線を付け、
+// ツールチップに指摘を出す。見た目だけを変え、本文は変えない。変換中は作り直さず、前のマークをずらすだけにする。
 
 import { type Extension, Facet, RangeSetBuilder } from "@codemirror/state";
 import {
@@ -45,7 +45,7 @@ function build(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
-/** AIの指摘の行の印を付ける拡張。 */
+/** AIの指摘の行のマークを付ける拡張。 */
 export function aiFindingMarks(): Extension {
   return ViewPlugin.fromClass(
     class {

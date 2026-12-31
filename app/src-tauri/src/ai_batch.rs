@@ -30,7 +30,7 @@ use crate::{
 
 const MAX_PREPARED_BATCH_PLANS: usize = 8;
 
-/// バッチ開始／終了を確実に全ウィンドウへ通知するガード（途中エラーでも他窓のロック表示を解除）。
+/// バッチ開始／終了を確実に全ウィンドウへ通知するガード（途中エラーでも他ウィンドウのロック表示を解除）。
 struct BatchBroadcastGuard {
     app: AppHandle,
     session_id: u64,
@@ -215,7 +215,7 @@ impl BatchHost for AppBatchHost<'_> {
         let sig = conn.execution_signature();
         if sig != expected_signature {
             return Err(format!(
-                "{} の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
+                "{} の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確認してからやり直します",
                 task.name,
                 conn.name,
                 conn.model_label()
@@ -224,7 +224,7 @@ impl BatchHost for AppBatchHost<'_> {
         let token = format!("{}\t{sig}", task.id);
         if conn.cloud && conn.confirm_before_send && !self.confirmed_cloud.contains(&token) {
             return Err(format!(
-                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確認してからやり直します",
                 task.name,
                 conn.name,
                 conn.model_label()
@@ -284,7 +284,7 @@ impl BatchHost for AppBatchHost<'_> {
 }
 
 /// 凍結済みプラン（`plan_id`）で一括バッチ点検を実行する。
-/// プロセス全体（メイン窓・別窓共通）で 1 本に排他し、`ai_auto` とも相互排他する（D104）。
+/// プロセス全体（メインウィンドウ・別ウィンドウ共通）で 1 本に排他し、`ai_auto` とも相互排他する（D104）。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_batch_run(

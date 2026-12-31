@@ -289,7 +289,7 @@ export function FlowPanel({
   );
 }
 
-/** 何も選んでいないときの右の欄：フローの概要（数・ルート・構造の問題・スタブ・操作。U15）。 */
+/** 何も選んでいないときの右パネル：フローの概要（数・ルート・構造の問題・スタブ・操作。U15）。 */
 function FlowOverview({
   scenes,
   overview,

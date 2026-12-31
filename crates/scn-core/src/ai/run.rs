@@ -1,7 +1,7 @@
 //! AIタスクの実行（T3-7、D068）：文脈を組み立てて LLM を呼び、応答から指摘（行IDつき）やシーンの要約を読む。
 //!
-//! - 応答の形が崩れていても止めず、読めた分を返す（読めなかった行は `unread`）。指摘は1行に1つの JSON を基本に、
-//!   JSON の配列、コードブロックの囲み、箇条書きの印、末尾のカンマも読む。
+//! - 応答の形が崩れていても止めず、読み取れた部分を返す（読めなかった行は `unread`）。指摘は1行に1つの JSON を基本に、
+//!   JSON の配列、コードブロックの囲み、箇条書きの記号、末尾のカンマも読む。
 //! - 指摘の行IDは本文の行IDから位置を引く（無ければ `unresolved`）。行に結びつかない指摘はシーンに付ける。
 //! - 今は指摘の段階（`review`：`findings`・`summary`）だけを実行する。提案・生成・自律は T3-8・T3-9。
 
@@ -39,7 +39,7 @@ use crate::index::build_index;
 use crate::ir::Ir;
 use crate::project::Project;
 
-/// 指摘の重さ。
+/// 指摘の重大度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FindingSeverity {
@@ -85,7 +85,7 @@ pub struct Finding {
     pub unresolved: bool,
 }
 
-/// 応答の文から、まわりのコードブロックの印（```json など）を除く。
+/// 応答の文から、まわりのコードブロックの記号（```json など）を除く。
 /// 開きフェンスと同じ行に JSON 本体が書かれている場合（例：```` ```json {"findings":[]} ````）も
 /// フェンス記号だけを除いて本体を保つ。
 pub(super) fn without_fences(text: &str) -> String {
@@ -347,7 +347,7 @@ pub(super) fn parse_json_items_report<T>(
 }
 
 /// 応答の文から、1行に1つの JSON の項目を読む（指摘と提案に共通）。JSON の配列・`{"<key>": [...]}`・
-/// コードブロックの囲み・前置きの文・箇条書きの印・末尾のカンマも読む。読めなかった行（空でないもの）も返す。
+/// コードブロックの囲み・前置きの文・箇条書きの記号・末尾のカンマも読む。読めなかった行（空でないもの）も返す。
 pub fn parse_json_items<T>(
     text: &str,
     key: &str,
@@ -427,7 +427,7 @@ pub fn resolve_findings(
         .collect()
 }
 
-/// シーンの要約の応答から、要約の文を取る（コードブロックの印と、まわりの括弧・引用符を除く）。
+/// シーンの要約の応答から、要約の文を取る（コードブロックの記号と、まわりの括弧・引用符を除く）。
 pub fn parse_summary(text: &str) -> Option<String> {
     let text = without_fences(text);
     let text = text
@@ -466,7 +466,7 @@ pub struct RunOutcome {
     pub entries: Option<EntriesDraft>,
     /// あらすじ（`output: plot`。T4-37）。書くのは別（`Workspace::write_plot_draft`）。
     pub plot: Option<String>,
-    /// 箱の案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作（`add_stub`・`edit_scene_card`）。
+    /// カード案（`output: plot_candidates`。T4-38）。足すのと要約の採用は人の操作（`add_stub`・`edit_scene_card`）。
     pub plot_candidates: Vec<super::plot::PlotCandidate>,
     /// 設定DBエントリの項目候補（`output: field_candidates`。T4-39、D095）。
     pub field_candidates: Vec<super::develop::FieldCandidate>,
@@ -526,9 +526,9 @@ pub enum RunError {
     /// まだ実行できない段階（提案・生成・自律）。
     #[error("{0}")]
     Unsupported(String),
-    /// クラウドへ送る中身が、人が確かめた中身と違う（確かめていない、本文や設定が変わった）。
+    /// クラウドへ送信内容が、人が確認した内容と違う（確認していない、本文や設定が変わった）。
     #[error(
-        "クラウドへ送る中身が、確かめた中身と違います（本文や設定が変わったかもしれません）。もう一度「送る中身を見る」で確かめてから送ります"
+        "クラウドへ送信内容が、確認した内容と違います（本文や設定が変わったかもしれません）。もう一度「送信内容を見る」で確認してから送ります"
     )]
     Unconfirmed,
     #[error("{0}")]
@@ -681,7 +681,7 @@ pub fn prompt_cache_key_for(system: &str, static_prefix: &str) -> String {
     format!("scn-{hash:016x}")
 }
 
-/// 組み立てた文脈を、LLM への頼みにする（返す形・キャッシュ境界・`prompt_cache_key` を添える。T4-2・T6-01・T6-03）。
+/// 組み立てた文脈を、LLM への依頼にする（返す形・キャッシュ境界・`prompt_cache_key` を添える。T4-2・T6-01・T6-03）。
 pub fn chat_request(task: &AiTask, assembled: &Assembled) -> ChatRequest {
     let valid_bp = assembled
         .stable_prefix_bytes
@@ -709,7 +709,7 @@ pub fn chat_request(task: &AiTask, assembled: &Assembled) -> ChatRequest {
             role: Role::User,
             content: assembled.user.clone(),
         }],
-        // 返す分（文脈の長さから文脈の上限を除いたもの）。u32 に収まらなければ u32 の最大に切り詰める（上限なしで
+        // 出力トークンの上限（コンテキスト長から文脈の上限を除いたもの）。u32 に収まらなければ u32 の最大に切り詰める（上限なしで
         // 送らない。T4-10）。
         max_tokens: Some(
             u32::try_from(assembled.context_tokens.saturating_sub(assembled.limit))
@@ -722,11 +722,11 @@ pub fn chat_request(task: &AiTask, assembled: &Assembled) -> ChatRequest {
     }
 }
 
-/// 送る中身の要約値（行き先、モデル、指示と依頼、CLI の呼び方と実行ファイル、構造化・考える量・出力上限・固定プレフィックスの
-/// FNV-1a 64 ビットの16進）。クラウドへは、人が確かめた中身と同じときだけ送る（[`run_task`] の `confirmed`）。
+/// 送信内容の要約値（エンドポイント、モデル、指示と依頼、CLI の呼び方と実行ファイル、構造化・思考量・出力上限・固定プレフィックスの
+/// FNV-1a 64 ビットの16進）。クラウドへは、人が確認した内容と同じときだけ送る（[`run_task`] の `confirmed`）。
 pub fn content_digest(conn: &Connection, assembled: &Assembled) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    // CLI で呼ぶなら、呼び方と CLI の場所も混ぜる（API や別の CLI・別のバイナリで確かめた中身を、確かめ直さずに送らない。T4-26、D094）。
+    // CLI で呼ぶなら、呼び方と CLI の場所も混ぜる（API や別の CLI・別のバイナリで確認した内容を、再確認せずに送らない。T4-26、D094）。
     let via = conn.via.is_cli().then(|| conn.via.name());
     let cli = conn.via.is_cli().then(|| conn.cli.as_deref().unwrap_or(""));
     let structured = if assembled.structured { "1" } else { "0" };
@@ -1151,7 +1151,7 @@ pub struct RunProgress<'a> {
 }
 
 /// オプション（プレフィックス方針・JSON 自動修復方針）を指定してタスクを実行する（T6-01・T6-04、D102）。
-/// クラウドの接続先では、組み立てた中身の要約値（[`content_digest`]）が `confirmed` と同じでなければ送らない。
+/// クラウドの接続先では、組み立てた内容の要約値（[`content_digest`]）が `confirmed` と同じでなければ送らない。
 #[allow(clippy::too_many_arguments)]
 pub fn run_task_with_options(
     project: &Project,
@@ -1268,14 +1268,14 @@ pub fn run_task_with_progress(
 
     let (mut parsed, parse_kind) =
         parse_task_output(project, ir, sources, task, scene, &completion.text);
-    // 拒否・安全フィルタ・途中切れ（有効項目なし）は黙って「問題なし／指摘なし」にしない（fail-closed。T6-04）。
+    // 拒否・安全フィルタ・途中切れ（有効項目なし）は通知なしに「問題なし／指摘なし」にしない（fail-closed。T6-04）。
     if let Some(reason) = refusal_or_filter_reason(&completion) {
         parsed.unread.push(reason);
     } else if is_truncated_stop_reason(completion.stop_reason.as_deref())
         && !parsed.has_usable_items(task.output)
     {
         parsed.unread.push(
-            "応答が出力上限で途中で切れたため、結果を読めませんでした（返す分の上限を増やすか再実行してください）"
+            "応答が出力上限で途中で切れたため、結果を読めませんでした（出力トークンの上限を増やすか再実行してください）"
                 .to_owned(),
         );
     } else if assembled.structured

@@ -26,21 +26,21 @@ pub struct Connection {
     /// API の URL（末尾の `/` を除く）。
     pub base_url: String,
     pub model: String,
-    /// クラウド（ローカルとLAN以外）の行き先。
+    /// クラウド（ローカルとLAN以外）のエンドポイント。
     pub cloud: bool,
-    /// 行き先（`<provider> <base_url>`）。キーチェーンのアカウントと、クラウドへの送信の許可の単位。
+    /// エンドポイント（`<provider> <base_url>`）。キーチェーンのアカウントと、クラウドへの送信の許可の単位。
     pub endpoint: String,
-    /// この端末で、クラウドへの送信が有効か（ローカルの行き先では常に真。クラウドも既定で真、環境設定で無効にできる）。
+    /// この端末で、クラウドへの送信が有効か（ローカルのエンドポイントでは常に真。クラウドも既定で真、環境設定で無効にできる）。
     pub allowed: bool,
-    /// クラウドへ送る前に毎回送る中身を確認するか（ローカルは常に偽。既定は偽。D093）。
+    /// クラウドへ送る前に毎回送信内容を確認するか（ローカルは常に偽。既定は偽。D093）。
     pub confirm_before_send: bool,
-    /// 文脈の長さ（トークン数）。
+    /// コンテキスト長（トークン数）。
     pub context_tokens: u64,
-    /// 返す分の上限（端末の上書きか `project.toml` の値。無ければ文脈の長さから決める。T4-10）。
+    /// 出力トークンの上限（端末の上書きか `project.toml` の値。無ければコンテキスト長から決める。T4-10）。
     pub output_tokens: Option<u64>,
     /// 構造化出力（JSON Schema の強制）を使う（OpenAI 互換 API・Codex CLI・AGY CLI。T4-2、D094）。
     pub structured_output: bool,
-    /// 考える量（この端末の上書き。無ければ送らない。T4-28）。
+    /// 思考量（この端末の上書き。無ければ送らない。T4-28）。
     pub effort: Option<Effort>,
     /// この端末での呼び方（API キーか外部 CLI。T4-26、D094）。
     pub via: Via,
@@ -49,7 +49,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// 文脈の長さと返す分の上限（文脈の組み立てに渡す。T4-10）。
+    /// コンテキスト長と出力トークンの上限（文脈の組み立てに渡す。T4-10）。
     pub fn budget(&self) -> TokenBudget {
         TokenBudget {
             context_tokens: self.context_tokens,
@@ -86,7 +86,7 @@ impl Connection {
         }
     }
 
-    /// 送り先（行き先・モデル・CLI の実行ファイル・呼び方）。人がクラウドへ送ることを確かめた単位（自律と同期。T4-1、D094）。
+    /// 送信先（エンドポイント・モデル・CLI の実行ファイル・呼び方）。人がクラウドへ送ることを確認した単位（自律と同期。T4-1、D094）。
     pub fn destination(&self) -> String {
         match self.via {
             Via::Api => format!("{}\n{}", self.endpoint, self.model),
@@ -100,7 +100,7 @@ impl Connection {
         }
     }
 
-    /// 実行条件の非可逆フィンガープリント（行き先・接続先名・モデル・考える量・トークン上限・構造化出力を含む。T6-07〜T6-10、D104）。
+    /// 実行条件の非可逆フィンガープリント（エンドポイント・接続先名・モデル・思考量・トークン上限・構造化出力を含む。T6-07〜T6-10、D104）。
     /// 生 URL のクエリ／認証情報や CLI 絶対パスを `.cache/` に書かずに設定変化を厳密検知する。
     pub fn execution_signature(&self) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -181,7 +181,7 @@ pub fn effective_decls_for(settings: &Settings) -> Vec<AiConnectionDecl> {
     effective_decls_excluding(&settings.ai, &settings.broken_ai)
 }
 
-/// 接続先の宣言に端末の上書きを重ね、呼び出せる形にする。足りない・誤った値は、知らせる文で返す。
+/// 接続先の宣言に端末の上書きを重ね、呼び出せる形にする。足りない・誤った値は、通知する文で返す。
 pub fn resolve(decl: &AiConnectionDecl, machine: &MachineSettings) -> Result<Connection, String> {
     resolve_with(decl, machine, true)
 }
@@ -226,7 +226,7 @@ fn resolve_with(
             Provider::OpenaiCompatible => None,
         });
     let (base_url, parsed_url) = if via.is_cli() {
-        // CLI は自身に設定された行き先へ送るため、`base_url` が未設定でも失敗させない（D094）。
+        // CLI は自身に設定されたエンドポイントへ送るため、`base_url` が未設定でも失敗させない（D094）。
         let normalized = raw_base_url
             .as_deref()
             .map(str::trim)
@@ -251,7 +251,7 @@ fn resolve_with(
                 "[ai.{name}] の base_url は http か https の URL で書きます"
             ));
         }
-        // 読んだ URL の書き方にそろえる（`HTTP:/host` のような書き方でも、行き先と http の判断を誤らないため）。
+        // 読んだ URL の書き方にそろえる（`HTTP:/host` のような書き方でも、エンドポイントと http の判断を誤らないため）。
         let normalized = url.as_str().trim_end_matches('/').to_owned();
         (normalized, Some(url))
     };
@@ -290,7 +290,7 @@ fn resolve_with(
     if via.is_cli() {
         validate_cli_model(&model).map_err(|e| format!("[ai.{name}] {e}"))?;
     }
-    // CLI 経由は常に外部サービスへ送るためクラウド扱いとし、行き先も `cli <呼び方>` で分ける（D094）。
+    // CLI 経由は常に外部サービスへ送るためクラウド扱いとし、エンドポイントも `cli <呼び方>` で分ける（D094）。
     let cloud = via.is_cli()
         || provider == Provider::Anthropic
         || !parsed_url
@@ -377,7 +377,7 @@ pub fn claude_code_capable(provider: Provider, base_url: &str) -> bool {
     provider == Provider::Anthropic && base_url.trim_end_matches('/') == ANTHROPIC_BASE_URL
 }
 
-/// 端末の外へ出ない行き先か（この端末と、LAN の中）。localhost、`*.localhost`、`*.local`、ループバック、
+/// 端末の外へ出ないエンドポイントか（この端末と、LAN の中）。localhost、`*.localhost`、`*.local`、ループバック、
 /// プライベートとリンクローカルのアドレス。
 pub fn is_local_host(host: &url::Host<&str>) -> bool {
     match host {
@@ -516,7 +516,7 @@ pub fn resolve_with_role_overlay(
     )
 }
 
-/// 並列比較などの明示ターゲット指定（役割または接続先＋モデル／考える量）を fail-closed で解決する（T6-09、D104）。
+/// 並列比較などの明示ターゲット指定（役割または接続先＋モデル／思考量）を fail-closed で解決する（T6-09、D104）。
 pub fn resolve_target_override(
     settings: &Settings,
     machine: &MachineSettings,

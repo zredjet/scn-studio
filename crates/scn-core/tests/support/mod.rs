@@ -1,6 +1,6 @@
 //! テストの共通部品：ASTと診断を、人が読める形に書き出す。
 //!
-//! スナップショットは人が読んで確かめるので、1行に1つの要素を、行番号つきで書く。
+//! スナップショットは人が読んで確認するので、1行に1つの要素を、行番号つきで書く。
 //! 診断は `行:列-行:列`（列は文字数、1始まり）で位置を示す。
 
 #![allow(dead_code)]
@@ -389,7 +389,7 @@ pub fn expected_codes(source: &str) -> Vec<String> {
     }
 }
 
-/// スパンが範囲内にあり、文字の境界にあることを確かめる。
+/// スパンが範囲内にあり、文字の境界にあることを確認する。
 pub fn assert_span_ok(source: &str, span: Span, what: &str) {
     assert!(
         span.start <= span.end && span.end <= source.len(),
@@ -401,7 +401,7 @@ pub fn assert_span_ok(source: &str, span: Span, what: &str) {
     );
 }
 
-/// ASTのすべてのスパンが、範囲内で文字の境界にあることを確かめる。
+/// ASTのすべてのスパンが、範囲内で文字の境界にあることを確認する。
 pub fn assert_ast_spans_ok(source: &str, chapter: &Chapter) {
     let ok = |span: Span, what: &str| assert_span_ok(source, span, what);
     if let Some(heading) = &chapter.heading {

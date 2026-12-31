@@ -1,4 +1,4 @@
-// 書き込まれる行の見せ方（名前の変更・スタブを足す・辺を足す。見本 12-overlays.html の 3、T4-20）。
+// 書き込まれる行の見せ方（名前の変更・スタブを足す・辺を足す。モック 12-overlays.html の 3、T4-20）。
 // 行と場所はコアが求め（`rename_preview` の `places`、`stub_preview`・`flow_edge_preview`）、ここは文にするだけ。
 // React と DOM に依存させない（テストする）。
 

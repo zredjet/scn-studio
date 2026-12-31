@@ -1,14 +1,14 @@
 // 出力の画面（T1-12、D051）：台本（収録と校正の表）を CSV か Excel 形式（T2-10、D061）で書き出す。書き出す前に、
-// 中身を表で見られる。書き出し先は作品フォルダの `export/script.csv`・`export/script.xlsx`（CLI の
+// 内容を表で見られる。書き出し先は作品フォルダの `export/script.csv`・`export/script.xlsx`（CLI の
 // `scn export script` と同じ）。書き出した台本を収録の基準として記録すると、次から変わった台詞が再収録候補になる。
 // Ren'Py への書き出し（T2-2、D053）は、出力プロファイル（export/renpy.yaml）に従って、書き出し先の
 // game/scn/ を作り直す（CLI の `scn export renpy` と同じ）。ティラノスクリプト（T3-11、D072）も同じく、
 // export/tyrano.yaml に従って data/scenario/scn/ と素材の data/*/scn/ を作り直す。宴（T3-12、D073）は
 // export/utage.yaml に従って、シナリオと設定のシートの Excel 形式と素材を export/utage/ に書く。EPUB と縦書きPDF
-// （T3-13、D074）は、道を選んで export/epub/・export/pdf/（PDF を組むための印刷用の HTML）に書き、export/book.yaml の
+// （T3-13、D074）は、経路を選んで export/epub/・export/pdf/（PDF を組むための印刷用の HTML）に書き、export/book.yaml の
 // pdf_command があれば PDF も組む（T3-14）。書き出しのプラグイン（T3-14、D075）は、作品フォルダの export/<名前>.yaml
 // （テンプレートか外部コマンド）で書き出す。作品フォルダのコマンドは、この端末で初めて実行する前と、コマンドが
-// 変わったときに確かめる。プレーンテキスト（T2-5、D056）は、道（共通、ルート、エンディング）を選んで export/text/
+// 変わったときに確認する。プレーンテキスト（T2-5、D056）は、経路（共通、ルート、エンディング）を選んで export/text/
 // に書く（CLI の `scn export text` と同じ）。
 
 import {
@@ -112,7 +112,7 @@ interface Props {
   readonly ask: (message: string, title: string) => Promise<boolean>;
   /** EPUB と縦書きPDFの出力プロファイルの書き方と注記（チェックの初めの値）。 */
   readonly loadBookSettings: () => Promise<BookSettings>;
-  /** 通読の道の候補。 */
+  /** 通読の経路の候補。 */
   readonly loadChoices: () => Promise<ReadingChoice[]>;
   /** プレーンテキストを書き出す（`lang` 指定時は `i18n/<lang>.yaml` の訳文を適用。T5-15）。 */
   readonly writeText: (
@@ -128,7 +128,7 @@ interface Props {
     readonly path: string;
     readonly rows: number;
   }>;
-  /** 右の欄を出す（カードを選んだとき。設定と書き出すボタンが右の欄にあるため）。 */
+  /** 右パネルを出す（カードを選んだとき。設定と書き出すボタンが右パネルにあるため）。 */
   readonly onShowPanel: () => void;
   /** AIが書いた行の一覧を書き出す。 */
   readonly writeProvenance: () => Promise<{
@@ -300,15 +300,15 @@ function TextCard({
         <div>
           <h2>プレーンテキスト</h2>
           <p className="export-note">
-            道を一本道にした通読用のテキスト。話者名は書かず、台詞は括弧で囲みます。ルビは
+            経路を一本道にした通読用のテキスト。話者名は書かず、台詞は括弧で囲みます。ルビは
             ｜親文字《読み》、傍点は《《傍点》》（なろう・カクヨムの記法）。UTF-8・LF
-            で書きます。書き出し先：export/text/（道の名前）.txt
+            で書きます。書き出し先：export/text/（経路の名前）.txt
           </p>
         </div>
       </div>
       <div className="export-options">
         <label>
-          道
+          経路
           <select
             value={index}
             onChange={(event) => setSelected(Number(event.target.value))}
@@ -369,7 +369,7 @@ function TextCard({
       </button>
       {choices.length === 0 && (
         <p className="notice notice-warn">
-          道がありません（シーンのメタ情報に route
+          経路がありません（シーンのメタ情報に route
           を書くと、ルートごとに書き出せます）。
         </p>
       )}
@@ -387,7 +387,7 @@ function TextCard({
   );
 }
 
-/** EPUB と縦書きPDF（T3-13、D074）：道を選んで、EPUB か、PDF を組むための印刷用の HTML を書き出す。 */
+/** EPUB と縦書きPDF（T3-13、D074）：経路を選んで、EPUB か、PDF を組むための印刷用の HTML を書き出す。 */
 function BookCard({
   summary,
   loadChoices,
@@ -478,7 +478,7 @@ function BookCard({
           typeof r.pdf === "string"
             ? `${path} に書き出し、${r.pdf} を組みました`
             : print && !typesetNow
-              ? `${path} に書き出しました。PDF は CSS 組版の道具（Vivliostyle など）で組みます`
+              ? `${path} に書き出しました。PDF は CSS 組版ツール（Vivliostyle など）で組みます`
               : `${path} に書き出しました`,
         );
         setProblems(r.problems ?? []);
@@ -494,11 +494,11 @@ function BookCard({
         <div>
           <h2>EPUB・縦書きPDF</h2>
           <p className="export-note">
-            道を一本道にした小説の形（話者名なし、台詞は括弧）で、EPUB 3
+            経路を一本道にした小説の形（話者名なし、台詞は括弧）で、EPUB 3
             と、縦書きPDFを組むための印刷用の HTML
             を書き出します。ルビ・傍点・縦中横を付けます。紙の大きさや書体は
             export/book.yaml
-            で決めます。書き出し先：export/epub/・export/pdf/（道の名前）
+            で決めます。書き出し先：export/epub/・export/pdf/（経路の名前）
           </p>
         </div>
         <div className="export-buttons">
@@ -522,7 +522,7 @@ function BookCard({
       </div>
       <div className="export-options">
         <label>
-          道
+          経路
           <select
             value={index}
             onChange={(event) => setSelected(Number(event.target.value))}
@@ -609,7 +609,7 @@ function CommandOutput({ run }: { readonly run: PluginRun }) {
 
 /**
  * 書き出しのプラグイン（T3-14、D075）：作品フォルダの export/<名前>.yaml（template か command）で書き出す（CLI の
- * `scn export <名前>` と同じ）。外部コマンドは、この端末で初めて実行する前と、コマンドが変わったときに確かめる。
+ * `scn export <名前>` と同じ）。外部コマンドは、この端末で初めて実行する前と、コマンドが変わったときに確認する。
  */
 function PluginCard({
   summary,
@@ -670,7 +670,7 @@ function PluginCard({
             のテンプレート）か command（IR の JSON
             を標準入力で受け取る外部コマンド）を書くと、ここから書き出せます（CLI
             の scn export &lt;名前&gt;
-            と同じ）。外部コマンドは、この端末で初めて実行する前と、コマンドが変わったときに確かめます。
+            と同じ）。外部コマンドは、この端末で初めて実行する前と、コマンドが変わったときに確認します。
           </p>
         </div>
         <button
@@ -831,7 +831,7 @@ function OrdersCard({
   );
 }
 
-/** ゲームエンジン（Ren'Py、ティラノスクリプト）への書き出し。書き出した後に、知らせとプロファイルの誤りを並べる。 */
+/** ゲームエンジン（Ren'Py、ティラノスクリプト）への書き出し。書き出した後に、通知とプロファイルの誤りを並べる。 */
 function EngineCard({
   name,
   note,
@@ -903,7 +903,7 @@ function EngineCard({
       )}
       {result !== null && result.warnings.length > 0 && (
         <div className="export-info">
-          <p className="export-list-head">知らせ</p>
+          <p className="export-list-head">通知</p>
           <ul className="export-list">
             {keyed(result.warnings, (w) => w).map(([key, w]) => (
               <li key={key}>{w}</li>
@@ -958,13 +958,13 @@ export function ExportScreen({
   const [written, setWritten] = useState(0);
   /** AI下書き（status: ai-draft）のシーンを含めるか（T3-9）。 */
   const [aiDrafts, setAiDrafts] = useState(true);
-  /** この窓で最後に書き出したもの（ステータスバー。T4-17、U05）と、カードごとの最後の時刻（T4-19）。 */
+  /** このウィンドウで最後に書き出したもの（ステータスバー。T4-17、U05）と、カードごとの最後の時刻（T4-19）。 */
   const [last, setLast] = useState<string | null>(null);
   const [lastByTile, setLastByTile] = useState<ReadonlyMap<ExportKind, string>>(
     new Map(),
   );
   useScreenStatus("export", exportStatus(last));
-  /** 選んだカード（設定を右の欄に出す。T4-19、U18）。 */
+  /** 選んだカード（設定を右パネルに出す。T4-19、U18）。 */
   const [kind, setKind] = useState<ExportKind>("script");
 
   const stopVoice = useCallback(() => {
@@ -1014,7 +1014,7 @@ export function ExportScreen({
     setPlayingVoiceKey(key);
     void audio.play().catch(done);
   };
-  /** 書き出しを覚える。何も書かなかった回（外部コマンドの確かめ待ちなど）は覚えない。 */
+  /** 書き出しを覚える。何も書かなかった回（外部コマンドの確認待ちなど）は覚えない。 */
   const track = <R,>(
     tile: ExportKind,
     name: string,
@@ -1105,7 +1105,7 @@ export function ExportScreen({
     });
   };
 
-  // カードごとの設定と結果（右の欄）。選んでいないカードも隠して残す（書き出しの途中の結果と状態を、カードを
+  // カードごとの設定と結果（右パネル）。選んでいないカードも隠して残す（書き出しの途中の結果と状態を、カードを
   // 切り替えても失わないため。KeepAlive と同じ考え方）。
   const cardOf = (k: ExportKind) => {
     switch (k) {
@@ -1119,7 +1119,7 @@ export function ExportScreen({
                   収録と校正の表。1行が1つの台詞で、ボイスファイル名は「キャラID_行ID」。CSV
                   は UTF-8（BOM付き）と CRLF で書くので、Excel
                   でそのまま開けます。Excel
-                  形式は、欄をすべて文字列にし、見出しの行を固定します。書き出し先：export/script.csv・export/script.xlsx
+                  形式は、セルをすべて文字列にし、見出しの行を固定します。書き出し先：export/script.csv・export/script.xlsx
                 </p>
               </div>
             </div>
@@ -1501,9 +1501,9 @@ export function ExportScreen({
             </section>
           ))}
           {kind === "script" && (
-            <section className="export-preview" aria-label="台本の中身">
+            <section className="export-preview" aria-label="台本の内容">
               <div className="export-preview-head">
-                <h2 className="h2">収録の台本の中身</h2>
+                <h2 className="h2">収録の台本の内容</h2>
                 {sheet !== null && (
                   <span className="t-caption t-3">
                     {previewRows.length === sheet.rows.length

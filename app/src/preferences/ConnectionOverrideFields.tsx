@@ -130,7 +130,7 @@ export function ConnectionOverrideFields({
                   disabled={viaBusy || cliCheck?.kind === "checking"}
                   onClick={onCheckCli}
                 >
-                  CLI を確かめる
+                  CLI を確認する
                 </button>
               </div>
               {cliCheck !== null && (
@@ -239,7 +239,7 @@ export function ConnectionOverrideFields({
           </span>
         )}
         <label>
-          <span>文脈の長さ（トークン）</span>
+          <span>コンテキスト長（トークン）</span>
           <input
             type="text"
             inputMode="numeric"
@@ -259,8 +259,8 @@ export function ConnectionOverrideFields({
         <label>
           <span>
             {viaCli
-              ? "返す分の上限（トークン。CLI では文脈の配分のみに使用し max_tokens は渡しません）"
-              : "返す分の上限（トークン。考えるモデルは考える分も含む）"}
+              ? "出力トークンの上限（トークン。CLI では文脈の配分のみに使用し max_tokens は渡しません）"
+              : "出力トークンの上限（トークン。推論モデルは思考のトークンも含む）"}
           </span>
           <input
             type="text"
@@ -298,7 +298,7 @@ export function ConnectionOverrideFields({
           </label>
         )}
         <label>
-          <span>考える量（考えるモデルだけ。高いほど時間と費用がかかる）</span>
+          <span>思考量（推論モデルだけ。高いほど時間と費用がかかる）</span>
           <select
             value={draft.effort}
             onChange={(e) => onEffortChange(e.target.value as EffortChoice)}
@@ -311,13 +311,13 @@ export function ConnectionOverrideFields({
         </label>
         {parsedTokens === "invalid" && (
           <span className="ai-field-problem">
-            文脈の長さは正の整数で書きます（LM Studio
+            コンテキスト長は正の整数で書きます（LM Studio
             などで読み込んだときの長さ）
           </span>
         )}
         {parsedOutput === "invalid" && (
           <span className="ai-field-problem">
-            返す分の上限は正の整数で書きます（考えるモデルでは 16384 など）
+            出力トークンの上限は正の整数で書きます（推論モデルでは 16384 など）
           </span>
         )}
         {outputProblem !== null && (

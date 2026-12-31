@@ -255,7 +255,7 @@ export function HistoryModal(props: Props) {
         setError("復元に失敗しました。履歴を開き直してもう一度お試しください");
       } else if (edit.kind === "conflict") {
         setError(
-          "外で同じ項目が変わっていたため復元していません。履歴を開き直してください",
+          "外部で同じ項目が変わっていたため復元していません。履歴を開き直してください",
         );
       } else if (edit.kind === "unsupported") {
         setError(edit.message);

@@ -57,7 +57,7 @@ interface Seen {
   readonly line: number;
   readonly from: number;
   readonly to: number;
-  /** 行の飾りの class、部品の class（"ruby" はルビ）、隠すだけなら "hidden"、印なら class。 */
+  /** 行の飾りの class、部品の class（"ruby" はルビ）、隠すだけなら "hidden"、マークなら class。 */
   readonly kind: string;
   readonly text: string;
 }
@@ -133,7 +133,7 @@ test("執筆表示とソース表示を切り替えても、本文は変わら�
 test("執筆表示：行IDを隠し、ディレクティブをチップに、ルビを本文の上に描く", () => {
   const s = state(DOC, DOC.length);
   const list = seen(s, writingDecorations(s, [{ from: 0, to: s.doc.length }]));
-  // 見出し：`## ` を隠し、シーンIDは札。
+  // 見出し：`## ` を隠し、シーンIDはラベル。
   assert.deepEqual(
     onLine(list, 1).map((d) => [d.kind, d.text]),
     [
@@ -142,7 +142,7 @@ test("執筆表示：行IDを隠し、ディレクティブをチップに、ル
       ["cm-scn-scene-id", "s012"],
     ],
   );
-  // メタ情報：`---` を隠し、値は日本語の札。
+  // メタ情報：`---` を隠し、値は日本語のラベル。
   assert.deepEqual(
     onLine(list, 2).map((d) => d.kind),
     ["line cm-scn-meta-delim", "hidden"],

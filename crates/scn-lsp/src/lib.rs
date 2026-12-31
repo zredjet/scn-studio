@@ -3,7 +3,7 @@
 //! 形との受け渡しだけ（位置の変換は `position` の1か所）。
 //!
 //! - 作品フォルダは、初めに渡されたフォルダ（`project.toml` があれば）か、開いた文書から上へ探して見つけた
-//!   `project.toml` のあるフォルダ。開いた文書の中身は保存していない編集として持ち（アプリと同じ `Workspace`）、
+//!   `project.toml` のあるフォルダ。開いた文書の内容は保存していない編集として持ち（アプリと同じ `Workspace`）、
 //!   変わるたびに作品全体を解析して、診断（読み込み・構文・意味と、検証の段階1）を出す。
 //! - 文書の同期は丸ごと（`TextDocumentSyncKind::FULL`）。位置は UTF-16（LSP の既定）。
 
@@ -55,7 +55,7 @@ pub struct Backend {
 #[derive(Default)]
 struct State {
     workspace: Option<Workspace>,
-    /// 今の中身の解析（変わったら捨てる）。
+    /// 今の内容の解析（変わったら捨てる）。
     ir: Option<Ir>,
     /// 診断を出したファイル（診断が無くなったら、空の診断を出す）。
     published: BTreeSet<String>,
@@ -92,7 +92,7 @@ fn uri_of(workspace: &Workspace, file: &str) -> Option<Uri> {
     Uri::from_file_path(root.join(file))
 }
 
-/// ファイルの中身（本文は保存していない編集を含む今の中身、ほかはディスク）。
+/// ファイルの内容（本文は保存していない編集を含む今の内容、ほかはディスク）。
 fn text_of(workspace: &Workspace, file: &str) -> Option<String> {
     workspace
         .text(file)
@@ -104,7 +104,7 @@ fn location(workspace: &Workspace, place: &Place) -> Option<Location> {
     locations(workspace, std::slice::from_ref(place)).pop()
 }
 
-/// 場所を LSP の場所にする（ファイルごとに中身を一度読み、行頭の表を一度作る）。
+/// 場所を LSP の場所にする（ファイルごとに内容を一度読み、行頭の表を一度作る）。
 fn locations(workspace: &Workspace, places: &[Place]) -> Vec<Location> {
     let mut texts: BTreeMap<&str, String> = BTreeMap::new();
     for place in places {
@@ -154,7 +154,7 @@ impl Backend {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 作品フォルダを開く（まだ開いていなければ）。開けなければ知らせる文。
+    /// 作品フォルダを開く（まだ開いていなければ）。開けなければ通知する文。
     fn open(state: &mut State, dir: &Path) -> Option<String> {
         if state.workspace.is_some() {
             return None;
@@ -170,7 +170,7 @@ impl Backend {
         }
     }
 
-    /// 文書の、作品フォルダから数えたパス。作品フォルダが開いていなければ、文書から上へ探して開く。
+    /// 文書の、作品フォルダからの相対パス。作品フォルダが開いていなければ、文書から上へ探して開く。
     fn file_of(&self, state: &mut State, uri: &Uri) -> Option<String> {
         let path = uri.to_file_path()?.into_owned();
         if state.workspace.is_none()
@@ -267,7 +267,7 @@ impl Backend {
     }
 }
 
-/// 名前の変更の中身を、LSP の編集にする（本文は置き換えごと、設定ファイルと `layout.json` は丸ごと）。
+/// 名前の変更の内容を、LSP の編集にする（本文は置き換えごと、設定ファイルと `layout.json` は丸ごと）。
 fn workspace_edit(
     workspace: &Workspace,
     target: &RenameTarget,
@@ -314,7 +314,7 @@ fn workspace_edit(
     Ok((WorkspaceEdit::new(changes), plan.notes))
 }
 
-/// 言語サーバーで断る名前の変更（エントリのファイルの名前が変わる）。
+/// 言語サーバーで拒否する名前の変更（エントリのファイルの名前が変わる）。
 const MOVE_REFUSED: &str = "エントリのIDの変更（ファイルの名前が変わる）は、アプリの名前の変更（F2）か設定DBの画面で行います";
 
 fn completion_kind(kind: CompletionKind) -> CompletionItemKind {
@@ -406,7 +406,7 @@ impl LanguageServer for Backend {
             // 設定ファイルと本文の外の変更（git pull など）を受け取る。
             let options = DidChangeWatchedFilesRegistrationOptions {
                 watchers: vec![FileSystemWatcher {
-                    // フォルダの知らせも受けるため、すべてのファイルとフォルダ。
+                    // フォルダの通知も受けるため、すべてのファイルとフォルダ。
                     glob_pattern: GlobPattern::String("**/*".to_owned()),
                     kind: None,
                 }],
@@ -435,7 +435,7 @@ impl LanguageServer for Backend {
                 return;
             };
             if !workspace.set_buffer(&file, &params.text_document.text) {
-                // まだ知らない本文のファイル（外で足された）。
+                // まだ知らない本文のファイル（外部で足された）。
                 if let Some(path) = params.text_document.uri.to_file_path() {
                     let _ = workspace.external_change(&path);
                 }
@@ -467,8 +467,8 @@ impl LanguageServer for Backend {
         {
             let mut state = self.state();
             let file = self.file_of(&mut state, &params.text_document.uri);
-            // エディタが書いたディスクの中身を取り込む：設定ファイルなら読み直し、知らない章なら足す（ファイルの
-            // 監視を登録できないクライアントのため）。本文なら、保存した中身を知っている中身にそろえる。
+            // エディタが書いたディスクの内容を取り込む：設定ファイルなら読み直し、知らない章なら足す（ファイルの
+            // 監視を登録できないクライアントのため）。本文なら、保存した内容を知っている内容にそろえる。
             if let (Some(file), Some(path), Some(workspace)) = (
                 file,
                 params.text_document.uri.to_file_path(),
@@ -490,7 +490,7 @@ impl LanguageServer for Backend {
             let Some(file) = self.file_of(&mut state, &params.text_document.uri) else {
                 return;
             };
-            // 閉じたら、保存していない編集を捨てて、今のディスクの中身に戻す（開いている間に外で変わった中身も）。
+            // 閉じたら、保存していない編集を捨てて、今のディスクの内容に戻す（開いている間に外部で変わった内容も）。
             if let Some(workspace) = state.workspace.as_mut() {
                 let _ = workspace.reload_from_disk(&file);
             }
@@ -505,7 +505,7 @@ impl LanguageServer for Backend {
             let Some(workspace) = state.workspace.as_mut() else {
                 return;
             };
-            // フォルダの知らせ（`story/` の下のフォルダを動かした・消した）も受ける。
+            // フォルダの通知（`story/` の下のフォルダを動かした・消した）も受ける。
             for change in &params.changes {
                 if let Some(path) = change.uri.to_file_path() {
                     let _ = workspace.external_changes(&path);
@@ -651,7 +651,7 @@ impl LanguageServer for Backend {
         match result {
             None => Ok(None),
             Some(Ok((edit, notes))) => {
-                // 変えないもの・変わってしまうものの知らせ（生コードの中の名前など）を見せる。
+                // 変えないもの・変わってしまうものの通知（生コードの中の名前など）を見せる。
                 for note in notes {
                     self.client.show_message(MessageType::INFO, note).await;
                 }

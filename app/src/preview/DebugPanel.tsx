@@ -1,6 +1,6 @@
-// プレビューのデバッグの欄（docs/ui/mockups/06-preview.html、T1-11、D050）：現在位置、変数の今の値と編集、
+// プレビューのデバッグパネル（docs/ui/mockups/06-preview.html、T1-11、D050）：現在位置、変数の今の値と編集、
 // 任意のシーンへのジャンプ（今の値のままか、開始シーンからの最短経路で変数と舞台をそろえて。T2-4）、
-// 選択肢の自動選択、バックログ、知らせ。
+// 選択肢の自動選択、バックログ、通知。
 
 import { useState } from "react";
 import { keyed } from "../bible/fields.ts";
@@ -237,7 +237,7 @@ export function DebugPanel({
           </button>
         </div>
         <p className="t-caption t-3 preview-note">
-          「この状態で開始」は、上の今の値のままで始めます。「最短経路で開始」は、開始シーンから選択肢の数がいちばん少ない道で、変数と舞台をそろえて始めます。
+          「この状態で開始」は、上の今の値のままで始めます。「最短経路で開始」は、開始シーンから選択肢の数がいちばん少ない経路で、変数と舞台をそろえて始めます。
         </p>
       </section>
       <section className="section">
@@ -262,7 +262,7 @@ export function DebugPanel({
       </section>
       {warnings.length > 0 && (
         <section className="section">
-          <h2 className="h-label">知らせ</h2>
+          <h2 className="h-label">通知</h2>
           <ul className="preview-warnings">
             {keyed(warnings.slice(-8), (w) => w).map(([key, w]) => (
               <li key={key}>{w}</li>

@@ -1,4 +1,4 @@
-// プロット表示で動かす・消す前の確かめ（T4-35、D092）：コアに聞いた、抜き出す行と書き込む行（動かす）、抜き出す行と
+// プロット表示で動かす・消す前の確認（T4-35、D092）：コアに聞いた、抜き出す行と書き込む行（動かす）、抜き出す行と
 // 入ってくるジャンプと残すメモ（消す）を見せてから書く。書くのはコア（`move_scene`・`delete_stub`）。
 
 import { useEffect, useState } from "react";
@@ -38,7 +38,7 @@ function usePreview<T>(
     readonly value: T | null;
     readonly problem: string | null;
   }>({ key: null, value: null, problem: null });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 聞く中身は `key` で決まる
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 聞く内容は `key` で決まる
   useEffect(() => {
     let live = true;
     ask()
@@ -57,7 +57,7 @@ function usePreview<T>(
     : { value: null, problem: null };
 }
 
-/** シーンを動かす前の確かめ。 */
+/** シーンを動かす前の確認。 */
 export function MoveDialog({
   card,
   slot,
@@ -103,7 +103,7 @@ export function MoveDialog({
             type="button"
             className="btn btn-primary"
             disabled={!ready}
-            // 見せる中身が届いたら、Enter で動かせるように。
+            // 見せる内容が届いたら、Enter で動かせるように。
             ref={(el) => {
               if (el !== null && ready && document.activeElement !== el)
                 el.focus();
@@ -157,7 +157,7 @@ export function MoveDialog({
   );
 }
 
-/** スタブを消す前の確かめ（メモに残すのが既定）。 */
+/** スタブを消す前の確認（メモに残すのが既定）。 */
 export function DeleteDialog({
   card,
   onSubmit,

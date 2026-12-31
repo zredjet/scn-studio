@@ -28,12 +28,12 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 
 <header class="col" style="gap:4px">
 <h1 class="h1">重ね表示 v1</h1>
-<p class="t-2">窓の上に重ねるものは2種類だけ。<b>ポップオーバー</b>は暗くせず、外を押すと閉じる。<b>ダイアログ</b>は後ろを暗くし、Esc で閉じる。どちらも角 8・線 1・影なし。幅は 320／480／600／960 の4つ。</p>
+<p class="t-2">ウィンドウの上に重ねるものは2種類だけ。<b>ポップオーバー</b>は暗くせず、外を押すと閉じる。<b>ダイアログ</b>は後ろを暗くし、Esc で閉じる。どちらも角 8・線 1・影なし。幅は 320／480／600／960 の4つ。</p>
 </header>
 
 <section class="sheet-sec">
 <h2 class="h1">1. タイトルバーから開くもの</h2>
-<p class="lead">作品の出入りは作品名のメニューに、AIの接続の様子は AI の印のポップオーバーにまとめる。ほかの場所には出さない。</p>
+<p class="lead">作品の出入りは作品名のメニューに、AIの接続の様子は AI マークのポップオーバーにまとめる。ほかの場所には出さない。</p>
 <div class="ov2">
 <div>
 <div class="ovs pop">
@@ -67,14 +67,14 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 </div>
 </div>
 </div>
-<div class="cap"><span class="h-label">AIの様子</span><span class="spec">幅 320 · AI の印を押す · 接続の様子を言葉で出すのはここだけ · ほかの画面は鍵の印と押せない状態だけ</span></div>
+<div class="cap"><span class="h-label">AIの様子</span><span class="spec">幅 320 · AI マークを押す · 接続の様子を言葉で出すのはここだけ · ほかの画面は鍵のマークと押せない状態だけ</span></div>
 </div>
 </div>
 </section>
 
 <section class="sheet-sec">
 <h2 class="h1">2. 探して開く</h2>
-<p class="lead">⌘K は何でも探す。⌘P はシーンだけを探す。どちらも窓の上から 72px に出し、↑↓ で選び Enter で開く。</p>
+<p class="lead">⌘K は何でも探す。⌘P はシーンだけを探す。どちらもウィンドウの上から 72px に出し、↑↓ で選び Enter で開く。</p>
 <div class="ov2">
 <div>
 <div class="ovs dim" style="padding-top:28px;min-height:420px;align-items:flex-start">
@@ -111,13 +111,13 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <div class="row t-caption t-3" style="gap:12px;padding:8px 14px;border-top:1px solid var(--border-soft);background:var(--panel-bg-2)"><span>IDと名前の両方で探す · 入力が空なら最近開いた順</span><span class="grow"></span><span>⌘Enter 右に並べて開く</span></div>
 </div>
 </div>
-<div class="cap"><span class="h-label">シーンを開く（⌘P）</span><span class="spec">幅 600（⌘K と同じ部品）· 状態の印（形で区別）・ID・名前・ルート</span></div>
+<div class="cap"><span class="h-label">シーンを開く（⌘P）</span><span class="spec">幅 600（⌘K と同じ部品）· 状態のマーク（形で区別）・ID・名前・ルート</span></div>
 </div>
 </div>
 </section>
 
 <section class="sheet-sec">
-<h2 class="h1">3. 構造を変える・確かめる</h2>
+<h2 class="h1">3. 構造を変える・確認する</h2>
 <p class="lead">本文に書き込む操作は、書き込まれる行をダイアログの中で見せてから実行する。主のボタンは1つ、右下。消す・保存しないは左下に離す。</p>
 <div class="ov2">
 
@@ -199,7 +199,7 @@ route: 共通
 <span class="row t-small" style="gap:8px"><span class="save save-dirty" style="padding:0"><span class="dot"></span></span><span class="mono">story/chapter01.scn</span></span>
 <span class="row t-small" style="gap:8px"><span class="save save-dirty" style="padding:0"><span class="dot"></span></span><span class="mono">bible/entries/character/akari.md</span></span>
 </div>
-<span class="hint">自動保存を切っているときと、外の変更と食い違ったときだけ出る</span>
+<span class="hint">自動保存を切っているときと、外部の変更と食い違ったときだけ出る</span>
 </div>
 <div class="dialog-foot"><button class="btn btn-danger" type="button" style="margin-right:auto">保存しない</button><button class="btn" type="button">キャンセル</button><button class="btn btn-primary" type="button">保存する</button></div>
 </div>
@@ -212,12 +212,12 @@ route: 共通
 
 <section class="sheet-sec">
 <h2 class="h1">4. マージ</h2>
-<p class="lead">外のエディタやAIのブランチの変更が、アプリの中の変更と重なったときに出す。重ならない変更は黙って取り込み、重なった所だけを選ばせる。</p>
+<p class="lead">外部のエディタやAIのブランチの変更が、アプリの中の変更と重なったときに出す。競合しない変更は通知なしに取り込み、重なった箇所だけを選ばせる。</p>
 <div class="ovs dim">
 <div class="dialog" style="width:960px">
-<div class="dialog-head"><h3 class="h2" style="margin:0;flex:none">chapter01.scn が外で変わりました</h3><span class="tag tag-warn"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path></svg>重なり 2か所</span><span class="grow"></span><span class="t-small t-3">決めるまで自動保存を止めています</span></div>
+<div class="dialog-head"><h3 class="h2" style="margin:0;flex:none">chapter01.scn が外部で変わりました</h3><span class="tag tag-warn"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path></svg>競合 2か所</span><span class="grow"></span><span class="t-small t-3">決めるまで自動保存を止めています</span></div>
 <div class="dialog-body">
-<div class="row t-small t-2" style="gap:0"><span style="flex:1;padding-left:12px;font-weight:600">このアプリの変更</span><span style="flex:1;padding-left:12px;font-weight:600">外の変更（VS Code · 21:16）</span></div>
+<div class="row t-small t-2" style="gap:0"><span style="flex:1;padding-left:12px;font-weight:600">このアプリの変更</span><span style="flex:1;padding-left:12px;font-weight:600">外部の変更（VS Code · 21:16）</span></div>
 <div class="hk">
 <div class="pick"><span class="t-3">41  </span>@設定 灯.好感度 += <span class="chg">2</span></div>
 <div><span class="t-3">41  </span>@設定 灯.好感度 += <span class="chg">3</span></div>
@@ -228,9 +228,9 @@ route: 共通
 <div class="pick"><span class="t-3">58  </span>灯「やっと来た。<span class="chg">……</span>遅いよ」 ^k3f9</div>
 <div class="bar"><span class="t-3">s012 · ^k3f9 · 台詞が変わると再収録の候補になる</span><span class="grow"></span><label class="check"><input type="radio" name="h2">このアプリ</label><label class="check"><input type="radio" name="h2" checked>外</label><label class="check"><input type="radio" name="h2">両方を残して自分で直す</label></div>
 </div>
-<span class="row t-small t-2" style="gap:6px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"></path></svg>重ならない変更 5か所（外 3・このアプリ 2）はそのまま取り込みます</span>
+<span class="row t-small t-2" style="gap:6px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"></path></svg>競合しない変更 5か所（外部 3・このアプリ 2）はそのまま取り込みます</span>
 </div>
-<div class="dialog-foot"><button class="btn" type="button" style="margin-right:auto">外の内容で読み直す</button><button class="btn" type="button">あとで決める</button><button class="btn btn-primary" type="button">選んだ内容で保存</button></div>
+<div class="dialog-foot"><button class="btn" type="button" style="margin-right:auto">外部の内容で読み直す</button><button class="btn" type="button">あとで決める</button><button class="btn btn-primary" type="button">選んだ内容で保存</button></div>
 </div>
 </div>
 <div class="cap"><span class="h-label">マージ</span><span class="spec">幅 960 · 左右で並べ、選んだ側を藍の薄い面と言葉で示す · 赤と緑は使わない · 行IDで行を突き合わせる</span></div>

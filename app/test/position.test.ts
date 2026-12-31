@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PositionMap } from "../src/core/position.ts";
 
-/** 文字列の先頭から `prefix` の長さの位置が、両方の単位で一致することを確かめる。 */
+/** 文字列の先頭から `prefix` の長さの位置が、両方の単位で一致することを確認する。 */
 function check(text: string, prefix: string) {
   assert.ok(text.startsWith(prefix));
   const map = new PositionMap(text);

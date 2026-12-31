@@ -1,4 +1,4 @@
-/* デザイントークン（見本 v1。値の正は docs/ui/mockups/scn-ui.css の :root、説明は docs/ui/tokens.md）。
+/* デザイントークン（モック v1。値の正は docs/ui/mockups/scn-ui.css の :root、説明は docs/ui/tokens.md）。
    T5-08（D099）でライト（既定）に加えてセピア（紙色）・ダークを追加。 */
 :root {
   color-scheme: light;
@@ -104,14 +104,14 @@
 
   /* アプリだけの追加：プレビューの舞台（作品側の見た目の仮置き。T1-11、D050。地と操作は v1 の明るい面。T4-19） */
   --preview-stage: #0d0f12; /* 舞台の地（素材の無いとき） */
-  --preview-line: #3a414d; /* 舞台の上の選択肢と知らせの枠 */
-  --preview-text: #f3f4f6; /* 舞台の札の文字 */
-  --preview-text-soft: #c9d0d9; /* 送りの印、控えめな文字 */
-  --preview-tag-bg: rgba(21, 24, 29, 0.72); /* 舞台の札の地 */
+  --preview-line: #3a414d; /* 舞台の上の選択肢と通知の枠 */
+  --preview-text: #f3f4f6; /* 舞台のラベルの文字 */
+  --preview-text-soft: #c9d0d9; /* 送りのマーク、控えめな文字 */
+  --preview-tag-bg: rgba(21, 24, 29, 0.72); /* 舞台のラベルの地 */
   --preview-window-bg: rgba(18, 21, 27, 0.88); /* メッセージウィンドウ */
   --preview-silhouette: #3b3f4a; /* 仮素材の人影 */
-  --preview-provisional-line: #f2b04b; /* 仮素材の札の点線 */
-  --preview-provisional-text: #f7cb7e; /* 仮素材の札の文字 */
+  --preview-provisional-line: #f2b04b; /* 仮素材のラベルの点線 */
+  --preview-provisional-text: #f7cb7e; /* 仮素材のラベルの文字 */
   --preview-sync-check: #7f8cf0; /* 舞台の上の選択肢に重ねたときの枠 */
 
   /* 俯瞰ダッシュボード・グラフ用（T5-13・T5-14、D100） */

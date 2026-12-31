@@ -13,7 +13,7 @@ fn sample(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// 書き出しを、人が読める1つの文字列にする（写すファイルは、作品フォルダから数えたパス）。
+/// 書き出しを、人が読める1つの文字列にする（コピーするファイルは、作品フォルダからの相対パス）。
 fn dump(root: &Path, export: &RenpyExport, problems: &[String]) -> String {
     let root = fs::canonicalize(root).unwrap();
     let mut out = String::new();
@@ -158,7 +158,7 @@ fn inline_markup() {
     assert!(defs.contains("default flag_名前 = \"湊\"\n"));
 }
 
-/// 制御：選択肢（条件、問いかけ文の一時変数は `menu` の前、空の中身は `pass`）、`@if`、呼び出し、
+/// 制御：選択肢（条件、問いかけ文の一時変数は `menu` の前、空の内容は `pass`）、`@if`、呼び出し、
 /// 行き止まり、存在しないシーン、`@raw`、知らないディレクティブ、宣言の無い変数、永続の変数、ラベルの名前。
 #[test]
 fn control_flow() {
@@ -219,7 +219,7 @@ fn control_flow() {
     crate::assert_debug_snapshot!("control_flow_warnings", export.warnings);
 }
 
-/// プロファイルの値の誤りは読み飛ばし、何を読み飛ばしたかを返す（書き出しは止めない）。知らないキーは黙って
+/// プロファイルの値の誤りは読み飛ばし、何を読み飛ばしたかを返す（書き出しは止めない）。知らないキーは通知なしに
 /// 読み飛ばす（作品フォルダの規約）。
 #[test]
 fn profile_problems() {
@@ -279,8 +279,8 @@ fn profile_problems() {
     );
 }
 
-/// 素材：カタログのファイルを `game/scn/` に写して使う。ファイルの無い素材は仮素材（画像）か鳴らさない（音）。
-/// ボイスとフォントも、ファイルがあれば写す。
+/// 素材：カタログのファイルを `game/scn/` にコピーして使う。ファイルの無い素材は仮素材（画像）か鳴らさない（音）。
+/// ボイスとフォントも、ファイルがあればコピーする。
 #[test]
 fn assets_and_write() {
     let t = Temp::new("assets");

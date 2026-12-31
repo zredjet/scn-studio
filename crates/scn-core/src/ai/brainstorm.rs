@@ -9,7 +9,7 @@ use super::repair::ParseKind;
 use super::run::parse_json_items_report;
 use super::task::AiTask;
 
-/// 1回に頼める候補の数の上限。
+/// 1回に依頼できる候補の数の上限。
 pub const MAX_IDEA_CANDIDATES: u32 = 10;
 /// 候補の数を書かなかったときの数。
 pub const DEFAULT_IDEA_CANDIDATES: u32 = 5;
@@ -39,7 +39,7 @@ impl IdeaCandidate {
     }
 }
 
-/// ネタ出しの頼み（アプリが実行のたびに渡す）。
+/// ネタ出しの依頼（アプリが実行のたびに渡す）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IdeaRequest {
     /// 方向性（どんなアイデアが欲しいか）。
@@ -48,14 +48,14 @@ pub struct IdeaRequest {
     /// 候補の数（1〜[`MAX_IDEA_CANDIDATES`]。0 や書かなければ [`DEFAULT_IDEA_CANDIDATES`]）。
     #[serde(default)]
     pub count: u32,
-    /// 対象のルート（プロット表示から頼むとき。そのルートの筋に入るネタを頼み、文脈のあらすじもそのルートの
+    /// 対象のルート（プロット表示から依頼するとき。そのルートの筋に入るネタを依頼し、文脈のあらすじもそのルートの
     /// ものにする。T4-38）。
     #[serde(default)]
     pub route: Option<String>,
 }
 
 impl IdeaRequest {
-    /// 頼む数（1〜上限に収める）。
+    /// 依頼する数（1〜上限に収める）。
     pub fn count(&self) -> u32 {
         match self.count {
             0 => DEFAULT_IDEA_CANDIDATES,

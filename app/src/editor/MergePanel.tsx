@@ -1,7 +1,7 @@
-// マージの画面（T2-7、D058。見本 12-overlays.html の 4、T4-20）：保存していない変更があるのに外で変わったファイルを、
-// 元・自分・外の3方向でマージする。重なった所ごとに、左（このアプリ）と右（外）を並べ、「このアプリ」「外」
-// 「両方（外の行はコメントにして残す）」を選ぶ。選んだ側は藍の薄い面と言葉で示す（赤と緑は使わない）。重ならない
-// 部分は、重なりの前後の数行だけを見せる。マージそのものと選んだ結果の組み立てはコアが行う。結果は保存していない
+// マージの画面（T2-7、D058。モック 12-overlays.html の 4、T4-20）：保存していない変更があるのに外部で変わったファイルを、
+// 元・自分・外部の3方向でマージする。重なった箇所ごとに、左（このアプリ）と右（外部）を並べ、「このアプリ」「外」
+// 「両方（外部の行はコメントにして残す）」を選ぶ。選んだ側は藍の薄い面と言葉で示す（赤と緑は使わない）。重ならない
+// 部分は、競合の前後の数行だけを見せる。マージそのものと選んだ結果の組み立てはコアが行う。結果は保存していない
 // 変更として開く（保存すると行IDを付けて書く）。
 
 import { useState } from "react";
@@ -10,13 +10,13 @@ import { Icon } from "../shell/icons.tsx";
 import { Dialog } from "../shell/Overlay.tsx";
 import { contextOf, defaultChoices, linesOf, picked } from "./merge.ts";
 
-/** ぶつかりの前後に見せる行の数。 */
+/** 競合の前後に見せる行の数。 */
 const CONTEXT_LINES = 2;
 
 const CHOICES: readonly { value: MergeChoice; label: string }[] = [
   { value: "mine", label: "このアプリ" },
   { value: "theirs", label: "外" },
-  { value: "both", label: "両方を残す（外の行はコメントに）" },
+  { value: "both", label: "両方を残す（外部の行はコメントに）" },
 ];
 
 interface Props {
@@ -55,7 +55,7 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
     <Dialog
       width={960}
       label={`${file} のマージ`}
-      title={`${file.replace(/^story\//, "")} が外で変わりました`}
+      title={`${file.replace(/^story\//, "")} が外部で変わりました`}
       // Esc は「あとで決める」と同じ（T4-14、U12）。
       onClose={onCancel}
       closable={false}
@@ -63,10 +63,10 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
         view.conflicts > 0 ? (
           <span className="tag tag-warn">
             <Icon name="warning" size={11} stroke={2} />
-            重なり {view.conflicts}か所
+            競合 {view.conflicts}か所
           </span>
         ) : (
-          <span className="tag">重なりなし</span>
+          <span className="tag">競合なし</span>
         )
       }
       foot={
@@ -90,7 +90,7 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
     >
       <div className="merge-columns t-small t-2">
         <span>このアプリの変更</span>
-        <span>外の変更</span>
+        <span>外部の変更</span>
       </div>
       {view.hunks.map((hunk, index) => {
         if (hunk.kind === "merged") {
@@ -123,7 +123,7 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
             // biome-ignore lint/suspicious/noArrayIndexKey: マージの結果は並べ替えない
             key={index}
             className="merge-hunk"
-            aria-label={`重なり ${at + 1}`}
+            aria-label={`競合 ${at + 1}`}
           >
             <div className="merge-sides">
               <Lines
@@ -144,7 +144,7 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
               />
             </div>
             <div className="merge-bar">
-              <span className="t-caption t-3">重なり {at + 1}</span>
+              <span className="t-caption t-3">競合 {at + 1}</span>
               <span className="grow" />
               {CHOICES.map((c) => (
                 <label key={c.value} className="check">
@@ -167,8 +167,8 @@ export function MergePanel({ file, view, onApply, onCancel }: Props) {
         );
       })}
       <span className="hint">
-        重ならない変更は、そのまま取り込みます。取り込んだ結果は保存していない変更として開き、保存すると書きます。行IDは変えません。@raw
-        のブロックの中の重なりは、両方を残すと印のコメントが生コードになるので、どちらかを選んでください。
+        競合しない変更は、そのまま取り込みます。取り込んだ結果は保存していない変更として開き、保存すると書きます。行IDは変えません。@raw
+        のブロックの中の競合は、両方を残すとマーカーのコメントが生コードになるので、どちらかを選んでください。
       </span>
     </Dialog>
   );

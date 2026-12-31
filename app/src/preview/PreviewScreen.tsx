@@ -1,10 +1,10 @@
-// プレビューの画面（docs/ui/mockups/06-preview.html、T1-11、D050）：舞台、操作の行、情報の行、デバッグの欄。
+// プレビューの画面（docs/ui/mockups/06-preview.html、T1-11、D050）：舞台、操作の行、情報の行、デバッグパネル。
 // ランタイム（runtime.ts）で IR を解釈し、止まるたびに画面を描き直す。
 //
 // - 「戻る」のために、止まるたびの状態を残す。
 // - 本文が変わってプレビューのデータを取り直したら、新しい本文の同じ行IDの行から続ける（T2-4）。行IDが無い
-//   （消した、行IDの無い止まり）ときは、知らせて、このシーンの頭から続けるか最初からかを選ばせる。
-// - 再生の頼み（エディタの「ここから再生」、デバッグの「最短経路で開始」）は、コアの最短経路の選択肢を選んで
+//   （消した、行IDの無い停止位置）ときは、通知して、このシーンの頭から続けるか最初からかを選ばせる。
+// - 再生の依頼（エディタの「ここから再生」、デバッグの「最短経路で開始」）は、コアの最短経路の選択肢を選んで
 //   ランタイムを速送りし、その行から始める（変数と舞台がそろう。D055）。
 // - メインウィンドウの画面にも、別ウィンドウ（`PreviewWindow.tsx`）にも出す。縦書きは T2-5。
 
@@ -75,13 +75,13 @@ interface Props {
   readonly assetUrl: (path: string) => string;
   /** 本文の画面へ移り、その行にカーソルを置く。 */
   readonly onShowInEditor: (line: PreviewLine) => void;
-  /** 今の行（「エディタと同期」が入っていれば、エディタに印を付ける。null で消す）。 */
+  /** 今の行（「エディタと同期」が入っていれば、エディタにマークを付ける。null で消す）。 */
   readonly onLine: (line: PreviewLine | null) => void;
   /** エディタへ戻る（本文の画面）。別ウィンドウでは、ウィンドウを閉じる。 */
   readonly onClose: () => void;
   /** 閉じるボタンの名前。 */
   readonly closeLabel?: string;
-  /** 再生の頼み（`seq` が変わったら従う）。 */
+  /** 再生の依頼（`seq` が変わったら従う）。 */
   readonly request?: PreviewRequest | null;
   /** 別ウィンドウで開く（メインウィンドウの画面だけ）。 */
   readonly onOpenWindow?: (() => void) | null;
@@ -89,7 +89,7 @@ interface Props {
 
 /** 「戻る」で戻れる数。 */
 const HISTORY_LIMIT = 200;
-/** 効果音の札を出しておく時間。 */
+/** 効果音のラベルを出しておく時間。 */
 const SE_LABEL_MS = 1500;
 /** フェードの長さ（CSS と合わせる）。 */
 const FADE_MS = 500;
@@ -124,7 +124,7 @@ function declared(data: PreviewData) {
   }));
 }
 
-/** 音量とミュートを当てる。 */
+/** 音量とミュートを適用する。 */
 function applySound(audio: HTMLAudioElement, prefs: SoundPrefs): void {
   audio.volume = effectiveVolume(prefs);
   audio.muted = prefs.muted;
@@ -132,7 +132,7 @@ function applySound(audio: HTMLAudioElement, prefs: SoundPrefs): void {
 
 /**
  * 効果音を1回鳴らす（ミュートなら鳴らさない）。鳴っている間は `playing` に入れておき、音量とミュートを変えたら
- * 当てる（長めの効果音も、ミュートで止める）。
+ * 適用する（長めの効果音も、ミュートで止める）。
  */
 function playOnce(
   url: string,
@@ -174,24 +174,24 @@ export function PreviewScreen({
   const [advanceSeq, setAdvanceSeq] = useState(0);
   const [seLabel, setSeLabel] = useState<string | null>(null);
   const [fades, setFades] = useState<ReadonlySet<string>>(new Set());
-  /** 再生の頼みや、本文が変わって続けたことの知らせ。 */
+  /** 再生の依頼や、本文が変わって続けたことの通知。 */
   const [notice, setNotice] = useState<string | null>(null);
   /** 表示：ADV（舞台とメッセージウィンドウ）か、縦書き（通読。T2-5）。 */
   const [view, setView] = useState<"adv" | "vertical">("adv");
-  /** 従った再生の頼み。 */
+  /** 従った再生の依頼。 */
   const applied = useRef<number | null>(null);
-  /** 再生の頼みの最短経路を待っている。 */
+  /** 再生の依頼の最短経路を待っている。 */
   const waiting = useRef(false);
   const bgm = useRef<HTMLAudioElement | null>(null);
   /** 鳴っている収録済みボイス（T5-15）。次の台詞やミュートで即座に止める。 */
   const voice = useRef<HTMLAudioElement | null>(null);
-  // 音量とミュート（BGM と効果音に共通。T3-1、H5）。鳴らしている BGM には、変えたときに当てる（鳴らし直さない）。
+  // 音量とミュート（BGM と効果音に共通。T3-1、H5）。鳴らしている BGM には、変えたときに適用する（鳴らし直さない）。
   const [sound, setSound] = useState<SoundPrefs>(loadSoundPrefs);
   const soundRef = useRef(sound);
   soundRef.current = sound;
   /** 鳴っている効果音。 */
   const effects = useRef(new Set<HTMLAudioElement>());
-  /** 音量とミュートを変える（人が操作したときだけ、この端末に覚える）。 */
+  /** 音量とミュートを変える（人が操作したときだけ、この端末に保存する）。 */
   const changeSound = useCallback((next: SoundPrefs) => {
     setSound(next);
     saveSoundPrefs(next);
@@ -223,7 +223,7 @@ export function PreviewScreen({
     [includeAi, push],
   );
 
-  /** 最短経路で、ある行から始める。始められなければ知らせ、まだ動いていなければ最初から始める。 */
+  /** 最短経路で、ある行から始める。始められなければ通知、まだ動いていなければ最初から始める。 */
   const startRoute = useCallback(
     (d: PreviewData, route: Route | null, message: string | null) => {
       const fallback = (why: string) => {
@@ -265,14 +265,14 @@ export function PreviewScreen({
     [running, restart, history, includeAi, push],
   );
 
-  // 初めてデータが届いたら始める（再生の頼みがあれば、それに従う）。
+  // 初めてデータが届いたら始める（再生の依頼があれば、それに従う）。
   useEffect(() => {
     if (data === null || running !== null) return;
     if (request !== null && applied.current !== request.seq) return;
     restart(data, null);
   }, [data, running, restart, request]);
 
-  // 本文が変わったか：取り直したデータの中身を、動かしているデータと比べる（同じ中身なら知らせない）。
+  // 本文が変わったか：取り直したデータの内容を、動かしているデータと比べる（同じ内容なら通知しない）。
   const stale = useMemo(
     () =>
       data !== null &&
@@ -284,7 +284,7 @@ export function PreviewScreen({
 
   // 本文が変わったら、新しい本文の同じ行IDの行から続ける（変数と舞台は今のまま）。
   useEffect(() => {
-    // 再生の頼みを待っている間は続けない（頼みが、新しい本文で始め直す）。
+    // 再生の依頼を待っている間は続けない（依頼が、新しい本文で始め直す）。
     if (!stale || data === null || running === null || waiting.current) return;
     if (request !== null && applied.current !== request.seq) return;
     const current = history[history.length - 1];
@@ -343,13 +343,13 @@ export function PreviewScreen({
     [persistentNow, startRoute],
   );
 
-  // 再生の頼みに従う（本文が変わったときの続きより後に書く。同じ描き直しで両方が動いたら、頼みが勝つ）。
+  // 再生の依頼に従う（本文が変わったときの続きより後に書く。同じ描き直しで両方が動いたら、依頼が優先される）。
   useEffect(() => {
     if (data === null || request === null || applied.current === request.seq) {
       return;
     }
     applied.current = request.seq;
-    // 縦書きで読んでいても、再生の頼みは ADV で見せる。
+    // 縦書きで読んでいても、再生の依頼は ADV で見せる。
     setView("adv");
     if (request.kind === "start") {
       setNotice(null);
@@ -359,7 +359,7 @@ export function PreviewScreen({
     routeAndStart(data, request);
   }, [data, request, restart, routeAndStart, history]);
 
-  // 縦書きビューの「プレビューで選んだ道」と、永続の変数の今の値。
+  // 縦書きビューの「プレビューで選んだ経路」と、永続の変数の今の値。
   const current = history[history.length - 1] ?? null;
   const readingSteps = useMemo(
     () =>
@@ -399,15 +399,15 @@ export function PreviewScreen({
     return () => clearTimeout(timer);
   }, [state, running, assetUrl]);
 
-  // 効果音の札を消す。
+  // 効果音のラベルを消す。
   useEffect(() => {
     if (seLabel === null) return;
     const timer = setTimeout(() => setSeLabel(null), SE_LABEL_MS);
     return () => clearTimeout(timer);
   }, [seLabel]);
 
-  // BGM。ファイルがあれば鳴らし、無ければ無音。縦書きで読んでいる間は止める（縦書きの帯には音の操作を置かない。
-  // 見本 06b。ADV に戻ると鳴らし直す。T4-19）。
+  // BGM。ファイルがあれば鳴らし、無ければ無音。縦書きで読んでいる間は止める（縦書きのヘッダーバーには音の操作を置かない。
+  // モック 06b。ADV に戻ると鳴らし直す。T4-19）。
   const bgmName = state?.stage.bgm ?? null;
   useEffect(() => {
     bgm.current?.pause();
@@ -460,8 +460,8 @@ export function PreviewScreen({
     };
   }, [voiceKey, stopSeq, running, assetUrl, view, skipping]);
 
-  // 音量とミュートを変えたら、鳴らしている BGM・効果音・ボイスに当てる（鳴らし直さない）。別ウィンドウのプレビューとは
-  // 合わせない（ウィンドウどうしは Tauri のイベントでだけつなぐ。D055）。開いたときに、覚えた値を読む。
+  // 音量とミュートを変えたら、鳴らしている BGM・効果音・ボイスに適用する（鳴らし直さない）。別ウィンドウのプレビューとは
+  // 合わせない（ウィンドウどうしは Tauri のイベントでだけつなぐ。D055）。開いたときに、保存した値を読む。
   useEffect(() => {
     if (bgm.current !== null) applySound(bgm.current, sound);
     if (voice.current !== null) {
@@ -493,7 +493,7 @@ export function PreviewScreen({
     };
   }, []);
 
-  // エディタと同期：今の行を知らせる。
+  // エディタと同期：今の行を通知する。
   const scene =
     state === null || prog === null ? undefined : currentScene(prog, state);
   const location = state === null ? null : stopLocation(state);
@@ -509,7 +509,7 @@ export function PreviewScreen({
     void lineKey;
     onLine(sync ? lineRef.current : null);
   }, [lineKey, sync, onLine]);
-  // 画面を離れても印は残す（本文へ戻ったときに、最後に見ていた行が分かるように）。
+  // 画面を離れてもマークは残す（本文へ戻ったときに、最後に見ていた行が分かるように）。
 
   /** 次へ。 */
   const advance = useCallback(() => {
@@ -590,7 +590,7 @@ export function PreviewScreen({
       warnings: split.overflowed
         ? [
             ...built.warnings,
-            "この行はメッセージウィンドウからはみ出すので、ページを分けて見せています（W203）",
+            "この行はメッセージウィンドウからはみ出すので、ページを分けて表示しています（W203）",
           ]
         : built.warnings,
     };
@@ -628,7 +628,7 @@ export function PreviewScreen({
         ? null
         : displayName;
 
-  // 今の行のページ（止まりが変わったときだけ作る。描き直しのたびに作ると、文字の出方がやり直しになる）。
+  // 今の行のページ（停止位置が変わったときだけ作る。描き直しのたびに作ると、文字の出方がやり直しになる）。
   const pages = message?.pages ?? null;
   let speakerName: string | null = null;
   let brackets: { open: string; close: string } | null = null;
@@ -702,7 +702,7 @@ export function PreviewScreen({
     .join(" · ");
 
   /**
-   * 作業領域の見出しの帯と知らせ（見本 06・06b。ADV と縦書きで、表示の切り替え・AI下書き・別ウィンドウ・閉じるを
+   * 作業領域のヘッダーバーと通知（モック 06・06b。ADV と縦書きで、表示の切り替え・AI下書き・別ウィンドウ・閉じるを
    * 同じ場所に置き、表示ごとの操作は `controls` に入れる。T4-19）。
    */
   const head = (controls: ReactNode) => (
@@ -721,7 +721,7 @@ export function PreviewScreen({
             type="button"
             aria-pressed={view === "vertical"}
             onClick={() => {
-              // 縦書きで読んでいる間に、ADV のオート・スキップで道が伸びないように止める。
+              // 縦書きで読んでいる間に、ADV のオート・スキップで経路が伸びないように止める。
               setMode("normal");
               setView("vertical");
             }}
@@ -759,7 +759,7 @@ export function PreviewScreen({
               className="btn btn-icon"
               aria-pressed={sound.muted}
               aria-label={sound.muted ? "音を出す" : "音を消す"}
-              title="BGM と効果音を消す（全体。この端末に覚える）"
+              title="BGM と効果音を消す（全体。この端末に保存する）"
               onClick={() => changeSound({ ...sound, muted: !sound.muted })}
             >
               <Icon name={sound.muted ? "muted" : "volume"} size={16} />

@@ -946,7 +946,7 @@ struct RoutePick {
     event_end: usize,
 }
 
-/// エンディング代表経路の候補（選択肢の数が最小の道を優先）。
+/// エンディング代表経路の候補（選択肢の数が最小の経路を優先）。
 #[derive(Debug, Clone, Copy)]
 struct EndingPick {
     depth: usize,
@@ -968,7 +968,7 @@ struct Exploration<'a> {
 }
 
 impl<'a> Exploration<'a> {
-    /// 仕込みを通らずに回収へ着ける道（`playthrough::Explorer::bypass` と同じ規則）。
+    /// 仕込みを通らずに回収へ着ける経路（`playthrough::Explorer::bypass` と同じ規則）。
     fn bypass(&self, setups: &BTreeSet<&str>, payoffs: &BTreeSet<&str>) -> Option<Vec<String>> {
         let root = self.starts.first().and_then(|s| s.root)?;
         let mut visited_states = BTreeSet::new();
@@ -1373,7 +1373,7 @@ fn explore_paths<'a>(
                             None => {
                                 if states.len() >= MAX_STATES {
                                     limit = Some(format!(
-                                        "分かれ道が多すぎるため、{MAX_STATES} 状態で探索を打ち切りました"
+                                        "経路の分岐が多すぎるため、{MAX_STATES} 状態で探索を打ち切りました"
                                     ));
                                     break;
                                 }

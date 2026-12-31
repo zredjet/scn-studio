@@ -1,8 +1,8 @@
-// タイトルバー（docs/ui/decisions-v1.md の U02・U03・U06、T4-17。見本 00-components.html の 1、12-overlays.html の 1）。
+// タイトルバー（docs/ui/decisions-v1.md の U02・U03・U06、T4-17。モック 00-components.html の 1、12-overlays.html の 1）。
 // 自前で描く（D086）：macOS は重ねるタイトルバーで信号機のボタンを残し、左に 72px を空ける。Windows は枠を消し、
-// しまう・最大化・閉じるのボタンを右端に置く。空いた所を押して窓を動かす（data-tauri-drag-region）。
+// しまう・最大化・閉じるのボタンを右端に置く。空いた領域を押してウィンドウを動かす（data-tauri-drag-region）。
 // 左：作品メニュー（最近開いた作品・開く・新しく作る・フォルダを表示・この作品の設定）とブランチ／中央：検索と
-// コマンド（⌘K）／右：AI の様子（接続先を名前ごとに印の形で並べ、押すと詳しい様子）・再生（分割）・右の欄の開け閉め。
+// コマンド（⌘K）／右：AI の様子（接続先を名前ごとにマークの形で並べ、押すと詳しい様子）・再生（分割）・右パネルの開け閉め。
 
 import { type RefObject, useRef, useState } from "react";
 import {
@@ -16,7 +16,7 @@ import { Icon } from "./icons.tsx";
 import { IS_MAC, keyLabel } from "./palette.ts";
 import { useOutsideClose, useOverlay } from "./useOverlay.ts";
 
-/** 作品メニューに出す最近開いた作品の数（見本どおり）。 */
+/** 作品メニューに出す最近開いた作品の数（モックどおり）。 */
 const RECENT_SHOWN = 5;
 
 interface Props {
@@ -51,7 +51,7 @@ interface Props {
       readonly run: () => void;
     } | null;
   } | null;
-  /** 右の欄の開け閉め（右の欄の無い画面では押せない）。 */
+  /** 右パネルの開け閉め（右パネルの無い画面では押せない）。 */
   readonly panel: {
     readonly shown: boolean;
     readonly available: boolean;
@@ -224,13 +224,13 @@ export function TitleBar(props: Props) {
           <button
             type="button"
             className="tb-btn tb-icon tb-panel-toggle"
-            aria-label="右の欄"
+            aria-label="右パネル"
             aria-pressed={panel.shown}
             disabled={!panel.available}
             title={
               panel.available
-                ? `右の欄を開け閉め（${keyLabel("Alt-Mod-B", IS_MAC)}）`
-                : "この画面には右の欄がありません"
+                ? `右パネルを開け閉め（${keyLabel("Alt-Mod-B", IS_MAC)}）`
+                : "この画面には右パネルがありません"
             }
             onClick={panel.onToggle}
           >
@@ -539,7 +539,7 @@ function PlayMenu({
   );
 }
 
-/** Windows の窓の操作（枠を消したので自前で置く。D086）。 */
+/** Windows のウィンドウの操作（枠を消したので自前で置く。D086）。 */
 function WindowControls() {
   return (
     <div className="tb-win">

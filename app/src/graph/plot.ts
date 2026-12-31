@@ -1,11 +1,11 @@
-// プロット表示の組み立て（T4-34、D092）：ルートごとの列に、シーンのカードを章の帯ごとに時間の順に並べる。
+// プロット表示の組み立て（T4-34、D092）：ルートごとの列に、シーンのカードを章のレーンごとに時間の順に並べる。
 // React と DOM に依存させない（テストする）。
 //
 // - 列はルート（メタ情報の `route`）。開始シーンのルートの列を「共通」として先頭に置き、ほかは本文に初めて
 //   現れた順（コアの通読 `route::reading_choices` と同じ考え）。`route` の無いシーンは1列にまとめ、開始シーンに
 //   `route` が無ければ「共通」、あれば「ルート未設定」と呼ぶ（フロー図と同じ）。
-// - 行は章（ファイル）ごとの帯。帯の中で、列ごとにファイルの中の順に詰める（R227）。
-// - 溝（スタブを書く位置）：セルの先頭は先頭のカードの直前、カードの後ろはそのカードの直後、空のセルは章の
+// - 行は章（ファイル）ごとのレーン。レーンの中で、列ごとにファイルの中の順に詰める（R227）。
+// - 挿入位置（スタブを書く位置）：セルの先頭は先頭のカードの直前、カードの後ろはそのカードの直後、空のセルは章の
 //   末尾。新しいスタブのルートは列の値（R230）。
 
 import { plotRequestRoute, type RunResult } from "../ai/model.ts";
@@ -61,7 +61,7 @@ export interface PlotCard {
   readonly start: boolean;
 }
 
-/** 溝（スタブを書く位置）。 */
+/** 挿入位置（スタブを書く位置）。 */
 export interface PlotSlot {
   readonly key: string;
   readonly file: string;
@@ -80,7 +80,7 @@ export interface PlotGhost {
   readonly slot: PlotSlot;
 }
 
-/** 帯と列の交わり。`slots` は `cards` の前後（`slots[i]` が `cards[i]` の前、最後が末尾）。空のセルは章の末尾だけ。 */
+/** レーンと列の交わり。`slots` は `cards` の前後（`slots[i]` が `cards[i]` の前、最後が末尾）。空のセルは章の末尾だけ。 */
 export interface PlotCell {
   readonly column: string;
   readonly cards: readonly PlotCard[];
@@ -88,7 +88,7 @@ export interface PlotCell {
   readonly ghosts: readonly PlotGhost[];
 }
 
-/** 章の帯。 */
+/** 章のレーン。 */
 export interface PlotBand {
   readonly file: string;
   readonly title: string;
@@ -244,7 +244,7 @@ export function buildPlot(summary: Summary, options: PlotOptions): Plot {
   return { columns, bands };
 }
 
-/** 溝の書く位置の文（スタブを足す欄の見出しと、溝の title）。 */
+/** 挿入位置の書く位置の文（スタブを足す欄の見出しと、挿入位置の title）。 */
 export function slotText(slot: PlotSlot | undefined): string {
   if (slot === undefined) return "";
   switch (slot.place.kind) {
@@ -258,8 +258,8 @@ export function slotText(slot: PlotSlot | undefined): string {
 }
 
 /**
- * カードの題名と要約の値を確かめる（コアの `flowedit::meta_value` と同じ規則。前後の半角空白とタブを除き、
- * 全角空白は値の一部）。題名は空と改行を断る。要約は空（行を消す）を許し、改行・リスト（`[…]`）・`---` を断る。
+ * カードの題名と要約の値を確認する（コアの `flowedit::meta_value` と同じ規則。前後の半角空白とタブを除き、
+ * 全角空白は値の一部）。題名は空と改行を拒否する。要約は空（行を消す）を許し、改行・リスト（`[…]`）・`---` を拒否する。
  * 書けるなら null。
  */
 export function cardValueProblem(
@@ -279,8 +279,8 @@ export function cardValueProblem(
 }
 
 /**
- * となりの溝（Alt+↑↓。T4-35）：セルの中では、前（上）なら1つ前のカードの直前、後（下）なら1つ後のカードの直後。
- * セルの端では、前後の章の帯の同じ列（前なら末尾、後なら先頭）。無ければ null。
+ * となりの挿入位置（Alt+↑↓。T4-35）：セルの中では、前（上）なら1つ前のカードの直前、後（下）なら1つ後のカードの直後。
+ * セルの端では、前後の章のレーンの同じ列（前なら末尾、後なら先頭）。無ければ null。
  */
 export function neighborSlot(
   plot: Plot,
@@ -308,7 +308,7 @@ export function neighborSlot(
   return null;
 }
 
-/** 動かす先の溝で、ルートの行を直すか（列が変われば直す。`route` の無い列へは消す）。 */
+/** 動かす先の挿入位置で、ルートの行を直すか（列が変われば直す。`route` の無い列へは消す）。 */
 export function routeChangeFor(
   card: PlotCard,
   slot: PlotSlot,
@@ -327,7 +327,7 @@ export interface UndoEntry {
   readonly priorFieldProvenance?: readonly PriorFieldProvenance[];
 }
 
-/** 取り消しを積む（上限を超えたら古いものから捨てる。書き換えていなければ積まない）。 */
+/** 取り消し履歴に追加する（上限を超えたら古いものから捨てる。書き換えていなければ積まない）。 */
 export function pushUndo(
   stack: readonly UndoEntry[],
   entry: UndoEntry,
@@ -352,8 +352,8 @@ export function unplacedIdeas(
 }
 
 /**
- * あらすじの AI の結果のうち、その列（ルート）に頼んだもの（T4-37）。実行中は見せない（前の回の結果を新しく頼んだ
- * 列に出さない）。頼んだルートの分からない結果（AI実行の画面など）は見せない。
+ * あらすじの AI の結果のうち、その列（ルート）に依頼したもの（T4-37）。実行中は見せない（前の回の結果を新しく依頼した
+ * 列に出さない）。依頼したルートの分からない結果（AI実行の画面など）は見せない。
  */
 export function plotResultOf(
   result: RunResult | undefined,
@@ -368,7 +368,7 @@ export function plotResultOf(
     : undefined;
 }
 
-/** 骨格の候補のうち、その列（ルート）に頼んで書かずに持ったもの（T4-37。ルートの無い列には無い）。 */
+/** 骨格の候補のうち、その列（ルート）に依頼して書かずに持ったもの（T4-37。ルートの無い列には無い）。 */
 export function skeletonResultOf(
   result: RunResult | undefined,
   running: boolean,
@@ -381,14 +381,14 @@ export function skeletonResultOf(
     : undefined;
 }
 
-/** 箱の案を出す位置の文。 */
+/** カード案を出す位置の文。 */
 export function plotAtText(at: PlotAt): string {
   switch (at.kind) {
     case "replace":
       return `${at.scene} の差し替え`;
     case "before":
-      return `${at.scene} の前に入る箱`;
+      return `${at.scene} の前に入るカード`;
     case "after":
-      return `${at.scene} の後ろに入る箱`;
+      return `${at.scene} の後ろに入るカード`;
   }
 }

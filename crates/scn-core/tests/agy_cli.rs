@@ -1,4 +1,4 @@
-//! Antigravity（AGY CLI）で呼ぶ（D094）：模擬の CLI で確かめる。実際の CLI もログインも使わない。
+//! Antigravity（AGY CLI）で呼ぶ（D094）：模擬の CLI で確認する。実際の CLI もログインも使わない。
 //!
 //! このテストの実行ファイルを `agy` という名前でつなぎ、その名前で起動されたときは模擬の CLI として動く
 //! （`harness = false`。Windows と macOS で同じに動く）。
@@ -541,7 +541,7 @@ fn list_models_and_errors(cli: &Path) {
     let dir = cli.parent().unwrap();
     fs::write(dir.join("models_mode.txt"), "ok").unwrap();
     let names = ai::list_models(&connection(cli), None, &normal()).unwrap();
-    // ANSI カラーを除去し、診断行・見出し・`-` 始まりの不正行を弾いて、タブ区切りの正規モデル ID だけを返す。
+    // ANSI カラーを除去し、診断行・見出し・`-` 始まりの不正行を除外して、タブ区切りの正規モデル ID だけを返す。
     assert_eq!(names, ["gemini-4-hydrogen-low", "gemini-4-neon-high"]);
 
     fs::write(dir.join("models_mode.txt"), "auth").unwrap();

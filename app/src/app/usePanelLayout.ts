@@ -1,4 +1,4 @@
-// 窓幅の監視と右パネルの開閉・ドロワー・幅リサイズ・AI フォーカス管理（T4-17・U06・T5-03・D097）。
+// ウィンドウ幅の監視と右パネルの開閉・ドロワー・幅リサイズ・AI フォーカス管理（T4-17・U06・T5-03・D097）。
 
 import {
   type RefObject,
@@ -43,7 +43,7 @@ const OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="search"], .cm-tooltip-autocomplete';
 
 /**
- * 現在表示中のオーバーレイ（モーダル・メニュー・検索バー・補完窓）が開いているか。
+ * 現在表示中のオーバーレイ（モーダル・メニュー・検索バー・補完ウィンドウ）が開いているか。
  * KeepAlive で隠れている非アクティブ画面内の要素（`[hidden]` 配下）は除外する。
  */
 export function hasVisibleOverlay(overlayOpen: boolean): boolean {
@@ -80,7 +80,7 @@ export function usePanelLayout({
   onOpenAiWindow,
   aiWindowOpen = false,
 }: UsePanelLayoutOptions) {
-  /** 右の欄の開け閉め（画面ごとに覚える）・狭い窓のドロワー・AI フォーカス。 */
+  /** 右パネルの開け閉め（画面ごとに覚える）・狭いウィンドウのドロワー・AI フォーカス。 */
   const [panels, setPanels] = useState<PanelState>(() => ({
     closed: loadClosedPanels(),
     drawer: false,
@@ -96,7 +96,7 @@ export function usePanelLayout({
   /** ドラッグ開始時の AI フォーカス状態（ドラッグ中にモードが変わったら破棄する）。 */
   const dragModeRef = useRef<boolean | null>(null);
 
-  /** 窓幅と狭い窓判定（1280px 境）。 */
+  /** ウィンドウ幅と狭いウィンドウ判定（1280px 境）。 */
   const [windowWidth, setWindowWidth] = useState(() =>
     typeof window === "undefined" ? 1440 : window.innerWidth,
   );
@@ -131,7 +131,7 @@ export function usePanelLayout({
     setResizing(false);
   }, []);
 
-  // 窓幅の変化を追従し、1280px 境をまたいだときの開閉規則も反映する。
+  // ウィンドウ幅の変化を追従し、1280px 境をまたいだときの開閉規則も反映する。
   useEffect(() => {
     const onResize = () => {
       const nextWidth = window.innerWidth;
@@ -150,7 +150,7 @@ export function usePanelLayout({
     return () => window.removeEventListener("resize", onResize);
   }, [cancelResize]);
 
-  // 右の欄の開け閉めを覚える（広い窓で閉じた画面だけ）。
+  // 右パネルの開け閉めを覚える（広いウィンドウで閉じた画面だけ）。
   const closedPanels = panels.closed;
   useEffect(() => saveClosedPanels(closedPanels), [closedPanels]);
 
@@ -173,7 +173,7 @@ export function usePanelLayout({
     cancelResize();
   }, [focusText, canAiFocusView, cancelResize]);
 
-  // 重ねた右の欄は、Esc と外を押したときに閉じる（右の欄の開け閉めのボタンは自分で閉じる）。
+  // 重ねた右パネルは、Esc と外を押したときに閉じる（右パネルの開け閉めのボタンは自分で閉じる）。
   const drawerOpen = panels.drawer && !aiFocus;
   useEffect(() => {
     if (!drawerOpen) return;
@@ -189,7 +189,7 @@ export function usePanelLayout({
       if (hasVisibleOverlay(overlayOpenRef.current)) return;
       setPanels(closeDrawer);
     };
-    // フローの図などが押した知らせを止めるので、捕捉の段階で受ける。
+    // フローの図などが押した通知を止めるので、捕捉の段階で受ける。
     document.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey);
     return () => {
@@ -198,7 +198,7 @@ export function usePanelLayout({
     };
   }, [drawerOpen, overlayOpenRef]);
 
-  // AI フォーカスは Esc で終了する（変換中・他モーダル／メニュー／検索バー／補完窓を優先）。
+  // AI フォーカスは Esc で終了する（変換中・他モーダル／メニュー／検索バー／補完ウィンドウを優先）。
   useEffect(() => {
     if (!aiFocus) return;
     const onKey = (event: KeyboardEvent) => {

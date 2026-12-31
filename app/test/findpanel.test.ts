@@ -43,7 +43,7 @@ test("一致の数と、選んでいる一致の番号", () => {
   );
 });
 
-test("問い合わせの test（執筆表示で行IDを除く）を当て、上限で止める", () => {
+test("問い合わせの test（執筆表示で行IDを除く）を適用し、上限で止める", () => {
   const state = EditorState.create({ doc });
   const q = new SearchQuery({
     search: "k",
@@ -102,7 +102,7 @@ test("探す範囲と「本文だけ」：今のシーンと本文の範囲に�
   assert.equal(findTest({ scope: "file", bodyOnly: false }), undefined);
 });
 
-test("範囲は編集に合わせてずれ、入れた分だけ入れ替わる（T4-22）", () => {
+test("範囲は編集に合わせてずれ、入れた文字数だけ入れ替わる（T4-22）", () => {
   const text = "前置き灯「好感度」";
   const quote = text.indexOf("好感度");
   let s = EditorState.create({ doc: text, extensions: findRanges }).update({

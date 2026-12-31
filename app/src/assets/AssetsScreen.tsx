@@ -84,9 +84,9 @@ interface Props {
   /** 本文が変わったら、一覧を取り直す（使用回数）。 */
   readonly summary: Summary;
   readonly scenes: readonly SceneSummary[];
-  /** 設定ファイルが外で変わったら増える。 */
+  /** 設定ファイルが外部で変わったら増える。 */
   readonly settingsVersion: number;
-  /** 画面を見せた回数（`assets/` に外で置いたファイルを、見せるたびに読み直す。T4-13）。 */
+  /** 画面を見せた回数（`assets/` に外部で置いたファイルを、見せるたびに読み直す。T4-13）。 */
   readonly shown: number;
   /** カタログを書いた後（補完の材料と解析の結果を入れる）。 */
   readonly onWritten: (result: CatalogWritten) => void;
@@ -100,14 +100,14 @@ interface Props {
   readonly request?: { readonly id: string; readonly seq: number } | null;
 }
 
-/** キャラ×差分の表のマスのクラス（見本 v1 の .mx：あり・仮素材は琥珀の点線・未登録は琥珀の実線）。 */
+/** キャラ×差分の表のマスのクラス（モック v1 の .mx：あり・仮素材は琥珀の点線・未登録は琥珀の実線）。 */
 const MX_CLASS: Readonly<Record<AssetRow["state"], string>> = {
   file: "has",
   placeholder: "ph",
   unregistered: "unreg",
 };
 
-/** 状態の札の部品のクラス（見本 v1：仮素材は琥珀の点線、未登録は琥珀の実線）。 */
+/** 状態のラベルの部品のクラス（モック v1：仮素材は琥珀の点線、未登録は琥珀の実線）。 */
 const TAG_CLASS: Readonly<Record<AssetRow["state"], string>> = {
   file: "tag",
   placeholder: "tag tag-ph",
@@ -199,7 +199,7 @@ export function AssetsScreen({
       .catch((e: unknown) => setError(String(e)));
   };
 
-  /** パスをコピーする（押したその場で写す。待ってからだと、クリップボードに書かせてもらえないことがある）。 */
+  /** パスをコピーする（押したその場でコピーする。待ってからだと、クリップボードに書かせてもらえないことがある）。 */
   const copyPath = (path: string | null) => {
     if (path === null) return;
     void copyText(path).then((ok) => {
@@ -268,7 +268,7 @@ export function AssetsScreen({
   );
   const addable = useMemo(() => addableKeys(list?.rows ?? []), [list]);
   const row = list?.rows.find((r) => rowId(r) === selected) ?? null;
-  /** 選んだ素材の場所（ファイルか、置く場所のフォルダ。先に求めて見せておき、コピーはその場で写す）。 */
+  /** 選んだ素材の場所（ファイルか、置く場所のフォルダ。先に求めて見せておき、コピーはその場でコピーする）。 */
   const rowFile = row?.file ?? null;
   const rowPath = row?.path ?? null;
   const [rowLocation, setRowLocation] = useState<string | null>(null);
@@ -641,7 +641,7 @@ export function AssetsScreen({
                       </div>
                     </button>
                     {!visual && r.path !== null && (
-                      // biome-ignore lint/a11y/useMediaCaption: 素材の音を確かめるだけで、字幕にする言葉が無い
+                      // biome-ignore lint/a11y/useMediaCaption: 素材の音を確認するだけで、字幕にする言葉が無い
                       <audio
                         className="asset-card-audio"
                         controls
@@ -811,7 +811,7 @@ export function AssetsScreen({
                 )}
               {row.path !== null &&
                 (row.kind === "bgm" || row.kind === "se") && (
-                  // biome-ignore lint/a11y/useMediaCaption: 素材の音を確かめるだけで、字幕にする言葉が無い
+                  // biome-ignore lint/a11y/useMediaCaption: 素材の音を確認するだけで、字幕にする言葉が無い
                   <audio
                     className="assets-audio"
                     controls

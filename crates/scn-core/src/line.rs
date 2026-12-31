@@ -141,7 +141,7 @@ pub(crate) struct DialogueStart<'a> {
     pub(crate) after_open: Piece<'a>,
 }
 
-/// シーン見出しの行の中身。
+/// シーン見出しの行の内容。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HeadingLine<'a> {
     pub(crate) title: Piece<'a>,

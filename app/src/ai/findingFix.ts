@@ -551,7 +551,7 @@ export function buildFindingFixRequest(
 }
 
 /**
- * W504 等で分岐案を採用する前の適合検証：期待する接続元・接続先・スタブ無し制約を満たさない案を弾く（T6-06、D103）。
+ * W504 等で分岐案を採用する前の適合検証：期待する接続元・接続先・スタブ無し制約を満たさない案を除外する（T6-06、D103）。
  */
 export function validateBranchProposalForFix(
   proposal: BranchProposal,

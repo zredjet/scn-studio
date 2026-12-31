@@ -1,5 +1,5 @@
-// 環境設定の「この作品」の頁（T4-25、N6）：欄の値から `project.toml` の直し方を決める。書くのはコア
-// （`set_project_settings`。コメントと並びを残し、読み直して確かめる）。React と DOM に依存させない（テストする）。
+// 環境設定の「この作品」のページ（T4-25、N6）：欄の値から `project.toml` の修正方法を決める。書くのはコア
+// （`set_project_settings`。コメントと並びを残し、読み直して確認する）。React と DOM に依存させない（テストする）。
 
 import type { ProjectSettings, SettingEdit } from "../core/types.ts";
 import { parseContextTokens } from "./connection.ts";
@@ -12,7 +12,7 @@ export const DEFAULT_WINDOW = { lines: 3, chars_per_line: 24 } as const;
 /** 正の整数の欄（空は null。全角の数字と桁区切りも読む）。 */
 export const parsePositive = parseContextTokens;
 
-/** 書くか：変わっていない・正しくない（わけ）・書く（直し方）。 */
+/** 書くか：変わっていない・正しくない（理由）・書く（修正方法）。 */
 export type EditPlan =
   | { readonly kind: "none" }
   | { readonly kind: "invalid"; readonly message: string }

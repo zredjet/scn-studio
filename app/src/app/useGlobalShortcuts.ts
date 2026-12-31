@@ -31,7 +31,7 @@ export function useGlobalShortcuts({
   updateViewPrefs,
   selectScreen,
 }: UseGlobalShortcutsOptions) {
-  // クイックオープン（Mod-P）、コマンドパレット（Mod-Shift-P と Mod-K）、集中モード（Mod-Shift-F）、右の欄の
+  // クイックオープン（Mod-P）、コマンドパレット（Mod-Shift-P と Mod-K）、集中モード（Mod-Shift-F）、右パネルの
   // 開け閉め（Alt-Mod-B）、AI フォーカス（Alt-Mod-A）、作品を開く・新しく作る（Mod-O・Mod-N。作品を開く前も）。
   // エディタの外にフォーカスがあるときも効く。変換中は動かさない。
   useEffect(() => {

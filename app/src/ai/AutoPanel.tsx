@@ -35,18 +35,18 @@ import {
 
 interface Props {
   readonly info: AiTaskInfo;
-  /** 点検に使うタスク（`checks`。送る先と中身を確かめる）。 */
+  /** 点検に使うタスク（`checks`。送る先と内容を確認する）。 */
   readonly checks: readonly AiTaskInfo[];
   readonly scenes: readonly SceneSummary[];
   readonly run: AutoRun | null;
   /** 最後の回の結果と、その回の番号（案を見分ける）。 */
   readonly result: (AutoResult & { readonly run: number }) | null;
-  /** 企画と設定の段のタスク（T4-6。無ければ null）。 */
+  /** 企画と設定の段階のタスク（T4-6。無ければ null）。 */
   readonly stageTasks: {
     readonly concept: AiTaskInfo | null;
     readonly entries: AiTaskInfo | null;
   };
-  /** 段の案の決め方と、採用・却下（T4-6）。 */
+  /** 段階の案の決め方と、採用・却下（T4-6）。 */
   readonly fieldDecisions: ReadonlyMap<string, FieldDecision>;
   readonly onAdoptField: (
     run: number | string,
@@ -82,7 +82,7 @@ interface Props {
     name: string,
   ) => Promise<{ base: string; stat: string; patch: string }>;
   readonly onMerge: (name: string) => Promise<void>;
-  /** 捨てる（人が確かめなければ false）。 */
+  /** 捨てる（人が確認しなければ false）。 */
   readonly onDelete: (name: string) => Promise<boolean>;
 }
 
@@ -117,7 +117,7 @@ export function AutoPanel({
   );
   const repo = branches?.repo === true;
   const [branch, setBranch] = useState(true);
-  // 企画と設定の段（T4-6。既定はどれも行わない）。
+  // 企画と設定の段階（T4-6。既定はどれも行わない）。
   const [stages, setStages] = useState<AutoStages>({
     concept: false,
     entries: false,
@@ -131,9 +131,9 @@ export function AutoPanel({
   // クラウド送信前の確認が必要なタスク（環境設定で毎回確認を ON にしたときだけ。D093）。
   const cloudTasks = [info, ...checks, ...stageInfos].filter(needsCloudConfirm);
   const cloud = cloudTasks.length > 0;
-  // 確かめた送り先（タスクごと）。別タスクを同じクラウドへ切り替えたときも再確認を求める（T4-1、D093）。
+  // 確認した送信先（タスクごと）。別タスクを同じクラウドへ切り替えたときも再確認を求める（T4-1、D093）。
   const confirmEntries = autoCloudConfirmEntries(cloudTasks);
-  // 選んだ章・段・タスクごとの送り先をすべて印に入れる（変わったら確かめ直す。T4-6、D093）。
+  // 選んだ章・段・タスクごとの送信先をすべてマークに入れる（変わったら再確認する。T4-6、D093）。
   const signature = [
     `file:${file}`,
     ...confirmEntries,
@@ -169,13 +169,13 @@ export function AutoPanel({
             onChange={(e) => setBranch(e.target.checked)}
           />
           <span>
-            Git のブランチで実行し、確かめてから取り込む
+            Git のブランチで実行し、確認してから取り込む
             {!repo &&
               "（作品フォルダが Git の作業ツリーではないので、作品フォルダに直接書きます）"}
           </span>
         </label>
         <fieldset className="ai-auto-stages">
-          <legend>企画と設定の段</legend>
+          <legend>企画と設定の段階</legend>
           {(
             [
               ["concept", stageTasks.concept, "前段"],
@@ -212,7 +212,7 @@ export function AutoPanel({
               }
             />
             <span>
-              クラウドへ、スタブのシーンごとに次の文脈を、展開メモ・本文・点検・直しのたびに送ることを確かめました：
+              クラウドへ、スタブのシーンごとに次の文脈を、展開メモ・本文・点検・修正のたびに送ることを確認しました：
               {cloudTasks.map((t) => (
                 <span key={t.task.id} className="ai-auto-cloud-task">
                   {t.task.name}（{t.connection?.name} · {t.connection?.model}
@@ -221,7 +221,7 @@ export function AutoPanel({
                   {t.task.id === info.task.id
                     ? "と今のシーン、前のシーンまでの要約"
                     : stageInfos.includes(t)
-                      ? "（企画と設定の段で、段ごとに1回・JSON が崩れた場合は修復で最大もう1回）"
+                      ? "（企画と設定の段階で、段階ごとに1回・JSON が崩れた場合は修復で最大もう1回）"
                       : "と下書きを入れた今のシーン"}
                 </span>
               ))}
@@ -244,7 +244,7 @@ export function AutoPanel({
         <div className="ai-run-actions">
           {running ? (
             <button type="button" className="btn btn-sm" onClick={onCancel}>
-              取り消す（次の段の合間で止まります）
+              取り消す（次の段階の合間で止まります）
             </button>
           ) : (
             <button
@@ -265,7 +265,7 @@ export function AutoPanel({
                   confirmed ? confirmEntries : [],
                   stages,
                 );
-                // 確かめたのはこの回だけ。
+                // 確認したのはこの回だけ。
                 setConfirmedFor(null);
               }}
             >
@@ -350,7 +350,7 @@ export function AutoPanel({
         <div className="ai-auto-result">
           {result.outcome.stages.length > 0 && (
             <>
-              <h2 className="h2 ai-section-head">企画と設定の段</h2>
+              <h2 className="h2 ai-section-head">企画と設定の段階</h2>
               {result.outcome.stages.map((s) => (
                 <div key={s.stage} className="ai-auto-stage">
                   <p>
@@ -567,7 +567,9 @@ function BranchList({
               type="button"
               className="btn btn-sm btn-danger"
               disabled={busy}
-              onClick={() => act(() => onDelete(name), `${name} を捨てました`)}
+              onClick={() =>
+                act(() => onDelete(name), `${name} を破棄しました`)
+              }
             >
               破棄
             </button>

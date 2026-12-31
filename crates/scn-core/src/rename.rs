@@ -13,7 +13,7 @@
 //!   - エントリのID：ファイル名、`id`、ほかのエントリの `ref<型>` の項目、アイデアメモの `promoted_to`。キャラク
 //!     ターなら、IDで書いた話者・立ち絵・変数の名前空間、`variables.yaml` の名前空間、素材カタログと Ren'Py の
 //!     出力プロファイルの `characters` のキー、企画書の `main_characters` も。
-//! - ここでは置き換えの中身を作るだけ。書くのは `workspace::Workspace::rename`。
+//! - ここでは置き換えの内容を作るだけ。書くのは `workspace::Workspace::rename`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -49,7 +49,7 @@ pub enum RenameTarget {
     EntryId { type_id: String, id: String },
 }
 
-/// カーソルのところの、名前を変えられるもの（F2）。
+/// カーソル位置の、名前を変えられるもの（F2）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Symbol {
     pub target: RenameTarget,
@@ -68,7 +68,7 @@ pub struct TextEdit {
     pub text: String,
 }
 
-/// 本文のファイルの置き換え。`text` は置き換えた後の中身。
+/// 本文のファイルの置き換え。`text` は置き換えた後の内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoryChange {
     pub file: String,
@@ -78,7 +78,7 @@ pub struct StoryChange {
     pub lines: Vec<usize>,
 }
 
-/// 設定ファイルの書き換え。`text` は書き換えた後の中身。
+/// 設定ファイルの書き換え。`text` は書き換えた後の内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileChange {
     pub file: String,
@@ -100,7 +100,7 @@ pub struct LayoutRename {
     pub to: String,
 }
 
-/// 名前の変更の中身。
+/// 名前の変更の内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenamePlan {
     pub story: Vec<StoryChange>,
@@ -110,7 +110,7 @@ pub struct RenamePlan {
     pub layout: Option<LayoutRename>,
     /// 本文の置き換えの数。
     pub story_edits: usize,
-    /// 知らせ（変えないもの、変わってしまうもの）。
+    /// 通知（変えないもの、変わってしまうもの）。
     pub notes: Vec<String>,
 }
 
@@ -149,7 +149,7 @@ enum Site {
         namespace: Option<Span>,
         name: Span,
     },
-    /// 生コード（`@raw`）の中身（変えない。知らせに使う）。
+    /// 生コード（`@raw`）の内容（変えない。通知に使う）。
     Raw(String, Span),
 }
 
@@ -341,7 +341,7 @@ pub(crate) enum SourceLookup {
     None,
 }
 
-/// カーソルのところ（バイト位置）の、名前を変えられるもの。
+/// カーソル位置（バイト位置）の、名前を変えられるもの。
 pub fn symbol_at(project: &Project, file: &str, offset: usize) -> Option<Symbol> {
     let source = &project.files.iter().find(|f| f.path == file)?.text;
     match lookup_at_source(project, source, offset) {
@@ -474,14 +474,14 @@ pub fn occurrences(project: &Project, target: &RenameTarget) -> Vec<(String, Spa
     out
 }
 
-/// 名前の変更を組み立てる途中の、設定ファイルの中身（パスごと）。
+/// 名前の変更を組み立てる途中の、設定ファイルの内容（パスごと）。
 struct Settings<'a> {
     root: &'a Path,
     texts: BTreeMap<String, String>,
 }
 
 impl Settings<'_> {
-    /// 今の中身（書き換えた後のものがあればそれ）。無い・読めなければ `None`。
+    /// 今の内容（書き換えた後のものがあればそれ）。無い・読めなければ `None`。
     fn get(&self, file: &str) -> Option<String> {
         if let Some(text) = self.texts.get(file) {
             return Some(text.clone());
@@ -719,7 +719,7 @@ fn rename_front_id(text: &str, new: &str) -> Option<String> {
     done.then_some(out)
 }
 
-/// 本文の置き換えを当てる（位置の後ろから）。
+/// 本文の置き換えを適用する（位置の後ろから）。
 fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
     let mut out = text.to_owned();
     for edit in edits.iter().rev() {
@@ -755,7 +755,7 @@ pub fn plan_rename(
     let mut layout = None;
     let mut notes = Vec::new();
     let every = || all_sites.iter().flat_map(|(_, _, s)| s);
-    // 生コードの中の古い名前は変えない（知らせる）。
+    // 生コードの中の古い名前は変えない（通知する）。
     let raw_note = |old: &str| -> Option<String> {
         let n: usize = every()
             .map(|s| match s {
@@ -775,7 +775,7 @@ pub fn plan_rename(
             if every().any(|s| matches!(s, Site::SceneId(id, _) if id == new)) {
                 return Err(format!("シーンID {new} はもう使われています"));
             }
-            // 行き先の無いジャンプがあれば、そのジャンプがこのシーンへ飛ぶようになるので断る。
+            // 行き先の無いジャンプがあれば、そのジャンプがこのシーンへ飛ぶようになるので拒否する。
             if every().any(|s| matches!(s, Site::SceneRef(id, _) if id == new)) {
                 return Err(format!(
                     "行き先の無いジャンプ・呼び出し（{new}）があります。そのままでは、それがこのシーンを指すようになります"
@@ -975,7 +975,7 @@ pub fn plan_rename(
                     .is_some_and(|v| v.contains("{char_id}"))
                 {
                     notes.push(
-                        "ボイスのファイル名（{char_id}）が新しいIDで書き出されます。録ったファイルの名前は変えません"
+                        "ボイスのファイル名（{char_id}）が新しいIDで書き出されます。収録済みファイルの名前は変えません"
                             .to_owned(),
                     );
                 }
@@ -997,7 +997,7 @@ pub fn plan_rename(
                     from: old.clone(),
                     to: new.to_owned(),
                 });
-                // 書き換えられなければ断る（変数の名前空間、素材カタログと Ren'Py のキーがずれるため）。
+                // 書き換えられなければ拒否する（変数の名前空間、素材カタログと Ren'Py のキーがずれるため）。
                 let cannot = |file: &str| {
                     format!(
                         "{file} のキャラクター {old} を書き換えられません。ソースで直してから変えてください"
@@ -1076,7 +1076,7 @@ pub fn plan_rename(
                     settings.set_field(CONCEPT_FILE, "main_characters", &value)?;
                 }
             }
-            // エントリのファイル名を変える（書き換えた中身は、新しいパスで書く）。
+            // エントリのファイル名を変える（書き換えた内容は、新しいパスで書く）。
             let text = settings
                 .texts
                 .remove(&entry.path)
@@ -1156,9 +1156,9 @@ fn character_edit(
     }
 }
 
-/// キャラクターの新しい名前かIDが、本文で使えるかを確かめる：話者として書ける（`新「…」` が台詞候補になる）、
+/// キャラクターの新しい名前かIDが、本文で使えるかを確認する：話者として書ける（`新「…」` が台詞候補になる）、
 /// `as_namespace` なら変数の名前空間として書ける（`新.x` が変数になる）。また、まだ登録していない話者や、
-/// キャラクターでない名前空間と同じ名前にすると、それがこのキャラクターのものになるので断る。
+/// キャラクターでない名前空間と同じ名前にすると、それがこのキャラクターのものになるので拒否する。
 fn check_character_text(
     project: &Project,
     all_sites: &[(String, &str, Vec<Site>)],
@@ -1220,7 +1220,7 @@ fn check_character_text(
     Ok(())
 }
 
-/// キャラクターの新しい名前を確かめる：空でなく、20字まで、空白と括弧を含まない（話者として書けるもの。仕様書
+/// キャラクターの新しい名前を確認する：空でなく、20字まで、空白と括弧を含まない（話者として書けるもの。仕様書
 /// 6節）。ほかのキャラクターのID・名前・呼び名と重ならない。
 fn check_character_name(project: &Project, id: &str, new: &str) -> Result<(), String> {
     let brackets: Vec<char> = project

@@ -3,7 +3,7 @@
 //! コマンドは薄く保ち、処理は scn-core に置く（`.claude/rules/rust.md`）。開いている作品フォルダは
 //! コアの `Workspace` が持ち、ファイルを読み書きするのはコアだけにする。フロントには任意のパスを読ませない。
 //!
-//! 入力が止まるたびに渡すのは、表示に要る分（診断、シーンの一覧、辺）だけにする（D042）。命令列（IR全体）は
+//! 入力が止まるたびに渡すのは、表示に必要なデータ（診断、シーンの一覧、辺）だけにする（D042）。命令列（IR全体）は
 //! 渡さない（プレビューの画面を開いているときだけ `preview_data` で渡す）。検証の段階1は、開いたとき・保存したとき・外部の変更を取り込んだときに行う。
 
 mod ai;
@@ -37,7 +37,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         // メインウィンドウを閉じたら、プレビューのウィンドウも閉じて終える。プレビューのウィンドウを閉じたら、
-        // メインウィンドウに知らせる（再生をメインウィンドウの画面に戻す）。
+        // メインウィンドウに通知する（再生をメインウィンドウの画面に戻す）。
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
@@ -254,7 +254,7 @@ mod tests {
 
     use super::*;
 
-    /// Windows の長いパスの印を外す（T3-1、R191）。
+    /// Windows の長いパスの接頭辞を外す（T3-1、R191）。
     #[test]
     fn plain_paths() {
         assert_eq!(
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(scene.unwrap()["scene"], "s1");
     }
 
-    /// 渡すのは表示に要る分だけで、命令列（`ops`）を含まない（D042）。
+    /// 渡すのは表示に必要なデータだけで、命令列（`ops`）を含まない（D042）。
     #[test]
     fn summary_has_no_ops() {
         let project = scn_core::load_project(

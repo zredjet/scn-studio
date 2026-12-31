@@ -192,7 +192,7 @@ kbd{font:400 var(--fs-caption)/1 var(--font-mono);color:inherit}
 .ai-mark{color:var(--ai)}
 .btn[disabled] .ai-mark,.btn.is-disabled .ai-mark{color:var(--text-3)}
 
-/* 札（1つの形と、意味ごとの色・線） */
+/* ラベル（1つの形と、意味ごとの色・線） */
 .tag{display:inline-flex;align-items:center;gap:4px;height:var(--h-tag);padding:0 6px;border:1px solid transparent;border-radius:var(--r-sm);background:var(--sunken);color:var(--text-2);font-size:var(--fs-caption);line-height:1;white-space:nowrap;vertical-align:middle}
 .tag .k{color:var(--text-3)}
 .tag-accent,.tag-ai,.tag-warn,.tag-ph,.tag-stub,.tag-danger{font-weight:600}
@@ -213,7 +213,7 @@ kbd{font:400 var(--fs-caption)/1 var(--font-mono);color:inherit}
 .card-stub{border:1px dashed var(--stub-line)}
 .card-title{font-size:var(--fs-h2);line-height:22px;font-weight:600}
 
-/* 注意の帯（画面の状態だけに使う。点線は使わない） */
+/* 警告バナー（画面の状態だけに使う。点線は使わない） */
 .notice{display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border:1px solid var(--accent-border);border-radius:var(--r);background:var(--accent-weak);font-size:var(--fs-base);line-height:20px}
 .notice>svg{margin-top:2px;color:var(--accent)}
 .notice .act{margin-left:auto;align-self:center}
@@ -365,7 +365,7 @@ ruby rt{font-family:var(--font-text);font-size:var(--fs-caption)}
 .mx .ph{border:1px dashed var(--warn-border);background:var(--warn-tint);color:var(--warn-strong);font-weight:600}
 .mx .none{color:var(--text-3)}
 
-/* 狭い窓（1280より狭い）：右の欄をたたみ、開くと上に重ねる */
+/* 狭いウィンドウ（1280より狭い）：右パネルをたたみ、開くと上に重ねる */
 @media (max-width:1279px){
   .app .list{flex-basis:var(--w-list-narrow)}
   .app .ctx{display:none}
@@ -380,7 +380,7 @@ ruby rt{font-family:var(--font-text);font-size:var(--fs-caption)}
 .frame{position:relative;overflow:hidden;border:1px solid var(--border-strong);border-radius:var(--r-lg);background:var(--app-bg)}
 .frame>.app{height:100%;min-height:0;min-width:0}
 
-/* 見本の紙（部品・重ね表示・狭い窓） */
+/* モックの紙（部品・重ね表示・狭いウィンドウ） */
 .sheet{min-height:100vh;padding:48px 64px 80px;background:var(--app-bg);color:var(--ink)}
 .sheet-sec{margin-top:40px}
 .sheet-sec>.h1{margin-bottom:4px}

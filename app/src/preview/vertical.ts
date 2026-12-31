@@ -245,7 +245,7 @@ export interface PageLine {
 /** 見出しの字下げ（字数。CSS の `.v-line.heading` と同じ）。 */
 export const HEADING_INDENT = 3;
 
-/** 段落を、1行の字数と1ページの行数でページにする。空行も1行に数える。見出しは字下げの分を引いて折り返す。 */
+/** 段落を、1行の字数と1ページの行数でページにする。空行も1行に数える。見出しは字下げの幅を引いて折り返す。 */
 export function paginate(
   paragraphs: readonly Paragraph[],
   perLine: number,

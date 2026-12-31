@@ -293,7 +293,7 @@ test("補完アダプタ：現在行の before/after とシーン一覧だけを
   assert.equal(dupView.after().sliceDoc(), dupDoc);
 });
 
-test("補完の窓は、変換中は開かない（確定した後に開く）", () => {
+test("補完ウィンドウは、変換中は開かない（確定した後に開く）", () => {
   const s = state("灯");
   assert.equal(afterCommit(s, 0, 1, OPTIONS, true), null);
   assert.equal(afterCommit(s, 0, 1, OPTIONS, false)?.complete, true);
@@ -477,7 +477,7 @@ test("定義へ移るアダプタ：PositionMap で UTF-8 バイト位置へ変�
 
 // ---- レビューで直した点（T1-8） ----
 
-test("正規化は本文だけ：メタ情報の --- 、@raw の中身、コメント、ディレクティブでは動かさない", () => {
+test("正規化は本文だけ：メタ情報の --- 、@raw の内容、コメント、ディレクティブでは動かさない", () => {
   const cases: [string, number][] = [
     ["## a #s1\n---", "## a #s1\n---".length],
     ["## a #s1\n--", "## a #s1\n--".length],
@@ -522,7 +522,7 @@ test("括弧の補い：文の途中（カーソルの後ろに文字がある�
   assert.equal(id.update(result?.spec ?? {}).state.sliceDoc(), "灯「」 ^abcd");
 });
 
-test("字下げ：行の頭（中身より前）の Enter では足さない。行IDを守る扱いと一緒に動く", () => {
+test("字下げ：行の頭（内容より前）の Enter では足さない。行IDを守る扱いと一緒に動く", () => {
   assert.equal(narrationIndent(state("坂道の途中で ^abcdef"), 0), null);
   const doc = "坂道の途中で ^abcdef\n";
   const s = EditorState.create({
@@ -536,7 +536,7 @@ test("字下げ：行の頭（中身より前）の Enter では足さない。�
   assert.equal(done.after().sliceDoc(), "　坂道の途中で ^abcdef\n\n");
 });
 
-test("補完の窓は、変換中の入力でも、ふつうの入力でも、自動では開かない（確定の後に開く）", () => {
+test("補完ウィンドウは、変換中の入力でも、ふつうの入力でも、自動では開かない（確定の後に開く）", () => {
   const s = EditorState.create({
     doc: "",
     extensions: [completion(), assistEnv.of(ENV)],

@@ -1,5 +1,5 @@
-// 行コメント（`notes/comments.yaml`）の付いた行の印（T5-15、D101）。
-// 行末の行IDで照合し、行に控えめな印とツールチップを付ける。日本語入力の変換中は作り直さず、
+// 行コメント（`notes/comments.yaml`）の付いた行のマーク（T5-15、D101）。
+// 行末の行IDで照合し、行に控えめなマークとツールチップを付ける。日本語入力の変換中は作り直さず、
 // 既存の飾りを変更に合わせてずらすだけにする。
 
 import {
@@ -57,7 +57,7 @@ function build(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
-/** 行コメントのある行へ印を付ける拡張。 */
+/** 行コメントのある行へマークを付ける拡張。 */
 export function lineCommentMarks(): Extension {
   return ViewPlugin.fromClass(
     class {

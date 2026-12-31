@@ -7,11 +7,11 @@
 //! （`first.ks`・`title.ks`、`system/` など）には触れない（`first: true` のときの `first.ks` を除く）。
 //!
 //! - シーンはラベル（`*s012`）。ティラノスクリプトのラベルは次のラベルへ落ちるので、出口の無い経路が残るシーン
-//!   （W503）の終わりには、行き止まりを知らせて止める文を置く（Ren'Py と同じ）。
+//!   （W503）の終わりには、行き止まりを通知して止める文を置く（Ren'Py と同じ）。
 //! - 流れはラベルとジャンプだけで書く（`[if]` の中にラベルを置かない）：選択肢は `[glink]` と `[s]` で選択肢ごとの
-//!   ラベルへ飛び、中身の後で続きのラベルへ飛ぶ。`@if` は条件つきの `[jump cond=…]` で枝のラベルへ飛ぶ。
+//!   ラベルへ飛び、内容の後で続きのラベルへ飛ぶ。`@if` は条件つきの `[jump cond=…]` で枝のラベルへ飛ぶ。
 //! - 変数はゲーム変数 `f['akari.好感度']`（`scope: persistent` はシステム変数 `sf[…]`）。名前を変えない。
-//! - 素材は `assets/` から数えたパスのまま写す。ファイルの無い画像は、名前入りの色の矩形の SVG（仮素材）。
+//! - 素材は `assets/` からの相対パスのままコピーする。ファイルの無い画像は、名前入りの色の矩形の SVG（仮素材）。
 //!   ファイルの無い音は鳴らさない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,10 +47,10 @@ pub const GENERATED_DIRS: [&str; 5] = [
     "data/sound/scn",
 ];
 
-/// 書き出したフォルダの印のファイル（中身は [`HEADER`]）。
+/// 書き出したフォルダのマーカーファイル（内容は [`HEADER`]）。
 pub const MARK_FILE: &str = ".scn-studio";
 
-/// 書き出したファイルの1行目（印）。
+/// 書き出したファイルの1行目（マーク）。
 const HEADER: &str =
     "; scn-studio が .scn から書き出したファイル。手で直さない（書き出すたびに作り直す）。\n";
 
@@ -102,7 +102,7 @@ impl Default for TyranoProfile {
 }
 
 /// 出力プロファイルを読む。無ければ既定。値の誤りは読み飛ばして既定を使い、何を読み飛ばしたかを返す
-/// （書き出しは止めない。D053 と同じ）。知らないキーは黙って読み飛ばす。
+/// （書き出しは止めない。D053 と同じ）。知らないキーは通知なしに読み飛ばす。
 pub fn read_profile(root: &Path) -> (TyranoProfile, Vec<String>) {
     let mut profile = TyranoProfile::default();
     let mut problems = Vec::new();
@@ -215,9 +215,9 @@ pub fn read_profile(root: &Path) -> (TyranoProfile, Vec<String>) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TyranoFile {
-    /// 書き出し先の中の相対パスと中身。
+    /// 書き出し先の中の相対パスと内容。
     Text { path: String, text: String },
-    /// 書き出し先の中の相対パスと、写す元（絶対パス）。
+    /// 書き出し先の中の相対パスと、コピーする元（絶対パス）。
     Copy { path: String, from: String },
 }
 
@@ -233,7 +233,7 @@ impl TyranoFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TyranoExport {
     pub files: Vec<TyranoFile>,
-    /// 知らせ（対応の無いトランジションや効果、仮素材、行き止まりなど）。
+    /// 通知（対応の無いトランジションや効果、仮素材、行き止まりなど）。
     pub warnings: Vec<String>,
 }
 
@@ -244,7 +244,7 @@ fn css_name(name: &str) -> bool {
 }
 
 /// ラベル・キャラクター・表情の名前（英数字と `_`。英字で始まらなければ `prefix` を付ける。英数字が無ければ
-/// 名前から決まる印）。
+/// 名前から決まるマーク）。
 pub(crate) fn ascii_name(text: &str, prefix: &str) -> String {
     let word: String = text
         .chars()
@@ -259,7 +259,7 @@ pub(crate) fn ascii_name(text: &str, prefix: &str) -> String {
     if !word.chars().any(|c| c.is_ascii_alphanumeric()) || word.chars().all(|c| c == '_') {
         return mark_of(prefix, text);
     }
-    // 英数字でない文字を含む名前は、ほかの名前と重ならないよう印を足す。
+    // 英数字でない文字を含む名前は、ほかの名前と重ならないようマークを足す。
     let word = if word == text {
         word
     } else {
@@ -415,7 +415,7 @@ struct Exporter<'a> {
     /// 音（意味名から、`data/bgm/`・`data/sound/` から数えたパス。BGM はくり返すかも）。
     bgm: BTreeMap<String, (String, bool)>,
     se: BTreeMap<String, String>,
-    /// 写すファイル（書き出し先の中のパスから、写す元）と、書く SVG。
+    /// コピーするファイル（書き出し先の中のパスから、コピーする元）と、書く SVG。
     copies: BTreeMap<String, String>,
     svgs: BTreeMap<String, String>,
     warnings: Vec<String>,
@@ -502,7 +502,7 @@ impl Exporter<'_> {
         cond.map_or_else(|| "false".to_owned(), |c| self.expr(c))
     }
 
-    /// 真偽になる式か（埋め込みで `true`・`false` と見せる。JavaScript でも同じ文字になるが、型を確かめる）。
+    /// 真偽になる式か（埋め込みで `true`・`false` と見せる。JavaScript でも同じ文字になるが、型を確認する）。
     fn is_bool(&self, e: &IrExpr) -> bool {
         match e {
             IrExpr::Bool { .. } => true,
@@ -636,7 +636,7 @@ impl Exporter<'_> {
         self.message_line(&body);
     }
 
-    /// 行き止まり：知らせてから、エンディングと同じくタイトルへ戻る。
+    /// 行き止まり：通知してから、エンディングと同じくタイトルへ戻る。
     fn dead_end(&mut self, what: &str) {
         self.line("#");
         self.message_line(&format!(
@@ -691,7 +691,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあれば、写して鳴らす。
+    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあれば、コピーして鳴らす。
     fn voice(&mut self, speaker: &str, line_id: Option<&str>) {
         let (Some(pattern), Some(id)) = (self.profile.voice.as_deref(), line_id) else {
             return;
@@ -724,7 +724,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// 選択肢：問いかけ文を見せ、`[glink]` で選択肢ごとのラベルへ飛ぶ（`[s]` で待つ）。選択肢のラベルでは、中身の
+    /// 選択肢：問いかけ文を見せ、`[glink]` で選択肢ごとのラベルへ飛ぶ（`[s]` で待つ）。選択肢のラベルでは、内容の
     /// 後で行き先か続きのラベルへ飛ぶ。
     fn choice(&mut self, prompt: Option<&[IrInline]>, options: &[IrOption]) {
         if options.is_empty() {
@@ -1163,7 +1163,7 @@ pub fn export_tyrano(
     }
     if dead_ends > 0 {
         exporter.warn(format!(
-            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで知らせてタイトルへ戻るようにしました"
+            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで通知してタイトルへ戻るようにしました"
         ));
     }
 
@@ -1193,7 +1193,7 @@ pub fn export_tyrano(
     for (path, from) in std::mem::take(&mut exporter.copies) {
         files.push(TyranoFile::Copy { path, from });
     }
-    // 書き出したフォルダの印（作り直すフォルダごと。中身のあるフォルダとシナリオのフォルダ）。
+    // 書き出したフォルダのマーク（作り直すフォルダごと。内容のあるフォルダとシナリオのフォルダ）。
     let mut marked: BTreeSet<&str> = BTreeSet::new();
     for dir in GENERATED_DIRS {
         if dir == "data/scenario/scn"
@@ -1224,7 +1224,7 @@ struct CharaDef {
     faces: Vec<(String, String, bool)>,
 }
 
-/// 使われている素材の書き先を決め、写すファイルと仮素材の SVG を集め、キャラクターの定義のタグを作る。
+/// 使われている素材の書き先を決め、コピーするファイルと仮素材の SVG を集め、キャラクターの定義のタグを作る。
 fn define_assets(exporter: &mut Exporter<'_>, used: &Used) {
     let data = exporter.data;
     let root = exporter.root;
@@ -1488,13 +1488,13 @@ fn setup_tags(profile: &TyranoProfile, data: &PreviewData<'_>) -> String {
     )
 }
 
-/// 書き出したフォルダか（印のファイルがある）。
+/// 書き出したフォルダか（マーカーファイルがある）。
 fn ours(dir: &Path) -> bool {
     fs::read_to_string(dir.join(MARK_FILE)).is_ok_and(|text| text.starts_with(HEADER))
 }
 
 /// 書き出す。書き出し先（`out`、無ければプロファイルの `output`）の作り直すフォルダ（[`GENERATED_DIRS`]）を消して
-/// から作り直す。作り直すフォルダがあって書き出したものでなければ（印が無ければ）、`first.ks` を書くときにそれが
+/// から作り直す。作り直すフォルダがあって書き出したものでなければ（マークが無ければ）、`first.ks` を書くときにそれが
 /// 書き出したものでなければ、何も消さずに誤りを返す。書き出し先を返す。
 pub fn write_tyrano(
     root: &Path,
@@ -1507,7 +1507,7 @@ pub fn write_tyrano(
         path: path.to_owned(),
         source,
     };
-    // 先にすべて確かめる（途中で止めて、一部だけ消さないため）。
+    // 先にすべて確認する（途中で止めて、一部だけ消さないため）。
     for dir in GENERATED_DIRS {
         let generated = base.join(dir);
         if generated.exists() && !ours(&generated) {
@@ -1536,7 +1536,7 @@ pub fn write_tyrano(
         if !generated.exists() {
             continue;
         }
-        // 印のファイルは最後に消す（途中で消せないファイルがあっても、次の書き出しで消せるように）。
+        // マーカーファイルは最後に消す（途中で消せないファイルがあっても、次の書き出しで消せるように）。
         let entries = fs::read_dir(&generated).map_err(|e| error(&generated, e))?;
         for entry in entries {
             let path = entry.map_err(|e| error(&generated, e))?.path();

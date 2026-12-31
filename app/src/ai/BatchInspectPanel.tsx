@@ -248,7 +248,7 @@ export function BatchInspectPanel({
     );
     adopt.onImportFindings(records, replaceKeys);
     setLocalNotice(
-      `集約指摘 ${records.length} 件をエディタへ反映しました（問題解消シーンの古い印も更新）`,
+      `集約指摘 ${records.length} 件をエディタへ反映しました（問題解消シーンの古いマークも更新）`,
     );
   };
 

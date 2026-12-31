@@ -1,4 +1,4 @@
-// 設定DBの画面の右の欄「逆引き」（docs/ui/mockups/04-bible.html、T1-10、D049）：数のカード、登場シーン
+// 設定DBの画面の右パネル「逆引き」（docs/ui/mockups/04-bible.html、T1-10、D049）：数のカード、登場シーン
 // （キャラクター以外は名前の出る行）、参照している先と参照されている元。データはコアの `bible::entry_usage`。
 // 「AIに渡す内容」（T3-6）はコアの `ai::entry_context`。
 

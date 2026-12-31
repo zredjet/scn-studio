@@ -1,5 +1,5 @@
 //! あらすじ（`plot/*.md`。T4-36、D092。`docs/spec/project-files.md` の16節）：読み方、作るときの名前、書き方
-//! （seen で比べる、フロントマターを変えない、出自）、未配置のメモを溝へ置く昇格、文脈の項目 `plot`。
+//! （seen で比べる、フロントマターを変えない、出自）、未配置のメモを挿入位置へ置く昇格、文脈の項目 `plot`。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ fn write(root: &Path, file: &str, text: &str) {
 }
 
 /// 読み方：直下の `*.md` をファイル名の順に。`route` で結ぶ（無ければルートの無い列）。同じルートは先のものを
-/// 使い、後のもの・読めないものは知らせて読み飛ばす。下のフォルダと `.` で始まるファイルは読まない。
+/// 使い、後のもの・読めないものは通知して読み飛ばす。下のフォルダと `.` で始まるファイルは読まない。
 #[test]
 fn read_synopses_by_route() {
     let root = copy_sample("read");
@@ -83,7 +83,7 @@ fn read_synopses_by_route() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 作るときの名前と中身：ルートの名前をそのまま使えれば `plot/<ルート>.md`、ほかは `plot/route-NNN.md`。
+/// 作るときの名前と内容：ルートの名前をそのまま使えれば `plot/<ルート>.md`、ほかは `plot/route-NNN.md`。
 #[test]
 fn new_synopsis_names() {
     let root = copy_sample("names");
@@ -105,8 +105,8 @@ fn new_synopsis_names() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 書き方：新しく作る（同じルートがあれば断る）、本文だけを差し替える（フロントマターはそのまま）、画面が読んだ
-/// 後に外で変わっていれば書かない。AI が書いた本文を人が直すと `ai-edited`。
+/// 書き方：新しく作る（同じルートがあれば拒否する）、本文だけを差し替える（フロントマターはそのまま）、画面が読んだ
+/// 後に外部で変わっていれば書かない。AI が書いた本文を人が直すと `ai-edited`。
 #[test]
 fn write_synopsis_keeps_front_matter() {
     let root = copy_sample("write");
@@ -145,12 +145,12 @@ fn write_synopsis_keeps_front_matter() {
         fs::read_to_string(root.join("plot/紬.md")).unwrap(),
         "---\nroute: 紬  # 紬の\nmemo: x\n---\n新しい筋。\n二行目。\n"
     );
-    // 読んだ後に外で変わっていたら書かず、今の中身を返す。
+    // 読んだ後に外部で変わっていたら書かず、今の内容を返す。
     let written = ws
         .write_synopsis(Some("plot/紬.md"), None, Some(&seen), "上書き")
         .unwrap();
     let SynopsisWritten::Conflict { text, .. } = written else {
-        panic!("ぶつかりのはず");
+        panic!("競合のはず");
     };
     assert!(text.unwrap().contains("新しい筋。"));
     // あらすじのほかのパスには書かない。
@@ -185,7 +185,7 @@ fn write_synopsis_keeps_front_matter() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 未配置のメモを溝へ置く（T4-36）：その位置に、列のルートでスタブを足し、メモを採用・昇格先つきにする。
+/// 未配置のメモを挿入位置へ置く（T4-36）：その位置に、列のルートでスタブを足し、メモを採用・昇格先つきにする。
 #[test]
 fn promote_idea_to_place_with_route() {
     let root = copy_sample("promote");
@@ -295,7 +295,7 @@ fn plot_context_section() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 先頭に BOM のあるあらすじ（Windows のメモ帳など）も読めて、画面が読んだ中身で書ける（BOM は残す）。
+/// 先頭に BOM のあるあらすじ（Windows のメモ帳など）も読めて、画面が読んだ内容で書ける（BOM は残す）。
 #[test]
 fn synopsis_with_bom() {
     let root = copy_sample("bom");

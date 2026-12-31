@@ -1,5 +1,5 @@
 // プレビューの舞台（docs/ui/mockups/06-preview.html、T1-11、D050）：背景、立ち絵（左・中・右）、
-// メッセージウィンドウ（名前欄、文字の出方）、選択肢、止まったときの知らせ。素材のファイルが無ければ
+// メッセージウィンドウ（名前欄、文字の出方）、選択肢、止まったときの通知。素材のファイルが無ければ
 // 仮素材（名前入りの色付きの矩形と、人影）で見せる。トランジションは、名前によらずフェードだけを再現する
 // （「即時」と None は切り替えるだけ）。
 
@@ -213,18 +213,18 @@ interface Props {
   readonly speakerName: string | null;
   readonly brackets: { readonly open: string; readonly close: string } | null;
   readonly thought: boolean;
-  /** 止まりの通し番号（変わるたびにメッセージウィンドウを作り直す）。 */
+  /** 停止位置の通し番号（変わるたびにメッセージウィンドウを作り直す）。 */
   readonly stopSeq: number;
   readonly mode: PlayMode;
   readonly advanceSeq: number;
-  /** 今鳴っている効果音の札（仮素材で無音のとき）。 */
+  /** 今鳴っている効果音のラベル（仮素材で無音のとき）。 */
   readonly seLabel: string | null;
   readonly fades: ReadonlySet<string>;
   readonly assetUrl: (path: string) => string;
   readonly onSe: (name: string) => void;
   readonly onDone: () => void;
   readonly onChoose: (index: number) => void;
-  /** 知らせの板の文（エンディング、行き止まりなど）。 */
+  /** 通知パネルの文（エンディング、行き止まりなど）。 */
   readonly board: { readonly title: string; readonly body: string } | null;
   readonly inlineText: (inlines: readonly IrInline[]) => string;
 }

@@ -119,7 +119,7 @@ test("endings：ID規約・重複・改行禁止・並べ替え・削除・JSON�
   }
 });
 
-test("adjustHoverOffsetForJump：執筆表示ジャンプ札の -> 上ホバーをシーンID先頭へ寄せる", () => {
+test("adjustHoverOffsetForJump：執筆表示ジャンプラベルの -> 上ホバーをシーンID先頭へ寄せる", () => {
   const doc = "## 導入 #s010\n-> s012\n- 屋上へ -> s013a\n";
   const jumpStart = doc.indexOf("-> s012");
   const idStart = doc.indexOf("s012");

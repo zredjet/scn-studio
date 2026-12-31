@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// 自律の実行を、アプリの作品フォルダにつなぐ（T3-9）。LLM を呼ぶ間はワークスペースをロックせず、書き込むときだけ
-/// ロックする。書き込んだ本文と進み具合はフロントへ知らせる。
+/// ロックする。書き込んだ本文と進み具合はフロントへ通知する。
 struct AppAutoHost<'a> {
     app: &'a AppHandle,
     state: &'a AppState,
@@ -43,9 +43,9 @@ struct AppAutoHost<'a> {
     branch: bool,
     /// 書き込んだファイル（作品フォルダからの相対パス。ブランチのコミットに入れる）。
     written: BTreeSet<String>,
-    /// 開始時に確定したタスクごとの送り先（実行中に設定や接続先が変わったら止める。T4-1、D093）。
+    /// 開始時に確定したタスクごとの送信先（実行中に設定や接続先が変わったら止める。T4-1、D093）。
     expected_destinations: BTreeMap<String, String>,
-    /// 実行開始時に人が確かめたクラウド送信（`task_id\tdestination`。途中で確認が有効になったときに照らす）。
+    /// 実行開始時に人が確認したクラウド送信（`task_id\tdestination`。途中で確認が有効になったときに照合する）。
     confirmed_cloud: Vec<String>,
 }
 
@@ -88,7 +88,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
         let confirmed = self.confirmed_cloud.contains(&sig_pair);
         if conn.cloud && conn.confirm_before_send && !confirmed {
             return Err(format!(
-                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確かめてからやり直します",
+                "{} の実行の途中でクラウドの送信前確認が有効になりました（{} · {}）。設定を確認してからやり直します",
                 task.name,
                 conn.name,
                 conn.model_label()
@@ -96,7 +96,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
         }
         if self.expected_destinations.get(&task.id).map(String::as_str) != Some(sig.as_str()) {
             return Err(format!(
-                "{} の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確かめてからやり直します",
+                "{} の接続先または設定（{} · {}）が実行の途中で変わりました。設定を確認してからやり直します",
                 task.name,
                 conn.name,
                 conn.model_label()
@@ -280,7 +280,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
 
 /// 自律で章のスタブを下書きにする（T3-9）。`branch` なら、Git のブランチ（`ai/<タスク>-<日時>`）を作って書き、
 /// コミットして基のブランチへ戻る（人が差分を見て取り込む）。保存していない変更、コミットしていない変更があれば
-/// 始めない。クラウドの接続先を使うときは、`confirmed_cloud`（人が送る中身を確かめた送り先）に、その送り先が要る。
+/// 始めない。クラウドの接続先を使うときは、`confirmed_cloud`（人が送信内容を確認した送信先）に、その送信先が要る。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_auto(
@@ -298,7 +298,7 @@ pub(crate) async fn ai_auto(
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
     if locked(&state.auto)?.is_some() {
-        return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
+        return Err("ほかの自律の実行が進行中です。終わってから実行します".to_owned());
     }
     let (started_session, project, root, unsaved) = {
         let mut guard = locked(&state.workspace)?;
@@ -328,7 +328,7 @@ pub(crate) async fn ai_auto(
     let machine = read_machine_settings_strict_at(&settings_path)?;
     if project.broken_ai_tasks.iter().any(|id| id == &task) {
         return Err(format!(
-            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+            "ai/{task}.yaml の定義に誤りがあるため実行できません（検証の画面で確認します）"
         ));
     }
     let all = ai::effective_tasks_for(&project);
@@ -340,7 +340,7 @@ pub(crate) async fn ai_auto(
     if definition.level != ai::TaskLevel::Auto {
         return Err(format!("{} は自律のタスクではありません", definition.name));
     }
-    // 企画と設定の段（T4-6）。
+    // 企画と設定の段階（T4-6）。
     let stages = stages.unwrap_or_default();
     let stage_tasks: Vec<&str> = [
         (stages.concept, ai::CONCEPT_STAGE_TASK),
@@ -361,11 +361,11 @@ pub(crate) async fn ai_auto(
     {
         if project.broken_ai_tasks.iter().any(|b| b == id) {
             return Err(format!(
-                "ai/{id}.yaml の定義に誤りがあるため実行できません（検証の画面で確かめます）"
+                "ai/{id}.yaml の定義に誤りがあるため実行できません（検証の画面で確認します）"
             ));
         }
     }
-    // クラウドへ送るタスク（自律と、点検のタスクと、段のタスク）の接続先解決と確認照合（キーチェーン参照を含むため別スレッド）。
+    // クラウドへ送るタスク（自律と、点検のタスクと、段階のタスク）の接続先解決と確認照合（キーチェーン参照を含むため別スレッド）。
     let involved: Vec<ai::AiTask> = std::iter::once(definition.clone())
         .chain(
             all.iter()
@@ -397,7 +397,7 @@ pub(crate) async fn ai_auto(
                 let ok_confirmed = preflight_confirmed.contains(&sig_pair);
                 if c.cloud && c.confirm_before_send && !ok_confirmed {
                     return Err(format!(
-                        "{} はクラウド（{}）へ送ります。送る中身を確かめてから実行します",
+                        "{} はクラウド（{}）へ送ります。送信内容を確認してから実行します",
                         t.name, c.name
                     ));
                 }
@@ -420,7 +420,7 @@ pub(crate) async fn ai_auto(
             ))
         })
         .await
-        .map_err(|e| format!("自律の接続先を確かめられません：{e}"))??;
+        .map_err(|e| format!("自律の接続先を確認できません：{e}"))??;
     let mut branch_info: Option<(String, String)> = None;
     if branch {
         if !scn_core::gitops::is_repo(&root) {
@@ -459,7 +459,7 @@ pub(crate) async fn ai_auto(
     {
         let mut auto = locked(&state.auto)?;
         if auto.is_some() {
-            return Err("ほかの自律の実行が走っています。終わってから実行します".to_owned());
+            return Err("ほかの自律の実行が進行中です。終わってから実行します".to_owned());
         }
         refuse_during_batch(&state, &root)?;
         *auto = Some(AutoTarget {
@@ -507,8 +507,8 @@ pub(crate) async fn ai_auto(
     if let Some((base, name)) = branch_info {
         branch_json = finish_branch(&root, &base, &name, &outcome, &written);
     }
-    // 企画と設定の段で書いたら、設定を読み直して、補完の材料・表示に要る分・診断・AI の項目を返す（T4-6）。
-    // 読み直せなくても、実行の結果は返す（設定は null。外部の変更の知らせか、次の操作で読み直す）。
+    // 企画と設定の段階で書いたら、設定を読み直して、補完の材料・表示に必要なデータ・診断・AI の項目を返す（T4-6）。
+    // 読み直せなくても、実行の結果は返す（設定は null。外部の変更の通知か、次の操作で読み直す）。
     let mut settings_json = Value::Null;
     if outcome.stages.iter().any(|s| s.status == "written") {
         let refreshed = (|| -> Result<Value, String> {
@@ -571,7 +571,7 @@ pub(crate) async fn ai_auto(
 }
 
 /// 自律の実行の後のブランチ：書き込んだファイル（と出自の記録）だけをコミットして、基のブランチに戻る。何も
-/// 書かなければブランチを消す。コミットできなければ、書いた分を失わないように、ブランチにとどまる。
+/// 書かなければブランチを消す。コミットできなければ、書いた内容を失わないように、ブランチにとどまる。
 fn finish_branch(
     root: &Path,
     base: &str,

@@ -87,7 +87,7 @@ export function CharacterGraphNode({ data, selected }: NodeProps) {
 
 /**
  * 平行・双方向・自己ループの重なりを避ける相関図エッジ。
- * ラベル札は `<EdgeLabelRenderer>`（SVG 辺の外側ポータル）に描画されるため、フォーカス可能な `<button>` として
+ * ラベルは `<EdgeLabelRenderer>`（SVG 辺の外側ポータル）に描画されるため、フォーカス可能な `<button>` として
  * クリック選択・ダブルクリック開くを直接受け付ける。
  */
 export function RelationGraphEdge({

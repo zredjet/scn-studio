@@ -1,5 +1,5 @@
-// 名前の変更（F2。T2-8、D059。見本 12-overlays.html の 3、T4-20）：シーンID、キャラクターの名前、変数、エントリのID。
-// 新しい名前を打つと、変わる場所（章ごとの行・設定・ファイル名。コアの `rename_preview`）をダイアログの中で見せ、
+// 名前の変更（F2。T2-8、D059。モック 12-overlays.html の 3、T4-20）：シーンID、キャラクターの名前、変数、エントリのID。
+// 新しい名前を入力すると、変わる場所（章ごとの行・設定・ファイル名。コアの `rename_preview`）をダイアログの中で見せ、
 // 「Nか所を変える」で作品の全体を置き換える。置き換えはコアが行う（行IDは変えない）。変換を確定する Enter では
 // 変えない。
 
@@ -119,7 +119,7 @@ export function RenameDialog({ symbol, onApply, onClose }: Props) {
             {problem}
           </span>
         ) : preview === null ? (
-          <span className="hint">新しい名前を打ってください。</span>
+          <span className="hint">新しい名前を入力してください。</span>
         ) : (
           preview.notes.map((note) => (
             <span key={note} className="hint">

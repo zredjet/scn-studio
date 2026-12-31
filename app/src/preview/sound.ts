@@ -1,6 +1,6 @@
 // プレビューの音の大きさ（T3-1、H5、R192）：BGM と効果音に共通の音量（0〜1）とミュート。素材ごとの大きさは変えない
 // （最終的な音量はゲームの側で決める）。この端末の localStorage に、人が操作したときだけ覚える（読めなくても鳴らせる）。
-// 別ウィンドウのプレビューとは合わせず、開いたときに覚えた値を読む（ウィンドウどうしは Tauri のイベントでだけつなぐ。
+// 別ウィンドウのプレビューとは合わせず、開いたときに保存した値を読む（ウィンドウどうしは Tauri のイベントでだけつなぐ。
 // D055）。
 
 export interface SoundPrefs {
@@ -19,7 +19,7 @@ function clamp01(n: number): number {
     : DEFAULT_SOUND.volume;
 }
 
-/** 覚えた値を読む（無い、壊れているときは既定）。 */
+/** 保存した値を読む（無い、壊れているときは既定）。 */
 export function parseSoundPrefs(raw: string | null): SoundPrefs {
   if (raw === null) return DEFAULT_SOUND;
   try {

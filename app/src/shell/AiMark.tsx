@@ -1,6 +1,6 @@
-// AI の操作の印（緑青の ✦。docs/ui/decisions-v1.md の U07、見本 00-components.html の形）。
-// 副のボタンの中に置いて、AI に頼む操作だと分かるようにする。止まっているボタンでは灰色になる（components.css）。
-// 接続先のせいで使えないときは、鍵の印にする（U03。わけはボタンの説明に書く）。
+// AI の操作のマーク（緑青の ✦。docs/ui/decisions-v1.md の U07、モック 00-components.html の形）。
+// 副のボタンの中に置いて、AI に依頼する操作だと分かるようにする。止まっているボタンでは灰色になる（components.css）。
+// 接続先のせいで使えないときは、鍵のマークにする（U03。理由はボタンの説明に書く）。
 
 import { Icon } from "./icons.tsx";
 

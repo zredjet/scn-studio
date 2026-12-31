@@ -8,7 +8,7 @@
 // - フロー図からの編集（スタブの追加、辺を引く）はフェーズ2、AIの提案ノードはフェーズ3（T3-10）。提案ノードは、
 //   選んだシーンの分岐案（AI の結果）を、元のシーンの次の列に点線の仮ノードとして重ねる（位置は保存しない）。
 // - 「グラフ／プロット」で、同じデータを縦に見るプロット表示（`PlotView`。T4-34、D092）に切り替える。プロット表示は
-//   シーンの粒度の構造グラフを使い、右の欄は共通。選んだシーンは App と共有する（本文の画面のカーソルとも合わせる）。
+//   シーンの粒度の構造グラフを使い、右パネルは共通。選んだシーンは App と共有する（本文の画面のカーソルとも合わせる）。
 
 import {
   Background,
@@ -100,7 +100,7 @@ import {
 /** フローの画面の表示：構造グラフ、プロット表示（T4-34）、俯瞰ダッシュボード（T5-13、D100）。 */
 export type FlowView = "graph" | "plot" | "overview";
 
-/** 辺の種類（札を行き先の手前に置く辺。T3-1、H3）。 */
+/** 辺の種類（ラベルを行き先の手前に置く辺。T3-1、H3）。 */
 const edgeTypes = { labeled: LabeledEdge };
 
 interface Props {
@@ -115,7 +115,7 @@ interface Props {
   readonly onView: (view: FlowView) => void;
   /** ほか（本文の画面のカーソル）で選んだシーン（T4-34）。 */
   readonly selectedScene: string | null;
-  /** `layout.json` が外で変わった回数（読み直す）。 */
+  /** `layout.json` が外部で変わった回数（読み直す）。 */
   readonly layoutVersion: number;
   /** 本文を開く。 */
   readonly onOpen: (scene: SceneSummary) => void;
@@ -205,7 +205,7 @@ function tokenColor(name: string): string {
 
 /**
  * グラフを読み込んだときと、粒度を変えたときに1回、全体が収まるように表示し直す。ノードの大きさを
- * 測り終えてから行う（測る前だと、はみ出す）。収めると節の文字が読めないほど小さくなるときは、読める縮尺で
+ * 計測し終えてから行う（測る前だと、はみ出す）。収めると節の文字が読めないほど小さくなるときは、読める縮尺で
  * 開始のノードのあたりを見せる（`start` は開始のノードのID。T4-13、U6）。
  */
 function FitOnLoad({
@@ -226,7 +226,7 @@ function FitOnLoad({
   const fitted = useRef<GraphLevel | null>(null);
   useEffect(() => {
     if (!initialized || fitted.current === level) return;
-    // この粒度のノードがそろい、大きさを測り終えてから求める。
+    // この粒度のノードがそろい、大きさを計測し終えてから求める。
     if (
       nodes.length === 0 ||
       nodes.length !== ids.size ||
@@ -297,7 +297,7 @@ export function SceneGraph({
   findingFix,
 }: Props) {
   /**
-   * スタブを足す欄を開いているか（溝から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
+   * スタブを足す欄を開いているか（挿入位置から開いたときは、その位置とルート。T4-34。仮のカードからは、そのID。
    * T4-35）、書き足す辺（T2-9）。
    */
   const [stubOpen, setStubOpen] = useState<
@@ -306,21 +306,21 @@ export function SceneGraph({
         readonly id?: string;
         /** 未配置のメモから置く（T4-36）。 */
         readonly memo?: Idea;
-        /** AI の箱の案から足す（題名と要約の初めの値。`status: ai-draft`。T4-38）。 */
+        /** AI のカード案から足す（題名と要約の初めの値。`status: ai-draft`。T4-38）。 */
         readonly candidate?: PlotCandidate;
       }
     | false
   >(false);
   /** あらすじ（T4-36）。プロット表示のときだけ読む。 */
   const [synopses, setSynopses] = useState<Synopses | null>(null);
-  /** アイデアメモ（未配置の欄。T4-36）と、保留も見せるか。 */
+  /** アイデアメモ（未配置の欄。T4-36）と、保留も表示か。 */
   const [ideas, setIdeas] = useState<readonly Idea[]>([]);
   const [withHold, setWithHold] = useState(false);
   /** 「＋ ルート」の欄（T4-36）。 */
   const [routeOpen, setRouteOpen] = useState(false);
   /** プロット表示の取り消し（そのセッションの中で複数段。T4-35、R229）。 */
   const [undo, setUndo] = useState<readonly UndoEntry[]>([]);
-  /** 動かす・消す前の確かめの欄（T4-35）。 */
+  /** 動かす・消す前の確認の欄（T4-35）。 */
   const [moveTarget, setMoveTarget] = useState<{
     readonly card: PlotCard;
     readonly slot: PlotSlot;
@@ -429,7 +429,7 @@ export function SceneGraph({
     };
   }, [view, summary, settingsVersion, overviewNonce]);
 
-  // 配置を読む（開いたとき、外で変わったとき）。まだ書いていない位置は残す（読み直しで戻さない）。
+  // 配置を読む（開いたとき、外部で変わったとき）。まだ書いていない位置は残す（読み直しで戻さない）。
   useEffect(() => {
     void layoutVersion;
     readLayout()
@@ -468,7 +468,7 @@ export function SceneGraph({
         ? outerScene
         : null
       : groupSelected;
-  /** 人が選んだ（押した・キーで移った・足した）。シーンなら App に知らせる（本文の画面のカーソルも合わせる）。 */
+  /** 人が選んだ（押した・キーで移った・足した）。シーンなら App に通知する（本文の画面のカーソルも合わせる）。 */
   const setSelected = useCallback(
     (id: string | null) => {
       if (graphLevel === "scene") onSelectScene(id);
@@ -487,7 +487,7 @@ export function SceneGraph({
     onLevel(nextLevel);
   };
 
-  /** プロット表示の書き込みを取り消しに積む（T4-35）。 */
+  /** プロット表示の書き込みを取り消し履歴に追加する（T4-35）。 */
   const record = (
     label: string,
     changes: readonly FileChange[] | undefined,
@@ -499,7 +499,7 @@ export function SceneGraph({
       pushUndo(u, { label, changes, layout, priorFieldProvenance }),
     );
   };
-  /** 動かした・消した・戻した章をエディタと表示に入れる。メモを書いたら企画の画面に知らせる。 */
+  /** 動かした・消した・戻した章をエディタと表示に入れる。メモを書いたら企画の画面に通知する。 */
   const applyEdited = (
     result: PlotEditedResult,
     changes: readonly FileChange[],
@@ -533,7 +533,7 @@ export function SceneGraph({
     }
     return merged;
   };
-  /** 列に重ねる骨格の候補（その列に頼んで書かずに持ったもの。足したものは除く。T4-37）。 */
+  /** 列に重ねる骨格の候補（その列に依頼して書かずに持ったもの。足したものは除く。T4-37）。 */
   const candidatesOf = (
     columns: readonly { readonly key: string; readonly route: string | null }[],
   ) => {
@@ -549,7 +549,7 @@ export function SceneGraph({
     return null;
   };
 
-  /** 未配置のメモを溝へ置く（スタブに昇格する。T4-36）。できなければ誤りの文。 */
+  /** 未配置のメモを挿入位置へ置く（スタブに昇格する。T4-36）。できなければ誤りの文。 */
   const placeMemo = async (
     memo: Idea,
     file: string,
@@ -570,7 +570,7 @@ export function SceneGraph({
       const edit = result.edit;
       if (edit.kind === "conflict") {
         onIdeasWritten();
-        return "メモが外で変わっていました。読み直したので、もう一度置いてください";
+        return "メモが外部で変わっていました。読み直したので、もう一度置いてください";
       }
       if (edit.kind === "unsupported") return edit.message;
       if (edit.scene !== null) {
@@ -640,7 +640,7 @@ export function SceneGraph({
     return list;
   }, [summary.scenes]);
 
-  // あらすじとアイデアメモを読む（プロット表示のとき。外で変わったとき、書いたとき。T4-36）。
+  // あらすじとアイデアメモを読む（プロット表示のとき。外部で変わったとき、書いたとき。T4-36）。
   const reloadSynopses = useCallback(() => {
     readSynopses()
       .then(setSynopses)
@@ -652,7 +652,7 @@ export function SceneGraph({
   }, [view, plotVersion, reloadSynopses]);
   useEffect(() => {
     void ideasVersion;
-    // 画面を見せるたびにも読み直す（企画の画面で採用にしたメモは、知らせが来ないため）。
+    // 画面を見せるたびにも読み直す（企画の画面で採用にしたメモは、通知が来ないため）。
     void shown;
     if (view !== "plot") return;
     readIdeas()
@@ -853,7 +853,7 @@ export function SceneGraph({
 
   const toolbar = (
     <div className="work-head flow-toolbar">
-      {/* グラフの粒度（ルート・章・シーン）と、プロット表示（T4-34）。道具の帯に収めるため1つに並べる。 */}
+      {/* グラフの粒度（ルート・章・シーン）と、プロット表示（T4-34）。ツールバーに収めるため1つに並べる。 */}
       <fieldset className="mode-switch" aria-label="表示">
         {LEVELS.map((l) => (
           <button
@@ -1006,7 +1006,7 @@ export function SceneGraph({
               return;
             }
             void confirm(
-              "この粒度で動かした位置を捨てて、自動で並べ直しますか？",
+              "この粒度で動かした位置を破棄して、自動で並べ直しますか？",
               "自動整列",
             ).then((ok) => {
               if (ok) arrange();
@@ -1172,7 +1172,7 @@ export function SceneGraph({
                   selectionKeyCode={null}
                   multiSelectionKeyCode={null}
                   onNodeClick={(_, node) => {
-                    // 帯（キーが無い）の中を押したら、何も選ばない。
+                    // レーン（キーが無い）の中を押したら、何も選ばない。
                     setSelected((node.data as { key: string | null }).key);
                   }}
                   onNodeDoubleClick={(_, node) => {
@@ -1295,7 +1295,7 @@ export function SceneGraph({
                 onPlotWritten();
                 return result.kind === "saved"
                   ? null
-                  : "外で変わっていたので、書きませんでした";
+                  : "外部で変わっていたので、書きませんでした";
               } catch (e) {
                 return String(e);
               }
@@ -1427,7 +1427,7 @@ export function SceneGraph({
                         return `${id} は別のルートへ移動しました。もう一度案を出してください`;
                       // 見せた「今」から変わっていたら書かない（案を見直してもらう）。
                       if ((scene.meta.summary ?? null) !== shown)
-                        return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
+                        return `${id} の要約が、案を出した後に変わりました。もう一度依頼するか、カードで直します`;
                       if (dirtyChapters.has(scene.file))
                         return `${scene.file} に保存していない変更があります。保存してから採用します`;
                       try {
@@ -1488,7 +1488,7 @@ export function SceneGraph({
                           onPlotWritten();
                           return null;
                         }
-                        return "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+                        return "あらすじが外部で変わっていたので、書きませんでした。もう一度依頼してください";
                       } catch (e) {
                         return String(e);
                       }
@@ -1513,7 +1513,7 @@ export function SceneGraph({
                         );
                         if (result.kind === "refused") return result.reason;
                         if (result.kind === "conflict")
-                          return "章が外で変わっていたので、書きませんでした";
+                          return "章が外部で変わっていたので、書きませんでした";
                         onStoryWritten({
                           file: result.file,
                           text: result.text,
@@ -1521,7 +1521,7 @@ export function SceneGraph({
                           checks: result.checks,
                         });
                         record(
-                          `AIの箱（${scenes.length}）を足す`,
+                          `AIのカード（${scenes.length}）を足す`,
                           result.changes,
                         );
                         // 足した候補を共有状態へ覚え、全部を足したら結果を閉じる。
@@ -1566,7 +1566,7 @@ export function SceneGraph({
   );
 }
 
-/** 拡大率（見出しの帯。xyflow の既定の操作部品の代わり。T4-18、U15）。 */
+/** 拡大率（ヘッダーバー。xyflow の既定の操作部品の代わり。T4-18、U15）。 */
 function ZoomControl() {
   const flow = useReactFlow();
   const zoom = useStore((s) => s.transform[2]);

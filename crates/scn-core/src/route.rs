@@ -1,16 +1,16 @@
 //! カーソル位置から再生（T2-4、D055）：開始シーンから本文のある行までの最短経路（選んだ選択肢の数が
-//! いちばん少ない道。同じ数なら、前にある選択肢を選ぶ道）を探し、その道を実行した結果の変数を求める。
+//! いちばん少ない経路。同じ数なら、前にある選択肢を選ぶ経路）を探し、その経路を実行した結果の変数を求める。
 //!
 //! - 式の評価と命令の実行は、プレビューのランタイム（`app/src/preview/runtime.ts`・`expr.ts`）と同じ規則
 //!   （仕様書14節の「評価」、13節）。誤りのある条件は偽、誤りのある `@設定` は書かない、宣言の無い変数は書かれる
 //!   まで値が無い、シーンの終わりは行き止まり（呼ばれた先でも）。
-//! - プレビューは、この道の選択肢を順に選んでランタイムを速送りし、目的の行の手前で止めてから再生する
-//!   （背景・立ち絵・BGM の状態もそろう）。ここで求めた変数は、その結果と同じになる（テストで確かめる）。
+//! - プレビューは、この経路の選択肢を順に選んでランタイムを速送りし、目的の行の手前で止めてから再生する
+//!   （背景・立ち絵・BGM の状態もそろう）。ここで求めた変数は、その結果と同じになる（テストで確認する）。
 //! - 探すのは選択肢で分かれる状態（シーン、実行中のブロックと位置、呼び出し、流れに関わる変数）。同じ状態は
 //!   2度調べない。流れに関わる変数は、条件（`@if`・`@elif`・選択肢の ` if `）で読む変数と、それを書く `@設定`
-//!   で読む変数（たどって閉じたもの）。ほかの変数は、どの道を通れるかを変えないので、見分けに使わない（選んだ
+//!   で読む変数（たどって閉じたもの）。ほかの変数は、どの経路を通れるかを変えないので、見分けに使わない（選んだ
 //!   結果を別々のフラグに書く選択肢が続いても、状態が倍々に増えない）。調べる数には上限を置き、超えたら
-//!   「探しきれない」と知らせる。
+//!   「探しきれない」と通知する。
 //! - 永続（`scope: persistent`）の変数は、プレビューの今の値から始められる（プレビューは「最初から」でも永続の
 //!   変数を残すため）。
 
@@ -130,7 +130,7 @@ fn fits(ty: Option<&VarType>, value: &Value) -> bool {
     }
 }
 
-/// 道で選んだ選択肢。
+/// 経路で選んだ選択肢。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteStep {
     /// 選択肢のあるシーン。
@@ -254,7 +254,7 @@ pub fn scene_target(ir: &Ir, scene: &str) -> Option<RouteTarget> {
 pub(crate) struct Frame<'a> {
     pub(crate) ops: &'a [Op],
     pub(crate) index: usize,
-    /// 中身を実行し終えたら飛ぶ先（選択肢の行の `-> ID`）。
+    /// 内容を実行し終えたら飛ぶ先（選択肢の行の `-> ID`）。
     pub(crate) after: Option<&'a str>,
 }
 
@@ -386,7 +386,7 @@ pub(crate) enum Outcome<'a> {
     End(EndReason),
 }
 
-/// 進めなくなったわけ。
+/// 進めなくなった理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndReason {
     /// `@エンディング`。
@@ -413,7 +413,7 @@ pub(crate) trait Observer<'a> {
     fn branch(&mut self, _scene: &'a str, _branch: &'a IrBranch, _value: bool) {}
     /// `@設定` で変数に値を入れた（`value` は入れた後の値。T4-24）。
     fn assigned(&mut self, _var: &str, _value: &Value) {}
-    /// `@設定` が有効に書き込まれたとき、シーンとスパン付きで知らせる（T5-13 俯瞰ダッシュボード用）。
+    /// `@設定` が有効に書き込まれたとき、シーンとスパン付きで通知する（T5-13 俯瞰ダッシュボード用）。
     fn assigned_at(&mut self, _scene: &'a str, _span: Span, _var: &str, _value: &Value) {}
     /// `@エンディング` に着いた（`vars` は着いたときの変数）。
     fn ending(&mut self, _scene: &'a str, _id: Option<&'a str>, _vars: &Variables) {}
@@ -672,7 +672,7 @@ pub fn route_to(project: &Project, ir: &Ir, target: &RouteTarget, persistent: &V
                 states += 1;
                 if states > MAX_STATES {
                     return unreachable(
-                        "分かれ道が多すぎて、最短経路を探しきれませんでした。デバッグの欄で変数を直して始めてください",
+                        "経路の分岐が多すぎて、最短経路を探しきれませんでした。デバッグパネルで変数を直して始めてください",
                     );
                 }
                 for (index, option) in options.iter().enumerate() {
@@ -1053,7 +1053,7 @@ pub fn scene_entry_stage(project: &Project, ir: &Ir, scene_id: &str) -> crate::p
 
 // ---- 通読（T2-5、D056） ----
 
-/// 通読する道。
+/// 通読する経路。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReadingTarget {
@@ -1065,11 +1065,11 @@ pub enum ReadingTarget {
     Route { name: String },
     /// エンディング：そのエンディングまでの最短経路で。
     Ending { id: String },
-    /// 選んだ選択肢の順（プレビューで選んだ道）。合わない道は読み飛ばし、使い切ったら選べる最初の選択肢を選ぶ。
+    /// 選んだ選択肢の順（プレビューで選んだ経路）。合わない経路は読み飛ばし、使い切ったら選べる最初の選択肢を選ぶ。
     Steps { steps: Vec<RouteStep> },
 }
 
-/// 通読の道の候補（画面の選択肢）。
+/// 通読の経路の候補（画面の選択肢）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadingChoice {
     pub label: String,
@@ -1133,9 +1133,9 @@ pub struct Reading {
     pub target: ReadingTarget,
     pub items: Vec<ReadingItem>,
     /// 止まった理由：`ending`・`dead_end`（行き止まり、無いシーン、選べる選択肢が無い）・`route_changed`
-    /// （共通だけで、ほかのルートに入る）・`limit`（長すぎる、循環）・`unreachable`（道が無い）。
+    /// （共通だけで、ほかのルートに入る）・`limit`（長すぎる、循環）・`unreachable`（経路が無い）。
     pub stop: &'static str,
-    /// 知らせ（道が無い理由など）。
+    /// 通知（経路が無い理由など）。
     pub message: Option<String>,
 }
 
@@ -1163,7 +1163,7 @@ fn resolved(text: &[IrInline], vars: &Variables) -> Vec<IrInline> {
         .collect()
 }
 
-/// 通読の道の名前（画面の選択肢、プレーンテキストの見出しとファイル名）。
+/// 通読の経路の名前（画面の選択肢、プレーンテキストの見出しとファイル名）。
 pub fn target_label(ir: &Ir, target: &ReadingTarget) -> String {
     match target {
         ReadingTarget::Common => match start_scene(ir).and_then(|s| s.meta.route.as_deref()) {
@@ -1173,28 +1173,28 @@ pub fn target_label(ir: &Ir, target: &ReadingTarget) -> String {
         },
         ReadingTarget::Route { name } => format!("{name}ルート"),
         ReadingTarget::Ending { id } => format!("エンディング {id} まで"),
-        ReadingTarget::Steps { .. } => "選んだ道".to_owned(),
+        ReadingTarget::Steps { .. } => "選んだ経路".to_owned(),
     }
 }
 
 /// 読み終えるまでの目安に使う、1分に読む字数（ステータスバー。T2-8、D059）。
 pub const CHARS_PER_MINUTE: usize = 400;
 
-/// 道の文字数と、読み終えるまでの目安（ステータスバー。T2-8、D059）。
+/// 経路の文字数と、読み終えるまでの目安（ステータスバー。T2-8、D059）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RouteStat {
     pub label: String,
     /// ルートの名前（共通なら開始シーンのルート。無ければ `None`）。
     pub route: Option<String>,
-    /// 道に沿って読む台詞と地の文の、表示する文字の数（`assist::display_chars`）。
+    /// 経路に沿って読む台詞と地の文の、表示する文字の数（`assist::display_chars`）。
     pub chars: usize,
     /// 読み終えるまでの目安（分。`CHARS_PER_MINUTE` で割って切り上げ）。
     pub minutes: usize,
-    /// 道の止まり方（`route::read` の `stop`）。
+    /// 経路の停止方法（`route::read` の `stop`）。
     pub stop: String,
 }
 
-/// 共通とルートごとの、道に沿った文字数と読み終えるまでの目安。永続の変数は初めの値。
+/// 共通とルートごとの、経路に沿った文字数と読み終えるまでの目安。永続の変数は初めの値。
 pub fn route_stats(project: &Project, ir: &Ir) -> Vec<RouteStat> {
     let start_route = start_scene(ir).and_then(|s| s.meta.route.clone());
     reading_choices(ir)
@@ -1227,7 +1227,7 @@ pub fn route_stats(project: &Project, ir: &Ir) -> Vec<RouteStat> {
         .collect()
 }
 
-/// 通読の道の候補：共通（開始シーンのルート）、ほかのルート、エンディング（本文の順）。
+/// 通読の経路の候補：共通（開始シーンのルート）、ほかのルート、エンディング（本文の順）。
 pub fn reading_choices(ir: &Ir) -> Vec<ReadingChoice> {
     let mut out = Vec::new();
     let start_route = start_scene(ir).and_then(|s| s.meta.route.clone());
@@ -1322,7 +1322,7 @@ fn find_op<'a>(ops: &'a [Op], pred: &dyn Fn(&Op) -> bool) -> Option<&'a Op> {
     None
 }
 
-/// 道の行き先の候補（前から順に試す）。ルートなら、そのルートのエンディング（本文の順）と、そのルートの最初の
+/// 経路の行き先の候補（前から順に試す）。ルートなら、そのルートのエンディング（本文の順）と、そのルートの最初の
 /// シーンの最初の命令。エンディングなら、そのエンディング。
 fn reading_goals(ir: &Ir, target: &ReadingTarget) -> Vec<RouteTarget> {
     let to = |scene: &crate::ir::IrScene, op: &Op| RouteTarget {
@@ -1392,8 +1392,8 @@ pub(crate) fn collect_ending_ops<'a>(ops: &'a [Op], out: &mut Vec<&'a Op>) {
     }
 }
 
-/// 通読する：道（選択肢の順）に沿って本文を実行し、台詞・地の文・選んだ選択肢・シーンの見出しを並べる。
-/// 道を使い切ったら、選べる最初の選択肢を選ぶ。エンディング・行き止まりで止まる。
+/// 通読する：経路（選択肢の順）に沿って本文を実行し、台詞・地の文・選んだ選択肢・シーンの見出しを並べる。
+/// 経路を使い切ったら、選べる最初の選択肢を選ぶ。エンディング・行き止まりで止まる。
 pub fn read(project: &Project, ir: &Ir, target: &ReadingTarget, persistent: &Variables) -> Reading {
     let unreachable = |message: String| Reading {
         target: target.clone(),
@@ -1571,8 +1571,8 @@ impl<'a> Reader<'_, 'a> {
                         .iter()
                         .map(|o| o.cond_text.is_none() || condition(o.cond.as_ref(), &m.vars))
                         .collect();
-                    // 道の選択肢：残りの道のうち、この選択肢のものを探し、その前の合わない道は捨てる（ADV の
-                    // デバッグで飛んだ、本文が変わったなどで、道がずれたとき）。無ければ、選べる最初の選択肢。
+                    // 経路の選択肢：残りの経路のうち、この選択肢のものを探し、その前の合わない経路は捨てる（ADV の
+                    // デバッグで飛んだ、本文が変わったなどで、経路がずれたとき）。無ければ、選べる最初の選択肢。
                     let at = self
                         .steps
                         .iter()

@@ -38,7 +38,7 @@ export interface Written {
   /** 企画書・設定の下書きを書いた結果（T4-4・T4-5）。 */
   readonly fields?: readonly FieldsWritten[];
   readonly created?: readonly string[];
-  /** 書かなかったもののわけ（T4-5）。 */
+  /** 書かなかったものの理由（T4-5）。 */
   readonly notes?: readonly string[];
   /** JSON 自動修復で救済された新規エントリ作成候補（T6-04、D102）。 */
   readonly pendingEntries?: readonly EntryDraft[];
@@ -139,7 +139,7 @@ export interface WorkspaceChangeResult {
 
 /**
  * 外部変更（`workspace-changed`）の 1 イベント分を状態へ反映する。
- * IME 変換中に複数イベントが `whenIdle` へ積まれて同期的に連続実行されても、
+ * IME 変換中に複数イベントが `whenIdle` へ追加されて同期的に連続実行されても、
  * 直前の変更（追加ファイルや競合）が上書きされないよう純粋な遷移として計算する。
  */
 export function applyWorkspaceChanges(
@@ -176,7 +176,7 @@ export function applyWorkspaceChanges(
         stores.saved.set(change.file, change.text);
         if (dirtyNow.has(change.file)) {
           // コアが読み込み直す前に、まだ送っていない編集があった。コアに自分の編集を戻し、選ばせる。
-          // コアは読み込み直す前の中身を知らないので、マージの元として覚えておく。
+          // コアは読み込み直す前の内容を知らないので、マージの元として覚えておく。
           rememberBase(stores.mergeBases, change.file, before);
           newConflicts.set(change.file, { deleted: false });
           const mine = stores.buffers.get(change.file);
@@ -228,7 +228,7 @@ export function applyWorkspaceChanges(
         plotChanged = true;
         break;
       case "provenance":
-        // 出自の記録が外で変わった：AI の行の印を取り直す（T3-4）。
+        // 出自の記録が外部で変わった：AI の行のマークを取り直す（T3-4）。
         provenanceChanged = true;
         break;
       case "proposals":
@@ -269,7 +269,7 @@ export function applyWorkspaceChanges(
   };
 }
 
-/** ステータスバーの知らせを出しておく時間（ミリ秒）。 */
+/** ステータスバーの通知を出しておく時間（ミリ秒）。 */
 export const NOTICE_MS = 8000;
 
 /**

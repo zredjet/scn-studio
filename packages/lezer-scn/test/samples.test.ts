@@ -1,4 +1,4 @@
-// サンプル作品（samples/houkago/story/*.scn）の全行について、行の種類を確かめる。
+// サンプル作品（samples/houkago/story/*.scn）の全行について、行の種類を確認する。
 // 期待値は test/expected/*.txt。作り直すときは UPDATE_EXPECTED=1 を付けて実行し、差分を読んでから受け入れる。
 
 import assert from "node:assert/strict";

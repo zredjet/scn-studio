@@ -11,7 +11,7 @@ import { isAiWindow, isPreviewWindow, setUiZoom } from "./core/api.ts";
 import { PreviewWindow } from "./preview/PreviewWindow.tsx";
 import { applyTheme, loadViewPrefs } from "./shell/viewPrefs.ts";
 
-// テーマ（T5-08）と画面の倍率（T4-30）は、描き始める前に覚えた値に合わせる。
+// テーマ（T5-08）と画面の倍率（T4-30）は、描き始める前に保存した値に合わせる。
 const initialView = loadViewPrefs();
 applyTheme(initialView.theme);
 void setUiZoom(initialView.zoom).catch(() => {

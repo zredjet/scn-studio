@@ -1,4 +1,4 @@
-// 保存していない変更の確認のダイアログ（見本 12-overlays.html の 3、T4-20）：保存しない（左に離す）・キャンセル・
+// 保存していない変更の確認のダイアログ（モック 12-overlays.html の 3、T4-20）：保存しない（左に離す）・キャンセル・
 // 保存する（主のボタン。Enter）。Esc はキャンセル。並べるものと保存できるかは `unsaved.ts`。
 
 import { useEffect, useRef } from "react";
@@ -14,7 +14,7 @@ export function UnsavedDialog({
   readonly ask: UnsavedAsk;
   /** 「保存する」の途中。 */
   readonly saving: boolean;
-  /** 保存できなかったわけ。 */
+  /** 保存できなかった理由。 */
   readonly error: string | null;
   readonly onChoose: (choice: UnsavedChoice) => void;
 }) {

@@ -380,7 +380,7 @@ fn states() {
 }
 
 proptest! {
-    /// 任意の名前を足しても、ほかの行は変わらず、読み直すと入っている（画面から足せない名前は、断る）。
+    /// 任意の名前を足しても、ほかの行は変わらず、読み直すと入っている（画面から足せない名前は、拒否する）。
     #[test]
     fn add_any_name(name in "\\PC{1,12}", kind in prop::sample::select(vec!["background", "expression", "bgm", "se"])) {
         let root = sample("houkago");
@@ -405,7 +405,7 @@ proptest! {
     }
 }
 
-/// 素材の場所（T3-1、R191）：中のファイル、無いファイルは近いフォルダ、外を指すパスとリンクは断る。
+/// 素材の場所（T3-1、R191）：中のファイル、無いファイルは近いフォルダ、外を指すパスとリンクは拒否する。
 #[test]
 fn asset_locations_stay_inside() {
     let dir = std::env::temp_dir().join(format!("scn-assets-location-{}", std::process::id()));
@@ -430,7 +430,7 @@ fn asset_locations_stay_inside() {
     assert!(asset_location(&assets, Some("")).is_err());
     #[cfg(unix)]
     {
-        // 外を指すリンクは断る（たどった先が素材のフォルダの中に戻るものはよい）。
+        // 外を指すリンクは拒否する（たどった先が素材のフォルダの中に戻るものはよい）。
         fs::create_dir_all(dir.join("outside")).unwrap();
         fs::write(dir.join("outside").join("x.png"), b"x").unwrap();
         std::os::unix::fs::symlink(dir.join("outside"), assets.join("out")).unwrap();
@@ -494,7 +494,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         b"PNG-CONTENT-1"
     );
 
-    // 2. 同名で中身が異なる外部ファイル -> 非破壊リネーム assets/bg/sky-2.png へコピー（未登録名も同時追加）。
+    // 2. 同名で内容が異なる外部ファイル -> 非破壊リネーム assets/bg/sky-2.png へコピー（未登録名も同時追加）。
     let bg_unreg = scn_core::workspace::AssetKey {
         kind: "background".to_owned(),
         character: None,

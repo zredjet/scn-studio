@@ -1,4 +1,4 @@
-//! 補完の候補（言語サーバー。T3-15）：カーソルより前の行の文字から文脈を決め、候補を作る。決まりはアプリの
+//! 補完の候補（言語サーバー。T3-15）：カーソルより前の行の文字から文脈を決め、候補を作る。ルールはアプリの
 //! エディタの補完（`app/src/editor/complete.ts`。T1-8、D047）と同じ：
 //!
 //! - シーン見出しの ` #` の後ろ → 空いているシーンID
@@ -186,7 +186,7 @@ fn find_character<'p>(project: &'p Project, text: &str) -> Option<&'p crate::pro
     }
 }
 
-/// 補完の候補を作る。`text` は本文のファイルの今の中身、`offset` はカーソル（バイト位置）。
+/// 補完の候補を作る。`text` は本文のファイルの今の内容、`offset` はカーソル（バイト位置）。
 pub fn complete_at(project: &Project, ir: &Ir, text: &str, offset: usize) -> Vec<Completion> {
     let offset = offset.min(text.len());
     // CRLF（`\r\n`）の途中にカーソルがあるときは補完を出さない（`span.end == offset` の不変条件を保つ）。

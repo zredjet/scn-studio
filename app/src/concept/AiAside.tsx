@@ -1,6 +1,6 @@
 // 企画の画面の「AIの問い返し」（T3-10、D071。docs/ui/mockups/01-ideas.html の右端）：企画書とメモの空白・矛盾への
 // 質問（指摘のタスク `concept_questions`）と、未整理のメモの分類案（`idea_sort`）。質問は「メモにする」で
-// アイデアメモに残せる。分類案の「当てる」はメモの状態とタグを書き換える（直したキーの行だけ。コアが書く）。
+// アイデアメモに残せる。分類案の「適用する」はメモの状態とタグを書き換える（直したキーの行だけ。コアが書く）。
 // ルートの骨格はAI実行の画面で作る（対象のルートと書く章を選ぶため）。
 
 import { useState } from "react";
@@ -55,7 +55,7 @@ interface Props {
   /** 問い返しの質問（最後の回）。 */
   readonly findings: readonly FindingRecord[];
   readonly onDismissFinding: (id: string) => void;
-  /** 分類案（まだ当てても閉じてもいないもの）。 */
+  /** 分類案（まだ適用しても閉じてもいないもの）。 */
   readonly suggestions: readonly {
     readonly key: string;
     readonly suggestion: IdeaSuggestion;
@@ -64,7 +64,7 @@ interface Props {
   readonly ideas: readonly Idea[];
   /** 質問をアイデアメモにする。誤りの文を返す。 */
   readonly onMakeMemo: (text: string) => Promise<string | null>;
-  /** 分類案を当てる。誤りの文を返す。 */
+  /** 分類案を適用する。誤りの文を返す。 */
   readonly onApply: (suggestion: IdeaSuggestion) => Promise<string | null>;
   /** AI実行の画面で、ルートの骨格のタスクを開く。 */
   readonly onSkeleton: (() => void) | null;
@@ -269,7 +269,7 @@ export function AiAside({
                       )
                     }
                   >
-                    当てる
+                    適用する
                   </button>
                   <button
                     type="button"
@@ -302,7 +302,7 @@ export function AiAside({
           (r) => r.info !== null && connectionBlocker(r.info) !== null,
         ) && (
           <p className="t-caption t-3 concept-ai-foot">
-            鍵の印は、まだ使えない接続先（モデル未設定・キーが無い・送信を無効化など）の操作です。ボタン横の接続先切替か、環境設定の「AIの接続」で変えられます。
+            鍵のマークは、まだ使えない接続先（モデル未設定・キーが無い・送信を無効化など）の操作です。ボタン横の接続先切替か、環境設定の「AIの接続」で変えられます。
           </p>
         )}
       </aside>

@@ -1,5 +1,5 @@
-// 縦書きビュー（T2-5、D056。docs/ui/mockups/06b-preview-vertical.html）：道（共通、ルート、エンディング、
-// プレビューで選んだ道）を選び、コアの通読（`route::read`）を一本道として縦書きで読む。確認用と位置づける
+// 縦書きビュー（T2-5、D056。docs/ui/mockups/06b-preview-vertical.html）：経路（共通、ルート、エンディング、
+// プレビューで選んだ経路）を選び、コアの通読（`route::read`）を一本道として縦書きで読む。確認用と位置づける
 // （WebView の組版は OS で違う。厳密な組版は PDF・EPUB の書き出しで行う）。組み方は `vertical.ts`。
 
 import {
@@ -42,17 +42,17 @@ import {
 interface Props {
   /** プレビューのデータ（括弧。変わったら読み直す）。 */
   readonly data: PreviewData;
-  /** ADV で選んだ選択肢の順（「プレビューで選んだ道」）。 */
+  /** ADV で選んだ選択肢の順（「プレビューで選んだ経路」）。 */
   readonly steps: readonly RouteStep[];
   readonly persistent: PersistentValues;
   /** AI下書き（status: ai-draft）のシーンを含めるか（プレビューの見出しの欄。T4-14、V10）。 */
   readonly aiDrafts: boolean;
-  /** 作業領域の見出しの帯（プレビューの画面が作る。縦書きの操作を `controls` に入れる。T4-19）。 */
+  /** 作業領域のヘッダーバー（プレビューの画面が作る。縦書きの操作を `controls` に入れる。T4-19）。 */
   readonly head: (controls: ReactNode) => ReactNode;
   readonly onShowInEditor: (line: PreviewLine) => void;
 }
 
-/** 道の選択肢の見分け（select の value）。 */
+/** 経路の選択肢の見分け（select の value）。 */
 function keyOf(target: ReadingTarget): string {
   switch (target.kind) {
     case "common":
@@ -126,7 +126,7 @@ export function VerticalView({
   const perPage = clampSize(perPageText, 4, 40, 16);
   const [page, setPage] = useState(0);
 
-  // 道の候補（本文が変わったら取り直す）。
+  // 経路の候補（本文が変わったら取り直す）。
   useEffect(() => {
     void data;
     let live = true;
@@ -146,7 +146,7 @@ export function VerticalView({
     const all: ReadingChoice[] = [...choices];
     if (steps.length > 0) {
       all.push({
-        label: `プレビューで選んだ道（選択肢 ${steps.length} 個）`,
+        label: `プレビューで選んだ経路（選択肢 ${steps.length} 個）`,
         target: { kind: "steps", steps },
       });
     }
@@ -155,10 +155,10 @@ export function VerticalView({
   const current =
     options.find((o) => keyOf(o.target) === selected) ?? options[0] ?? null;
   const persistentKey = JSON.stringify(persistent);
-  // 描き直しのたびに道のオブジェクトが作り直されても、同じ道なら読み直さない。
+  // 描き直しのたびに経路のオブジェクトが作り直されても、同じ経路なら読み直さない。
   const targetKey = current === null ? null : JSON.stringify(current.target);
 
-  // 通読する（道か本文が変わったら）。
+  // 通読する（経路か本文が変わったら）。
   useEffect(() => {
     void data;
     if (targetKey === null) return;
@@ -222,7 +222,7 @@ export function VerticalView({
           <>
             <select
               className="select vertical-route"
-              aria-label="通読する道"
+              aria-label="通読する経路"
               value={current === null ? "" : keyOf(current.target)}
               onChange={(event) => {
                 setSelected(event.target.value);

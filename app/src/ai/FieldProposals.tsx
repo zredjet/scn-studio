@@ -19,11 +19,11 @@ import {
 export type FieldDecision = "adopted" | "rejected";
 
 interface Props {
-  /** 下書きを書いた結果（案と、案を見せたときの中身）。 */
+  /** 下書きを書いた結果（案と、案を見せたときの内容）。 */
   readonly written: FieldsWritten;
-  /** 実行の回（案を見分けるため。自律の段では回と段の名前）。 */
+  /** 実行の回（案を見分けるため。自律の段では回と段階の名前）。 */
   readonly run: number | string;
-  /** 採用・却下を出さないわけ（自律を AI のブランチで実行したとき。T4-6）。 */
+  /** 採用・却下を出さない理由（自律を AI のブランチで実行したとき。T4-6）。 */
   readonly readOnly?: string;
   readonly labels?: Readonly<Record<string, string>>;
   readonly decisions: ReadonlyMap<string, FieldDecision>;
@@ -45,7 +45,7 @@ export function FieldProposals({
   const [problems, setProblems] = useState<ReadonlyMap<string, string>>(
     new Map(),
   );
-  /** 決めた案のうち、開いて中身を見ているもの（T4-27）。 */
+  /** 決めた案のうち、開いて内容を見ているもの（T4-27）。 */
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
     setOpened((s) => {
@@ -66,7 +66,7 @@ export function FieldProposals({
         const key = fieldProposalKey(run, p);
         const decision = decisions.get(key);
         const problem = problems.get(key);
-        // 決めた案は1行に畳む（開けば中身を見られる。T4-27）。
+        // 決めた案は1行に畳む（開けば内容を見られる。T4-27）。
         if (proposalFolded(decision, opened.has(key)))
           return (
             <article key={key} className="ai-field-proposal is-folded">
@@ -83,7 +83,7 @@ export function FieldProposals({
                   aria-expanded={false}
                   onClick={() => toggle(key)}
                 >
-                  中身を見る
+                  内容を見る
                 </button>
               </header>
             </article>

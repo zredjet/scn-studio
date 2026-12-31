@@ -1,11 +1,11 @@
-// 検証の画面の判断（docs/ui/decisions-v1.md の U19、見本 09-check.html。T4-19）：診断のコードごとの種類・短い名前・
-// 説明・直し方の表、重さで絞る、種類ごと・ファイルごと・シーンごとにまとめる、行ごとの行き先。React と DOM に
-// 依存させない（テストする。表が仕様書の診断の一覧を覆っていることも確かめる）。
+// 検証の画面の判断（docs/ui/decisions-v1.md の U19、モック 09-check.html。T4-19）：診断のコードごとの種類・短い名前・
+// 説明・修正方法の表、重大度で絞る、種類ごと・ファイルごと・シーンごとにまとめる、行ごとの行き先。React と DOM に
+// 依存させない（テストする。表が仕様書の診断の一覧を覆っていることも確認する）。
 
 import type { IrDiagnostic, SceneSummary, Severity } from "../core/types.ts";
 import { diagnosticPlaces } from "./group.ts";
 
-/** 問題の種類（一覧のまとまり）。並びは見本の順（構造・変数・表示・素材・行ID）から。 */
+/** 問題の種類（一覧のまとまり）。並びはモックの順（構造・変数・表示・素材・行ID）から。 */
 export const CATEGORIES = [
   "構造",
   "変数",
@@ -24,15 +24,15 @@ export type Category = (typeof CATEGORIES)[number];
 
 export interface CodeInfo {
   readonly category: Category;
-  /** 短い名前（右の欄の見出し）。 */
+  /** 短い名前（右パネルの見出し）。 */
   readonly title: string;
   /** 何が起きているか。 */
   readonly about: string;
-  /** 直し方（順に試す）。 */
+  /** 修正方法（順に試す）。 */
   readonly fixes: readonly string[];
 }
 
-/** コードごとの説明と直し方（仕様書 docs/spec/scn-format-v0.md の診断の一覧と同じコード）。 */
+/** コードごとの説明と修正方法（仕様書 docs/spec/scn-format-v0.md の診断の一覧と同じコード）。 */
 export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
   W101: {
     category: "書式",
@@ -89,7 +89,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     title: "知らないメタ情報のキー",
     about: "メタ情報に、決まっていないキーがあります。値はそのまま残ります。",
     fixes: [
-      "綴りを確かめる（summary・status・route・tags）",
+      "綴りを確認する（summary・status・route・tags）",
       "わざとなら、そのままでよい",
     ],
   },
@@ -174,7 +174,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     category: "行ID",
     title: "行IDの重複",
     about: "同じ行IDが2つ以上あります。ボイスや翻訳が取り違えられます。",
-    fixes: ["写した行の行IDを消し、保存し直して新しい行IDを付ける"],
+    fixes: ["コピーした行の行IDを消し、保存し直して新しい行IDを付ける"],
   },
   I302: {
     category: "行ID",
@@ -199,7 +199,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     category: "命令",
     title: "知らないディレクティブ",
     about: "決まっていない @ の命令があります。",
-    fixes: ["綴りを確かめる（@背景・@立ち絵・@BGM など）"],
+    fixes: ["綴りを確認する（@背景・@立ち絵・@BGM など）"],
   },
   E402: {
     category: "命令",
@@ -211,7 +211,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     category: "素材",
     title: "カタログに無い素材",
     about: "素材カタログに無い意味名です。仮素材として扱います。",
-    fixes: ["素材の画面の「未登録をカタログに足す」で足す", "綴りを確かめる"],
+    fixes: ["素材の画面の「未登録をカタログに足す」で足す", "綴りを確認する"],
   },
   W404: {
     category: "素材",
@@ -237,7 +237,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     title: "無いシーンへのジャンプ",
     about: "存在しないシーンへジャンプか呼び出しをしています。",
     fixes: [
-      "行き先のシーンIDを確かめる",
+      "行き先のシーンIDを確認する",
       "行き先のシーンを足す（フローの「スタブを足す」）",
     ],
   },
@@ -256,7 +256,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
   W504: {
     category: "構造",
     title: "到達できないシーン",
-    about: "開始シーンから、このシーンへ着く道がありません。",
+    about: "開始シーンから、このシーンへ着く経路がありません。",
     fixes: ["どこかのシーンからジャンプか選択肢でつなぐ", "要らなければ消す"],
   },
   W505: {
@@ -301,7 +301,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     category: "変数",
     title: "宣言されていない変数",
     about: "variables.yaml に宣言の無い変数を使っています。",
-    fixes: ["変数の画面で宣言する", "綴りを確かめる"],
+    fixes: ["変数の画面で宣言する", "綴りを確認する"],
   },
   E603: {
     category: "変数",
@@ -353,8 +353,8 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
     category: "構造",
     title: "仕込みを通らない回収",
     about:
-      "仕込みのシーンを通らずに、回収のシーンへ着ける道があります（段階2）。",
-    fixes: ["回収へ向かう道に条件を足す", "仕込みを通る道に寄せる"],
+      "仕込みのシーンを通らずに、回収のシーンへ着ける経路があります（段階2）。",
+    fixes: ["回収へ向かう経路に条件を足す", "仕込みを通る経路に寄せる"],
   },
   E801: {
     category: "設定ファイル",
@@ -371,7 +371,7 @@ export const CODE_INFO: Readonly<Record<string, CodeInfo>> = {
   },
   E803: {
     category: "設定ファイル",
-    title: "対応していない版",
+    title: "対応していないバージョン",
     about:
       "project.toml の format_version に対応していません。v0 として読みます。",
     fixes: ["format_version を 0 にする"],
@@ -414,7 +414,7 @@ export function codeInfo(code: string): CodeInfo {
   );
 }
 
-/** 重さで絞る（null はすべて）。 */
+/** 重大度で絞る（null はすべて）。 */
 export function filterBySeverity(
   diagnostics: readonly IrDiagnostic[],
   severity: Severity | null,
@@ -453,7 +453,7 @@ const RANK: Readonly<Record<Severity, number>> = {
 
 /**
  * 一覧のまとまり。種類ごとは決まった順、ファイルごとは本文のファイルを `files` の順に先に、シーンごとは本文の順に
- * 並べ、シーンの外の診断はファイルの名前でまとめる。まとまりの中は重さ・ファイル・位置の順。同じ診断は1つにする。
+ * 並べ、シーンの外の診断はファイルの名前でまとめる。まとまりの中は重大度・ファイル・位置の順。同じ診断は1つにする。
  */
 export function groupProblems(
   diagnostics: readonly IrDiagnostic[],
@@ -524,7 +524,7 @@ export function destinationOf(
   return null;
 }
 
-/** 該当の行と前後1行（行の番号は1から）。中身が無ければ空。 */
+/** 該当の行と前後1行（行の番号は1から）。内容が無ければ空。 */
 export function contextLines(
   text: string | undefined,
   offset: number,
@@ -547,7 +547,7 @@ export function contextLines(
   return result;
 }
 
-/** 診断の行の番号（1から。求め方は `group.ts` の `diagnosticPlaces` で、ファイルごとに1回）。中身の無いファイルは null。 */
+/** 診断の行の番号（1から。求め方は `group.ts` の `diagnosticPlaces` で、ファイルごとに1回）。内容の無いファイルは null。 */
 export function lineNumbers(
   diagnostics: readonly IrDiagnostic[],
   textOf: (file: string) => string | undefined,

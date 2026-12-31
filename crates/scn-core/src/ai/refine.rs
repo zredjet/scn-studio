@@ -13,7 +13,7 @@ use super::task::{AiTask, ContextItem, TaskOutput};
 
 /// 追加指示の最大文字数（`chars().count()`）。
 pub const MAX_REFINE_INSTRUCTION_CHARS: usize = 1_000;
-/// 直前案の最大文字数（十分な文脈長を持つ接続先での上限）。
+/// 直前案の最大文字数（十分なコンテキスト長を持つ接続先での上限）。
 pub const MAX_REFINE_PREVIOUS_CHARS: usize = 6_000;
 /// 対象案ラベルの最大文字数。
 pub const MAX_REFINE_LABEL_CHARS: usize = 120;
@@ -110,7 +110,7 @@ pub fn apply_refine(
     let prev_chars = previous.chars().count();
     if prev_chars > prev_cap {
         return Err(format!(
-            "前回の生成案が長すぎます（{prev_chars}文字。この接続先の上限は {prev_cap}文字です）。1案だけ選んで作り直すか、文脈長の大きい接続先を使ってください"
+            "前回の生成案が長すぎます（{prev_chars}文字。この接続先の上限は {prev_cap}文字です）。1案だけ選んで作り直すか、コンテキスト長の大きい接続先を使ってください"
         ));
     }
 

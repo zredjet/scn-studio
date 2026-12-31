@@ -2,10 +2,10 @@
 source: crates/scn-core/tests/ai_context.rs
 expression: dump(&a)
 ---
-タスク draft_stub、シーン s014、文脈の長さ 1216、上限 912、見積もり 1043
+タスク draft_stub、シーン s014、コンテキスト長 1216、上限 912、見積もり 1043
 節 style（文体）542
 節 scene（今のシーン）66
-削った previous_summaries（前のシーンまでの要約）removed 112
+削った previous_summaries（前のシーンまでの要約）removed 113
 削った characters（キャラクター）shortened 219
 削った characters（キャラクター）removed 107
 削った concept（企画書）removed 379

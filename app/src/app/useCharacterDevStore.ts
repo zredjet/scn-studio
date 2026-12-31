@@ -465,7 +465,7 @@ export function useCharacterDevStore({
             if (edit.kind === "conflict") {
               resolve({
                 error:
-                  "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の中身を読み込みました",
+                  "直前の編集や外部の変更で対象項目が変わっていたため反映しませんでした。最新の内容を読み込みました",
                 changedCount: 0,
                 undoId: null,
                 snapshotFile,

@@ -1,6 +1,6 @@
-// AIが書いた行の印（T3-4、D065）：出自の記録（`ai/provenance.jsonl`）で今の出自が `ai`・`ai-edited` の行に、
+// AIが書いた行のマーク（T3-4、D065）：出自の記録（`ai/provenance.jsonl`）で今の出自が `ai`・`ai-edited` の行に、
 // 行の左に緑青の線を付ける。行IDで引くので、行IDのある行（複数行の台詞は最後の行）だけ。見た目だけを変え、
-// 本文は変えない。変換中は作り直さず、前の印を変更に合わせてずらすだけにする。
+// 本文は変えない。変換中は作り直さず、前のマークを変更に合わせてずらすだけにする。
 
 import {
   type EditorState,
@@ -32,7 +32,7 @@ export function trailingLineId(line: string): string | undefined {
   return LINE_ID.exec(line)?.[1];
 }
 
-/** 行の出自の印の種類（印を付けない行は null）。 */
+/** 行の出自のマークの種類（マークを付けない行は null）。 */
 export function lineOrigin(
   line: string,
   origins: ReadonlyMap<string, string>,
@@ -71,7 +71,7 @@ function build(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
-/** AIが書いた行の印を付ける拡張。 */
+/** AIが書いた行のマークを付ける拡張。 */
 export function aiLineMarks(): Extension {
   return ViewPlugin.fromClass(
     class {

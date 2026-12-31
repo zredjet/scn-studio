@@ -1,5 +1,5 @@
-// 拡張の起動のテスト（T3-16）：VS Code を開いて、houkago の写しで拡張を動かし、test-vscode/suite.cjs を
-// 走らせる。`scripts/check-all` には入らない（VS Code が要り、窓が短い間開く）。
+// 拡張の起動のテスト（T3-16）：VS Code を開いて、houkago のコピーで拡張を動かし、test-vscode/suite.cjs を
+// 走らせる。`scripts/check-all` には入らない（VS Code が要り、ウィンドウが短い間開く）。
 //
 // - VS Code：環境変数 VSCODE_EXECUTABLE、無ければ macOS の /Applications/Visual Studio Code.app、それも無ければ
 //   @vscode/test-electron が安定版をダウンロードする。
@@ -32,7 +32,7 @@ const vscodeExecutablePath =
   process.env.VSCODE_EXECUTABLE ??
   (process.platform === "darwin" && existsSync(mac) ? mac : undefined);
 
-// houkago の写しに、拡張が使う scn の場所を書く。
+// houkago のコピーに、拡張が使う scn の場所を書く。
 const workspace = mkdtempSync(join(tmpdir(), "scn-vscode-"));
 cpSync(join(repo, "samples", "houkago"), workspace, { recursive: true });
 mkdirSync(join(workspace, ".vscode"), { recursive: true });

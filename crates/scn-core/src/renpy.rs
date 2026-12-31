@@ -5,11 +5,11 @@
 //! `game/` のほかのファイル（`options.rpy`、`gui.rpy`、フォントなど）には触れない。
 //!
 //! - シーンはラベル。`.scn` ではシーンの終わりで次のシーンへ進まない（仕様書13節）が、Ren'Py のラベルは
-//!   次のラベルへ落ちるので、出口の無い経路が残るシーン（W503）の終わりには、行き止まりを知らせて止める文を置く。
+//!   次のラベルへ落ちるので、出口の無い経路が残るシーン（W503）の終わりには、行き止まりを通知して止める文を置く。
 //! - `@背景`・`@立ち絵`・`@退場` は `scene`・`show`・`hide`、`@BGM`・`@SE` は `play`、選択肢は `menu`、
 //!   `@if` は `if`、`@設定` は `$`、ジャンプと呼び出しは `jump`・`call`・`return`、エンディングはプロファイルの文。
 //! - 素材は意味名から Ren'Py の画像の名前を作る（プロファイルの `images`）。カタログのファイルがあれば
-//!   `game/scn/` の下に写し、無ければ名前入りの色の矩形（仮素材）を定義する。ファイルの無い音は鳴らさない。
+//!   `game/scn/` の下にコピーし、無ければ名前入りの色の矩形（仮素材）を定義する。ファイルの無い音は鳴らさない。
 //! - 変数とキャラクターIDは、Python の名前として使える形にする（プロファイルの `variables`・`characters`
 //!   で上書きできる）。
 
@@ -36,7 +36,7 @@ pub const DEFAULT_OUTPUT: &str = "export/renpy";
 /// 書き出し先の中で、書き出すたびに作り直すフォルダ。
 pub const GENERATED_DIR: &str = "game/scn";
 
-/// `game/scn/` が書き出したものであることの印（書き出したファイルの1行目）。
+/// `game/scn/` が書き出したものであることのマーク（書き出したファイルの1行目）。
 const HEADER: &str =
     "# scn-studio が .scn から書き出したファイル。手で直さない（書き出すたびに作り直す）。\n";
 
@@ -66,7 +66,7 @@ pub struct RenpyProfile {
     pub variables: BTreeMap<String, String>,
     /// キャラクターIDから Ren'Py の名前へ（書かなければ自動で作る）。
     pub characters: BTreeMap<String, String>,
-    /// 台詞のフォント（作品フォルダから数えたパスか、絶対パス）。日本語を見せるのに要る。
+    /// 台詞のフォント（作品フォルダからの相対パスか、絶対パス）。日本語を見せるのに要る。
     pub font: Option<String>,
     /// `label start` を書くか。
     pub start_label: bool,
@@ -164,7 +164,7 @@ pub(crate) fn position_key(key: &str) -> &str {
 
 /// 出力プロファイルを読む。無ければ既定。値の誤りは読み飛ばして既定を使い、何を読み飛ばしたかを返す
 /// （書き出しは止めない。D053）。知らないキー（`command` など、後のフェーズで使うものを含む）は、作品フォルダの
-/// ほかのファイルと同じく、黙って読み飛ばす（`docs/spec/project-files.md`）。
+/// ほかのファイルと同じく、通知なしに読み飛ばす（`docs/spec/project-files.md`）。
 pub fn read_profile(root: &Path) -> (RenpyProfile, Vec<String>) {
     let mut profile = RenpyProfile::default();
     let mut problems = Vec::new();
@@ -256,9 +256,9 @@ pub(crate) fn relative_inside(path: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RenpyFile {
-    /// 書き出し先の中の相対パスと中身。
+    /// 書き出し先の中の相対パスと内容。
     Text { path: String, text: String },
-    /// 書き出し先の中の相対パスと、写す元（絶対パス）。
+    /// 書き出し先の中の相対パスと、コピーする元（絶対パス）。
     Copy { path: String, from: String },
 }
 
@@ -274,7 +274,7 @@ impl RenpyFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenpyExport {
     pub files: Vec<RenpyFile>,
-    /// 知らせ（対応の無いトランジションや効果、仮素材、行き止まり、フォントなど）。
+    /// 通知（対応の無いトランジションや効果、仮素材、行き止まり、フォントなど）。
     pub warnings: Vec<String>,
 }
 
@@ -491,12 +491,12 @@ pub(crate) fn image_word(text: &str) -> Option<String> {
     })
 }
 
-/// 名前から決まる印（`ph_` と16進の6桁）。
+/// 名前から決まるマーク（`ph_` と16進の6桁）。
 pub(crate) fn mark_of(prefix: &str, name: &str) -> String {
     format!("{prefix}{:06x}", hash_of(name) & 0x00ff_ffff)
 }
 
-/// 素材の画像の名前に入れる語（カタログのファイル名。ファイルが無ければ、意味名から決まる印）。
+/// 素材の画像の名前に入れる語（カタログのファイル名。ファイルが無ければ、意味名から決まるマーク）。
 fn stem_word(file: Option<&str>, name: &str) -> String {
     file.and_then(|f| Path::new(f).file_stem())
         .and_then(|s| image_word(&s.to_string_lossy()))
@@ -541,7 +541,7 @@ fn python_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
-/// 画面に見せる名前（キャラクターの名前、仮素材の札）の Python の文字列の式。Ren'Py が特別に読む `[`・`{`・
+/// 画面に見せる名前（キャラクターの名前、仮素材のラベル）の Python の文字列の式。Ren'Py が特別に読む `[`・`{`・
 /// `【` を重ねる。
 fn shown_string(text: &str) -> String {
     let mut out = String::new();
@@ -668,7 +668,7 @@ struct Exporter<'a> {
     characters: BTreeMap<String, String>,
     /// 表示名や表示スタイルの違う台詞の Character。
     speakers: BTreeMap<SpeakerKey, String>,
-    /// 写すファイル（書き出し先の中のパスから、写す元）。
+    /// コピーするファイル（書き出し先の中のパスから、コピーする元）。
     copies: BTreeMap<String, String>,
     scenes: BTreeSet<String>,
     warnings: Vec<String>,
@@ -994,7 +994,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあれば、写して鳴らす。鳴らしたかを返す。
+    /// ボイス：プロファイルの `voice` のファイルが `assets/` にあれば、コピーして鳴らす。鳴らしたかを返す。
     fn voice(&mut self, depth: usize, speaker: &str, line_id: Option<&str>) -> bool {
         let (Some(pattern), Some(id)) = (self.profile.voice.as_deref(), line_id) else {
             return false;
@@ -1032,7 +1032,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// 行き止まり：知らせてから、タイトルへ戻る。
+    /// 行き止まり：通知してから、タイトルへ戻る。
     fn dead_end(&mut self, depth: usize, what: &str) {
         let text = literal(&format!("（行き止まり：{what}）"));
         self.line(depth, &format!("\"{text}\""));
@@ -1045,7 +1045,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// ブロックの中身。文が1つも無ければ `pass`。
+    /// ブロックの内容。文が1つも無ければ `pass`。
     fn block(&mut self, depth: usize, ops: &[Op], jump: Option<&str>) {
         let before = self.statements;
         self.ops(depth, ops);
@@ -1510,7 +1510,7 @@ pub fn export_renpy(
     }
     if dead_ends > 0 {
         exporter.warn(format!(
-            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで知らせてタイトルへ戻るようにしました"
+            "出口の無い経路が残るシーンが {dead_ends} 個あります（W503）。終わりで通知してタイトルへ戻るようにしました"
         ));
     }
 
@@ -1551,7 +1551,7 @@ pub fn export_renpy(
     }
 }
 
-/// 使われている素材の画像を定義し、音の対応を決め、写すファイルを集める。画像の定義の文を返す。
+/// 使われている素材の画像を定義し、音の対応を決め、コピーするファイルを集める。画像の定義の文を返す。
 fn define_assets(exporter: &mut Exporter<'_>, used: &Used) -> String {
     let data = exporter.data;
     let root = exporter.root;
@@ -1697,7 +1697,7 @@ fn definitions(exporter: &mut Exporter<'_>, project: &Project, image_defs: &str)
         "        config.screen_width = {}\n        config.screen_height = {}\n        layout.defaults()",
         data.screen.width, data.screen.height
     );
-    // 選択肢の窓は、問いかけ文（台詞の窓）と重ならないよう、画面の中ほどに出す。
+    // 選択肢のウィンドウは、問いかけ文（台詞のウィンドウ）と重ならないよう、画面の中ほどに出す。
     defs.push_str("        style.menu_window.yalign = 0.45\n");
     match exporter.profile.font.clone() {
         Some(font) => {
@@ -1723,7 +1723,7 @@ fn definitions(exporter: &mut Exporter<'_>, project: &Project, image_defs: &str)
                 target
             } else {
                 exporter.warn(format!(
-                    "フォント {font} が見つからないので、写していません。書き出し先の game/ に {name} を置くと使います"
+                    "フォント {font} が見つからないので、コピーしていません。書き出し先の game/ に {name} を置くと使います"
                 ));
                 name
             };
@@ -1829,7 +1829,7 @@ fn definitions(exporter: &mut Exporter<'_>, project: &Project, image_defs: &str)
 }
 
 /// 書き出す。書き出し先（`out`、無ければプロファイルの `output`）の `game/scn/` を消してから作り直す。
-/// `game/scn/` があって、書き出したものでなければ（定義のファイルの印が無ければ）消さずに誤りを返す。
+/// `game/scn/` があって、書き出したものでなければ（定義のファイルのマークが無ければ）消さずに誤りを返す。
 /// 書き出し先を返す。
 pub fn write_renpy(
     root: &Path,
@@ -1854,7 +1854,7 @@ pub fn write_renpy(
                 ),
             ));
         }
-        // 印のファイルは最後に消す（途中で消せないファイルがあっても、次の書き出しで消せるように）。
+        // マーカーファイルは最後に消す（途中で消せないファイルがあっても、次の書き出しで消せるように）。
         let entries = fs::read_dir(&generated).map_err(|e| error(&generated, e))?;
         for entry in entries {
             let path = entry.map_err(|e| error(&generated, e))?.path();

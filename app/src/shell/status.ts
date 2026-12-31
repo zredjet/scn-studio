@@ -1,10 +1,10 @@
-// ステータスバーの中身（docs/ui/decisions-v1.md の U05・U08、T4-17）。左は画面ごとの情報、右は全画面で共通
-// （保存の様子・問題の数・形式）。左の中身は、各画面が今持っているデータから作る（今は無いデータの欄は作らない）。
+// ステータスバーの内容（docs/ui/decisions-v1.md の U05・U08、T4-17）。左は画面ごとの情報、右は全画面で共通
+// （保存の様子・問題の数・形式）。左の内容は、各画面が今持っているデータから作る（今は無いデータの欄は作らない）。
 
 import type { Severity } from "../core/types.ts";
 import type { Screen } from "./LeftBar.tsx";
 
-/** 左の1項目。`strong` は画面の名前（太字）、`hideNarrow` は狭い窓で隠すもの。 */
+/** 左の1項目。`strong` は画面の名前（太字）、`hideNarrow` は狭いウィンドウで隠すもの。 */
 export interface StatusItem {
   readonly text: string;
   readonly title?: string;
@@ -84,7 +84,7 @@ export function problemsTitle(counts: Record<Severity, number>): string {
   return `エラー ${counts.error}・警告 ${counts.warning}・情報 ${counts.info}（押すと検証を開く）`;
 }
 
-/** 本文：表示モード・シーンと字数・行と列・章の字数・道の字数。 */
+/** 本文：表示モード・シーンと字数・行と列・章の字数・経路の字数。 */
 export function textStatus(input: {
   readonly mode: "writing" | "source" | null;
   readonly scene: {
@@ -126,7 +126,8 @@ export function textStatus(input: {
   if (input.route !== null)
     items.push({
       text: input.route,
-      title: "道に沿って読む台詞と地の文の字数と、1分に400字で読んだときの目安",
+      title:
+        "経路に沿って読む台詞と地の文の字数と、1分に400字で読んだときの目安",
       hideNarrow: true,
     });
   return items;
@@ -286,7 +287,7 @@ export function aiRunStatus(input: {
   ];
 }
 
-/** 出力：最後の書き出し（この窓で書き出したもの）。 */
+/** 出力：最後の書き出し（このウィンドウで書き出したもの）。 */
 export function exportStatus(last: string | null): StatusItems {
   return [
     head("export"),
@@ -308,7 +309,7 @@ export function previewStatus(input: {
   return items;
 }
 
-/** プレビューの縦書き表示：道・ページ・字数×行数（見本 06b。T4-19）。 */
+/** プレビューの縦書き表示：経路・ページ・字数×行数（モック 06b。T4-19）。 */
 export function verticalStatus(input: {
   readonly route: string | null;
   readonly page: number;
@@ -334,7 +335,7 @@ export function preferencesStatus(): StatusItems {
   return [
     head("preferences"),
     {
-      text: "AI の接続はこの端末の ai.toml と作品の project.toml、表示の好みはこの端末",
+      text: "AI の接続はこの端末の ai.toml と作品の project.toml、表示設定はこの端末",
       hideNarrow: true,
     },
   ];

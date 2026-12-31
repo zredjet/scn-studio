@@ -22,7 +22,7 @@ import {
   stopLocation,
 } from "../src/preview/runtime.ts";
 
-/** insta のスナップショット（`---` で囲んだ見出しの後ろが中身）。 */
+/** insta のスナップショット（`---` で囲んだ見出しの後ろが内容）。 */
 function snapshot(name: string): string {
   const text = readFileSync(
     new URL(
@@ -64,7 +64,7 @@ const text = (inlines: readonly IrInline[]) =>
     )
     .join("");
 
-/** 選択肢を表示文の一部で選びながら、止まるところ（エンディングなど）まで進める。通ったシーンも返す。 */
+/** 選択肢を表示文の一部で選びながら、停止位置（エンディングなど）まで進める。通ったシーンも返す。 */
 function play(
   prog: Program,
   picks: string[],
@@ -137,7 +137,7 @@ test("サンプル：紬のエンディング（tsumugi_end）まで、選択肢
 });
 
 test("サンプル：bad_end は選択肢だけでは着けないので、デバッグのジャンプで s030 から通す", () => {
-  // s030 へ行く道は s013b だけで、そこで必ず紬の好感度が1になる（選択肢だけでは bad_end に着かない）。
+  // s030 へ行く経路は s013b だけで、そこで必ず紬の好感度が1になる（選択肢だけでは bad_end に着かない）。
   const s = start(PROG, { includeAiDrafts: true });
   const { state } = play(PROG, [], { from: jumpTo(PROG, s, "s030") });
   assert.equal(state.stop.kind === "ending" ? state.stop.id : null, "bad_end");
@@ -150,8 +150,8 @@ test("サンプル：bad_end は選択肢だけでは着けないので、デバ
   );
 });
 
-test("サンプル：bad_end へは、選択肢で s030（スタブ）まで進め、そこでデバッグの欄で変数を変えて通す", () => {
-  // s030 へ行く道（s013b）で必ず紬の好感度が1になるので、選択肢だけでは bad_end に着かない（D050）。
+test("サンプル：bad_end へは、選択肢で s030（スタブ）まで進め、そこでデバッグパネルで変数を変えて通す", () => {
+  // s030 へ行く経路（s013b）で必ず紬の好感度が1になるので、選択肢だけでは bad_end に着かない（D050）。
   let s = start(PROG, { includeAiDrafts: true });
   for (
     let i = 0;
@@ -209,7 +209,7 @@ test("選択肢：条件が偽のものは選べず、選んでも進まない�
   );
 });
 
-test("AI下書きを含めないと、AI下書きのシーンの台詞と地の文を飛ばし、1回知らせる", () => {
+test("AI下書きを含めないと、AI下書きのシーンの台詞と地の文を飛ばし、1回通知する", () => {
   let s = start(PROG, { includeAiDrafts: false });
   const kinds: string[] = [];
   for (let i = 0; i < 400 && s.stop.kind !== "ending"; i++) {
@@ -228,7 +228,7 @@ test("AI下書きを含めないと、AI下書きのシーンの台詞と地の�
   assert.equal(s.vars.get("tsumugi.好感度"), 1);
 });
 
-test("スタブのシーンは1回知らせてから、そのシーンの命令（ジャンプ）を続ける", () => {
+test("スタブのシーンは1回通知してから、そのシーンの命令（ジャンプ）を続ける", () => {
   let s = jumpTo(PROG, start(PROG, { includeAiDrafts: true }), "s022");
   assert.equal(s.stop.kind, "stub");
   s = next(PROG, s);
@@ -351,7 +351,7 @@ test("@呼出 と @戻る、無いシーン、呼び出し元の無い @戻る�
   assert.equal(orphan.stop.kind, "no_caller");
 });
 
-test("宣言の型に合わない値の @設定 は書かずに知らせる", () => {
+test("宣言の型に合わない値の @設定 は書かずに通知する", () => {
   const prog = tiny([
     {
       id: "a",
@@ -372,7 +372,7 @@ test("宣言の型に合わない値の @設定 は書かずに知らせる", ()
   assert.match(s.warnings.join("\n"), /宣言の型（int）に合わない/);
 });
 
-test("誤りのある条件は偽として扱い、知らせる。「最初から」でも永続の変数は残す", () => {
+test("誤りのある条件は偽として扱い、通知する。「最初から」でも永続の変数は残す", () => {
   const prog = tiny([
     {
       id: "a",
@@ -459,7 +459,7 @@ test("ゲートの短編（samples/amayadori）：選択肢だけで、すべて
     "rain_end",
     "stay_end",
   ]);
-  // 誤りの知らせが出ないこと（akari_end の道筋と同じく、通して遊べる）。
+  // 誤りの通知が出ないこと（akari_end の道筋と同じく、通して遊べる）。
   const bus = play(prog, ["話しかける", "傘を差し出す"]);
   assert.equal(
     bus.state.stop.kind === "ending" ? bus.state.stop.id : null,

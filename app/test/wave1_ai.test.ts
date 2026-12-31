@@ -215,7 +215,7 @@ describe("Phase 6 Wave 1 streaming preview state machine (T6-05)", () => {
     assert.ok(progressText(base).includes("JSON 形式を整えています"));
     assert.ok(
       progressText({ ...base, phase: "thinking", thinking: true }).includes(
-        "考えています",
+        "思考中です",
       ),
     );
   });
@@ -661,7 +661,7 @@ describe("Phase 6 Wave 1 finding/diagnostic fix routing and standalone guard (T6
       "隠し結末",
     );
 
-    // 8. validateBranchProposalForFix：W504 で行き先不一致・新規スタブ混入・分岐元不一致を弾く。
+    // 8. validateBranchProposalForFix：W504 で行き先不一致・新規スタブ混入・分岐元不一致を除外する。
     const w504Opt = optionsForDiagnosticPlan(
       {
         code: "W504",
@@ -690,7 +690,7 @@ describe("Phase 6 Wave 1 finding/diagnostic fix routing and standalone guard (T6
     assert.ok(
       validateBranchProposalForFix(
         {
-          name: "誤行き先",
+          name: "誤ったエンドポイント",
           from: "s010",
           label: "別へ",
           effects: [],

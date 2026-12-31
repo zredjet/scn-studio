@@ -454,7 +454,7 @@ function tokenize(
     return;
   }
 
-  // @raw の中の行：解析せずに中身にする（仕様書15節）。
+  // @raw の中の行：解析せずに内容にする（仕様書15節）。
   if (stack.canShift(T.RawLine)) {
     const line = readLine(input, 0);
     if (line.text.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, "") === "@end") {
@@ -644,7 +644,7 @@ function tokenize(
 
 type Accept = (token: Token | null) => void;
 
-/** `{…}` の中身が、コアが読めるインライン命令か（コアの `inline::command`。読めなければ W405 で文字になる）。 */
+/** `{…}` の内容が、コアが読めるインライン命令か（コアの `inline::command`。読めなければ W405 で文字になる）。 */
 function isInlineCommand(inner: string): boolean {
   const [name, ...args] = inner.split(/[ \t\u3000]/).filter((w) => w !== "");
   if (name === "p") return args.length === 0;

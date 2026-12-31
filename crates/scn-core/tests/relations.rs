@@ -29,7 +29,7 @@ fn write_file(root: &Path, rel: &str, content: impl AsRef<[u8]>) {
     fs::write(path, content).unwrap();
 }
 
-/// `relationship`・`ref<character>` 参照・同一シーン共演・ポートレートマジックバイト検証・登場シーン一覧を確かめる。
+/// `relationship`・`ref<character>` 参照・同一シーン共演・ポートレートマジックバイト検証・登場シーン一覧を確認する。
 #[test]
 fn relations_extracts_all_edge_kinds_and_portraits() {
     let dir = temp_dir("full");
@@ -175,7 +175,7 @@ fn relations_extracts_all_edge_kinds_and_portraits() {
     assert_eq!(akari.line_count, 1);
 
     let tsumugi = graph.nodes.iter().find(|n| n.id == "tsumugi").unwrap();
-    // 偽装 PNG（中身が <svg/>）はマジックバイト検査で拒否される。
+    // 偽装 PNG（内容が <svg/>）はマジックバイト検査で拒否される。
     assert_eq!(tsumugi.portrait, None);
 
     // エッジ3種すべて抽出されていること。
@@ -318,7 +318,7 @@ fn duplicate_scene_ids_do_not_fabricate_co_appearance() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 実サンプル作品（houkago / amayadori）で相関図が破綻なく導出できることを確かめる。
+/// 実サンプル作品（houkago / amayadori）で相関図が破綻なく導出できることを確認する。
 #[test]
 fn relations_runs_on_samples() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

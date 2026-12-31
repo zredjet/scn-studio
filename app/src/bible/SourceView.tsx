@@ -1,8 +1,8 @@
 // 設定ファイルをテキストで直す欄（設定DBのエントリのソース表示と、`variables.yaml`。T1-10、D049）。
-// 保存は「保存」のボタンか Mod-S（変換中は保存しない）。書くときは、下書きの元になったディスクの中身を
-// 添える。コアがそれと今の中身を照らし、外で変わっていれば書かずに知らせる（「読み込み直す」「上書きする」
-// 「マージする」を選ぶ）。直している間に外で変わったと分かったときも、その場で同じ知らせを出す。
-// マージ（T2-7、D058）は、元・下書き・外の3方向で行い、ぶつかりは `<<<<<<<` の印で下書きに入れる。印が
+// 保存は「保存」のボタンか Mod-S（変換中は保存しない）。書くときは、下書きの元になったディスクの内容を
+// 添える。コアがそれと今の内容を照合し、外部で変わっていれば書かずに通知する（「読み込み直す」「上書きする」
+// 「マージする」を選ぶ）。直している間に外部で変わったと分かったときも、その場で同じ通知を出す。
+// マージ（T2-7、D058）は、元・下書き・外部の3方向で行い、競合は `<<<<<<<` のマーカーで下書きに入れる。マーカーが
 // 残っている間は保存しない。
 
 import { useEffect, useRef, useState } from "react";
@@ -14,10 +14,10 @@ import { isComposingKey, normalizeNewlines } from "./fields.ts";
 interface Props {
   /** 欄の名前（ファイルのパス）。 */
   readonly label: string;
-  /** ディスクの中身。 */
+  /** ディスクの内容。 */
   readonly text: string;
   /**
-   * 書く。`seen` は下書きの元になったディスクの中身（コアが今の中身と照らす）。null なら、外で変わって
+   * 書く。`seen` は下書きの元になったディスクの内容（コアが今の内容と照合する）。null なら、外部で変わって
    * いても上書きする。
    */
   readonly onSave: (
@@ -29,22 +29,22 @@ interface Props {
 }
 
 export function SourceView({ label, text, onSave, onUnsaved }: Props) {
-  /** 下書きの元になったディスクの中身（改行もそのまま）。 */
+  /** 下書きの元になったディスクの内容（改行もそのまま）。 */
   const [base, setBase] = useState(text);
   const [draft, setDraft] = useState(normalizeNewlines(text));
-  /** 外の中身（直している間に外で変わった、または保存のときに衝突した）。 */
+  /** 外部の内容（直している間に外部で変わった、または保存のときに衝突した）。 */
   const [conflict, setConflict] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  /** マージの知らせ（ぶつかりの数、印が残っていて保存しなかったこと）。 */
+  /** マージの通知（競合の数、マーカーが残っていて保存しなかったこと）。 */
   const [note, setNote] = useState<string | null>(null);
   const composing = useRef(false);
-  /** 書いている途中か（自分の書いた中身が届いても、外の変更と取り違えない）。 */
+  /** 書いている途中か（自分の書いた内容が届いても、外部の変更と取り違えない）。 */
   const writing = useRef(false);
   const unsaved = draft !== normalizeNewlines(base);
   const state = useRef({ base, unsaved });
   state.current = { base, unsaved };
 
-  // ディスクの中身が変わったら（保存の後、外の変更）：直していなければ入れ替え、直していれば知らせる。
+  // ディスクの内容が変わったら（保存の後、外部の変更）：直していなければ入れ替え、直していれば通知する。
   useEffect(() => {
     const { base: prev, unsaved: editing } = state.current;
     if (text === prev || writing.current) return;
@@ -66,7 +66,7 @@ export function SourceView({ label, text, onSave, onUnsaved }: Props) {
     if (composing.current || writing.current) return;
     if (hasMergeMarkers(draft)) {
       setNote(
-        "マージの印（<<<<<<< 自分の変更 と >>>>>>> 外の変更）が残っています。どちらかに直してから保存してください",
+        "競合マーカー（<<<<<<< 自分の変更 と >>>>>>> 外部の変更）が残っています。どちらかに直してから保存してください",
       );
       return;
     }
@@ -121,7 +121,7 @@ export function SourceView({ label, text, onSave, onUnsaved }: Props) {
         <div className="conflict-bar" role="alert">
           <span>
             {label}{" "}
-            は外で変わりました。読み込み直すと、ここでの変更は捨てます。上書きすると、外の変更を捨てます。
+            は外部で変わりました。読み込み直すと、ここでの変更は破棄します。上書きすると、外部の変更を破棄します。
           </span>
           <button
             type="button"
@@ -152,14 +152,14 @@ export function SourceView({ label, text, onSave, onUnsaved }: Props) {
                 normalizeNewlines(theirs),
               )
                 .then((merged) => {
-                  // 外の中身を元にして書く（保存のときに照らす中身）。
+                  // 外部の内容を元にして書く（保存のときに照合する内容）。
                   setBase(theirs);
                   setDraft(merged.text);
                   setConflict(null);
                   setNote(
                     merged.conflicts === 0
-                      ? "外の変更とマージしました。保存すると書きます"
-                      : `外の変更とマージしました。ぶつかった ${merged.conflicts} か所を <<<<<<< の印で囲みました。直してから保存してください`,
+                      ? "外部の変更とマージしました。保存すると書きます"
+                      : `外部の変更とマージしました。競合した ${merged.conflicts} か所を <<<<<<< のマーカーで囲みました。直してから保存してください`,
                   );
                 })
                 .catch((e: unknown) => setNote(String(e)));

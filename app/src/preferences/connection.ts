@@ -54,13 +54,13 @@ export type TestState =
   | { readonly kind: "failed"; readonly message: string }
   | { readonly kind: "cancelled" };
 
-/** 試した結果と、試したときの接続先（行き先とモデル）。 */
+/** 試した結果と、試したときの接続先（エンドポイントとモデル）。 */
 export interface TestRecord {
   readonly target: string;
   readonly state: TestState;
 }
 
-/** 試した結果が今の接続先のものかを見分ける印（種類・呼び方・CLI の場所・行き先・モデル）。 */
+/** 試した結果が今の接続先のものかを見分けるマーク（種類・呼び方・CLI の場所・エンドポイント・モデル）。 */
 export function testTarget(connection: AiConnection): string {
   return `${connection.provider}\n${connection.via}\n${connection.cli ?? ""}\n${connection.endpoint ?? ""}\n${connection.model ?? ""}`;
 }
@@ -89,10 +89,10 @@ export function readiness(connection: AiConnection): string | null {
   return null;
 }
 
-/** 接続先の印の形（色だけで区別しない。U03）：● 接続中・○ つながらない／まだ・鍵 送ることを未許可。 */
+/** 接続先のマークの形（色だけで区別しない。U03）：● 接続中・○ つながらない／まだ・鍵 送ることを未許可。 */
 export type ConnectionMark = "on" | "off" | "lock";
 
-/** タイトルバーの AI の様子の、接続先1つ分（U03、D086：接続先は名前ごとに並べる）。 */
+/** タイトルバーの AI の様子の、接続先1つ（U03、D086：接続先は名前ごとに並べる）。 */
 export interface ConnectionStatus {
   readonly name: string;
   /** ローカルかクラウドか。 */
@@ -100,7 +100,7 @@ export interface ConnectionStatus {
   readonly mark: ConnectionMark;
   /** 様子の言葉。 */
   readonly state: string;
-  /** モデル・行き先・応答の速さ。 */
+  /** モデル・エンドポイント・応答の速さ。 */
   readonly detail: string;
   /** 使う前に足りないもの（無ければ null）。 */
   readonly missing: string | null;
@@ -122,7 +122,7 @@ export interface AiStatus {
   readonly title: string;
 }
 
-/** 接続先1つの様子。使う前に足りないものを、試した結果より先に知らせる。 */
+/** 接続先1つの様子。使う前に足りないものを、試した結果より先に通知する。 */
 export function connectionStatus(
   c: AiConnection,
   tests: ReadonlyMap<string, TestRecord>,
@@ -195,7 +195,7 @@ export function aiStatus(
 }
 
 /**
- * 試した応答の文。空なら、終わった理由を添える。考えるモデル（T4-2）は、考えた中身を除いたことと、考える分で
+ * 試した応答の文。空なら、終わった理由を添える。推論モデル（T4-2）は、思考内容を除いたことと、思考で
  * 上限に達しても、つながっていることを添える。
  */
 export function replyText(result: AiTestResult): string {
@@ -203,10 +203,10 @@ export function replyText(result: AiTestResult): string {
   const thought = result.thinking_chars.toLocaleString("ja-JP");
   if (text !== "")
     return result.thinking_chars > 0
-      ? `応答「${text}」（考えた中身 ${thought} 字は除きました）`
+      ? `応答「${text}」（思考内容 ${thought} 字は除きました）`
       : `応答「${text}」`;
   if (result.thinking_chars > 0)
-    return `応答（考えた中身 ${thought} 字だけで、答えの前に上限（${result.stop_reason ?? "なし"}）に達しました。つながっています。作品のタスクでは、文脈の長さを十分に取ります）`;
+    return `応答（思考内容 ${thought} 字だけで、回答の前に上限（${result.stop_reason ?? "なし"}）に達しました。つながっています。作品のタスクでは、コンテキスト長を十分に取ります）`;
   return result.stop_reason === null
     ? "応答（空）"
     : `応答（空。終わった理由：${result.stop_reason}）`;
@@ -255,7 +255,7 @@ export function usageText(result: AiTestResult): string {
 }
 
 /**
- * 文脈の長さの上書きの欄（T4-1）を読む。空なら上書きなし（null）、正の整数でなければ `invalid`。
+ * コンテキスト長の上書きの欄（T4-1）を読む。空なら上書きなし（null）、正の整数でなければ `invalid`。
  * 「32,768」のような桁区切りと全角の数字も読む。
  */
 export function parseContextTokens(text: string): number | null | "invalid" {
@@ -269,11 +269,11 @@ export function parseContextTokens(text: string): number | null | "invalid" {
   return Number.isSafeInteger(n) && n > 0 ? n : "invalid";
 }
 
-/** 返す分の上限の上書きの欄（T4-10）を読む。読み方は文脈の長さの欄と同じ。 */
+/** 出力トークンの上限の上書きの欄（T4-10）を読む。読み方はコンテキスト長の欄と同じ。 */
 export const parseOutputTokens = parseContextTokens;
 
 /**
- * 返す分の上限が、文脈の長さ以上で文脈に使える分が残らないときの知らせ（T4-10）。どちらかが分からなければ
+ * 出力トークンの上限が、コンテキスト長以上で文脈に使えるトークンが残らないときの通知（T4-10）。どちらかが分からなければ
  * `null`。
  */
 export function outputTokensProblem(
@@ -282,11 +282,11 @@ export function outputTokensProblem(
 ): string | null {
   if (contextTokens === null || outputTokens === null) return null;
   return outputTokens >= contextTokens
-    ? `返す分の上限（${outputTokens.toLocaleString("ja-JP")}）が文脈の長さ（${contextTokens.toLocaleString("ja-JP")}）以上です。文脈に使える分が残らないので、タスクを実行できません`
+    ? `出力トークンの上限（${outputTokens.toLocaleString("ja-JP")}）がコンテキスト長（${contextTokens.toLocaleString("ja-JP")}）以上です。文脈に使えるトークンが残らないので、タスクを実行できません`
     : null;
 }
 
-/** 考える量の欄（既定は送らない。T4-28）。 */
+/** 思考量の欄（既定は送らない。T4-28）。 */
 export type EffortChoice = "default" | AiEffort;
 
 export function effortChoice(value: AiEffort | null): EffortChoice {
@@ -297,7 +297,7 @@ export function effortValue(choice: EffortChoice): AiEffort | null {
   return choice === "default" ? null : choice;
 }
 
-/** 考える量の見せ方。 */
+/** 思考量の見せ方。 */
 export function effortLabel(value: AiEffort | null): string {
   switch (value) {
     case null:
@@ -322,7 +322,7 @@ export function providerValue(choice: ProviderChoice): AiProvider | null {
   return choice === "default" ? null : choice;
 }
 
-/** 「この端末での上書き」の欄の今の中身（T4-12、D093）。 */
+/** 「この端末での上書き」の欄の今の内容（T4-12、D093）。 */
 export interface OverrideDraft {
   readonly provider?: ProviderChoice;
   readonly url: string;
@@ -333,7 +333,7 @@ export interface OverrideDraft {
   readonly effort: EffortChoice;
 }
 
-/** 上書きの欄の中身から、保存するときの値。 */
+/** 上書きの欄の内容から、保存するときの値。 */
 export interface OverrideValues {
   readonly provider: AiProvider | null;
   readonly base_url: string | null;
@@ -349,7 +349,7 @@ const DEFAULT_ANTHROPIC_CONTEXT_TOKENS = 200_000;
 const DEFAULT_CLI_CONTEXT_TOKENS = 200_000;
 
 /**
- * 接続先が `project.toml` の文脈の長さ・返す分の上限を引き継ぐか（Rust の `inherit_decl_budget` と同じ規則。D094）。
+ * 接続先が `project.toml` のコンテキスト長・出力トークンの上限を引き継ぐか（Rust の `inherit_decl_budget` と同じ規則。D094）。
  * Codex・AGY・Anthropic 以外の Claude Code、および provider 上書き時は引き継がない。
  */
 export function inheritsProjectBudget(
@@ -371,7 +371,7 @@ export function inheritsProjectBudget(
 }
 
 /**
- * 返す分の上限が文脈の長さ以上なら、その知らせ（T4-10、R221、D093、D094）。保存したときに効く値で比べる（欄が空なら
+ * 出力トークンの上限がコンテキスト長以上なら、その通知（T4-10、R221、D093、D094）。保存したときに効く値で比べる（欄が空なら
  * 引き継ぐ設定だけ project.toml の値を使い、Codex・AGY 等は CLI 既定の 200,000 で比べる）。
  * どちらの欄も空なら比べない（project.toml だけの食い違いで、ほかの上書きを止めない）。
  */
@@ -424,8 +424,8 @@ export function overrideOutputProblem(
 }
 
 /**
- * 上書きの欄を離れたときに保存するか（T4-12、Z1）。今の上書きと同じなら `unchanged`、欄が正しくないか返す分の
- * 上限が文脈の長さ以上なら `invalid`（保存しない）、それ以外は保存する値。`sent`（最後に保存を頼んだ値）が
+ * 上書きの欄を離れたときに保存するか（T4-12、Z1）。今の上書きと同じなら `unchanged`、欄が正しくないか出力トークンの上限の
+ * 上限がコンテキスト長以上なら `invalid`（保存しない）、それ以外は保存する値。`sent`（最後に保存を依頼した値）が
  * あれば、接続先の今の上書きではなくそれと比べる（保存した後、接続先を取り直す前に、同じ値を2回書いたり、
  * 打ち直した前の値を書きそびれたりしないように）。
  */
@@ -475,7 +475,7 @@ export function overrideSave(
   return same ? { kind: "unchanged" } : { kind: "save", values };
 }
 
-/** 接続先に入っているモデルの一覧を読んだ様子（T4-23、N4）。`base` はコアが頼んだ URL（読んでいる間と、コアが
+/** 接続先に入っているモデルの一覧を読んだ様子（T4-23、N4）。`base` はコアが依頼した URL（読んでいる間と、コアが
  * 解決できなかった失敗は、押したときの URL）。 */
 export type ModelList =
   | { readonly kind: "loading"; readonly base: string | null }
@@ -536,7 +536,7 @@ export function currentModelList(
   return list.base === key ? list : null;
 }
 
-/** 一覧の知らせ（読んでいる・何個から選べる・無い・読めない）。 */
+/** 一覧の通知（読んでいる・何個から選べる・無い・読めない）。 */
 export function modelListText(list: ModelList): string {
   switch (list.kind) {
     case "loading":
@@ -550,7 +550,7 @@ export function modelListText(list: ModelList): string {
   }
 }
 
-/** 外部 CLI を確かめた様子（T4-26、D094）。 */
+/** 外部 CLI を確認した様子（T4-26、D094）。 */
 export type CliCheck =
   | { readonly kind: "checking" }
   | {
@@ -580,14 +580,14 @@ export function currentCliCheck(
   return record.target === cliCheckTarget(via, cli) ? record.state : null;
 }
 
-/** 外部 CLI を確かめた様子の文（ログインの様子が分からなければ「接続を試す」で確かめる。T4-26、D094）。 */
+/** 外部 CLI を確認した様子の文（ログインの様子が分からなければ「接続を試す」で確認する。T4-26、D094）。 */
 export function cliCheckText(
   check: CliCheck,
   via: AiVia = "claude-code",
 ): string {
   switch (check.kind) {
     case "checking":
-      return "CLI を確かめています";
+      return "CLI を確認しています";
     case "found": {
       const loginHint =
         via === "codex"
@@ -600,10 +600,10 @@ export function cliCheckText(
           ? "ログイン済み"
           : check.logged_in === false
             ? loginHint
-            : "ログインは「接続を試す」で確かめます";
+            : "ログインは「接続を試す」で確認します";
       return `見つかりました：${check.path}（${check.version}）。${login}`;
     }
     case "failed":
-      return `CLI を確かめられません：${check.message}`;
+      return `CLI を確認できません：${check.message}`;
   }
 }

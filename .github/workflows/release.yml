@@ -1,6 +1,6 @@
-# リリースを組む（T4-32、D091）。タグ v<版> を push すると、macOS（Apple Silicon）と Windows（x64・ARM64）の
-# アプリとコマンド scn、VS Code 拡張を組み、下書きのリリースに載せる（公開は人がリリースの頁で行う）。
-# 手動で動かす（workflow_dispatch）と、組むところまでを試し、組んだものは Actions の成果物にだけ置く。
+# リリースをビルドする（T4-32、D091）。タグ v<バージョン> を push すると、macOS（Apple Silicon）と Windows（x64・ARM64）の
+# アプリとコマンド scn、VS Code 拡張をビルドし、下書きのリリースに載せる（公開は人がリリースのページで行う）。
+# 手動で動かす（workflow_dispatch）と、ビルドまでを試し、ビルドしたものは Actions の成果物にだけ置く。
 # インストーラーと署名は無し（macOS のアプリは ad-hoc の署名だけ。tauri.conf.json の bundle.macOS）。
 name: Release
 
@@ -21,7 +21,7 @@ env:
 
 jobs:
   version:
-    name: 版を確かめる
+    name: バージョンを確認する
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -48,9 +48,9 @@ jobs:
         with:
           key: release
       - run: pnpm install --frozen-lockfile
-      - name: アプリを組む
+      - name: アプリをビルドする
         run: pnpm -C app tauri build --bundles app
-      - name: scn を組む
+      - name: scn をビルドする
         run: cargo build --release --locked -p scn-cli
       - name: ZIP にまとめる
         run: |
@@ -84,7 +84,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       # C のランタイム（VCRUNTIME140.dll）を静的にリンクする（VC++ の再頒布可能パッケージの無い Windows でも
       # 動くように。アプリは x64 だけ tauri-build がそうするが、ARM64 と scn はしない）。--target を付けて
-      # 組むので、ビルドスクリプトには効かない。
+      # ビルドするので、ビルドスクリプトには効かない。
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
@@ -99,11 +99,11 @@ jobs:
         with:
           key: release-${{ matrix.target }}
       - run: pnpm install --frozen-lockfile
-      - name: アプリを組む
+      - name: アプリをビルドする
         run: pnpm -C app tauri build --no-bundle --target ${{ matrix.target }}
-      - name: scn を組む
+      - name: scn をビルドする
         run: cargo build --release --locked -p scn-cli --target ${{ matrix.target }}
-      - name: VC のランタイムに頼っていないか確かめる
+      - name: VC のランタイムに頼っていないか確認する
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath

@@ -138,7 +138,7 @@ fn amayadori() {
     assert!(!bare.contains("〔エンディング："));
 }
 
-/// 選んだ選択肢の順（プレビューで選んだ道）。使い切ったら選べる最初の選択肢を選ぶ。
+/// 選んだ選択肢の順（プレビューで選んだ経路）。使い切ったら選べる最初の選択肢を選ぶ。
 #[test]
 fn steps() {
     let root = sample("amayadori");
@@ -169,13 +169,13 @@ fn steps() {
     let outline = outline(&reading);
     assert!(outline.contains("選択：本を開く"), "{outline}");
     assert!(outline.contains("s04"), "{outline}");
-    // 道を使い切った後は、選べる最初の選択肢（傘を差し出す）。
+    // 経路を使い切った後は、選べる最初の選択肢（傘を差し出す）。
     assert!(outline.contains("選択：傘を差し出す"), "{outline}");
     assert_eq!(reading.stop, "ending");
 }
 
-/// 道がずれたとき（ADV のデバッグで飛んだ、本文が変わった）：今の選択肢に合う道を残りから探し、その前の道は捨てる。
-/// 合う道が無ければ、選べる最初の選択肢を選び、道は残す。
+/// 経路がずれたとき（ADV のデバッグで飛んだ、本文が変わった）：今の選択肢に合う経路を残りから探し、その前の経路は捨てる。
+/// 合う経路が無ければ、選べる最初の選択肢を選び、経路は残す。
 #[test]
 fn steps_skip_mismatched() {
     let root = sample("amayadori");
@@ -211,7 +211,7 @@ fn steps_skip_mismatched() {
     let text = outline(&reading);
     assert!(text.contains("選択：本を開く"), "{text}");
     assert_eq!(reading.stop, "ending");
-    // 合う道が無い：選べる最初の選択肢（傘を差し出す）で進む。
+    // 合う経路が無い：選べる最初の選択肢（傘を差し出す）で進む。
     let reading = read(
         &project,
         &ir,
@@ -243,7 +243,7 @@ fn called_scene_has_no_heading() {
     assert!(!scenes.contains(&"s90"), "{scenes:?}");
 }
 
-/// ステータスバーの道の文字数と、読み終えるまでの目安（T2-8、D059）。
+/// ステータスバーの経路の文字数と、読み終えるまでの目安（T2-8、D059）。
 #[test]
 fn stats() {
     let root = sample("houkago");

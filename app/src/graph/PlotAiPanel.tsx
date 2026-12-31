@@ -1,15 +1,15 @@
-// プロット表示の AI の欄（右の欄。T4-37・T4-38、D092）：列（ルート）を選び、次を頼む。
+// プロット表示の AI の欄（右パネル。T4-37・T4-38、D092）：列（ルート）を選び、次を依頼する。
 //
-// - あらすじ：下書きと書き直し（`draft_plot`）、箱からあらすじへ（`plot_sync`）。空いていればコアが書き、あれば
+// - あらすじ：下書きと書き直し（`draft_plot`）、カードからあらすじへ（`plot_sync`）。空いていればコアが書き、あれば
 //   「今／案」を見せる。採用（人の操作）でコアが書く（`adopt_plot_draft`。出自は ai）。
-// - 箱：あらすじから箱に割る（ルートの骨格。書かずに候補として、列に点線のカードで重ね、選んで書く章を決めて足す。
-//   `status: ai-draft`。採用しなかった候補へのジャンプはコアが除く）。選んだカードの差し替えか前後に入る箱の案
+// - カード：あらすじをカードに分割する（ルートの骨格。書かずに候補として、列に点線のカードで重ね、選んで書く章を決めて足す。
+//   `status: ai-draft`。採用しなかった候補へのジャンプはコアが除く）。選んだカードの差し替えか前後に入るカード案
 //   （`plot_alternatives`。T4-38）：前後なら StubDialog で書く行を見せてから `status: ai-draft` のスタブとして足し、
 //   差し替えなら要約の「今／案」を見せて採用で書く（`edit_scene_card`）。
 // - 点検（`plot_review`。T4-38）：指摘を並べ、シーンを選ぶとカードへ移る。
 // - ネタ出し（`idea_brainstorm` にルートを添える。T4-38）：選んだ候補を採用のメモにし、未配置に出す。
 //
-// クラウドの接続先では、送る中身を見せてから送る（`QuickRun`）。結果は頼んだ列にだけ見せる。
+// クラウドの接続先では、送信内容を見せてから送る（`QuickRun`）。結果は依頼した列にだけ見せる。
 
 import { useState } from "react";
 import {
@@ -52,7 +52,7 @@ import {
   skeletonResultOf,
 } from "./plot.ts";
 
-/** プロット表示の AI（App から）：タスクごとに、頼みの文字から作る実行と、最後の結果。 */
+/** プロット表示の AI（App から）：タスクごとに、依頼の文字から作る実行と、最後の結果。 */
 export interface PlotAiTask {
   /** タスクの名前（出自に記録する。定義が無ければ null）。 */
   readonly id: string | null;
@@ -68,11 +68,11 @@ export interface PlotAi {
   readonly draft: PlotAiTask;
   readonly sync: PlotAiTask;
   readonly skeleton: PlotAiTask;
-  /** 箱の案（T4-38）。 */
+  /** カード案（T4-38）。 */
   readonly alternatives: PlotAiTask;
   /** プロットの点検（T4-38）と、最後の回の指摘（閉じた回は空）。 */
   readonly review: PlotAiTask & { readonly findings: readonly AiFinding[] };
-  /** ルートを添えたネタ出し（T4-38。結果の `request` で頼んだ列を見分ける）。 */
+  /** ルートを添えたネタ出し（T4-38。結果の `request` で依頼した列を見分ける）。 */
   readonly brainstorm: IdeaBrainstormAi;
   /** 結果を閉じる（回の番号）。 */
   readonly onHide: (run: number) => void;
@@ -80,7 +80,7 @@ export interface PlotAi {
   readonly onAddTasks: (() => Promise<string | null>) | null;
 }
 
-/** あらすじ・箱の案の結果のうち、その列（ルート）に頼んだもの（実行中は見せない）。 */
+/** あらすじ・カード案の結果のうち、その列（ルート）に依頼したもの（実行中は見せない）。 */
 export function plotResultFor(
   task: PlotAiTask,
   route: string | null,
@@ -88,7 +88,7 @@ export function plotResultFor(
   return plotResultOf(task.result, task.running, route);
 }
 
-/** 骨格の候補のうち、その列（ルート）に頼んで書かずに持ったもの（実行中は見せない）。 */
+/** 骨格の候補のうち、その列（ルート）に依頼して書かずに持ったもの（実行中は見せない）。 */
 export function skeletonResultFor(
   task: PlotAiTask,
   route: string | null,
@@ -101,7 +101,7 @@ interface Props {
   readonly columns: readonly PlotColumn[];
   /** 初めに選ぶ列（選んだカードの列）。 */
   readonly column: string | null;
-  /** 選んだシーン（箱の案の位置。その列のカードのときだけ使う）。 */
+  /** 選んだシーン（カード案の位置。その列のカードのときだけ使う）。 */
   readonly selected: SceneSummary | null;
   /** シーンを引く（差し替えの案の「今」）。 */
   readonly sceneOf: (id: string) => SceneSummary | undefined;
@@ -127,7 +127,7 @@ interface Props {
     run: number,
     model: string,
   ) => Promise<string | null>;
-  /** 箱の案を、その位置にスタブとして足す欄を開く（前後の案）。 */
+  /** カード案を、その位置にスタブとして足す欄を開く（前後の案）。 */
   readonly onAddCandidate: (
     candidate: PlotCandidate,
     at: PlotAt,
@@ -180,7 +180,7 @@ export function PlotAiPanel({
   const syncResult = plotResultFor(ai.sync, column.route);
   const skeletonResult = skeletonResultFor(ai.skeleton, column.route);
   const candidatesResult = plotResultFor(ai.alternatives, column.route);
-  // 選んだカードがこの列のものなら、箱の案の位置にする。
+  // 選んだカードがこの列のものなら、カード案の位置にする。
   const card =
     selected !== null && (selected.meta.route ?? "") === column.key
       ? selected
@@ -224,7 +224,7 @@ export function PlotAiPanel({
         <span className="lbl">
           方向性
           <span className="hint">
-            あらすじの下書きと箱の案で使う（省いてよい）
+            あらすじの下書きとカード案で使う（省いてよい）
           </span>
         </span>
         <textarea
@@ -266,7 +266,7 @@ export function PlotAiPanel({
           key={`sync:${column.key}`}
           runner={ai.sync.runner(plotRequestArg(column.route, ""))}
           scene={null}
-          label="箱からあらすじへ"
+          label="カードからあらすじへ"
           disabledReason={ai.sync.blockedReason ?? null}
         />
         {syncResult !== undefined && (
@@ -291,12 +291,12 @@ export function PlotAiPanel({
         )}
       </div>
       <div className="plot-ai-group">
-        <h4 className="plot-ai-sub">箱</h4>
+        <h4 className="plot-ai-sub">カード</h4>
         <QuickRun
           key={`skeleton:${column.key}`}
           runner={ai.skeleton.runner(column.route ?? "")}
           scene={null}
-          label="あらすじから箱に割る"
+          label="あらすじをカードに分割する"
           disabledReason={
             column.route === null
               ? "ルートの無い列では、ルートの骨格を作れません（ルートの名前が要ります）"
@@ -320,7 +320,7 @@ export function PlotAiPanel({
         )}
         {card === null ? (
           <p className="hint">
-            この列のカードを選ぶと、その箱の差し替えか、前後に入る箱の案を頼めます。
+            この列のカードを選ぶと、そのカードの差し替えか、前後に入るカード案を依頼できます。
           </p>
         ) : (
           <span className="plot-ai-row">
@@ -332,8 +332,8 @@ export function PlotAiPanel({
                 setMode(event.target.value as PlotAt["kind"])
               }
             >
-              <option value="after">{card.id} の後ろに入る箱</option>
-              <option value="before">{card.id} の前に入る箱</option>
+              <option value="after">{card.id} の後ろに入るカード</option>
+              <option value="before">{card.id} の前に入るカード</option>
               <option value="replace">{card.id} の差し替え（要約の案）</option>
             </select>
             <select
@@ -355,7 +355,7 @@ export function PlotAiPanel({
             key={`alternatives:${candidatesRequest}`}
             runner={ai.alternatives.runner(candidatesRequest)}
             scene={null}
-            label="箱の案を出す"
+            label="カード案を出す"
           />
         )}
         {candidatesResult !== undefined && (
@@ -532,7 +532,7 @@ function PlotDraftResult({
   );
 }
 
-/** あらすじから箱に割った候補：選んで、書く章を決めて足す。 */
+/** あらすじからカードに割った候補：選んで、書く章を決めて足す。 */
 function SkeletonResult({
   task,
   result,
@@ -575,7 +575,7 @@ function SkeletonResult({
   }
   if (result.kind !== "ok") return null;
   if (result.skeleton.length === 0) {
-    return <p className="hint">足す箱を読めませんでした</p>;
+    return <p className="hint">足すカードを読めませんでした</p>;
   }
   // 足した候補は除く（残りを後で、別の章にも足せる）。
   const scenes = result.skeleton.filter((s) => !adopted.has(s.id));
@@ -699,7 +699,7 @@ function AddTasks({ onAdd }: { readonly onAdd: () => Promise<string | null> }) {
   );
 }
 
-/** 箱の案の結果：前後の案は「ここに足す」（書く行を見せる欄を開く）、差し替えの案は要約の今／案と採用＋軽量リファイン。 */
+/** カード案の結果：前後の案は「ここに足す」（書く行を見せる欄を開く）、差し替えの案は要約の今／案と採用＋軽量リファイン。 */
 function CandidatesResult({
   result,
   route,
@@ -749,7 +749,7 @@ function CandidatesResult({
     return (
       <div className="plot-ai-result">
         <p className="hint">
-          箱の案を読めませんでした
+          カード案を読めませんでした
           {result.unread.length > 0
             ? `（${result.unread[0]?.slice(0, 80)}）`
             : ""}
@@ -839,7 +839,7 @@ function CandidatesResult({
           baseRequestKey={baseRequestKey}
           options={plotCandidatesRefineOptions(candidates)}
           refineError={result.refineError ?? null}
-          placeholder="一言足して箱の案を作り直す（例：もう少し意外性のある展開に）"
+          placeholder="一言足してカード案を作り直す（例：もう少し意外性のある展開に）"
         />
       )}
       {close}

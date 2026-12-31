@@ -1,4 +1,4 @@
-// 本文の画面のシーン一覧の判断（docs/ui/decisions-v1.md の U14、T4-18）：状態の印、絞り込み、章の名前、
+// 本文の画面のシーン一覧の判断（docs/ui/decisions-v1.md の U14、T4-18）：状態のマーク、絞り込み、章の名前、
 // アウトラインの行番号、シーンの範囲。React と DOM に依存させない（テストする）。
 
 import type {
@@ -8,7 +8,7 @@ import type {
   SceneSummary,
 } from "../core/types.ts";
 
-/** シーンの状態の印（形で分ける。U11）：執筆中 ●藍・下書き ○・完成 ●灰・スタブ 点線の○・AI下書き「AI」。 */
+/** シーンの状態のマーク（形で分ける。U11）：執筆中 ●藍・下書き ○・完成 ●灰・スタブ 点線の○・AI下書き「AI」。 */
 export type SceneMark = "writing" | "draft" | "done" | "stub" | "ai";
 
 export const MARK_LABEL: Readonly<Record<SceneMark, string>> = {
@@ -19,7 +19,7 @@ export const MARK_LABEL: Readonly<Record<SceneMark, string>> = {
   ai: "AI下書き",
 };
 
-/** 状態の印（`status` と、本文が無いか）。本文の無いシーンはスタブ、`status` の無いシーンは下書き。 */
+/** 状態のマーク（`status` と、本文が無いか）。本文の無いシーンはスタブ、`status` の無いシーンは下書き。 */
 export function markOf(status: string | null, isStub: boolean): SceneMark {
   if (status === "ai-draft") return "ai";
   if (isStub) return "stub";
@@ -28,7 +28,7 @@ export function markOf(status: string | null, isStub: boolean): SceneMark {
   return "draft";
 }
 
-/** シーンの状態の印。 */
+/** シーンの状態のマーク。 */
 export function sceneMark(scene: SceneSummary): SceneMark {
   return markOf(scene.meta.status, scene.is_stub);
 }
@@ -122,7 +122,7 @@ export function diagnosticsInScene(
   );
 }
 
-/** 右の欄の問題：シーンにいればそのシーンの中の診断、いなければ今のファイルの診断。 */
+/** 右パネルの問題：シーンにいればそのシーンの中の診断、いなければ今のファイルの診断。 */
 export function sceneDiagnostics(
   diagnostics: readonly IrDiagnostic[],
   scenes: readonly SceneSummary[],

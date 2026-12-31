@@ -1,6 +1,6 @@
 //! 変数の宣言のフォームでの編集（T2-10、D061）：`variables.yaml` の1つの宣言の1つの項目を差し替える・足す・消す、
 //! 宣言を足す。直した行のほかは変えない（`bible::set_field` と同じ考え）。書き換えた後に読み直して、その項目の
-//! ほかは何も変わっていないことを確かめる。書けない書き方（1行の `{ … }` の宣言、複数行の値、行末のコメントの
+//! ほかは何も変わっていないことを確認する。書けない書き方（1行の `{ … }` の宣言、複数行の値、行末のコメントの
 //! 途中にある値など）なら、書かずに `EditError::Unsupported`（ソースで直す）。
 
 use serde_json::Value;
@@ -92,7 +92,7 @@ pub fn set_decl_field(
     }) else {
         return Err(EditError::Unsupported);
     };
-    // 宣言の中身の行（次の字下げの無い行まで）。
+    // 宣言の内容の行（次の字下げの無い行まで）。
     let mut end = head + 1;
     while let Some(line) = lines.get(end) {
         if !blank_or_comment(line) && indent(line) == 0 {
@@ -147,7 +147,7 @@ pub fn set_decl_field(
         }
         None if value.is_null() => return Ok(text.to_owned()),
         None => {
-            // 最後の中身の行の後ろに足す（無ければ見出しの行の後ろ）。
+            // 最後の内容の行の後ろに足す（無ければ見出しの行の後ろ）。
             let at = children.last().copied().unwrap_or(head);
             let line = lines.get(at).copied().unwrap_or_default();
             if !line.ends_with('\n')
@@ -208,7 +208,7 @@ fn valid_decl(decl: Option<&Value>) -> bool {
     }
 }
 
-/// 宣言を足す：`key`（`名前空間.名前` か `名前`）の宣言を、ファイルの終わりに空行を挟んで足す。もうあれば断る。
+/// 宣言を足す：`key`（`名前空間.名前` か `名前`）の宣言を、ファイルの終わりに空行を挟んで足す。もうあれば拒否する。
 /// `values` は列挙のときの値。
 pub fn add_decl(text: &str, key: &str, ty: &str, values: &[String]) -> Result<String, String> {
     // 先頭の BOM は除いて書き換え、戻す（T2-10）。
@@ -275,7 +275,7 @@ mod tests {
             next,
             TEXT.replace("default: 0   # 最初", "default: 3   # 最初")
         );
-        // 名前空間を省いて書いた宣言にも足す（最後の中身の行の後ろ）。
+        // 名前空間を省いて書いた宣言にも足す（最後の内容の行の後ろ）。
         let next = set_decl_field(TEXT, "flag.恋", "default", &json!(true)).unwrap();
         assert_eq!(next, format!("{TEXT}  default: true\n"));
         // 足す（空行の前）。

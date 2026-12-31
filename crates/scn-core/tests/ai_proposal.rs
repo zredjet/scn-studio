@@ -1,5 +1,5 @@
-//! 提案と行ごとの採用（T3-8）：提案の読み方（アプリの実行の JSON と `ai/proposals/*.md`）、今の本文との照らし方、
-//! 採用した行だけが変わり行IDが変わらないこと、採用した行の出自、外部の変更とぶつかったときに採用しないこと。
+//! 提案と行ごとの採用（T3-8）：提案の読み方（アプリの実行の JSON と `ai/proposals/*.md`）、今の本文との照合方法、
+//! 採用した行だけが変わり行IDが変わらないこと、採用した行の出自、外部の変更と競合したときに採用しないこと。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -198,7 +198,7 @@ fn keep_paragraph_indent_and_spacing() {
         "## ^aaaa\n- 今：　彼は歩いた。\n- 案：　彼は走った。\n",
     );
     assert_eq!(file.proposals.first().unwrap().after, "　彼は走った。");
-    // 案に `\r` があれば改行として断る。行の種類が変わる案も断る。
+    // 案に `\r` があれば改行として拒否する。行の種類が変わる案も拒否する。
     for (after, reason) in [
         ("前半\r後半", "改行"),
         ("// 彼は走った。", "種類"),
@@ -307,7 +307,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// アプリで採用すると保存し、採用した行の出自を ai として書き足す。外部の変更とぶつかれば採用しない。
+/// アプリで採用すると保存し、採用した行の出自を ai として書き足す。外部の変更と競合すれば採用しない。
 #[test]
 fn workspace_adopts_and_records() {
     let dir = std::env::temp_dir().join(format!("scn-adopt-{}", std::process::id()));
@@ -368,9 +368,9 @@ fn workspace_adopts_and_records() {
         ("ai", "rephrase", "qwen3")
     );
 
-    // 外で変わっていたら採用しない（本文は戻す）。
+    // 外部で変わっていたら採用しない（本文は戻す）。
     let disk = fs::read_to_string(dir.join(file)).unwrap();
-    fs::write(dir.join(file), format!("{disk}\n// 外の変更\n")).unwrap();
+    fs::write(dir.join(file), format!("{disk}\n// 外部の変更\n")).unwrap();
     let buffer = ws.text(file).unwrap().to_owned();
     let adopted = ws
         .adopt_proposals(
@@ -432,7 +432,7 @@ fn proposal_files_in_folder() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 当てると行IDが効かなくなる案（台詞の閉じ括弧を落とす、`@選択` をほかの命令にする）は採用しない。
+/// 適用すると行IDが効かなくなる案（台詞の閉じ括弧を落とす、`@選択` をほかの命令にする）は採用しない。
 #[test]
 fn proposals_that_break_line_ids() {
     let text = "## a #s1\n灯「やあ」 ^aaaa\n@選択 どうする ^bbbb\n- 行く ^cccc\n  -> s1\n@end\n";

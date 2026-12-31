@@ -14,12 +14,12 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 
 <header class="col" style="gap:4px">
 <h1 class="h1">部品と骨格 v1</h1>
-<p class="t-2">窓の基準 1440×900（最小 1024×700）・明るい外観だけ・影とグラデーションなし・押せる部品は 28〜36px・文字は最小 11px・書体は OS のもの</p>
+<p class="t-2">ウィンドウの基準 1440×900（最小 1024×700）・明るい外観だけ・影とグラデーションなし・押せる部品は 28〜36px・文字は最小 11px・書体は OS のもの</p>
 </header>
 
 <section class="sheet-sec">
 <h2 class="h1">1. 骨格</h2>
-<p class="lead">全画面で共有する。タイトルバー 44・左端のバー 64・一覧 248・作業領域・右の欄 300・ステータスバー 28。</p>
+<p class="lead">全画面で共有する。タイトルバー 44・左端のバー 64・一覧 248・作業領域・右パネル 300・ステータスバー 28。</p>
 
 <div class="col" style="gap:10px">
 <span class="h-label">タイトルバー</span>
@@ -34,7 +34,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <button class="tb-btn tb-ai" type="button" aria-haspopup="dialog" title="AIの接続：ローカル 接続中・クラウド 未許可"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg><span class="who"><span class="gl-on" aria-hidden="true"></span>ローカル</span><span class="who"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>クラウド</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
 <span class="tb-sep"></span>
 <div class="split"><a class="btn btn-primary btn-sm" href="06-preview.html" title="カーソルの位置から再生（⌘R）"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor"></path></svg>再生</a><button class="btn btn-primary btn-sm" type="button" aria-label="再生の始め方を選ぶ"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button></div>
-<button class="tb-btn" type="button" aria-label="右の欄" aria-pressed="true" title="右の欄を開け閉め（⌥⌘B）"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path></svg></button>
+<button class="tb-btn" type="button" aria-label="右パネル" aria-pressed="true" title="右パネルを開け閉め（⌥⌘B）"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path></svg></button>
 </div>
 </header>
 </div>
@@ -44,7 +44,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <li class="col" style="gap:2px"><span class="lbl">③ 検索とコマンド</span><span class="t-small t-2">⌘K。シーン・設定・変数・コマンドをまとめて探す。⌘P はシーンだけ</span></li>
 <li class="col" style="gap:2px"><span class="lbl">④ AIの様子</span><span class="t-small t-2">接続の様子はここだけで示す。押すと詳しい様子と環境設定への入口</span></li>
 <li class="col" style="gap:2px"><span class="lbl">⑤ 再生</span><span class="t-small t-2">本文はカーソルの位置、フローは選んだシーン、ほかは最初から。▾で始め方を選ぶ</span></li>
-<li class="col" style="gap:2px"><span class="lbl">⑥ 右の欄</span><span class="t-small t-2">開け閉め（⌥⌘B）。窓が 1280 より狭いと閉じて始まり、開くと上に重なる</span></li>
+<li class="col" style="gap:2px"><span class="lbl">⑥ 右パネル</span><span class="t-small t-2">開け閉め（⌥⌘B）。ウィンドウが 1280 より狭いと閉じて始まり、開くと上に重なる</span></li>
 </ol>
 
 <span class="h-label" style="margin-top:12px">AIの様子（タイトルバーのこの場所だけ）</span>
@@ -59,14 +59,14 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 </div>
 <div class="col" style="gap:6px">
 <div class="row" style="height:44px;padding:0 8px;border-radius:8px;background:var(--chrome-bg)"><span class="tb-btn tb-ai"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg><span class="who"><span class="gl-off"></span>ローカル</span><span class="who"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>クラウド</span></span></div>
-<span class="t-small t-2">ローカルにつながらない（輪だけの印）</span>
+<span class="t-small t-2">ローカルにつながらない（輪だけのマーク）</span>
 </div>
 <div class="col" style="gap:6px">
 <div class="row" style="height:44px;padding:0 8px;border-radius:8px;background:var(--chrome-bg)"><span class="tb-btn tb-ai"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ai-on-chrome)" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"></path></svg><span style="color:var(--chrome-text)">実行中 1</span><span class="who"><span class="gl-on"></span>ローカル</span><span class="who"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>クラウド</span></span></div>
 <span class="t-small t-2">AIの実行中。左端のバーの「AI」にも点</span>
 </div>
 </div>
-<p class="t-small t-2">印は形で区別する（●接続中・○つながらない・鍵＝未許可）。ほかの画面では接続の注意の帯を出さず、使えない操作は「押せない状態」と鍵の印で示す。</p>
+<p class="t-small t-2">マークは形で区別する（●接続中・○つながらない・鍵＝未許可）。ほかの画面では接続の警告バナーを出さず、使えない操作は「押せない状態」と鍵のマークで示す。</p>
 
 <div style="display:grid;grid-template-columns:320px minmax(0,1fr);gap:40px;align-items:start;margin-top:16px">
 <div class="col" style="gap:10px">
@@ -88,8 +88,8 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 </nav>
 <dl class="col" style="gap:12px">
 <div><dt class="lbl">項目</dt><dd class="t-small t-2">56×48。アイコン 18 と名前 11 を縦に積む（押せる部品の高さの例外）</dd></div>
-<div><dt class="lbl">選んでいる画面</dt><dd class="t-small t-2">面を明るくし、左に藍の印</dd></div>
-<div><dt class="lbl">数の札</dt><dd class="t-small t-2">検証の件数。警告だけなら琥珀、エラーがあれば赤</dd></div>
+<div><dt class="lbl">選んでいる画面</dt><dd class="t-small t-2">面を明るくし、左に藍のマーク</dd></div>
+<div><dt class="lbl">件数のバッジ</dt><dd class="t-small t-2">検証の件数。警告だけなら琥珀、エラーがあれば赤</dd></div>
 <div><dt class="lbl">点</dt><dd class="t-small t-2">AIの実行中（緑青）</dd></div>
 <div><dt class="lbl">環境設定</dt><dd class="t-small t-2">線で区切り、下に離す</dd></div>
 </dl>
@@ -114,7 +114,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <tr><td>本文</td><td>表示モード・シーンと字数・行と列・章の字数</td></tr>
 <tr><td>フロー</td><td>粒度・シーンの数（スタブ・AI下書き）・拡大率</td></tr>
 <tr><td>設定</td><td>今の型と数・型とエントリの数・参照切れ</td></tr>
-<tr><td>素材</td><td>登録・仮素材・未登録・見張っているフォルダ</td></tr>
+<tr><td>素材</td><td>登録・仮素材・未登録・監視しているフォルダ</td></tr>
 <tr><td>プレビュー</td><td>位置（シーン・行ID・何行目）・画面とウィンドウの大きさ</td></tr>
 <tr><td>変数</td><td>変数の数・書いて読まない数・使っていない数</td></tr>
 <tr><td>検証</td><td>最後に調べた時刻・段階2の様子</td></tr>
@@ -140,9 +140,9 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <div class="row" style="min-height:44px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">本文</span><span class="prose grow">　風が強くて、灯の髪が<ruby>乱<rt>みだ</rt></ruby>れていた。</span><span class="spec" style="width:340px">16/30・400・明朝｜執筆表示・縦書き</span></div>
 <div class="row" style="min-height:44px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">作品の文章（小）</span><span class="prose-sm grow">屋上の鍵を持っているのは灯だけ。</span><span class="spec" style="width:340px">15/26・400・明朝｜メモ・ログライン・要約</span></div>
 <div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">基本</span><span class="grow">シーンを絞り込む</span><span class="spec" style="width:340px">13/20・400｜一覧・入力・ボタン・表</span></div>
-<div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">ラベル</span><span class="h-label grow">登場キャラ</span><span class="spec" style="width:340px">12/18・600｜右の欄の見出し・欄の名前</span></div>
+<div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">ラベル</span><span class="h-label grow">登場キャラ</span><span class="spec" style="width:340px">12/18・600｜右パネルの見出し・欄の名前</span></div>
 <div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">補足</span><span class="t-small t-3 grow">台詞の話者の判定に使われます</span><span class="spec" style="width:340px">12/18・400｜説明・ステータスバー</span></div>
-<div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">注記</span><span class="t-caption t-3 grow">s012 · 161字 · 下書き</span><span class="spec" style="width:340px">11/16・400｜ID・件数・札・左端のバー</span></div>
+<div class="row" style="min-height:40px;padding:8px 20px;border-bottom:1px solid var(--border-soft)"><span class="lbl" style="width:180px">注記</span><span class="t-caption t-3 grow">s012 · 161字 · 下書き</span><span class="spec" style="width:340px">11/16・400｜ID・件数・ラベル・左端のバー</span></div>
 <div class="row" style="min-height:40px;padding:8px 20px"><span class="lbl" style="width:180px">等幅</span><span class="mono grow"><span class="c-mk">@背景</span> 屋上/夕方 <span class="c-id">^k3f9</span></span><span class="spec" style="width:340px">13/22・400・等幅｜ソース表示・式・ID</span></div>
 </div>
 <p class="t-small t-2" style="margin-top:8px">書体：UI＝ヒラギノ角ゴシック／Yu Gothic UI、作品の文章＝ヒラギノ明朝／游明朝、等幅＝ui-monospace／Menlo／Consolas。Windows の游ゴシックは「Yu Gothic UI」を使う（細く見えるため）。</p>
@@ -150,7 +150,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 
 <section class="sheet-sec">
 <h2 class="h1">3. 色の意味</h2>
-<p class="lead">同じ色でも、線（実線・点線）・印（⚠・鍵・AI）・言葉で必ず区別する。点線はスタブと仮素材と未採用のAI提案だけ。</p>
+<p class="lead">同じ色でも、線（実線・点線）・マーク（⚠・鍵・AI）・言葉で必ず区別する。点線はスタブと仮素材と未採用のAI提案だけ。</p>
 <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px">
 <div class="board col" style="gap:10px;padding:16px">
 <span class="h2">藍</span><span class="t-small t-2">選択と、人の書いた構造（選択肢・分岐・話者・ジャンプ）</span>
@@ -180,7 +180,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 </div>
 <div class="row" style="gap:24px;margin-top:16px">
 <div class="row" style="gap:8px"><span class="lbl">文字</span><span style="width:24px;height:24px;border-radius:4px;background:var(--ink)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--text-2)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--text-3)"></span><span class="spec">ink・text-2・text-3（3段）</span></div>
-<div class="row" style="gap:8px"><span class="lbl">面</span><span style="width:24px;height:24px;border-radius:4px;background:var(--chrome-bg)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--app-bg);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--panel-bg);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--panel-bg-2);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--paper);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--statusbar-bg);border:1px solid var(--border)"></span><span class="spec">操作部・全体・一覧・右の欄・作業領域・ステータスバー</span></div>
+<div class="row" style="gap:8px"><span class="lbl">面</span><span style="width:24px;height:24px;border-radius:4px;background:var(--chrome-bg)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--app-bg);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--panel-bg);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--panel-bg-2);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--paper);border:1px solid var(--border)"></span><span style="width:24px;height:24px;border-radius:4px;background:var(--statusbar-bg);border:1px solid var(--border)"></span><span class="spec">操作部・全体・一覧・右パネル・作業領域・ステータスバー</span></div>
 </div>
 </section>
 
@@ -193,11 +193,11 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <tbody>
 <tr><td class="lbl">主</td><td style="height:48px"><button class="btn btn-primary" type="button">書き出す</button></td><td><button class="btn btn-primary" type="button" disabled>書き出す</button></td><td class="spec">32</td><td class="t-2">画面・ダイアログで一番の操作。1か所に1つまで</td></tr>
 <tr><td class="lbl">副</td><td style="height:48px"><button class="btn" type="button">未登録をカタログに追加</button></td><td><button class="btn" type="button" disabled>カタログに追加</button></td><td class="spec">32</td><td class="t-2">それ以外の操作</td></tr>
-<tr><td class="lbl">小</td><td style="height:48px"><span class="row"><button class="btn btn-sm" type="button">開く</button><button class="btn btn-primary btn-sm" type="button">採用</button></span></td><td><button class="btn btn-sm" type="button" disabled>開く</button></td><td class="spec">28</td><td class="t-2">一覧・カード・右の欄の中。主の小型はカードの中の決定（採用など）だけ</td></tr>
+<tr><td class="lbl">小</td><td style="height:48px"><span class="row"><button class="btn btn-sm" type="button">開く</button><button class="btn btn-primary btn-sm" type="button">採用</button></span></td><td><button class="btn btn-sm" type="button" disabled>開く</button></td><td class="spec">28</td><td class="t-2">一覧・カード・右パネルの中。主の小型はカードの中の決定（採用など）だけ</td></tr>
 <tr><td class="lbl">危険</td><td style="height:48px"><span class="row"><button class="btn btn-danger" type="button">破棄</button><button class="btn btn-danger btn-sm" type="button">削除</button></span></td><td><button class="btn btn-danger" type="button" disabled>破棄</button></td><td class="spec">32・28</td><td class="t-2">消す・破棄・保存しない。塗りつぶしは使わない</td></tr>
 <tr><td class="lbl">リンク風</td><td style="height:48px"><button class="btn btn-link" type="button">環境設定を開く</button></td><td><button class="btn btn-link" type="button" disabled>環境設定を開く</button></td><td class="spec">28</td><td class="t-2">別の画面へ移る・補助の操作</td></tr>
 <tr><td class="lbl">アイコン</td><td style="height:48px"><span class="row"><button class="btn btn-icon" type="button" aria-label="追加"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button><button class="btn btn-icon" type="button" aria-label="ほかの操作"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></span></td><td><button class="btn btn-icon" type="button" aria-label="追加" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button></td><td class="spec">28</td><td class="t-2">一覧の見出しの操作。必ず名前（aria-label）を付ける</td></tr>
-<tr><td class="lbl">AIの操作</td><td style="height:48px"><button class="btn" type="button"><svg class="ai-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg>AIで下書き</button></td><td><button class="btn" type="button" disabled title="クラウドへ送ることを許可していません"><svg class="ai-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg>AIで下書き<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></button></td><td class="spec">32・28</td><td class="t-2">副に緑青の✦を付ける。緑青で塗ったボタンは作らない。未許可は鍵の印</td></tr>
+<tr><td class="lbl">AIの操作</td><td style="height:48px"><button class="btn" type="button"><svg class="ai-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg>AIで下書き</button></td><td><button class="btn" type="button" disabled title="クラウドへ送ることを許可していません"><svg class="ai-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg>AIで下書き<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></button></td><td class="spec">32・28</td><td class="t-2">副に緑青の✦を付ける。緑青で塗ったボタンは作らない。未許可は鍵のマーク</td></tr>
 <tr><td class="lbl">分割</td><td style="height:48px"><div class="split"><button class="btn btn-primary btn-sm" type="button"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor"></path></svg>再生</button><button class="btn btn-primary btn-sm" type="button" aria-label="再生の始め方を選ぶ"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button></div></td><td></td><td class="spec">28</td><td class="t-2">タイトルバーの再生だけ</td></tr>
 </tbody>
 </table>
@@ -207,7 +207,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <section class="sheet-sec">
 <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px">
 <div class="col" style="gap:12px">
-<h2 class="h1">5. 札</h2>
+<h2 class="h1">5. ラベル</h2>
 <p class="t-2">1つの形（高さ 20・角 4）に、意味ごとの色と線。押せる絞り込みは丸い形（高さ 28）。</p>
 <div class="board col" style="gap:14px">
 <div class="row" style="flex-wrap:wrap;gap:8px"><span class="tag"><span class="k">ルート</span>共通</span><span class="tag tag-accent">開始</span><span class="tag tag-ai">AI下書き</span><span class="tag tag-warn"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path></svg>未登録</span><span class="tag tag-ph">仮素材</span><span class="tag tag-stub">スタブ</span><span class="tag tag-danger">エラー</span></div>
@@ -221,7 +221,7 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <div class="board" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px">
 <div class="col" style="gap:4px"><span class="save"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"></path></svg>保存中…</span><span class="t-caption t-3">書き込みの最中</span></div>
 <div class="col" style="gap:4px"><span class="save"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"></path></svg>保存済み</span><span class="t-caption t-3">ふだんの状態</span></div>
-<div class="col" style="gap:4px"><span class="save save-dirty"><span class="dot"></span>保存していない変更</span><span class="t-caption t-3">自動保存を切っている・外の変更と食い違った</span></div>
+<div class="col" style="gap:4px"><span class="save save-dirty"><span class="dot"></span>保存していない変更</span><span class="t-caption t-3">自動保存を切っている・外部の変更と食い違った</span></div>
 <div class="col" style="gap:4px"><span class="save save-error"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M9 9l6 6M15 9l-6 6"></path></svg>保存できません</span><span class="t-caption t-3">押すと理由と再試行</span></div>
 </div>
 </div>
@@ -236,10 +236,10 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 </div>
 </div>
 <div class="col" style="gap:12px">
-<h2 class="h1">8. 注意の帯</h2>
-<p class="t-2">画面の状態を知らせるときだけ。1つの区画に1本まで。線は実線。</p>
+<h2 class="h1">8. 警告バナー</h2>
+<p class="t-2">画面の状態を通知するときだけ。1つの区画に1本まで。線は実線。</p>
 <div class="col" style="gap:8px">
-<div class="notice"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg><span>外のエディタで変わった内容を読み直しました。</span></div>
+<div class="notice"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg><span>外部のエディタで変わった内容を読み直しました。</span></div>
 <div class="notice notice-warn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg><span>未登録の素材が2件あります。</span><button class="btn btn-sm act" type="button">素材を開く</button></div>
 <div class="notice notice-danger"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M9 9l6 6M15 9l-6 6"></path></svg><span>chapter01.scn を保存できません（書き込みが許されていません）。</span><button class="btn btn-sm act" type="button">再試行</button></div>
 <div class="notice notice-ai"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"></path></svg><span>AIの下書き 4シーンが、取り込みを待っています。</span><a class="btn btn-sm act" href="07-ai.html">AI実行を開く</a></div>
@@ -296,9 +296,9 @@ a{color:#3343B8}a:hover{color:#1F2A8A}
 <span class="spec">タイトルバー 44</span><span class="spec">作業領域の見出し 48</span>
 <span class="spec">ステータスバー 28</span><span class="spec">左端のバーの項目 56×48</span>
 <span class="spec">入力・ボタン 32</span><span class="spec">小さいボタン・絞り込み 28</span>
-<span class="spec">表・一覧の行 32（詰めて 28）</span><span class="spec">札 20</span>
-<span class="spec">左端のバー 64</span><span class="spec">一覧 248（狭い窓 220）</span>
-<span class="spec">右の欄 300（重ねて 320）</span><span class="spec">角 4・6・8</span>
+<span class="spec">表・一覧の行 32（詰めて 28）</span><span class="spec">ラベル 20</span>
+<span class="spec">左端のバー 64</span><span class="spec">一覧 248（狭いウィンドウ 220）</span>
+<span class="spec">右パネル 300（重ねて 320）</span><span class="spec">角 4・6・8</span>
 </div>
 </div>
 </section>

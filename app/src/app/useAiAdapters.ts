@@ -210,7 +210,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   /** 最後に処理したセッション（作品切替直後の古い aiResults による再キャッシュを防ぐ）。 */
   const lastResetSession = useRef(sessionKey);
 
-  // 作品を開き直したら、キャラ深掘りAIのキャッシュ・決定・保存済み印・ネタ出し印をすべて初期化する。
+  // 作品を開き直したら、キャラ深掘りAIのキャッシュ・決定・保存済みマーク・ネタ出しマークをすべて初期化する。
   useEffect(() => {
     void projectRoot;
     void openSeq;
@@ -297,8 +297,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   });
 
   /**
-   * ネタ出し（T4-29）の、画面ごとの持ち方：企画の画面はルートを添えずに頼んだ結果（足したメモは未整理）、
-   * プロット表示はルートを添えて頼んだ結果（列ごとに見分ける。足したメモは採用で、列のルートをタグに足す。T4-38）。
+   * ネタ出し（T4-29）の、画面ごとの持ち方：企画の画面はルートを添えずに依頼した結果（足したメモは未整理）、
+   * プロット表示はルートを添えて依頼した結果（列ごとに見分ける。足したメモは採用で、列のルートをタグに足す。T4-38）。
    */
   const brainstormAiFor = (plot: boolean): IdeaBrainstormAi => {
     const request =
@@ -338,7 +338,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
         )
           return {
             count: 0,
-            problem: "結果が古くなりました。もう一度頼みます",
+            problem: "結果が古くなりました。もう一度依頼します",
           };
         const route = plot ? ideaRequestRoute(request) : undefined;
         const candidates = indexes.flatMap((i) => {
@@ -357,7 +357,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
           brainstormResult.model,
           plot,
         );
-        // 足した分（前から順）に印を付ける。途中で失敗しても、足した分は一覧に出す。
+        // 追加した項目（前から順）にマークを付ける。途中で失敗しても、追加した項目は一覧に出す。
         const done = indexes
           .slice(0, r.added.length)
           .map((i) => brainstormKey(run, i));
@@ -383,8 +383,8 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
   };
 
   /**
-   * プロットへの AI 支援（T4-37）：あらすじの下書き、箱からあらすじへ（頼みは対象のルートと方向性の JSON）、
-   * あらすじから箱に割る（ルートの骨格。頼みはルートの名前。書かずに候補として見せる）。
+   * プロットへの AI 支援（T4-37）：あらすじの下書き、カードからあらすじへ（依頼は対象のルートと方向性の JSON）、
+   * あらすじをカードに分割する（ルートの骨格。依頼はルートの名前。書かずに候補として見せる）。
    */
   const plotDraftTask = findTask(
     aiTasks,
@@ -461,7 +461,7 @@ export function useAiAdapters(opts: UseAiAdaptersOptions) {
     };
   };
 
-  /** 箱の案とプロットの点検（T4-38）。 */
+  /** カード案とプロットの点検（T4-38）。 */
   const plotAlternativesTask = findTask(
     aiTasks,
     "plot_alternatives",
@@ -1530,7 +1530,7 @@ export function composeFindingFixAi(params: {
         if (res.edit.kind === "conflict") {
           return {
             error:
-              "外で同じ項目が変更されていたため採用しませんでした。最新の状態を確認してやり直してください",
+              "外部で同じ項目が変更されていたため採用しませんでした。最新の状態を確認してやり直してください",
             changes: [],
             priorProvenance: [],
           };

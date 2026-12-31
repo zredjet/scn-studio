@@ -101,7 +101,7 @@ test("使う前に足りないもの：設定の誤り、クラウドの許可�
   assert.equal(readiness({ ...cloud, allowed: true, has_key: true }), null);
 });
 
-test("タイトルバーの AI の様子：接続先ごとの印と言葉（U03）", () => {
+test("タイトルバーの AI の様子：接続先ごとのマークと言葉（U03）", () => {
   const tests = new Map<string, TestRecord>();
   const none = aiStatus([], tests, 0);
   assert.deepEqual(none.connections, []);
@@ -122,7 +122,7 @@ test("タイトルバーの AI の様子：接続先ごとの印と言葉（U03�
     assert.ok(c);
     return { target: testTarget(c), state };
   };
-  // 既定の接続先を先に並べる。クラウドで未許可は鍵の印。
+  // 既定の接続先を先に並べる。クラウドで未許可は鍵のマーク。
   const shown = aiStatus(list, tests, 0);
   assert.deepEqual(
     shown.connections.map((c) => [c.name, c.place, c.mark, c.state]),
@@ -162,13 +162,13 @@ test("タイトルバーの AI の様子：接続先ごとの印と言葉（U03�
     "qwen3 · http://localhost:11434/v1 · 応答 0.12秒",
   );
   assert.match(ok.title, /。実行中 2$/);
-  // 許可したクラウドでキーが無ければ、輪の印とわけ。
+  // 許可したクラウドでキーが無ければ、輪のマークと理由。
   const keyless = connectionStatus(
     { ...list[0], allowed: true } as AiConnection,
     tests,
   );
   assert.deepEqual([keyless.mark, keyless.state], ["off", "キーがありません"]);
-  // 設定の誤りは、試した結果より先に知らせる。
+  // 設定の誤りは、試した結果より先に通知する。
   const broken = connectionStatus(
     connection({ model: null, problem: "model がありません" }),
     new Map(),
@@ -228,10 +228,10 @@ test("応答の文：空なら終わった理由を添える", () => {
     elapsed_ms: 1,
   };
   assert.equal(replyText(result), "応答「はい」");
-  // 考えるモデル（T4-2）：除いた考えた中身と、考える分で上限に達してもつながっていること。
+  // 推論モデル（T4-2）：除いた思考内容と、思考で上限に達してもつながっていること。
   assert.equal(
     replyText({ ...result, thinking_chars: 1200 }),
-    "応答「はい」（考えた中身 1,200 字は除きました）",
+    "応答「はい」（思考内容 1,200 字は除きました）",
   );
   assert.match(
     replyText({
@@ -240,7 +240,7 @@ test("応答の文：空なら終わった理由を添える", () => {
       stop_reason: "length",
       thinking_chars: 80,
     }),
-    /考えた中身 80 字だけで、答えの前に上限（length）に達しました。つながっています/,
+    /思考内容 80 字だけで、回答の前に上限（length）に達しました。つながっています/,
   );
   assert.equal(
     replyText({ ...result, text: "", stop_reason: "length" }),
@@ -252,7 +252,7 @@ test("応答の文：空なら終わった理由を添える", () => {
   );
 });
 
-test("文脈の長さの上書きの欄（T4-1）：空は上書きなし、正の整数、桁区切りと全角", () => {
+test("コンテキスト長の上書きの欄（T4-1）：空は上書きなし、正の整数、桁区切りと全角", () => {
   assert.equal(parseContextTokens(""), null);
   assert.equal(parseContextTokens("  "), null);
   assert.equal(parseContextTokens("32768"), 32768);
@@ -264,7 +264,7 @@ test("文脈の長さの上書きの欄（T4-1）：空は上書きなし、正�
   assert.equal(parseContextTokens("1.5"), "invalid");
 });
 
-test("返す分の上限の欄（T4-10）：読み方は文脈の長さと同じ。文脈の長さ以上なら知らせる", () => {
+test("出力トークンの上限の欄（T4-10）：読み方はコンテキスト長と同じ。コンテキスト長以上なら通知する", () => {
   assert.equal(parseOutputTokens(""), null);
   assert.equal(parseOutputTokens("16,384"), 16384);
   assert.equal(parseOutputTokens("0"), "invalid");
@@ -273,7 +273,7 @@ test("返す分の上限の欄（T4-10）：読み方は文脈の長さと同じ
   assert.equal(outputTokensProblem(8192, null), null);
   assert.equal(
     outputTokensProblem(8192, 8192),
-    "返す分の上限（8,192）が文脈の長さ（8,192）以上です。文脈に使える分が残らないので、タスクを実行できません",
+    "出力トークンの上限（8,192）がコンテキスト長（8,192）以上です。文脈に使えるトークンが残らないので、タスクを実行できません",
   );
 });
 
@@ -351,19 +351,19 @@ test("上書きの欄を離れたときに保存するか：保存する値（�
   });
 });
 
-test("上書きの欄を離れたときに保存するか：正しくない欄、返す分の上限が文脈の長さ以上なら保存しない", () => {
+test("上書きの欄を離れたときに保存するか：正しくない欄、出力トークンの上限がコンテキスト長以上なら保存しない", () => {
   assert.deepEqual(overrideSave(connection({}), { ...EMPTY, tokens: "abc" }), {
     kind: "invalid",
   });
   assert.deepEqual(overrideSave(connection({}), { ...EMPTY, output: "0" }), {
     kind: "invalid",
   });
-  // 欄の文脈の長さと比べる。
+  // 欄のコンテキスト長と比べる。
   assert.deepEqual(
     overrideSave(connection({}), { ...EMPTY, tokens: "8192", output: "8192" }),
     { kind: "invalid" },
   );
-  // 文脈の長さの欄が空なら、project.toml の値と比べる。
+  // コンテキスト長の欄が空なら、project.toml の値と比べる。
   assert.deepEqual(
     overrideSave(connection({ project_context_tokens: 4096 }), {
       ...EMPTY,
@@ -373,7 +373,7 @@ test("上書きの欄を離れたときに保存するか：正しくない欄�
   );
 });
 
-test("返す分の上限の知らせ：保存したときに効く値で比べ、どちらの欄も空なら比べない", () => {
+test("出力トークンの上限の通知：保存したときに効く値で比べ、どちらの欄も空なら比べない", () => {
   // どちらの欄も空なら、project.toml だけの食い違いでもほかの上書きを止めない。
   assert.equal(
     overrideOutputProblem(
@@ -382,7 +382,7 @@ test("返す分の上限の知らせ：保存したときに効く値で比べ�
     ),
     null,
   );
-  // 文脈の長さの欄だけ書いたら、project.toml の返す分と比べる。
+  // コンテキスト長の欄だけ書いたら、project.toml の出力トークンの上限と比べる。
   assert.notEqual(
     overrideOutputProblem(connection({ project_output_tokens: 8192 }), {
       tokens: "4096",
@@ -390,7 +390,7 @@ test("返す分の上限の知らせ：保存したときに効く値で比べ�
     }),
     null,
   );
-  // 上書きしていなければ今の文脈の長さと比べ、上書きしていれば比べない（欄を空にすると今の値は変わるため）。
+  // 上書きしていなければ今のコンテキスト長と比べ、上書きしていれば比べない（欄を空にすると今の値は変わるため）。
   assert.notEqual(
     overrideOutputProblem(connection({ context_tokens: 8192 }), {
       tokens: "",
@@ -407,7 +407,7 @@ test("返す分の上限の知らせ：保存したときに効く値で比べ�
   );
 });
 
-test("上書きの欄を離れたときに保存するか：最後に保存を頼んだ値があれば、それと比べる", () => {
+test("上書きの欄を離れたときに保存するか：最後に保存を依頼した値があれば、それと比べる", () => {
   const c = connection({});
   const draft: OverrideDraft = { ...EMPTY, model: "qwen3-32b" };
   const first = overrideSave(c, draft);
@@ -528,7 +528,7 @@ test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも�
   );
   assert.equal(canListModels(connection({ base_url: null })), false);
 
-  // 一覧は、コアが頼んだ URL のもの。
+  // 一覧は、コアが依頼した URL のもの。
   const list = modelListOf({
     base_url: "http://localhost:11434/v1",
     names: ["gemma3:12b", "qwen3:8b"],
@@ -603,8 +603,8 @@ test("モデルの一覧（T4-23・D093）：ローカル・クラウドとも�
   );
 });
 
-test("外部 CLI を確かめた文（T4-26、D094）：Claude Code・Codex・AGY のログイン案内", () => {
-  assert.equal(cliCheckText({ kind: "checking" }), "CLI を確かめています");
+test("外部 CLI を確認した文（T4-26、D094）：Claude Code・Codex・AGY のログイン案内", () => {
+  assert.equal(cliCheckText({ kind: "checking" }), "CLI を確認しています");
   const found = {
     kind: "found",
     path: "/usr/local/bin/claude",
@@ -628,11 +628,11 @@ test("外部 CLI を確かめた文（T4-26、D094）：Claude Code・Codex・AG
   );
   assert.match(
     cliCheckText({ ...found, logged_in: null }, "codex"),
-    /「接続を試す」で確かめます$/,
+    /「接続を試す」で確認します$/,
   );
   assert.equal(
     cliCheckText({ kind: "failed", message: "claude が見つかりません" }),
-    "CLI を確かめられません：claude が見つかりません",
+    "CLI を確認できません：claude が見つかりません",
   );
 });
 
@@ -681,7 +681,7 @@ test("複数 CLI（Codex・AGY・Claude Code）の構造化出力・試す対象
   assert.match(codexStatus.detail, /Codex（既定） · Codex（CLI）/);
   assert.doesNotMatch(codexStatus.detail, /localhost/);
 
-  // 回帰：Codex・AGY では project.toml の 8192 文脈長を引き継がないため、出力上限 16384 が誤って拒否されない。
+  // 回帰：Codex・AGY では project.toml の 8192 コンテキスト長を引き継がないため、出力上限 16384 が誤って拒否されない。
   const localAsCodex = connection({
     name: "local",
     in_project: true,
@@ -733,7 +733,7 @@ test("複数 CLI（Codex・AGY・Claude Code）の構造化出力・試す対象
   assert.equal(currentCliCheck("api", "/opt/codex", rec), null);
 });
 
-test("考える量の欄（T4-28）：既定は送らない。変えたら保存する", () => {
+test("思考量の欄（T4-28）：既定は送らない。変えたら保存する", () => {
   assert.equal(effortChoice(null), "default");
   assert.equal(effortValue("default"), null);
   assert.equal(effortValue("medium"), "medium");

@@ -1,5 +1,5 @@
 // VS Code 拡張（T3-16）：.scn の言語を登録し（ハイライトは syntaxes/scn.tmLanguage.json）、言語サーバー
-// （`scn lsp`。T3-15）につなぎ、行ID（行末の ^xxxx）を目立たなくする。処理は言語サーバー（コア）が受け持ち、
+// （`scn lsp`。T3-15）につなぎ、行ID（行末の ^xxxx）を目立たなくする。処理は言語サーバー（コア）が担当し、
 // 拡張は起動と見た目だけ。
 
 import * as vscode from "vscode";
@@ -25,7 +25,7 @@ function enqueue(step: () => Promise<void>): Promise<void> {
   return queue;
 }
 
-/** 言語サーバーを起動する。`scn` が見つからなければ、設定の場所を知らせる。 */
+/** 言語サーバーを起動する。`scn` が見つからなければ、設定の場所を通知する。 */
 async function startServer(output: vscode.LogOutputChannel): Promise<void> {
   const command =
     vscode.workspace.getConfiguration("scn").get<string>("path") || "scn";

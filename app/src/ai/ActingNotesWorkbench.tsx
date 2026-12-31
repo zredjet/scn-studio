@@ -579,7 +579,7 @@ export function ActingNotesWorkbench({
                 triggerPrepare();
               }}
             >
-              送る中身を見る
+              送信内容を見る
             </button>
             {onLaunchCompare !== undefined && (
               <button
@@ -636,7 +636,7 @@ export function ActingNotesWorkbench({
             <strong>
               {confirming
                 ? `クラウド（${shown.connection.name} · ${shown.connection.model}${sanitizeDestinationLabel(shown.connection.destination) !== "" ? ` · ${sanitizeDestinationLabel(shown.connection.destination)}` : ""}）へ演技メモ依頼を送ります`
-                : `送る中身（${shown.connection.name} · ${shown.connection.model}）`}
+                : `送信内容（${shown.connection.name} · ${shown.connection.model}）`}
             </strong>
           </p>
           {shown.production_meta != null && (

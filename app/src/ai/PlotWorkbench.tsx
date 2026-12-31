@@ -1,6 +1,6 @@
 // AI 実行画面のプロット AI ワークベンチ（T5-04、D097）。
 // 上部の対象バーでルート（列）と基準シーンを選び、広い中央ペインで PlotAiPanel の
-// あらすじ下書き・同期・箱割り・箱の案・点検・ネタ出しを直接実行・比較・採用できるようにする。
+// あらすじ下書き・同期・カードへの分割・カード案・点検・ネタ出しを直接実行・比較・採用できるようにする。
 
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -246,7 +246,7 @@ export function PlotWorkbench({
           </select>
         </label>
         <label className="ai-scene-select">
-          <span>基準シーン（箱の案用）</span>
+          <span>基準シーン（カード案用）</span>
           <select
             className="select"
             value={activeSceneId ?? ""}
@@ -351,7 +351,7 @@ export function PlotWorkbench({
                 onPlotWritten();
                 return null;
               }
-              return "あらすじが外で変わっていたので、書きませんでした。もう一度頼んでください";
+              return "あらすじが外部で変わっていたので、書きませんでした。もう一度依頼してください";
             } catch (e) {
               return String(e);
             }
@@ -369,7 +369,7 @@ export function PlotWorkbench({
               );
               if (result.kind === "refused") return result.reason;
               if (result.kind === "conflict") {
-                return "章が外で変わっていたので、書きませんでした";
+                return "章が外部で変わっていたので、書きませんでした";
               }
               onStoryWritten({
                 file: result.file,
@@ -377,7 +377,10 @@ export function PlotWorkbench({
                 summary: result.summary,
                 checks: result.checks,
               });
-              recordUndo(`AIの箱（${scenes.length}）を足す`, result.changes);
+              recordUndo(
+                `AIのカード（${scenes.length}）を足す`,
+                result.changes,
+              );
               const ids = onMarkAdoptedSkeleton(
                 run,
                 scenes.map((s) => s.id),
@@ -425,7 +428,7 @@ export function PlotWorkbench({
               return `${id} は別のルートへ移動しました。もう一度案を出してください`;
             }
             if ((sc.meta.summary ?? null) !== shown) {
-              return `${id} の要約が、案を出した後に変わりました。もう一度頼むか、カードで直します`;
+              return `${id} の要約が、案を出した後に変わりました。もう一度依頼するか、カードで直します`;
             }
             if (dirtyChapters.has(sc.file)) {
               return `${sc.file} に保存していない変更があります。保存してから採用します`;

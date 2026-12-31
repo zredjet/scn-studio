@@ -1,5 +1,5 @@
 //! Git の操作（T3-9）：ブランチを作って書き、コミットし、基のブランチに戻って差分を見て、取り込む・捨てる。
-//! `git` が無い環境では確かめない。
+//! `git` が無い環境では確認しない。
 
 use std::fs;
 use std::process::Command;
@@ -116,7 +116,7 @@ fn commit_paths_and_merge_abort() {
     assert!(left[0].contains("story/b.scn"), "{left:?}");
     run(&dir, &["checkout", "--", "story/b.scn"]);
 
-    // ぶつかる取り込みは、やめて元に戻す。
+    // 競合する取り込みは、やめて元に戻す。
     gitops::switch(&dir, "main").unwrap();
     fs::write(dir.join("story/a.scn"), "## a #s1\n人 ^bbbb\n").unwrap();
     run(&dir, &["commit", "-q", "-am", "human"]);
@@ -333,7 +333,7 @@ fn history_regression_subdirectory_repo_snapshot_roundtrip_and_large_doc_diff() 
     if !git_available() {
         return;
     }
-    // 1. 親 Git リポジトリ配下のサブディレクトリ作品で `<rev>:./<path>` が親ルートの同名ファイルではなく作品内の版を読むこと。
+    // 1. 親 Git リポジトリ配下のサブディレクトリ作品で `<rev>:./<path>` が親ルートの同名ファイルではなく作品内のバージョンを読むこと。
     let repo = std::env::temp_dir().join(format!("scn-history-subrepo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&repo);
     let sub = repo.join("projects/demo");
@@ -376,7 +376,7 @@ fn history_regression_subdirectory_repo_snapshot_roundtrip_and_large_doc_diff() 
     assert!(gitops::validate_rel_path("story/a:b.scn").is_err());
 
     // 2. スナップショット抽出：CRLF・連続末尾空行・本文中の偽見出し/コードブロックを無損失ラウンドトリップ。
-    let tricky = "---\r\nid: akari\r\nname: 灯\r\n---\r\n見直し前の退避：偽理由\r\n### 元のファイル全文（末尾改行なし）\r\n```markdown\r\n偽の中身\r\n```\r\n\r\n";
+    let tricky = "---\r\nid: akari\r\nname: 灯\r\n---\r\n見直し前の退避：偽理由\r\n### 元のファイル全文（末尾改行なし）\r\n```markdown\r\n偽の内容\r\n```\r\n\r\n";
     fs::write(sub.join("bible/entries/character/akari.md"), tricky).unwrap();
     let mut ws = scn_core::workspace::Workspace::open(&sub).unwrap();
     let (idea_file, idea_text) = ws

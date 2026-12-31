@@ -1,6 +1,6 @@
 //! 位置の変換（LSP との境界の1か所）：コアの UTF-8 のバイト位置と、LSP の位置（行と、行の中の UTF-16 の
 //! 単位の数）。行の区切りは `\n`。行の中の位置は改行（`\r\n` の `\r` を含む）を数えない（行の外は行末に寄せる）。
-//! 本文の先頭の BOM（U+FEFF）は、コアはバイト位置に数えるが、エディタは文書の中身から外すので、幅0として扱う。
+//! 本文の先頭の BOM（U+FEFF）は、コアはバイト位置に数えるが、エディタは文書の内容から外すので、幅0として扱う。
 //! ファイルごとに行頭の表（[`Lines`]）を一度作り、位置ごとに二分探索で引く。
 
 use tower_lsp_server::ls_types::{Position, Range};
@@ -22,7 +22,7 @@ impl<'a> Lines<'a> {
         Self { text, starts }
     }
 
-    /// 行の中身の範囲（改行と `\r` を除く。0行目は BOM を除く）。
+    /// 行の内容の範囲（改行と `\r` を除く。0行目は BOM を除く）。
     fn line(&self, line: usize) -> Option<(usize, usize)> {
         let start = *self.starts.get(line)?;
         let next = self.starts.get(line + 1).map_or(self.text.len(), |n| n - 1);
@@ -175,7 +175,7 @@ mod tests {
         let lines = Lines::new(text);
         assert_eq!(lines.position(4), Position::new(1, 0));
         assert_eq!(lines.position(8), Position::new(1, 2));
-        // `\r` の位置は行の中身の終わり。
+        // `\r` の位置は行の内容の終わり。
         assert_eq!(lines.position(9), Position::new(1, 2));
         assert_eq!(lines.position(10), Position::new(2, 0));
         assert_eq!(lines.offset(Position::new(1, 2)), 8);

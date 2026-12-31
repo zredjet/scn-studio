@@ -60,7 +60,7 @@ fn script_of(project: &Project, ai_drafts: bool) -> Result<script::ScriptSheet, 
     })
 }
 
-/// 台本に、収録の基準と比べた再収録候補を書き足す（T2-10、D061）。基準を読めなければ、そのわけを返す。
+/// 台本に、収録の基準と比べた再収録候補を書き足す（T2-10、D061）。基準を読めなければ、その理由を返す。
 fn with_retakes(root: &Path, sheet: &mut script::ScriptSheet) -> Option<String> {
     match script::read_baseline(root) {
         Ok(Some(base)) => {
@@ -75,7 +75,7 @@ fn with_retakes(root: &Path, sheet: &mut script::ScriptSheet) -> Option<String> 
 // ---- 出自の記録（T3-4、D065） ----
 
 /// AI が書いた行（行IDから、今の出自 `ai`・`ai-edited`）と、数と、出自の記録の読めない行の数。
-/// エディタの印と、出力の画面の「AIの出自」に使う。保存していない本文も含む。
+/// エディタのマークと、出力の画面の「AIの出自」に使う。保存していない本文も含む。
 #[tauri::command(async)]
 pub(crate) fn ai_lines(state: State<'_, AppState>) -> Result<Response, String> {
     let (project, root) = {
@@ -141,7 +141,7 @@ pub(crate) fn export_provenance(state: State<'_, AppState>) -> Result<Response, 
 // ---- 検証の段階2（T3-2、D063） ----
 
 /// 自動巡回（検証の画面の「自動巡回」）。保存していない本文も含む。大きなスタックのスレッドで行う。
-/// 時間がかかることがあるので、作品の写しを取ってワークスペースのロックを放してから調べる（その間も、
+/// 時間がかかることがあるので、作品のコピーを取ってワークスペースのロックを放してから調べる（その間も、
 /// ほかのコマンドが動くように）。
 #[tauri::command]
 pub(crate) fn playthrough(state: State<'_, AppState>) -> Result<Response, String> {
@@ -163,8 +163,8 @@ pub(crate) fn playthrough(state: State<'_, AppState>) -> Result<Response, String
     json_response(&to_json(&report, "自動巡回の結果")?)
 }
 
-/// 台本（出力の画面で、書き出す前に中身を見る）。保存していない本文も含む。収録の基準があれば、変わった台詞を
-/// 再収録候補にする（`baseline_problem` は基準を読めなかったわけ）。
+/// 台本（出力の画面で、書き出す前に内容を見る）。保存していない本文も含む。収録の基準があれば、変わった台詞を
+/// 再収録候補にする（`baseline_problem` は基準を読めなかった理由）。
 /// `with_comments` が true のとき `notes/comments.yaml` の行コメントを備考欄へ合流する（T5-15）。
 #[tauri::command]
 pub(crate) async fn script_sheet(
@@ -307,7 +307,7 @@ pub(crate) fn route_at(
     json_response(&route)
 }
 
-/// シーンの頭から再生するための最短経路（デバッグの欄の「最短経路で開始」）。命令の無いシーンなら null。
+/// シーンの頭から再生するための最短経路（デバッグパネルの「最短経路で開始」）。命令の無いシーンなら null。
 #[tauri::command]
 pub(crate) fn route_to_scene(
     scene: String,
@@ -354,9 +354,9 @@ pub(crate) fn scene_entry_stage(
     json_response(&stage)
 }
 
-/// プレビューを別ウィンドウで開く（開いていれば前に出す）。`request` は再生の頼み：いつも預けて
-/// （ウィンドウは読み込みを終えたときに `take_preview_request` で受け取る）、開いていれば知らせる（知らせを
-/// 受けたウィンドウも、預けたものを受け取って消す）。読み込みの途中で知らせが届かなくても、失われない。
+/// プレビューを別ウィンドウで開く（開いていれば前に出す）。`request` は再生の依頼：いつも預けて
+/// （ウィンドウは読み込みを終えたときに `take_preview_request` で受け取る）、開いていれば通知する（通知を
+/// 受けたウィンドウも、預けたものを受け取って消す）。読み込みの途中で通知が届かなくても、失われない。
 /// ウィンドウを作るのは、Windows で固まらないよう、非同期のコマンドで行う（Tauri の注意）。
 #[tauri::command]
 pub(crate) async fn open_preview_window(
@@ -370,7 +370,7 @@ pub(crate) async fn open_preview_window(
     if let Some(window) = app.get_webview_window(PREVIEW_WINDOW) {
         if let Some(request) = request {
             app.emit_to(PREVIEW_WINDOW, "preview-request", request)
-                .map_err(|e| format!("プレビューのウィンドウに知らせられません：{e}"))?;
+                .map_err(|e| format!("プレビューのウィンドウに通知できません：{e}"))?;
         }
         let _ = window.unminimize();
         return window
@@ -385,7 +385,7 @@ pub(crate) async fn open_preview_window(
     Ok(())
 }
 
-/// 開いたときの再生の頼みを受け取る（一度だけ）。
+/// 開いたときの再生の依頼を受け取る（一度だけ）。
 #[tauri::command]
 pub(crate) fn take_preview_request(state: State<'_, AppState>) -> Result<Response, String> {
     let request = locked(&state.preview_request)?.take();
@@ -394,13 +394,13 @@ pub(crate) fn take_preview_request(state: State<'_, AppState>) -> Result<Respons
 
 // ---- 通読（縦書きビュー）とプレーンテキスト（T2-5、D056） ----
 
-/// 通読の道の候補（共通、ルート、エンディング）。
+/// 通読の経路の候補（共通、ルート、エンディング）。
 #[tauri::command]
 pub(crate) fn reading_choices(state: State<'_, AppState>) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
     let project = open_workspace(&mut guard)?.project();
     let choices = with_ir(project, |ir| {
-        to_json(&route::reading_choices(ir), "通読の道の候補")
+        to_json(&route::reading_choices(ir), "通読の経路の候補")
     })?;
     json_response(&choices)
 }
@@ -427,8 +427,8 @@ pub(crate) fn read_route(
     json_response(&reading)
 }
 
-/// 通読の道を、作品フォルダの `export/text/<道の名前>.txt` に書き出す（`scn export text` と同じ）。
-/// `lang` が指定されたときは `i18n/<lang>.yaml` の訳文を適用し、`<道の名前>_<lang>.txt` へ書き出す（T5-15）。
+/// 通読の経路を、作品フォルダの `export/text/<経路の名前>.txt` に書き出す（`scn export text` と同じ）。
+/// `lang` が指定されたときは `i18n/<lang>.yaml` の訳文を適用し、`<経路の名前>_<lang>.txt` へ書き出す（T5-15）。
 #[tauri::command]
 pub(crate) async fn export_text(
     target: route::ReadingTarget,
@@ -492,12 +492,12 @@ pub(crate) fn book_settings(state: State<'_, AppState>) -> Result<Response, Stri
     }))
 }
 
-/// 通読の道を、EPUB（`export/epub/<道の名前>.epub`）か、縦書きPDFを組むための印刷用の HTML
-/// （`export/pdf/<道の名前>.html`）に書き出す（`scn export epub`・`scn export pdf` と同じ。T3-13、D074）。
+/// 通読の経路を、EPUB（`export/epub/<経路の名前>.epub`）か、縦書きPDFを組むための印刷用の HTML
+/// （`export/pdf/<経路の名前>.html`）に書き出す（`scn export epub`・`scn export pdf` と同じ。T3-13、D074）。
 /// `horizontal`・`notes` はプロファイル（`export/book.yaml`）を上書きする。書いたパスとプロファイルの誤りを返す。
 /// `typeset` なら、印刷用の HTML を書いた後に `pdf_command` で PDF を組む（`scn export pdf --typeset`。T3-14）。
-/// 作品フォルダのコマンドなので、この端末で確かめていなければ、何も書かずに `needs_approval`（コマンドの1行）を
-/// 返す。`approved`（人が見て「はい」と言ったコマンドの1行）が今のコマンドと同じなら、確かめたことを覚えてから
+/// 作品フォルダのコマンドなので、この端末で確認していなければ、何も書かずに `needs_approval`（コマンドの1行）を
+/// 返す。`approved`（人が見て「はい」と言ったコマンドの1行）が今のコマンドと同じなら、確認したことを覚えてから
 /// 実行する。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -592,10 +592,10 @@ pub(crate) async fn export_book(
 
 // ---- 書き出しのプラグイン（T3-14、D075） ----
 
-/// 作品フォルダのコマンドを、この端末で実行してよいと確かめたもの（アプリの設定のフォルダの
+/// 作品フォルダのコマンドを、この端末で実行してよいと確認したもの（アプリの設定のフォルダの
 /// `export-commands.json`）。作品フォルダの実際のパスごとに、プロファイル（`export/<名前>.yaml`・
-/// `export/book.yaml`）と、確かめたコマンド（置き換える前の引数の列）を覚える。作品フォルダには書かない（人から
-/// 受け取った作品フォルダのコマンドが、確かめずに動かないように）。
+/// `export/book.yaml`）と、確認したコマンド（置き換える前の引数の列）を覚える。作品フォルダには書かない（人から
+/// 受け取った作品フォルダのコマンドが、確認せずに動かないように）。
 type Approvals = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 fn approvals_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -605,9 +605,9 @@ fn approvals_file(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("アプリの設定のフォルダが分かりません：{e}"))
 }
 
-/// 作品フォルダのコマンドを確かめたか。`approved`（人に見せて「はい」と言われたコマンドの1行）が今のコマンドと
-/// 同じなら、確かめたこととして覚える（書けなければ実行しない）。見せている間にプロファイルが変わっていれば、
-/// 覚えずに確かめ直す。コマンドが変われば、確かめ直す。
+/// 作品フォルダのコマンドを確認したか。`approved`（人に見せて「はい」と言われたコマンドの1行）が今のコマンドと
+/// 同じなら、確認したこととして覚える（書けなければ実行しない）。見せている間にプロファイルが変わっていれば、
+/// 覚えずに再確認する。コマンドが変われば、再確認する。
 fn command_approved(
     app: &AppHandle,
     root: &Path,
@@ -694,8 +694,8 @@ pub(crate) fn export_plugins(state: State<'_, AppState>) -> Result<Response, Str
 }
 
 /// プラグインで書き出す（`scn export <名前>` と同じ。保存していない本文も含める）。テンプレートは書いたファイルを
-/// 返す。外部コマンドは、この端末で確かめていなければ、実行せずに `needs_approval`（コマンドの1行）を返し、
-/// `approved`（人が見て「はい」と言ったコマンドの1行）が今のコマンドと同じなら、確かめたことを覚えてから実行する。
+/// 返す。外部コマンドは、この端末で確認していなければ、実行せずに `needs_approval`（コマンドの1行）を返し、
+/// `approved`（人が見て「はい」と言ったコマンドの1行）が今のコマンドと同じなら、確認したことを覚えてから実行する。
 /// コマンドの失敗は `error` と標準出力・標準エラーで返す。
 #[tauri::command]
 pub(crate) async fn export_plugin(
@@ -753,7 +753,7 @@ pub(crate) async fn export_plugin(
 }
 
 /// Ren'Py のスクリプトを、出力プロファイル（`export/renpy.yaml`）に従って書き出す（`scn export renpy` と
-/// 同じ。D053）。保存していない本文も含める。書き出し先、ファイルの数、知らせ、プロファイルの誤りを返す。
+/// 同じ。D053）。保存していない本文も含める。書き出し先、ファイルの数、通知、プロファイルの誤りを返す。
 #[tauri::command]
 pub(crate) fn export_renpy(
     ai_drafts: Option<bool>,
@@ -789,7 +789,7 @@ pub(crate) fn export_renpy(
 }
 
 /// ティラノスクリプトのシナリオを、出力プロファイル（`export/tyrano.yaml`）に従って書き出す（`scn export tyrano`
-/// と同じ。T3-11、D072）。保存していない本文も含める。書き出し先、ファイルの数、知らせ、プロファイルの誤りを返す。
+/// と同じ。T3-11、D072）。保存していない本文も含める。書き出し先、ファイルの数、通知、プロファイルの誤りを返す。
 #[tauri::command]
 pub(crate) fn export_tyrano(
     ai_drafts: Option<bool>,
@@ -826,7 +826,7 @@ pub(crate) fn export_tyrano(
 }
 
 /// 宴のシナリオと設定のシートを、出力プロファイル（`export/utage.yaml`）に従って書き出す（`scn export utage` と
-/// 同じ。T3-12、D073）。保存していない本文も含める。書き出し先、ファイルの数、知らせ、プロファイルの誤りを返す。
+/// 同じ。T3-12、D073）。保存していない本文も含める。書き出し先、ファイルの数、通知、プロファイルの誤りを返す。
 #[tauri::command]
 pub(crate) fn export_utage(
     ai_drafts: Option<bool>,

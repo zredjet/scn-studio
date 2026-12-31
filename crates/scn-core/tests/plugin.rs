@@ -96,7 +96,7 @@ fn child_command() {
             ));
             fs::write(output.join("scenes.txt"), text).unwrap();
             println!("書きました");
-            eprintln!("知らせです");
+            eprintln!("通知です");
             0
         }
         "fail" => {
@@ -109,7 +109,7 @@ fn child_command() {
         }
         // 標準入力を読まずに終わる。
         "ignore" => 0,
-        // 印刷用の HTML（SCN_INPUT）を読み、PDF の代わりのファイル（SCN_OUTPUT）を書く。引数の置き換えも確かめる。
+        // 印刷用の HTML（SCN_INPUT）を読み、PDF の代わりのファイル（SCN_OUTPUT）を書く。引数の置き換えも確認する。
         "typeset" => {
             let input = std::env::var("SCN_INPUT").unwrap();
             let output = std::env::var("SCN_OUTPUT").unwrap();
@@ -175,7 +175,7 @@ fn command_samples() {
         let output = root.join(&plugin.output);
         let result = export_command(&root, &plugin, &ir, &output, true).unwrap();
         assert!(result.stdout.contains("書きました"), "{result:?}");
-        assert!(result.stderr.contains("知らせです"), "{result:?}");
+        assert!(result.stderr.contains("通知です"), "{result:?}");
         let written = fs::read_to_string(output.join("scenes.txt")).unwrap();
         crate::assert_snapshot!(snapshot, written);
         let _ = fs::remove_dir_all(&root);
@@ -241,7 +241,7 @@ fn command_failures() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// テンプレートの決まり：文中の記法のフィルタ `plain`、HTML の自動のエスケープ、同じフォルダの `include`、
+/// テンプレートのルール：文中の記法のフィルタ `plain`、HTML の自動のエスケープ、同じフォルダの `include`、
 /// 未定義の値の誤り（行つき）、末尾の改行。
 #[test]
 fn template_rules() {

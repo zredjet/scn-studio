@@ -31,7 +31,7 @@ pub(crate) struct AppState {
     /// ファイルの監視。作品フォルダを開き直すと、前の監視を止める（捨てる）。
     pub(crate) watcher: Mutex<Option<RecommendedWatcher>>,
     pub(crate) generator: Mutex<Option<LineIdGenerator>>,
-    /// プレビューのウィンドウを開いたときに渡す、再生の頼み（ウィンドウが読み込みを終えてから受け取る）。
+    /// プレビューのウィンドウを開いたときに渡す、再生の依頼（ウィンドウが読み込みを終えてから受け取る）。
     pub(crate) preview_request: Mutex<Option<Value>>,
     /// AI ワークスペース別ウィンドウへ同期する現在のコンテキスト（T5-17、D101）。
     pub(crate) ai_context: Mutex<Option<Value>>,
@@ -295,11 +295,11 @@ pub(crate) struct AutoTarget {
     pub(crate) file: String,
     /// Git のブランチで書いている（作業ツリーが AI のブランチなので、本文を保存しない）。
     pub(crate) branch: bool,
-    /// 企画と設定の段がある（企画書と設定DBも書くので、人の書き換えを止める。T4-6）。
+    /// 企画と設定の段階がある（企画書と設定DBも書くので、人の書き換えを止める。T4-6）。
     pub(crate) settings: bool,
 }
 
-/// 企画と設定の段のある自律の実行中に、企画書と設定DBのエントリを書き換える操作を止める（T4-6）。`path` が
+/// 企画と設定の段階のある自律の実行中に、企画書と設定DBのエントリを書き換える操作を止める（T4-6）。`path` が
 /// アイデアメモなら止めない（段はメモを書かない）。
 pub(crate) fn refuse_settings_during_auto(
     state: &AppState,
@@ -380,12 +380,12 @@ pub(crate) fn acquire_batch_guard<'a>(
 ) -> Result<BatchGuard<'a>, String> {
     let auto = locked(&state.auto)?;
     if auto.as_ref().is_some_and(|t| t.root == running.root) {
-        return Err("自律の実行が走っています。終わってから一括点検を実行します".to_owned());
+        return Err("自律の実行が進行中です。終わってから一括点検を実行します".to_owned());
     }
     let mut batch = locked(&state.batch)?;
     if let Some(active) = batch.as_ref() {
         return Err(format!(
-            "別の{}が実行中です（メイン窓・別窓を含め同時に 1 件のみ実行できます）",
+            "別の{}が実行中です（メインウィンドウ・別ウィンドウを含め同時に 1 件のみ実行できます）",
             active.kind.label()
         ));
     }
@@ -527,7 +527,7 @@ pub(crate) fn clear_production_undo_tokens(state: &AppState) {
     }
 }
 
-/// 呼び出し元が期待する作品セッション ID と現在のセッション ID が一致するか確かめる（T5-17）。
+/// 呼び出し元が期待する作品セッション ID と現在のセッション ID が一致するか確認する（T5-17）。
 pub(crate) fn verify_workspace_session(
     state: &AppState,
     expected: Option<u64>,
@@ -570,8 +570,8 @@ pub(crate) fn cancel_runs_for_window(state: &AppState, owner: &str) {
     }
 }
 
-/// 「接続を試す」や AI タスク実行の取り消し。ウィンドウラベルと画面が付けた回の番号で照らす
-/// （取り消しと次の回の頼みが前後して届いても、別ウィンドウの同じ回番号を止めない）。
+/// 「接続を試す」や AI タスク実行の取り消し。ウィンドウラベルと画面が付けた回の番号で照合する
+/// （取り消しと次の回の依頼が前後して届いても、別ウィンドウの同じ回番号を止めない）。
 #[derive(Default)]
 pub(crate) struct AiCancel {
     /// 走っている回（ウィンドウラベル・回番号）と、その取り消しの旗。

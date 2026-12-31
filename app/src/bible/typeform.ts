@@ -135,7 +135,7 @@ export function typeSourceText(
     const t = types.find((t) => t.id === source.id);
     return t === undefined
       ? null
-      : `${t.name} の項目を写した新しい型を作ります。元の型とはつながりません（${labels(t.fields.map((f) => f.label))}）`;
+      : `${t.name} の項目をコピーした新しい型を作ります。元の型とはつながりません（${labels(t.fields.map((f) => f.label))}）`;
   }
   return null;
 }

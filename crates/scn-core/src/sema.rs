@@ -1,6 +1,6 @@
 //! 意味解析：話者の解決、変数の名前空間と型、シーンの参照、行IDの重複、素材の意味名。
 //!
-//! 構文解析の結果（AST）と、プロジェクトの設定DB・変数・素材カタログを照らし合わせて
+//! 構文解析の結果（AST）と、プロジェクトの設定DB・変数・素材カタログを照合して
 //! 診断を出す。IRを作るときにも、ここの照合（話者、変数名）をそのまま使う。
 
 use std::collections::{HashMap, HashSet};
@@ -634,7 +634,7 @@ impl<'p> Checker<'_, 'p> {
                     format!("宣言されていない変数です：{key}（variables.yaml に宣言します）"),
                 );
             }
-            // 代入先の型は分からないので、式の中だけを確かめる。
+            // 代入先の型は分からないので、式の中だけを確認する。
             self.expr_type(&assignment.value);
             return;
         };
@@ -682,7 +682,7 @@ fn string_literal(expr: &Expr) -> Option<&str> {
     }
 }
 
-/// 列挙と、文字列のリテラルを照らす。
+/// 列挙と、文字列のリテラルを照合する。
 fn enum_value(values: &[String], expr: &Expr) -> Result<(), String> {
     match string_literal(expr) {
         Some(value) if values.iter().any(|v| v == value) => Ok(()),

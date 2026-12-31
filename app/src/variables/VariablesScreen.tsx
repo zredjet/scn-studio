@@ -71,7 +71,7 @@ interface Props {
     readonly id: string;
     readonly name: string;
   }[];
-  /** 設定ファイルが外で変わった回数（読み直す）。 */
+  /** 設定ファイルが外部で変わった回数（読み直す）。 */
   readonly settingsVersion: number;
   readonly onWritten: (result: {
     readonly assist: AssistData;
@@ -80,13 +80,13 @@ interface Props {
   }) => void;
   readonly onOpenLocation: (file: string, offset: number) => void;
   readonly onUnsaved: (unsaved: boolean) => void;
-  /** 本文の今の中身（書く場所・読む場所の行を出す。T4-18）。 */
+  /** 本文の今の内容（書く場所・読む場所の行を出す。T4-18）。 */
   readonly textOf: (file: string) => string | undefined;
   /** 紐づくキャラクターを設定DBで開く。 */
   readonly onOpenCharacter: (id: string) => void;
   /** 検証の段階2の様子（取りうる値を出す。T4-24、N9）。 */
   readonly stage2: Stage2State;
-  /** 検証の画面を開く（段階2を調べる・道を見る）。 */
+  /** 検証の画面を開く（段階2を調べる・経路を見る）。 */
   readonly onOpenCheck: () => void;
   /** エディタ等からの変数指定（T5-02：定義へ移動で変数を選ぶ）。 */
   readonly request?: { readonly key: string; readonly seq: number } | null;
@@ -118,7 +118,7 @@ export function VariablesScreen({
   const [namespace, setNamespace] = useState<string | null>(null);
   const [problem, setProblem] = useState<VariableProblem | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** 書く時点の中身（フォームは、書く順に1つずつ書く）。 */
+  /** 書く時点の内容（フォームは、書く順に1つずつ書く）。 */
   const latest = useRef<VariablesData | null>(null);
   latest.current = data;
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -139,7 +139,7 @@ export function VariablesScreen({
   /** ソース表示に保存していない変更があれば、一覧に切り替える前に聞く。 */
   const { onSourceUnsaved, guard } = useSourceGuard(
     onUnsaved,
-    `${FILE} に保存していない変更があります。捨てて移りますか？`,
+    `${FILE} に保存していない変更があります。破棄して移動しますか？`,
     "variables",
   );
 
@@ -169,7 +169,7 @@ export function VariablesScreen({
     }
   }, [scrollToKey, view, data]);
 
-  // 読む（開いたとき、設定が外で変わったとき、本文が変わったとき）。
+  // 読む（開いたとき、設定が外部で変わったとき、本文が変わったとき）。
   useEffect(() => {
     void settingsVersion;
     void scenes;
@@ -207,7 +207,7 @@ export function VariablesScreen({
   /** フォームに出す行（列挙にするのを待っている間は、型を enum にして値の欄を出す）。 */
   const shownRow =
     row !== null && enumPending === row.key ? { ...row, type: "enum" } : row;
-  // 変数を選び直したとき、宣言の範囲が変わったとき（書いた、外で変わった）は、範囲の入れかけを捨てる。
+  // 変数を選び直したとき、宣言の範囲が変わったとき（書いた、外部で変わった）は、範囲の入れかけを捨てる。
   const writtenRange = JSON.stringify(row?.range ?? null);
   useEffect(() => {
     void selected;
@@ -235,7 +235,7 @@ export function VariablesScreen({
     const edit = result.edit;
     if (edit.kind === "conflict")
       setError(
-        "外で同じところが変わっていたので、書いていません。今の中身を読み込みました。もう一度直してください",
+        "外部で同じ箇所が変わっていたので、書いていません。今の内容を読み込みました。もう一度直してください",
       );
     else if (edit.kind === "unsupported") setError(edit.message);
     else setError(null);
@@ -337,7 +337,7 @@ export function VariablesScreen({
     });
   };
 
-  /** 書く。`seen` は下書きの元になった中身（無いファイルは空の文字列）。null なら上書きする。 */
+  /** 書く。`seen` は下書きの元になった内容（無いファイルは空の文字列）。null なら上書きする。 */
   const save = async (
     text: string,
     seen: string | null,
@@ -674,7 +674,7 @@ export function VariablesScreen({
               </div>
             )}
             <p className="variables-note-foot">
-              「書き」と「読み」は本文で使っている場所の数。変数を選ぶと右の欄に場所を並べる。名前を変えるときは、宣言と参照をまとめて変える「名前の変更」（F2）を使う。
+              「書き」と「読み」は本文で使っている場所の数。変数を選ぶと右パネルに場所を並べる。名前を変えるときは、宣言と参照をまとめて変える「名前の変更」（F2）を使う。
             </p>
           </div>
         )}
@@ -818,7 +818,7 @@ export function VariablesScreen({
   );
 }
 
-/** 取りうる値（検証の段階2。見本 08。T4-24、N9）。 */
+/** 取りうる値（検証の段階2。モック 08。T4-24、N9）。 */
 function PossibleValuesSection({
   stage2,
   varKey,
@@ -846,7 +846,7 @@ function PossibleValuesSection({
           className="btn btn-link variables-check-link"
           onClick={onOpenCheck}
         >
-          {possible.openCheck ? "検証で調べる" : "検証で道を見る"}
+          {possible.openCheck ? "検証で調べる" : "検証で経路を見る"}
         </button>
       )}
     </section>

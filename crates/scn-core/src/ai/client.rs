@@ -1,9 +1,9 @@
 //! LLM の呼び出し（T3-5、D066）：OpenAI 互換のチャットの補完と、Anthropic の Messages API。
 //!
-//! - どちらもストリーミング（SSE）で頼み、届いた文字を順に渡す。サーバーがストリーミングで返さなければ
+//! - どちらもストリーミング（SSE）で依頼し、届いた文字を順に渡す。サーバーがストリーミングで返さなければ
 //!   （`text/event-stream` でなければ）、まとめての応答として読む。
 //! - タイムアウトは、つなぐまでと、次のデータが届くまで（全体の時間は区切らない）。
-//! - 取り消しは、データの合間に確かめる。
+//! - 取り消しは、データの合間に確認する。
 //! - トークン数は応答の `usage`。無ければ、送った文字と受け取った文字から見積もる（`estimated`）。
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use super::schema::{anthropic_schema, strict_schema};
 
 /// Messages API で `max_tokens` を書かないときの上限（Messages API では必須）。
 pub const ANTHROPIC_MAX_TOKENS: u32 = 4096;
-/// Messages API の版（`anthropic-version`）。
+/// Messages API のバージョン（`anthropic-version`）。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// 受け取る量の上限（壊れたサーバーが送り続けても止める）。
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -43,7 +43,7 @@ pub struct ChatMessage {
     pub content: String,
 }
 
-/// 頼む中身。
+/// 依頼する内容。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatRequest {
     /// 指示（OpenAI 互換では最初の `system` の発言、Messages API では `system`）。
@@ -67,7 +67,7 @@ pub struct OutputSchema {
     pub schema: Value,
 }
 
-/// 届いた文字（進み具合・ストリーミング途中表示に使う）。考えた中身（`<think>` の中、`reasoning_content`）は
+/// 届いた文字（進み具合・ストリーミング途中表示に使う）。思考内容（`<think>` の中、`reasoning_content`）は
 /// 本文に入れない（T4-2・T6-05）。`Replace` は Codex の途中書き直しや単独 `</think>` 検出時の全文置換。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Received<'a> {
@@ -166,7 +166,7 @@ pub struct Completion {
     pub usage: Usage,
     /// 終わった理由（`stop`、`length`、`end_turn`、`max_tokens` など。サーバーの書いたまま）。
     pub stop_reason: Option<String>,
-    /// 考えた中身の字数（本文から除いたもの。T4-2）。
+    /// 思考内容の字数（本文から除いたもの。T4-2）。
     pub thinking_chars: u64,
     /// モデルが回答を拒否したときの理由文（OpenAI `refusal` 等。T6-04）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,7 +198,7 @@ pub enum AiError {
     Server(String),
     #[error("応答を読めません：{0}")]
     Protocol(String),
-    /// 考えるだけで返す分の上限に達し、答えが無い（T4-2）。`max_tokens` は送った返す分の上限（T4-10）。
+    /// 思考だけで出力トークンの上限に達し、回答が無い（T4-2）。`max_tokens` は送った出力トークンの上限（T4-10）。
     #[error("{}", thinking_only_message(*.chars, *.max_tokens))]
     ThinkingOnly { chars: u64, max_tokens: Option<u32> },
 }
@@ -206,15 +206,15 @@ pub enum AiError {
 fn thinking_only_message(chars: u64, max_tokens: Option<u32>) -> String {
     let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
     format!(
-        "考えるだけで返す分の上限{limit}に達し、答えがありません（考えた分 {chars} 字）。環境設定で接続先の「返す分の上限」を増やすか、考えない設定のモデルを使います"
+        "思考だけで出力トークンの上限{limit}に達し、回答がありません（思考 {chars} 字）。環境設定で接続先の「出力トークンの上限」を増やすか、思考を無効にしたモデルを使います"
     )
 }
 
-/// 考えた中身の開きと閉じのタグ（T4-2）。
+/// 思考内容の開きと閉じのタグ（T4-2）。
 const THINK_TAGS: [(&str, &str); 2] = [("<think>", "</think>"), ("<thinking>", "</thinking>")];
 
-/// 本文から考えた中身を除く（T4-2）：初めの `<think>…</think>`（閉じが無ければ終わりまで）か、開きが無く閉じだけが
-/// あるときはその前まで。除いた字数（前後の空白を除いて数える。考えを止めたモデルの空の `<think></think>` は0）も
+/// 本文から思考内容を除く（T4-2）：初めの `<think>…</think>`（閉じが無ければ終わりまで）か、開きが無く閉じだけが
+/// あるときはその前まで。除いた字数（前後の空白を除いて数える。思考を無効にしたモデルの空の `<think></think>` は0）も
 /// 返す。
 pub fn strip_thinking(text: &str) -> (String, u64) {
     let count = |t: &str| chars_of(t.trim());
@@ -252,8 +252,8 @@ pub(super) fn is_valid_json_or_fenced_json(text: &str) -> bool {
     !unfenced.is_empty() && serde_json::from_str::<Value>(unfenced).is_ok()
 }
 
-/// 答えがあるか（T4-2）：考えた中身を除くと空で、長さの上限で終わったら、答えの無い誤り。タスクの実行で使う
-/// （「接続を試す」では誤りにしない）。`max_tokens` は送った返す分の上限（誤りの文に添える。T4-10）。
+/// 答えがあるか（T4-2）：思考内容を除くと空で、長さの上限で終わったら、回答の無い誤り。タスクの実行で使う
+/// （「接続を試す」では誤りにしない）。`max_tokens` は送った出力トークンの上限（誤りの文に添える。T4-10）。
 pub fn ensure_answer(completion: &Completion, max_tokens: Option<u32>) -> Result<(), AiError> {
     let ended_by_length =
         super::repair::is_truncated_stop_reason(completion.stop_reason.as_deref());
@@ -268,7 +268,7 @@ pub fn ensure_answer(completion: &Completion, max_tokens: Option<u32>) -> Result
 
 /// ストリームの途中で思考タグ（`<think>` / `<thinking>`）と本文を境界単位で分割する共有サニタイザ（T6-05、D103）。
 ///
-/// - 1 チャンク内に `</think>答え…` が混在しても答えの冒頭を落とさない。
+/// - 1 チャンク内に `</think>答え…` が混在しても回答の冒頭を落とさない。
 /// - `<` で始まる通常の本文（`<br>` 等）を思考扱いして欠落させない。
 /// - 開きタグ無しの単独 `</think>` を後から検出したときは `Received::Replace` で直前の思考プレビューを消去する。
 /// - 構造化出力（JSON）内のリテラル `</think>` は誤って思考閉じタグ扱いしない。
@@ -474,8 +474,8 @@ impl ThinkTracker {
     }
 }
 
-/// URL にパス（`/v1` など）が無いときの知らせ（T3-1）。LM Studio の「Reachable at」のようなサーバーの根を貼ると、
-/// 頼む先が `/chat/completions` になり、「その場所は無い」と返される。環境設定の画面と、そう返されたときの誤りの
+/// URL にパス（`/v1` など）が無いときの通知（T3-1）。LM Studio の「Reachable at」のようなサーバーの根を貼ると、
+/// 依頼する先が `/chat/completions` になり、「その場所は無い」と返される。環境設定の画面と、そう返されたときの誤りの
 /// 文に添える。
 pub fn missing_path_hint(conn: &Connection) -> Option<&'static str> {
     if conn.via.is_cli() {
@@ -487,7 +487,7 @@ pub fn missing_path_hint(conn: &Connection) -> Option<&'static str> {
     )
 }
 
-/// 頼む先の URL。
+/// 依頼する先の URL。
 pub fn request_url(conn: &Connection) -> String {
     match conn.provider {
         Provider::OpenaiCompatible => format!("{}/chat/completions", conn.base_url),
@@ -615,7 +615,7 @@ fn build_request_body(
                 if let Some(t) = request.temperature {
                     object.insert("temperature".to_owned(), json!(t));
                 }
-                // 考える量（T4-28）。
+                // 思考量（T4-28）。
                 if let Some(effort) = conn.effort {
                     object.insert("reasoning_effort".to_owned(), json!(effort.name()));
                 }
@@ -707,7 +707,7 @@ fn build_request_body(
                 if let Some(t) = request.temperature {
                     object.insert("temperature".to_owned(), json!(t));
                 }
-                // 考える量（T4-28）と構造化出力（T6-03）は同一の `output_config` へ統合する。
+                // 思考量（T4-28）と構造化出力（T6-03）は同一の `output_config` へ統合する。
                 let mut output_config = Map::new();
                 if let Some(effort) = conn.effort {
                     output_config.insert("effort".to_owned(), json!(effort.name()));
@@ -736,7 +736,7 @@ fn build_request_body(
 }
 
 /// 送る本文（JSON）。送る前に画面で見せるのにも使う。構造化出力は OpenAI 互換 API・Anthropic API とも、
-/// 接続先で有効にし、頼みに返す形があるときだけ付ける（T4-2・T6-01・T6-03）。
+/// 接続先で有効にし、依頼に返す形があるときだけ付ける（T4-2・T6-01・T6-03）。
 pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
     build_request_body(
         conn,
@@ -747,7 +747,7 @@ pub fn request_body(conn: &Connection, request: &ChatRequest) -> Value {
     .0
 }
 
-/// 送る中身を人が読める形で（URL、キー以外のヘッダー、本文）。
+/// 送信内容を人が読める形で（URL、キー以外のヘッダー、本文）。
 pub fn request_preview(conn: &Connection, request: &ChatRequest) -> String {
     match conn.via {
         Via::Api => {}
@@ -763,10 +763,10 @@ pub fn request_preview(conn: &Connection, request: &ChatRequest) -> String {
     format!("POST {}\n{auth}\n\n{body}", request_url(conn))
 }
 
-/// 「接続を試す」の返す長さの上限（人の確認 H33 の報告で 32 から上げた。32 では考えるモデルが答えの前に使い切った）。
+/// 「接続を試す」の返す長さの上限（人の確認 H33 の報告で 32 から上げた。32 では推論モデルが回答の前に使い切った）。
 pub const TEST_MAX_TOKENS: u32 = 1024;
 
-/// 環境設定の「接続を試す」で送る中身（作品の中身は送らない）。
+/// 環境設定の「接続を試す」で送る内容（作品の内容は送らない）。
 pub fn test_request() -> ChatRequest {
     ChatRequest {
         system: Some("接続の確認です。".to_owned()),
@@ -774,7 +774,7 @@ pub fn test_request() -> ChatRequest {
             role: Role::User,
             content: "「はい」とだけ答えてください。".to_owned(),
         }],
-        // 考えるモデルが考え終えて答えまで届くだけの上限（答えは「はい」なので、費用はほとんど変わらない）。
+        // 推論モデルが思考を終えて回答まで届くだけの上限（答えは「はい」なので、費用はほとんど変わらない）。
         max_tokens: Some(TEST_MAX_TOKENS),
         temperature: None,
         schema: None,
@@ -797,12 +797,12 @@ pub fn estimate_tokens(text: &str) -> u64 {
     other + ascii.div_ceil(4)
 }
 
-/// 考える量を送ったときに断られたら添える知らせ（T4-28）。送っていなければ空。
+/// 思考量を送ったときに拒否されたら添える通知（T4-28）。送っていなければ空。
 fn effort_hint(conn: &Connection) -> String {
     match (conn.effort, conn.provider) {
         (None, _) => String::new(),
-        (Some(_), Provider::OpenaiCompatible) => "。接続先かモデルが考える量（reasoning_effort）に対応していないかもしれません。環境設定で、この接続先の「考える量」を既定にします".to_owned(),
-        (Some(_), Provider::Anthropic) => "。モデルが考える量（effort）に対応していないかもしれません。環境設定で、この接続先の「考える量」を既定にします".to_owned(),
+        (Some(_), Provider::OpenaiCompatible) => "。接続先かモデルが思考量（reasoning_effort）に対応していないかもしれません。環境設定で、この接続先の「思考量」を既定にします".to_owned(),
+        (Some(_), Provider::Anthropic) => "。モデルが思考量（effort）に対応していないかもしれません。環境設定で、この接続先の「思考量」を既定にします".to_owned(),
     }
 }
 
@@ -839,7 +839,7 @@ pub fn complete_observing_usage(
         Some(hint) => format!("{text}。{hint}"),
         None => text,
     };
-    // 構造化出力を実際に付けて送り、断られたときだけヒントを添える（T4-2・T6-03）。
+    // 構造化出力を実際に付けて送り、拒否されたときだけヒントを添える（T4-2・T6-03）。
     let structured = conn.via == Via::Api
         && conn.structured_output
         && request
@@ -867,7 +867,7 @@ pub fn complete_observing_usage(
             AiError::Http {
                 status,
                 message: format!(
-                    "{}。接続先が構造化出力（{structured_field}）に対応していないかもしれません。環境設定で、この接続先の「構造化出力」を切ります{}",
+                    "{}。接続先が構造化出力（{structured_field}）に対応していないかもしれません。環境設定で、この接続先の「構造化出力」をオフにします{}",
                     redact(message),
                     effort_hint(conn)
                 ),
@@ -890,7 +890,7 @@ pub fn complete_observing_usage(
 }
 
 /// 接続先に入っているモデルの一覧（`<base_url>/models`。OpenAI 互換（ローカル・クラウド）と Anthropic API。
-/// T4-23、D093）。名前の順に、重ねずに返す。別の URL へ移るよう返されても、ついて行かない。
+/// T4-23、D093）。名前の順に、重ねずに返す。別の URL へ移るよう返されても、従わない。
 pub fn list_models(
     conn: &Connection,
     key: Option<&str>,
@@ -1014,7 +1014,7 @@ fn fetch_models(
             return Err(AiError::Http {
                 status: status.as_u16(),
                 message:
-                    "別の URL へ移るよう返されました。移り先へは頼みません。base_url を確かめます"
+                    "別の URL へ移るよう返されました。移り先へは依頼しません。base_url を確認します"
                         .to_owned(),
             });
         }
@@ -1328,7 +1328,7 @@ fn call(
     if key.is_some() && conn.cloud && url.scheme() != "https" {
         return Err(AiError::Insecure);
     }
-    // 別の URL へ移るよう返されても、ついて行かない（許可していない行き先や http へ、キーと本文を送らないため）。
+    // 別の URL へ移るよう返されても、従わない（許可していないエンドポイントや http へ、キーと本文を送らないため）。
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(options.connect_timeout)
         .timeout(options.idle_timeout)
@@ -1395,7 +1395,7 @@ fn call(
                 return Err(AiError::Http {
                     status: status.as_u16(),
                     message: format!(
-                        "別の URL（{to}）へ移るよう返されました。移り先へは送りません。base_url を確かめます"
+                        "別の URL（{to}）へ移るよう返されました。移り先へは送りません。base_url を確認します"
                     ),
                 });
             }
@@ -1527,7 +1527,7 @@ fn io_error(e: &std::io::Error) -> AiError {
     }
 }
 
-/// 誤りの応答の本文から、知らせる文を取る（`error.message`、`error` の文字列、`message`、なければ本文の先頭）。
+/// 誤りの応答の本文から、通知する文を取る（`error.message`、`error` の文字列、`message`、なければ本文の先頭）。
 fn error_message(body: &str) -> String {
     if let Ok(value) = serde_json::from_str::<Value>(body) {
         let error = value.get("error");
@@ -1615,7 +1615,7 @@ impl<R: BufRead> SseReader<R> {
     }
 }
 
-/// OpenAI 互換の考えた中身（`reasoning_content`、無ければ `reasoning`）。
+/// OpenAI 互換の思考内容（`reasoning_content`、無ければ `reasoning`）。
 fn reasoning_of(value: Option<&Value>) -> Option<&str> {
     ["reasoning_content", "reasoning"]
         .iter()
@@ -1760,7 +1760,7 @@ fn openai_stream<R: BufRead>(
             .and_then(|c| c.first())
         {
             let delta = choice.get("delta");
-            // 考えた中身（`reasoning_content`、無ければ `reasoning`）は本文に入れない（T4-2。両方に同じ中身を
+            // 思考内容（`reasoning_content`、無ければ `reasoning`）は本文に入れない（T4-2。両方に同じ内容を
             // 入れるサーバーで二重に数えない）。
             if let Some(thought) = reasoning_of(delta)
                 && !thought.is_empty()
@@ -1940,7 +1940,7 @@ fn anthropic_stream<R: BufRead>(
                             tracker.push(text, on_text);
                         }
                     }
-                    // 考えた中身は本文に入れない（T4-2）。
+                    // 思考内容は本文に入れない（T4-2）。
                     Some("thinking_delta") => {
                         if let Some(thought) = delta
                             .and_then(|d| d.get("thinking"))

@@ -1,6 +1,6 @@
 // カーソル位置から再生（preview/runtime.ts の replay・resumeAt、T2-4、D055）のテスト。コアのテスト
 // （crates/scn-core/tests/route.rs）が求めた、サンプルのすべての命令までの最短経路を、プレビューのランタイムで
-// 速送りし、目的の命令の手前で止まり、コアと同じ変数になることを確かめる（完了条件）。
+// 速送りし、目的の命令の手前で止まり、コアと同じ変数になることを確認する（完了条件）。
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,7 +20,7 @@ import {
   stopLocation,
 } from "../src/preview/runtime.ts";
 
-/** insta のスナップショット（`---` で囲んだ見出しの後ろが中身）。 */
+/** insta のスナップショット（`---` で囲んだ見出しの後ろが内容）。 */
 function snapshot(name: string): string {
   const text = readFileSync(
     new URL(
@@ -85,7 +85,7 @@ for (const name of ["houkago", "amayadori"]) {
         c.route.calls,
         where,
       );
-      // AI下書きを含めなくても、同じ道で着く（飛ばすのは台詞と地の文だけ）。
+      // AI下書きを含めなくても、同じ経路で着く（飛ばすのは台詞と地の文だけ）。
       const skipped = replay(
         prog,
         { includeAiDrafts: false },
@@ -99,7 +99,7 @@ for (const name of ["houkago", "amayadori"]) {
   });
 }
 
-test("台詞から始めると、その台詞で止まる。道が合わなければ誤り", () => {
+test("台詞から始めると、その台詞で止まる。経路が合わなければ誤り", () => {
   const prog = programOf(
     JSON.parse(snapshot("preview__houkago")) as PreviewData,
   );
@@ -117,7 +117,7 @@ test("台詞から始めると、その台詞で止まる。道が合わなけ�
   assert.ok(result.ok);
   assert.equal(result.state.stop.kind, "line");
   assert.deepEqual(stopLocation(result.state).span, say.route.target.span);
-  // 選択肢の道が無いと、選択肢で合わずに止まる。
+  // 選択肢の経路が無いと、選択肢で合わずに止まる。
   const wrong = replay(prog, { includeAiDrafts: true }, [], say.route.target);
   assert.equal(wrong.ok, false);
 });
@@ -140,7 +140,7 @@ test("今の行IDから続ける：同じ行で止まり、変数と舞台は今
   assert.equal(resumeAt(prog, state, "zzzz"), null);
 });
 
-test("ADV で選んだ選択肢の順を、バックログから作る（縦書きビューの「プレビューで選んだ道」）", () => {
+test("ADV で選んだ選択肢の順を、バックログから作る（縦書きビューの「プレビューで選んだ経路」）", () => {
   const prog = programOf(
     JSON.parse(snapshot("preview__houkago")) as PreviewData,
   );

@@ -9,8 +9,8 @@
 ## 共通方針・制約
 
 1. **scn-studio の原則を守る**：
-   - テキストが正（重い独自チャット DB は持たない。キャッシュ・実行履歴など派生データのみ作品フォルダの `.cache/`［`.gitignore` 対象］へ置く）。
-   - AI は共作者（人が書いた行・設定値を黙って上書きせず、差分・候補・提案として出す）。
+   - テキストを正式なデータとする（重い独自チャット DB は持たない。キャッシュ・実行履歴など派生データのみ作品フォルダの `.cache/`［`.gitignore` 対象］へ置く）。
+   - AI は共作者（人が書いた行・設定値を通知なしに上書きせず、差分・候補・提案として出す）。
    - ローカル LLM（Ollama / LM Studio / llama.cpp 等）／クラウド API（OpenAI 互換・Anthropic）／外部 CLI（`claude` / `codex` / `agy`）の全系統に対応する。
    - 定義ファイル（`project.toml`・`ai/*.yaml`）の手編集を要求しない（D093・D094）。
 2. **ネイティブ `Provider::Gemini`（Gemini API 直叩き）は今回は見送る**：
@@ -125,7 +125,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
 4. **全呼び出し元のオプション統一と実行 API 整備**
    - `AssembleOptions::for_connection(conn, task, prefix_mode)` と `RunOptions { prefix_mode: PrefixMode, repair: RepairPolicy }`（`run_task_with_options`）を導入する。
    - `ai_prepare`（`app/src-tauri/src/ai/tasks.rs`）・`run_task`・`ai_summarize_missing`（`app/src-tauri/src/ai/adopt.rs:543`）・`auto.rs`・`scn ai context`（`crates/scn-cli/src/main.rs:1882`）のすべてが同じオプション解決を通るようにし、`content_digest` の不一致（`Unconfirmed`）を防ぐ。
-   - `content_digest` に実効 `structured` フラグ・`effort`・`output_tokens`・`prefix_mode` の識別要素も含め、下見と実送信の乖離を防ぐ。
+   - `content_digest` に実効 `structured` フラグ・`effort`・`output_tokens`・`prefix_mode` の識別要素も含め、事前確認と実送信の乖離を防ぐ。
    - **外部 CLI（Codex / AGY）のキャッシュヒット検証**：`cli_common.rs` は呼び出しごとに一意な空 `WorkDir` を作るため、Codex（`-C`）や AGY が作業フォルダパスをプロンプト先頭へ混ぜるかどうかを含め、Wave 0 の検証時に連続 2 回実行の `cached_input_tokens` を実測して結果をドキュメントへ反映する。
 
 **完了条件**
@@ -208,7 +208,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
      - `TaskOutput::Diff` + `DiffScope::Selection` では `line` に `"const": "selection"`（または `"enum": ["selection"]`）を設定した専用スキーマを使う。
 2. **`entries` スキーマの strict 対応（`crates/scn-core/src/ai/fielddraft.rs`）**
    - `entries_schema()` の `"fields": {"type": "object"}` を閉じた配列形式 `[{"key": string, "value": ...}]` に変更する（`value` は `string | number | boolean | array<string|number|boolean>` の `anyOf`、または設計判断 #3 の代替案）。
-   - `parse_entries_draft()` は **配列形式 `[{"key": "...", "value": ...}]`** と **従来のオブジェクト形式 `{"key": ...}`** および `fields: null` のすべてを同一の型検証パイプラインで受け入れる。配列形式の重複キーは先勝ち＋`notes` 警告、不正要素（`key` 欠落・非文字列等）も `notes` に記録する。また `FORESHADOW_PAYOFF` の配列検証で非文字列混入（`["s001", false]`）を弾く既存バグも合わせて防ぐ。
+   - `parse_entries_draft()` は **配列形式 `[{"key": "...", "value": ...}]`** と **従来のオブジェクト形式 `{"key": ...}`** および `fields: null` のすべてを同一の型検証パイプラインで受け入れる。配列形式の重複キーは先勝ち＋`notes` 警告、不正要素（`key` 欠落・非文字列等）も `notes` に記録する。また `FORESHADOW_PAYOFF` の配列検証で非文字列混入（`["s001", false]`）を除外する既存バグも合わせて防ぐ。
    - プロジェクトに極端に深い入れ子リスト型（例：`list<list<number>>`）が定義されている場合の挙動も明記し（配列スキーマで表現できない場合は `notes` へ案内または非構造化フォールバック）、標準型すべてが strict に通ることを保証する。
 3. **Anthropic API の構造化出力対応（`crates/scn-core/src/ai/client.rs`・`connection/`・`app/src/preferences/`）**
    - `Via::supports_structured_output`（`connection/mod.rs:147`）・`Connection::sends_structured_output`（`connection/resolve.rs:79`）・フロント `canStructureOutput`（`app/src/preferences/connection.ts:46`）をすべて `Provider::Anthropic`（`Via::Api`）対応へ更新する。
@@ -225,7 +225,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
 5. **構造化出力有効時のプロンプト重複例示の整理（`crates/scn-core/src/ai/context.rs`）**
    - 指示関数は `task: &AiTask` と `structured: bool` を受け取り、`is_skeleton(task)` および `DiffScope::Selection` を正しく分岐する：
      - `DiffScope::Selection` + `structured == true`：専用の `SELECTION_DIFF_INSTRUCTION_STRUCTURED` を渡し、`{"proposals": [{"line": "selection", ...}]}` 形式と `"line": "selection"` 固定・見出し/行ID禁止・段落字下げ保持を矛盾なく指示する。
-     - その他の JSON タスク + `structured == true`：冗長な JSON テンプレートや矛盾する NDJSON 指示（「1行に1つの JSON」「何も返さない」）を除き、**最上位キーと項目キーを示す 1 行**（`response_format` を黙って無視する一部互換サーバーへの保険）＋ドメイン規約（`^` 抜き行 ID・指摘無しは空配列・該当しない任意項目は `null`・タスク依頼文の個別形式指定よりこの JSON 構造を優先すること［`concept_questions.yaml` との衝突解消］）を簡潔に渡す。
+     - その他の JSON タスク + `structured == true`：冗長な JSON テンプレートや矛盾する NDJSON 指示（「1行に1つの JSON」「何も返さない」）を除き、**最上位キーと項目キーを示す 1 行**（`response_format` を通知なしに無視する一部互換サーバーへの保険）＋ドメイン規約（`^` 抜き行 ID・指摘無しは空配列・該当しない任意項目は `null`・タスク依頼文の個別形式指定よりこの JSON 構造を優先すること［`concept_questions.yaml` との衝突解消］）を簡潔に渡す。
      - `structured == false`（および Claude Code CLI）：従来どおり具体 JSON 例示付き指示を使う（`Entries` はオブジェクト形式・配列形式ともパーサが受理するため非構造化では従来表記を維持）。
 
 **完了条件**
@@ -252,7 +252,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
 2. **厳格な発動条件（誤爆防止・fail-closed 絶対維持）**
    - **リトライを禁止する終端状態（最優先で除外）**：
      - 応答テキスト（`strip_thinking` 後）が空（空応答には修復材料がなく、文脈無しリトライでは捏造か誤った「問題なし」になるため絶対に修復しない）。
-     - OpenAI `refusal`（`delta.refusal` / `message.refusal` を新設抽出して保持）・`content_filter`・`ThinkingOnly`・`stop_reason == "length" | "max_tokens"`（途中切れで後ろの項目が欠落しているため、黙って切り詰めて「完品」扱いしない）。
+     - OpenAI `refusal`（`delta.refusal` / `message.refusal` を新設抽出して保持）・`content_filter`・`ThinkingOnly`・`stop_reason == "length" | "max_tokens"`（途中切れで後ろの項目が欠落しているため、通知なしに切り詰めて「完品」扱いしない）。
      - `ParseReport::ValidItems`（部分成功を含む）または `ParseReport::ExplicitEmpty`。
    - **発動条件**：上記除外に該当せず、`ParseReport::MalformedItems` または `ParseReport::Unrecognized`（非空テキストあり）のときのみ 1 回だけ発動する。
    - **クラウド送信前確認（`confirm_before_send`）との整合（設計判断 #4）**：
@@ -261,7 +261,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
    - 作品全文脈は再送せず、同一接続先へ最小構成で 1 回だけ送る：
      - `system`：元の応答を事実・意味を変えず有効な JSON へ整形する専用指示（`DiffScope::Selection` 時は `"line": "selection"` 規約を明記）。欠落項目や新しい事実を創作しないことを明記。
      - `user`：① 失敗診断（`serde_json` エラー箇所や不足必須キー）、② 期待 JSON Schema（タスク単位のコンパクト形式）、③ `<broken_output>...</broken_output>` で区切った元の壊れた応答テキスト。
-     - **切り詰め禁止の安全予算チェック**：`repair_system + schema + diagnostic` の見積もりトークンを `limit` から差し引き、**元の壊れた応答が切り詰めなしで収まる場合のみ** 修復を実行する（収まらなければ黙って切り詰めず修復を見送り、初回結果を維持する）。
+     - **切り詰め禁止の安全予算チェック**：`repair_system + schema + diagnostic` の見積もりトークンを `limit` から差し引き、**元の壊れた応答が切り詰めなしで収まる場合のみ** 修復を実行する（収まらなければ通知なしに切り詰めず修復を見送り、初回結果を維持する）。
      - `schema`：`effective_output_schema(conn, task)` により接続先が構造化出力対応なら修復リクエストにもスキーマを付与する。
      - 修復呼び出しにも `ensure_answer` を通す。
    - **修復結果の採用条件（fail-closed）**：
@@ -272,7 +272,7 @@ Wave 0 は Wave 1〜3（特に Wave 2 の一括バッチ点検・並列比較、
      - 修復呼び出しが発生した場合、成否にかかわらず実際に課金された `Usage` を `Usage::accumulate` で合算する。
      - `RunOutcome` に `pub repaired: bool`（修復採用成功）と `pub repair_attempted: bool`（修復試行有無）を追加し、UI に「JSON 自動修復（1回リトライ）」を表示する。
      - 修復呼び出し中は `on_text` へ壊れた初回テキストと連結されないよう別試行（または `ai-run-progress` の `attempt` / `phase: "repairing"` イベントで表示を分離）として扱い、Wave 1 のストリーミング表示（`T6-05`）を汚染しない。
-     - `auto.rs` 専用の `Meter::call_repair` を設け、`Halt::Budget` 超過時はスキップ・`Halt::Cancelled` のみ即中断（書き込み直前にも `cancelled()` を再確認）・その他の失敗は初回結果へ安全に戻し、`inspect()` で読めなかった指摘は黙って「問題なし」にせず `issues` へ明示記録する。
+     - `auto.rs` 専用の `Meter::call_repair` を設け、`Halt::Budget` 超過時はスキップ・`Halt::Cancelled` のみ即中断（書き込み直前にも `cancelled()` を再確認）・その他の失敗は初回結果へ安全に戻し、`inspect()` で読めなかった指摘は通知なしに「問題なし」にせず `issues` へ明示記録する。
 
 **完了条件**
 - [x] 壊れた JSON（閉じ括弧欠落・末尾カンマ・誤キー名 `{"findings":[{"msg":"..."}]}`・`Concept`/`Entries` 未知キーのみ等）で 1 回だけ軽量リトライが行われ、修復成功時に採用・`Usage` 合算・`repaired == true` になる結合テストがある
@@ -350,19 +350,19 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
      3. **試し掛け合い（`dialogue`）**：`CharacterDevPanel`（掛け合い全文をベースにリファイン）
      4. **選択範囲言い換え・本文差分（`diff`）**：`EditorAiPanel`（親 `run` の不変 `EditorSelectionSnapshot` をリファイン子孫へ引き継ぎ、同一テキスト別位置の衝突やライブ選択上書きを防止）・`ProposalPanel`（`AiScreen`・`FindingFixDrawer`）
      5. **あらすじ下書き・同期（`plot`）**：`PlotAiPanel`・`PlotWorkbench`（**初回自動書込 `PlotDraft::Written` の結果にも `generatedPlot` 本文を保持して `RefineBar` を表示**。リファイン時は常に `writePolicy: "propose"` で `PlotDraft::Proposed` の前後比較として返し、採用＋出自復元付き Undo を提供）
-     6. **箱の案（`plot_candidates`）**：`PlotAiPanel`・`PlotWorkbench`（元の `PlotAt`［`before`/`after`/`replace`］とルートを親スナップショットから継承）
+     6. **カード案（`plot_candidates`）**：`PlotAiPanel`・`PlotWorkbench`（元の `PlotAt`［`before`/`after`/`replace`］とルートを親スナップショットから継承）
      7. **アイデア候補（`idea_candidates`）**：`IdeaBrainstorm`（企画画面・プロット画面・AI ワークベンチ）
      8. **スタブ下書き（`draft`）**：`EditorAiPanel`・`AiScreen`
    - **スタブ下書き（`draft_stub`）リファインの専用安全経路（`replace_ai_draft`）**：
      - 初回書き込み成功時、結果スロットとは独立した `stubSnapshots: Map<run, StubDraftSnapshot>` へ `{ sessionId, file, scene, stubBeforeText, afterWriteText, generatedBody, writtenIds }` を保持する（リファイン結果で上書きしない。置換成功後は `afterWriteText`/`writtenIds` のみ更新して `stubBeforeText` を維持し、連鎖リファイン `v1 → v2 → v3` でも一貫して安全に置換できる）。
      - `draft_stub` のリファイン時は、`previous` に行 ID なしの `generatedBody` を渡し、文脈組み立て（`context.rs`）の対象シーンも `stubBeforeText`（スタブ状態）を使うことで、**「維持したい行を行 ID ごと返して `generated_body()` に捨てられる」事故および本文二重送信を構造的に防止**する。また `useAiWorkflow.ts` の `writeDraft` 分岐を `task.output === "draft" && task.level === "generate"` に厳格限定し、`draft_plot` 等が誤流入しないようにする。
-     - `refine != null` では自動書き込みを行わず、結果カードにプレビュー案を表示する。「この下書きで置き換える」には新規専用 IPC **`replace_ai_draft`**（既存 `write_ai_draft` は絶対に流用しない）を用意し、ワークスペースロック下で **`expected_session_id`・`refuse_during_auto`・一意シーン・未保存バッファ／競合なし・ディスク本文が `afterWriteText` と完全一致・元の `writtenIds` 一致** を検証してから `stubBeforeText` 基準で新本文を差し込み（辺・構造無変更検証＋新行 ID 付与＋原子的出自記録）、`FileChange` と直前版（`afterWriteText`）復元用の `PriorLineProvenance`（削除・新規双方の行 ID）を返す。
+     - `refine != null` では自動書き込みを行わず、結果カードにプレビュー案を表示する。「この下書きで置き換える」には新規専用 IPC **`replace_ai_draft`**（既存 `write_ai_draft` は絶対に流用しない）を用意し、ワークスペースロック下で **`expected_session_id`・`refuse_during_auto`・一意シーン・未保存バッファ／競合なし・ディスク本文が `afterWriteText` と完全一致・元の `writtenIds` 一致** を検証してから `stubBeforeText` 基準で新本文を差し込み（辺・構造無変更検証＋新行 ID 付与＋原子的出自記録）、`FileChange` と直前のバージョン（`afterWriteText`）復元用の `PriorLineProvenance`（削除・新規双方の行 ID）を返す。
      - フロントではエディタ `!isComposing`・`!dirty.has(file)`・保存処理中でないことを検証（別ウィンドウ `AI_WINDOW` では未保存／同期未確定なら置換を無効化）し、常に「コピー」フォールバックを提供する。
    - **あらすじ（`draft_plot`）リファインのクリーン本文保持**：`RunResult` にフロントマターを含まない純粋な本文 `plotBody`（`outcome.plot`）を `PlotDraft::Written`・`PlotDraft::Proposed` 双方で保持し、`RefineBar` は常に `plotBody` を `previous` へ渡す（`PlotDraft::Written` のフロントマター混入と `plot/*.md` との文脈二重投入を防止）。
    - **確認プレビュー（`propose_only`）と自動修復（`repaired`）の UI 分離**：`previewConcept`・`previewEntries`・`RunResult` に `previewMode: "propose_only" | "repaired"` を導入し、意図的な確認プレビュー時は `wroteOk: true` と適切な案内文（「確認用の案として表示しています」）を返す（自動修復エラー表示の誤爆を防ぐ）。
 3. **リアルタイム ストリーミング途中表示（`crates/scn-core`・`app/src-tauri`・`app`）**
    - **共有ストリーミング思考サニタイザ（`crates/scn-core/src/ai/client.rs`）**：
-     - `ThinkTracker` を bool 判定から **セグメント分割器（`Vec<Received>`）** へ刷新し、1 チャンク内に `</think>答え…` が混在しても答えの冒頭を落とさず、タグ判定保留中の `<` が思考タグでなかった場合もそのまま `Text` へ流す。開きタグ無しの単独 `</think>` を検出した場合は `reset: true` で直前までの思考プレビューを破棄し、Anthropic / OpenAI / Claude Code / Codex / AGY の全 5 系統へ共通適用する（妥当な構造化 JSON 内のリテラル `</think>` は壊さない）。
+     - `ThinkTracker` を bool 判定から **セグメント分割器（`Vec<Received>`）** へ刷新し、1 チャンク内に `</think>答え…` が混在しても回答の冒頭を落とさず、タグ判定保留中の `<` が思考タグでなかった場合もそのまま `Text` へ流す。開きタグ無しの単独 `</think>` を検出した場合は `reset: true` で直前までの思考プレビューを破棄し、Anthropic / OpenAI / Claude Code / Codex / AGY の全 5 系統へ共通適用する（妥当な構造化 JSON 内のリテラル `</think>` は壊さない）。
    - **増分（Append）＋全文置換（Replace）対応の進捗プロトコル（`crates/scn-core/src/ai/run.rs`・`codex.rs`・`agy.rs`・`tasks.rs`）**：
      - `StreamPhase`（`Thinking` / `Text` / `Repairing`）と `StreamOp`（`Append` / `Replace`）を持つ `RunProgress` および `run_task_with_progress(...)` を追加する（既存 `run_task` / `run_task_with_options` は互換維持）。
      - **Codex 書き換え対応**：`codex.rs` はアイテム単位で本文を保持し、`item.updated` で prefix 連続性が切れた書き直し・短縮時（`猫 → 犬`・`はい  → はい` 等）に `Replace`（`reset: true`＋正本全文）を通知し、古い途中表示が残らないようにする。
@@ -402,7 +402,7 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
    - `crates/scn-core/src/ai/fix.rs`（新設）に以下 3 つを実装する：
      1. **`FindingFixSceneRequest` と `with_finding_fix_scene_request`**：
         - `source`・`scene`（必須・実在検証）・`line`（任意・`^` 除去＋形式検証）・`excerpt`・`code`・`message`（必須）・`hint`・`strict_line_scope: bool`。
-        - 常に **`task.target_scene = Some(scene)`** と **`task.target_line = clean_line`** を設定（モデルが別シーンの行 ID を返しても初回・修復ともに必ず弾く）。
+        - 常に **`task.target_scene = Some(scene)`** と **`task.target_line = clean_line`** を設定（モデルが別シーンの行 ID を返しても初回・修復ともに必ず除外する）。
         - **`strict_line_scope == true` で `line` が無い・または `scene` 内に実在しない場合は即エラー**とし、有効時のみ `task.diff_scope = Some(DiffScope::LineIds(vec![line]))` を設定する。
         - `W203` 時は「改行で行を分けず、1 行のまま短くするか `{p}` で改ページする」、`W506` 時は「選択肢行の条件と文面のみを見直し、行き先や構造を壊さない」ことを明示指示する。
      2. **`FindingFixHint`（`route` から独立した型付き補足引数）**：
@@ -420,7 +420,7 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
      | 指摘の条件 | 提供する 1 クリック修正アクション | 採用・安全経路 |
      | --- | --- | --- |
      | `!unresolved && scene != null`（`tone_check`・`setting_check`・`wording_check`・`thin_branches`・カスタム `findings`） | **「修正案を出す（本文差分）」**（`finding_fix_scene`、`diff`） | すべて厳格な Rust `adoptProposals`（`blockDirty: true`・`expectedFile`・`expectedScene`・`expected_session_id`）経由で比較・採用・原子的出自＋1 手 Undo（エディタ右パネルの緩いインライン置換は使わない） |
-     | `plot_review`（`plot_review.yaml` はルート全体指摘を先頭箱へ紐づけるため） | 主アクション **「あらすじ改訂案を出す」**（`plot_sync` + `fix_hint`、`writePolicy: "propose"`。`scene == null` のルート全体指摘でも実行元 `plot_review` の対象ルートを受け継いで有効化）。`line != null` または非スタブシーンでは副アクション **「シーン本文を直す」**（`finding_fix_scene`） | `PlotDraft::Proposed` 前後比較 → `adoptPlotDraft` → 1 手 Undo |
+     | `plot_review`（`plot_review.yaml` はルート全体指摘を先頭カードへ紐づけるため） | 主アクション **「あらすじ改訂案を出す」**（`plot_sync` + `fix_hint`、`writePolicy: "propose"`。`scene == null` のルート全体指摘でも実行元 `plot_review` の対象ルートを受け継いで有効化）。`line != null` または非スタブシーンでは副アクション **「シーン本文を直す」**（`finding_fix_scene`） | `PlotDraft::Proposed` 前後比較 → `adoptPlotDraft` → 1 手 Undo |
      | `thin_branches` で `!unresolved && scene != null`（`insert_choice` 事前適合時） | 上記に加え **「分岐案を出す」**（`branch_ideas` + `fix_hint`、`proposals`） | `BranchProposals` → `adoptBranchProposal`（`FileChange`＋出自返却）→ 1 手 Undo |
      | `concept_questions`（`line == null && scene == null`） | **「企画書の追記案を出す」**（`draft_concept` + `fix_hint`、`writePolicy: "propose"`） | `FieldProposals`（自動書込ゼロ・確認採用、採用ごとに `seen` を更新し連続採用衝突を防止）→ `restore_entry_files` 1 手 Undo |
      | `setting_check` で設定側を直したい場合 | 副アクション **「設定DBを直す…」**（対象エントリを選んで `character_overhaul` + `fix_hint`） | 項目差分比較 → 共通 `adoptEntryBatch`＋Undo ヘルパー（`AiWindow`・`AiScreen`・`EditorAiPanel` すべてで同一動作） |
@@ -435,7 +435,7 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
      | **`W805`**（設定DB型不一致）・**`W806`**（`ref<...>` 参照先欠落・段階1）・**`W703`**（伏線回収 `payoff` 欠落・段階1） | 対象項目が編集可能なら **「設定エントリの修正案を出す」**（`character_overhaul`、`keys: [offendingKey]`、非空 `direction`）。`W806` で参照先が実在する作成可能な設定 DB 型のときは **「欠落エントリを AI で下書き」**（`draft_entries` + `fix_hint` + `writePolicy: "propose"` → `create_ai_entry_only`）も提示 | `id`/`name`/`status`・`scene` 参照・未定義型には作成不能ボタンを出さない。リスト内複数 `W806` を `(entry, field, target, id)` で完全識別 |
      | **`W702`**（本文エンディングが企画書に無い・段階1） | **「企画書エンディング追記案を出す」**（`draft_concept` + `fix_hint` + `writePolicy: "propose"`） | 配列全置換による既存 `endings` 消失を防ぐため、**診断対象 1 件だけを既存 `endings` 配列末尾へ安全マージする専用採用（`append_concept_ending`）** で差分比較・競合検知・Undo を行う |
      | **`W503`**（行き止まり・段階1）・**`W504`**（到達不能・段階1）・**`W505`**（エンディング未着循環・段階1） | `W503`・`W505` は対象シーンが `flowedit::insert_choice` 事前適合を通過するときのみ **「つなぎの分岐案を出す」**（`branch_ideas` + `fix_hint`）。`W504` は到達可能シーンから「接続元シーン」を選ばせ、`target = 診断対象シーン` に制約した分岐案を生成 | `insert_choice` 不可（無条件ジャンプ終端等）のシーンでは理由を表示して抑止。採用前に辺検証 |
-     | **`W701`・`W508`・`W704`・`E201`・機械的構文/行ID/設定エラー（`E102`〜`E114`・`E301`〜`E304`・`E801`〜`E803` 等）** | AI 修正ボタンは出さず、既存の確定的な直し方・経路情報・該当箇所ジャンプを案内 | 現行の行 ID 置換・スタブ追加契約では安全に完結しないため、失敗する偽ボタンを置かない |
+     | **`W701`・`W508`・`W704`・`E201`・機械的構文/行ID/設定エラー（`E102`〜`E114`・`E301`〜`E304`・`E801`〜`E803` 等）** | AI 修正ボタンは出さず、既存の確定的な修正方法・経路情報・該当箇所ジャンプを案内 | 現行の行 ID 置換・スタブ追加契約では安全に完結しないため、失敗する偽ボタンを置かない |
 4. **採用経路ごとの原子的出自・セッション保護・Undo 契約表（全経路統一）**
    | 採用経路 | 専用 / 拡張コマンド | `expected_session_id` | 変更前＆出自の返却 | 復元コマンド（1 手 Undo） |
    | --- | --- | --- | --- | --- |
@@ -465,7 +465,7 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
    - **推奨案**：重いチャット履歴 DB は持たず、`ai_prepare`/`ai_run` に独立の任意引数 `refine: { previous, instruction, target_label }`（および修正用 `fix_hint`）を追加し、単一ヘルパー（`task_for → fix_hint → refine`）で動的サフィックスへ安全区切り付きで 1 往復分だけ追記する（既存 `route`・`keep_keys`・`DiffScope`・静的プレフィックスキャッシュを維持）。`previous` の上限は接続先の入力予算に連動させ（最大 6,000 文字、8K モデルは概ね 2,000 文字相当）、超過時は 1 案選択を案内。最新結果から何度でも 1 往復リファインを連鎖可能。
    - **代替案**：直近 2〜3 往復分のやり取りをセッション内配列に積んで毎回すべて送る。
 2. **書き込み系結果（`draft_stub`・`draft_plot`・`draft_concept`・`draft_entries`）のリファイン／修正時の書き込み安全策（T6-05・T6-06）**
-   - **推奨案**：実行時に `WritePolicy`（`"auto" | "propose"`）を中央管理し、**リファイン実行・指摘修正・診断修正は出力種別や自動修復の有無を問わず強制的に自動書き込みゼロ（確認プレビューのみ）** とする。`draft_stub` の置換には専用コマンド `replace_ai_draft`（`expected_session_id`・未保存/競合なし・ディスク一致・元スタブ基準で文脈再構築して行消失を防止・1 手 Undo 付き）を新設し、手編集済みや別窓未保存時は上書き拒否＋コピー導線とする。新規エントリ採用も専用 `create_ai_entry_only`（既存衝突拒否＋作成 Undo）で行う。
+   - **推奨案**：実行時に `WritePolicy`（`"auto" | "propose"`）を中央管理し、**リファイン実行・指摘修正・診断修正は出力種別や自動修復の有無を問わず強制的に自動書き込みゼロ（確認プレビューのみ）** とする。`draft_stub` の置換には専用コマンド `replace_ai_draft`（`expected_session_id`・未保存/競合なし・ディスク一致・元スタブ基準で文脈再構築して行消失を防止・1 手 Undo 付き）を新設し、手編集済みや別ウィンドウ未保存時は上書き拒否＋コピー導線とする。新規エントリ採用も専用 `create_ai_entry_only`（既存衝突拒否＋作成 Undo）で行う。
    - **代替案**：`draft_stub` のリファインは常にコピー専用とし、本文置換コマンドは設けない。
 3. **ストリーミング途中表示の仕様（思考分離・Codex 書き直し・JSON タスク）（T6-05）**
    - **推奨案**：`ThinkTracker` をセグメント分割へ刷新して思考タグ境界の冒頭欠落・漏洩を根絶し、`ai-run-progress` へ `seq`・`attempt`・`phase`（`thinking`/`text`/`repairing`）・`delta`・`reset`（増分 `Append`＋Codex 書き直し／修復切替の全文 `Replace`）を追加（100ms 間隔バッチ＋終端フラッシュ＋キャンセル破棄）。自由文タスクは通常高さ、JSON 出力タスクもコンパクトなスクロール枠で受信途中経過を表示し、完了時に確定カードへ即置換する。
@@ -489,7 +489,7 @@ Wave 1 は、Wave 0 で底上げした AI 実行基盤（固定プレフィッ�
 Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構造化出力・自動修復、および Wave 1 のストリーミング・軽量リファイン・1 クリック修正ドロワーの上で、長編制作の実運用と品質・コスト最適化を大きく引き上げる 4 機能（`T6-07` 役割別モデルプロファイル、`T6-08` 実行履歴の永続化と再採用、`T6-09` 複数モデル並列比較、`T6-10` 一括バッチ AI 点検）を実装する。
 
 > **共通基盤の設計原則（3 者並列 `/tri-review` 反映済み）**：
-> - **原則順守**：テキストが正・重い独自チャット DB は持たない・AI は共作者（比較実行やバッチ点検中に本文／設定を黙って書き換えない）・定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要・全 5 系統（OpenAI 互換・Anthropic・Claude Code CLI・Codex CLI・AGY CLI）対応・ネイティブ `Provider::Gemini` は引き続き見送り・`samples/` および既存 19 サンプル一致テンプレートは無変更。
+> - **原則順守**：テキストを正式なデータとする・重い独自チャット DB は持たない・AI は共作者（比較実行やバッチ点検中に本文／設定を通知なしに書き換えない）・定義ファイル（`project.toml`・`ai/*.yaml`）の手編集不要・全 5 系統（OpenAI 互換・Anthropic・Claude Code CLI・Codex CLI・AGY CLI）対応・ネイティブ `Provider::Gemini` は引き続き見送り・`samples/` および既存 19 サンプル一致テンプレートは無変更。
 > - **原子的セッション管理とマルチウィンドウ保護**：`open_project` / `create_project` で `state.workspace` ロック保持中に `workspace_session` を更新して `(workspace, session_id)` を原子的に差し替え、`"main"` と `AI_WINDOW` の両方の実行をキャンセルする。Wave 2 の準備・実行・読込・採用の全コマンド（既存 `write_ai_draft`・`set_scene_summary`・`write_ai_skeleton`・`write_plot_draft`・`add_ai_ideas` を含む）へ `expected_session_id` を導入し、さらに `AI_WINDOW` からの本文採用では `set_buffer` の **手前** でバックエンドの未保存状態（`workspace.is_dirty(file)`）とディスク一致を検証して `"main"` の未保存編集上書きを構造的に防ぐ。
 > - **実行フィンガープリント（`Connection::execution_signature()`）の統一**：既存の `Connection::destination()`（キーチェーン・クラウドブロック・既存 CLI テスト互換）は保ったまま、`destination`・接続先名・`effort`・`context_tokens`・`output_tokens`・`structured_output` を含む非可逆／構造化フィンガープリント `execution_signature()` を新設し、クラウド確認・実行中設定変化検知・再開照合を統一する（生 URL のクエリ／認証情報や CLI 絶対パスを作品フォルダの `.cache/*.json` へ書かない）。
 > - **`.cache/` 専用トランザクション永続化（`crates/scn-core/src/ai/cache.rs` 新設）**：`.cache/summaries.json`・`.cache/ai-history.json`・`.cache/ai-batch-state.json` のすべてで、① `ensure_inside_root` に加えて **作品内シンボリックリンク別名を含む一切のシンボリックリンク／リパースポイントを拒否**（`symlink_metadata` 検証、対象への `canonicalize` 追跡禁止）、② プロセス内 `Mutex`＋オーナートークン検証付きロックファイル（`Drop` 時に他プロセスのロックを誤削除しない）、③ **ロック取得後にディスクを再読込して単一更新をマージ**するトランザクション（`upsert_summary` を新設し `store_summary` の更新ロストを根絶）、④ `create_new(true)` 一時ファイル＋必須 `sync_all`（エラー握り潰し禁止）＋Windows 共有競合リトライ付き原子的リネームを統一適用する。
@@ -498,7 +498,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
 
 ### T6-07 役割別モデルプロファイル（高速／執筆／精密）と自動振り分け
 
-**目的**：環境設定で用途別の 3 役割（`fast`［高速］／`writing`［執筆］／`precise`［精密］）に任意の接続先・モデル・考える量（`effort`）を割り当て、タスク種別ごとに最適モデルへ自動振り分けしつつ、一括固定やタスク個別上書きも破綻なく共存させる。
+**目的**：環境設定で用途別の 3 役割（`fast`［高速］／`writing`［執筆］／`precise`［精密］）に任意の接続先・モデル・思考量（`effort`）を割り当て、タスク種別ごとに最適モデルへ自動振り分けしつつ、一括固定やタスク個別上書きも破綻なく共存させる。
 
 **設計**
 1. **データモデルと `ai.toml` 拡張（`crates/scn-core/src/ai/connection/`）**
@@ -512,7 +512,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
          Precise,
      }
 
-     /// 役割・比較スロットにおける考える量の上書き（親接続先の `effort` を明示的にオフにできる）。
+     /// 役割・比較スロットにおける思考量の上書き（親接続先の `effort` を明示的にオフにできる）。
      #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
      #[serde(rename_all = "lowercase")]
      pub enum EffortOverride {
@@ -539,7 +539,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
          pub expected_via: Option<Via>,
          #[serde(default, skip_serializing_if = "Option::is_none")]
          pub expected_provider: Option<Provider>,
-         /// 役割専用の考える量（Inherit / Off / Low / Medium / High）。
+         /// 役割専用の思考量（Inherit / Off / Low / Medium / High）。
          #[serde(default, skip_serializing_if = "EffortOverride::is_inherit")]
          pub effort: EffortOverride,
          /// 任意：モデル差し替え時に接続先と異なる文脈長・出力上限が必要な場合の上書き。
@@ -555,7 +555,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
 2. **タスク種別 → 既定役割の自動マッピング（`default_role_for_task(task: &AiTask) -> ModelRole`）**
    - **高速（`Fast`）**：軽量要約・表記・分類・言い換え・問い返し
      - `scene_summary`（`Summary`）・`wording_check`・`idea_sort`（`Ideas`）・`rephrase`・`concept_questions`・`character_questions`（`EntryQuestions`）
-   - **執筆（`Writing`）**：本文下書き・続き・掛け合い・あらすじ・ネタ出し・案出し・箱の案・分岐案
+   - **執筆（`Writing`）**：本文下書き・続き・掛け合い・あらすじ・ネタ出し・案出し・カード案・分岐案
      - `draft_stub`・`draft_chapter`・`continue_scene`（`ContinuationCandidates`）・`draft_plot`・`plot_sync`・`plot_alternatives`（`PlotCandidates`）・`route_skeleton`・`branch_ideas`（`Proposals`）・`idea_brainstorm`（`IdeaCandidates`）・`character_dialogue`（`Dialogue`）・`character_candidates`・`character_from_answers`・`character_dialogue_reflect`・`draft_concept`（`Concept`）・`draft_entries`（`Entries`）
    - **精密（`Precise`）**：口調・設定矛盾・構造点検・影響スキャン・一括見直し・指摘／診断修正
      - `tone_check`・`setting_check`・`thin_branches`・`plot_review`・`character_impact_scan`（`ImpactFindings`）・`character_overhaul`・`impact_fix_scene`・`finding_fix_scene`
@@ -572,7 +572,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
    - **解決優先順位**：
      1. タスク個別上書き（`MachineSettings::tasks[task.id]`：`model` または `role`）→ `TaskConnectionSource::Machine`（fail-closed）
      2. 全タスク一括接続先（`MachineSettings::active_connection`）→ `TaskConnectionSource::Global`（タイトルバーやサイドバーから一時的に「すべて local 固定」にする既存導線を維持；役割プロファイルが有効なときは「既定（役割／定義どおり）」と明記）
-     3. 役割プロファイル（`MachineSettings::roles[default_role_for_task(task)]` に `connection` が設定されている場合）→ `TaskConnectionSource::Role`（fail-closed：破損接続先・不在接続先・送信無効クラウド・`via` 不一致・仮モデル・キーチェーンエラーで黙って別クラウドへ逃げない）
+     3. 役割プロファイル（`MachineSettings::roles[default_role_for_task(task)]` に `connection` が設定されている場合）→ `TaskConnectionSource::Role`（fail-closed：破損接続先・不在接続先・送信無効クラウド・`via` 不一致・仮モデル・キーチェーンエラーで通知なしに別クラウドへ逃げない）
      4. タスク定義の `model` → `TaskConnectionSource::Task`
      5. 既定の接続先 → `TaskConnectionSource::Default`
      6. 自動フォールバック → `TaskConnectionSource::Fallback`
@@ -581,7 +581,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
      - `scn ai context` は従来どおり作品フォルダの `project.toml` のみを参照する仕様を明記する（端末 GUI の `ai.toml` には依存しない）。
 4. **Tauri IPC と全 UI 反映（`PreferencesScreen`・`TitleBar`・`AiScreen`・`QuickRun`）**
    - `ai_connections` に `roles`（各役割の設定・実効解決結果・エラー・適用対象タスク一覧）を含め、`set_ai_role_profile`・`set_ai_task_connection`（接続先／役割両対応）を整備する。`ai_tasks` には `default_role`・`effective_role`・`role_override` および `connection.effort`・`connection.execution_signature` を返す。
-   - **環境設定 → 「AIの接続」頁**（`RoleProfilesSection.tsx` 新設）：3 役割（高速／執筆／精密）の設定フォーム（接続先［他作品固有の接続先名も保持して選び直せる］・モデル名［取得済みモデル候補補助付き］・考える量［接続先のまま／オフ／低／中／高］・任意の文脈長/出力上限・解除）。クラウド接続先を役割へ割り当てる際は、元の定義が `local` のタスク（`rephrase`・`scene_summary`・`tone_check` 等）もそのクラウドへ切り替わる旨と対象タスク一覧を明示する。
+   - **環境設定 → 「AIの接続」ページ**（`RoleProfilesSection.tsx` 新設）：3 役割（高速／執筆／精密）の設定フォーム（接続先［他作品固有の接続先名も保持して選び直せる］・モデル名［取得済みモデル候補補助付き］・思考量［接続先のまま／オフ／低／中／高］・任意のコンテキスト長/出力上限・解除）。クラウド接続先を役割へ割り当てる際は、元の定義が `local` のタスク（`rephrase`・`scene_summary`・`tone_check` 等）もそのクラウドへ切り替わる旨と対象タスク一覧を明示する。
    - **`TitleBar`・`AiScreen`・`AiWindow`・`QuickRun`**：すべてで `role_override`・`source === "role"`・`effort` 変化による `preparedFor` 無効化・`task_override_count`（役割上書き含む）を一貫対応する。
 
 **完了条件**
@@ -617,7 +617,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
      - `kind`（`normal` / `refine` / `finding_fix` / `compare` / `batch` / `auto`）・`status`（実行生成結果の要約文）・`usage: Usage`・`elapsed_ms: u64`・`repaired: bool`・`error: Option<String>`・`payload_omitted: bool`
      - **`HistoryPayload`（全構造化出力を網羅、自由 `Text` フォールバックは設けない）**：
        - `Diff { scope, target_scene, target_file, proposals }`
-       - `Findings { findings }`（行 ID・シーン・重さ・メッセージ・対象行抜粋を保持し、読込時に現行本文へ位置再解決）
+       - `Findings { findings }`（行 ID・シーン・重大度・メッセージ・対象行抜粋を保持し、読込時に現行本文へ位置再解決）
        - `Summary { summary }` / `Draft { lines }` / `Plot { text, route }` / `PlotCandidates { candidates, route, at }` / `Branches { proposals }` / `ContinuationCandidates { candidates }` / `Dialogue { text }` / `FieldCandidates { entry_path, candidates, keep_keys, allowed_keys }` / `IdeaCandidates { candidates, route }` / `EntryQuestions { questions }` / `ImpactFindings { findings }` / `Skeleton { scenes, route }` / `Ideas { suggestions }` / `Concept { draft }` / `Entries { draft, only_entry }`
    - **単一課金オーナー原則（二重計上防止）**：
      - `T6-09` 比較はスロットごとに 1 レコード（共通 `group_id`、合算レコードは作らない）。
@@ -659,7 +659,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
      - `Connection { connection, model?, expected_via?, expected_provider?, effort: EffortOverride }`
    - **単一スナップショット＋全スロット一括プリフライト（`ai_compare_prepare`）**：
      - 1 回のワークスペースロックで `(session_id, root, project, sources, machine)` を 1 度だけ凍結し、**2〜3 スロットすべての準備・権限検証（`allowed`・API キー存在・モデル検証・`via` 一致）・`execution_signature`・`digest`（ローカルスロット含む）をネットワーク送信前に一括検証**する。1 スロットでも不備があれば送信前に明示し、他スロットの無駄なトークン消費を防ぐ。
-     - `confirm_before_send == true` のスロットが含まれる場合は、全スロットの送り先・モデル・考える量・見積もり・削られた節の差を一括確認してから同時実行する。
+     - `confirm_before_send == true` のスロットが含まれる場合は、全スロットの送信先・モデル・思考量・見積もり・削られた節の差を一括確認してから同時実行する。
      - **必須の副作用抑止**：比較スロット実行ではバックエンド側で **無条件に副作用ゼロ（`.cache/summaries.json` 非書込・自動ファイル書込ゼロ）** を強制する。各スロットは自身の予算に応じた `Compact` 組み立てを行い（同時並列実行では明示キャッシュを相互生成しないため、実測されたトークン・キャッシュ・予算差による削減節の違いをそのまま正確に表示する）。
 2. **並列実行・独立ストリーミング・独立キャンセル・採用マトリクス（`ComparePanel.tsx` 新設）**
    - 各スロットは独立 `run: u64` を持ち、`ai-run-progress` をスロット ID へ振り分けて 2〜3 モデルの生成途中を同時表示し、スロット別「取り消す」および「すべて取り消す」を提供する。
@@ -703,7 +703,7 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
      - `(session_id, scope, task_ids, options, resume)` を検証し、確定した順序付きジョブ列・各タスクの `execution_signature`・各ジョブの **`input_digest`（組み立て済み文脈＋タスク定義＋`execution_signature`＋行 ID 集合ハッシュ）**・再利用スキップ件数を算出し、一意の `plan_id` を発行してバックエンドへ保持する。
      - `ai_batch_run` は `plan_id` と `confirmed_cloud`（`task_id\t<execution_signature>` 形式）を受け取り、プラン発行時からの作品／設定の乖離があれば送信前に拒否する。
    - **チェックポイント永続化（`BatchCheckpoint`、`cache.rs` 経由）**：
-     - 生の `unread` 文字列や生 URL／CLI 絶対パスは保存しない。各項目は `task_id`・`scene_id`・`file`・`scene_title`・`scene_hash`・`input_digest`・`execution_signature`・`model`・`role`・`status`（`Done` / `Skipped` / `Failed { code, message }`）・`findings`（行 ID・シーン・重さ・メッセージ・対象行抜粋、上限付き）・`summary_updated`・`usage`・`repaired` を保持する。
+     - 生の `unread` 文字列や生 URL／CLI 絶対パスは保存しない。各項目は `task_id`・`scene_id`・`file`・`scene_title`・`scene_hash`・`input_digest`・`execution_signature`・`model`・`role`・`status`（`Done` / `Skipped` / `Failed { code, message }`）・`findings`（行 ID・シーン・重大度・メッセージ・対象行抜粋、上限付き）・`summary_updated`・`usage`・`repaired` を保持する。
    - **厳格な再開検証と読取不能 fail-closed**：
      - 再開時はチェックポイントに保存された `(scope, task_ids, options)` を復元する（設定を変えた場合は新規バッチとして実行）。
      - 既存アイテムがスキップされるのは **`status == Done` かつ 現在の `input_digest` が完全一致（かつ `Summary` タスクは `.cache/summaries.json` に一致する最新要約が実在）** するときだけ。キャラ口調設定・用語・プロンプト・行 ID・モデル／`effort` のいずれかが変わったジョブは自動再実行する。
@@ -713,13 +713,13 @@ Wave 2 は、Wave 0 の固定プレフィックス＋キャッシュ計測・構
      - `AppState` にプロセス全体で 1 つの `batch: Mutex<Option<BatchRunning>>`（`root`・`batch_id`・`owner`・`run`、RAII ドロップガード付き）を設け、`"main"` と `AI_WINDOW` の同時バッチ起動を完全に禁止する。
      - 固定ロック順（`auto` → `batch`）で **相互排他**：バッチは同一 `root` のあらゆる `ai_auto`（通常／ブランチとも）実行中を拒否し、`ai_auto` も同一 `root` のバッチ実行中を拒否する。毎チェックポイント書込前に `batch_id` 一致を検証する。
    - **エラー継続／停止ポリシー**：
-     - 致命／設定／認証エラー（`Auth`・`NoKey`・`CloudNotAllowed`・`Insecure`・`Connect`・`Cancelled`・途中での設定／`execution_signature` 変化）は **即座にバッチ停止**（完了済み分を保持）。
+     - 致命／設定／認証エラー（`Auth`・`NoKey`・`CloudNotAllowed`・`Insecure`・`Connect`・`Cancelled`・途中での設定／`execution_signature` 変化）は **即座にバッチ停止**（完了済みの項目を保持）。
      - 単一シーン固有の失敗（`Context` 予算超過・`ThinkingOnly`・読取不能・単発 `Http`/`Timeout`）は該当ジョブを `Failed` 記録して次シーンへ継続し、**連続 3 回の `Http`/`Timeout` でサーキットブレーカー停止**する。
    - **軽量差分進捗イベント（`ai-batch-progress`）**：
      - `{ session_id, batch_id, run, seq, completed, total, active_job, totals, latest_item_summary }` の差分のみを送信し、完全な指摘一覧は `ai_batch_load(expected_session_id)`（ページング／フィルタ対応）で安全に取得する。
 4. **一括バッチ点検 UI と Wave 1 修正動線接続（`app/src/ai/BatchInspectPanel.tsx` 新設・`AiScreen.tsx`）**
    - 進捗バー・リアルタイム キャッシュヒット率・キャンセル・「前回の設定で再開」／「やり直す」を提供。
-   - 集約指摘一覧は現行本文に対して毎回位置再解決（変更・移動・削除された行は陳腐化バッジ表示）し、重さ・タスク・章／シーンで絞り込み、各カードにジャンプ・閉じる・**Wave 1 の `<FindingFixDrawer />`（1 クリック修正案生成 → 比較 → 採用 → 1 手 Undo）** を直結する。
+   - 集約指摘一覧は現行本文に対して毎回位置再解決（変更・移動・削除された行は陳腐化バッジ表示）し、重大度・タスク・章／シーンで絞り込み、各カードにジャンプ・閉じる・**Wave 1 の `<FindingFixDrawer />`（1 クリック修正案生成 → 比較 → 採用 → 1 手 Undo）** を直結する。
    - 「エディタの表示へ反映」は `AiWindowMutation { kind: "findings" }` 経由で `AI_WINDOW` からも `"main"` エディタへ同期し、問題 0 件で再点検完了したシーンの古い指摘も確実にクリアする。
 
 **完了条件**
@@ -774,12 +774,12 @@ Wave 3 の `T6-11`・`T6-12` は、以下の共通土台を共有する：
    - **1 手 Undo（`Workspace::restore_production_file`）**：対象パスが `is_production_file` であること、`expected_session_id` 一致、ブランチ自律実行排他、`prior_provenance` の全件が対象ファイル＆変更キーに厳格一致すること、現行ディスクが `after` と完全一致することを検証したうえで、`before` への復元（新規作成の取り消し時はファイル削除＋**自己削除の監視抑制登録**で偽の「外部変更」警告を防止）＋出自ロールバック（失敗時は対称補償）を実行する。共通フロント Undo ユニオン（`ComparePanel` の `CompareUndo`、`HistoryView` の `LocalUndo`、両ワークベンチ）へ `production` バリアントを追加する。
 3. **未保存章ガード・楽観的競合検知・`AI_WINDOW` ⇔ `"main"` 双方向同期（`production.rs`・`AiWindow.tsx`・`aiWindowSync.ts`・`LineNotesPanel.tsx`）**
    - **未保存章（dirty / 外部競合）ポリシー**：AI 生成（単発・バッチ・比較）および AI 採用（`adopt_translations` / `adopt_comments`）は、対象章に未保存編集または未解決の外部競合がある場合は保存を促して拒否する（未保存メモリ由来の `source_hash` がディスク YAML へ書き込まれるのを防止）。手動保存 `set_translation` は執筆フローを止めないよう許可するが、対象章が未保存／競合中は `source_hash` を付けず `Unmeasured` として保存し、画面に控えめな注意を表示する。
-   - **手動保存コマンドの楽観的競合検知**：`set_comment` および非同期化した `set_translation` に任意の `expected_session_id`・`expected_current` 引数（UI からは必須送信、既存 CLI／テスト互換は維持）を追加し、別窓採用や外部編集で値が変わっていた場合は無断上書きを拒否する。
-   - **クロスウィンドウ同期と下書き競合 UI**：`AiWindowMutation` に `{ kind: "notes", session_id, file, lang? }` を追加し、`AiWindowContext`（`aiWindowSync.ts`）に `notesVersion` およびハンドオフ用 `{ requestedTask?, requestedScene?, requestedLang?, requestedSeq? }` を追加する。`AiWindow.tsx` の `case "notes"` で `notesVersion` 更新を受信し、`App.tsx` でも `AiWindowMutation::Notes` 受信時に `notesVersion` と `provenanceVersion` を更新する。`LineNotesPanel` の未保存下書きは「編集開始時の基準値（baseline）」を保持し、`notesVersion` 更新でディスク側の値が基準値と食い違った場合は、下書きで黙って上書きせず非破壊の競合通知（最新を採用／自分の下書きを維持）を表示する。
+   - **手動保存コマンドの楽観的競合検知**：`set_comment` および非同期化した `set_translation` に任意の `expected_session_id`・`expected_current` 引数（UI からは必須送信、既存 CLI／テスト互換は維持）を追加し、別ウィンドウ採用や外部編集で値が変わっていた場合は無断上書きを拒否する。
+   - **クロスウィンドウ同期と下書き競合 UI**：`AiWindowMutation` に `{ kind: "notes", session_id, file, lang? }` を追加し、`AiWindowContext`（`aiWindowSync.ts`）に `notesVersion` およびハンドオフ用 `{ requestedTask?, requestedScene?, requestedLang?, requestedSeq? }` を追加する。`AiWindow.tsx` の `case "notes"` で `notesVersion` 更新を受信し、`App.tsx` でも `AiWindowMutation::Notes` 受信時に `notesVersion` と `provenanceVersion` を更新する。`LineNotesPanel` の未保存下書きは「編集開始時の基準値（baseline）」を保持し、`notesVersion` 更新でディスク側の値が基準値と食い違った場合は、下書きで通知なしに上書きせず非破壊の競合通知（最新を採用／自分の下書きを維持）を表示する。
 4. **共有実制作プランナ・`ContextSources` スナップショット・0 件ショートサーキット・関係性動的節（`crates/scn-core/src/ai/production.rs`・`context.rs`・`task.rs`・`run.rs`）**
    - `ContextSources` に凍結済みの翻訳・コメントスナップショットを保持（破損 YAML は即 fail-closed 拒否し、空マップとして誤分類しない）し、単発・比較・バッチ・CLI 文脈プレビューが共通のプランナ（`plan_translation_task` / `plan_acting_notes_task`）を通る設計にする。
    - 対象行が 0 件の場合はエラー／失敗履歴にせず、モデル解決・クラウド送信確認・LLM 呼出の前に型付き **`NoTargets { reason }`** を返してトークン消費ゼロで正常終了する。
-   - `translate_scene` / `acting_notes` で `route`（JSON リクエスト）が欠落・不正な場合は黙って元タスクへフォールバックせず必ずエラーにする（Tauri・CLI 双方）。
+   - `translate_scene` / `acting_notes` で `route`（JSON リクエスト）が欠落・不正な場合は通知なしに元タスクへフォールバックせず必ずエラーにする（Tauri・CLI 双方）。
    - **トリム可能な動的文脈節（`context.rs`）**：`SECTION_ORDER` と `TRIM_ORDER` に専用の動的節（`scene_relationships`・`scene_existing_translations`［最大 12 件の近傍 `Fresh` 訳］・`scene_existing_comments`［既存メモ参照］）を追加し、無制限な参考情報をトリム不能な `task.prompt` へ詰め込んで 8K ローカルモデルの `BudgetTooSmall` を招くのを防ぐ。関係性抽出は `Entry::outgoing_refs` ベース（2 端点がシーン内登場キャラに一致するものを優先、登場キャラ 1 名以下なら 1 端点一致も許容）とし、`!(fixed_prefix && task.context.contains(&ContextItem::Terms))` のときのみ動的添付＋組み立て済み `terms` とエントリパス単位で重複排除する。`entry_context` も更新して `BibleScreen` の「AI に渡す内容」開示を正確にする。
    - **5 系統全対応と送信前開示**：OpenAI 互換 API（`strict: true`）・Anthropic API（`output_config.format`）・Codex CLI（`strict_schema`）・AGY CLI（基底スキーマ）・Claude Code CLI（通常 JSON 指示＋1 回自動修復）の 5 系統すべてで構造化出力 ON/OFF・nullable 項目・崩れた応答の修復をテストする（ネイティブ `Provider::Gemini` は見送り継続）。クラウド送信確認（`ai_prepare` / 比較 / バッチ）では実効送信先と含まれる実制作情報カテゴリ（既存訳・既存演出メモ・関係性）を明示開示する。
 
@@ -875,7 +875,7 @@ Wave 3 の `T6-11`・`T6-12` は、以下の共通土台を共有する：
    - **構造化リクエスト（`ActingNotesRequest`）と厳格フィルタ**：
      - `{ kind: "acting_notes", scope: "dialogue_only" | "dialogue_and_narration", only_uncommented: bool, speakers?: Vec<String>, direction?: String, line_ids?: Vec<String> }`
      - 対象行抽出は `T6-11` と共通の再帰抽出器（`Op::If`/`Op::Choice` 含む、重複 `line_id` 除外）を使用。`scope: "dialogue_and_narration"` かつ `speakers` 指定時は該当話者の台詞のみに絞る。長大シーンは `T6-11` と共通の 1 チャンク上限（最大 40 行＋文字数予算）＋「次のチャンク」で安全処理する。
-     - **`only_uncommented: true` の厳格分離**：既存コメントがある行は読取専用の動的節 `scene_existing_comments`（参考文脈）にのみ載せ、出力許可対象集合（`eligible_line_ids`）からは **完全除外** する。パーサは初回応答・JSON 修復後応答の双方で `eligible_line_ids` 外の行を fail-closed 拒否する。
+     - **`only_uncommented: true` の厳格分離**：既存コメントがある行は読取専用の動的節 `scene_existing_comments`（参考文脈）にのみ載せ、出力許可対象集合（`eligible_line_ids`）からは **完全除外** する。パーサは初回応答・JSON 修復後応答の双方で `eligible_line_ids` 外部の行を fail-closed 拒否する。
      - 対象行 0 件なら LLM を呼ばずに型付き `NoTargets` で正常終了する。
    - **構造化出力スキーマ（`acting_notes_schema`）・二重括弧回避整形・履歴**：
      - スキーマ：`{"notes": [{"line": string, "emotion": string | null, "tempo": string | null, "note": string}]}`（5 系統互換＋JSON 自動修復）。

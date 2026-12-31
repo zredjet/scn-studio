@@ -26,7 +26,7 @@ pub const PROPOSALS_DIR: &str = "ai/proposals";
 pub struct Proposal {
     /// 行ID（`^` を除く）。
     pub line: String,
-    /// 今の文（行IDと字下げを除いた行の中身）。採用のときに今の行と照らす。
+    /// 今の文（行IDと字下げを除いた行の内容）。採用のときに今の行と照合する。
     pub before: Option<String>,
     /// 案。
     pub after: String,
@@ -65,7 +65,7 @@ fn without_own_id(text: &str, id: &str) -> String {
 /// `ai/proposals/` の1つのファイル。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProposalFile {
-    /// プロジェクトの根からの相対パス。
+    /// プロジェクトのフォルダからの相対パス。
     pub path: String,
     /// フロントマターの `task`（出自の記録に使う。無ければ `external:proposals`）。
     pub task: Option<String>,
@@ -192,7 +192,7 @@ pub fn parse_proposal_file(path: &str, text: &str) -> ProposalFile {
     file
 }
 
-/// `ai/proposals/` の `*.md`（名前の順）。読めないファイルは知らせに入れて続ける。
+/// `ai/proposals/` の `*.md`（名前の順）。読めないファイルは通知に入れて続ける。
 pub fn read_proposal_files(root: &Path) -> Vec<ProposalFile> {
     let dir = root.join(PROPOSALS_DIR);
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -232,7 +232,7 @@ pub fn read_proposal_files(root: &Path) -> Vec<ProposalFile> {
         .collect()
 }
 
-/// 本文の1行を、字下げ（行頭の半角空白とタブ）・中身・行IDの後ろ（中身の後ろの空白、行ID、行末）に分ける。
+/// 本文の1行を、字下げ（行頭の半角空白とタブ）・内容・行IDの後ろ（内容の後ろの空白、行ID、行末）に分ける。
 /// 行末が ` ^id`（行IDの前に半角空白。仕様書9節）でなければ `None`。
 fn split_id_line<'a>(line: &'a str, id: &str) -> Option<(&'a str, &'a str, &'a str)> {
     let body = line.strip_suffix('\n').unwrap_or(line);
@@ -242,7 +242,7 @@ fn split_id_line<'a>(line: &'a str, id: &str) -> Option<(&'a str, &'a str, &'a s
     if !before_id.ends_with(' ') {
         return None;
     }
-    // 中身の後ろの空白は、すべて行IDの側に残す（採用で行のほかのバイトを変えない）。
+    // 内容の後ろの空白は、すべて行IDの側に残す（採用で行のほかのバイトを変えない）。
     let content_end = before_id.trim_end_matches([' ', '\t']).len();
     let indent_end = body.len() - body.trim_start_matches([' ', '\t']).len();
     let indent = line.get(..indent_end)?;
@@ -251,7 +251,7 @@ fn split_id_line<'a>(line: &'a str, id: &str) -> Option<(&'a str, &'a str, &'a s
     Some((indent, content, tail))
 }
 
-/// 本文の中の、行ID `id` の行（何行目か、字下げ、中身）。コメントの行と `@raw` の中は数えない（行IDを
+/// 本文の中の、行ID `id` の行（何行目か、字下げ、内容）。コメントの行と `@raw` の中は数えない（行IDを
 /// 切り出さないため。仕様書4節）。無ければ空、重なっていれば2つ以上。
 fn find_id_lines<'a>(text: &'a str, id: &str) -> Vec<(usize, &'a str, &'a str)> {
     let mut raw = false;
@@ -283,12 +283,12 @@ fn find_id_lines<'a>(text: &'a str, id: &str) -> Vec<(usize, &'a str, &'a str)> 
     out
 }
 
-/// 前後の空白（全角空白も）を除いて同じか（提案の「今」と今の行を照らす）。
+/// 前後の空白（全角空白も）を除いて同じか（提案の「今」と今の行を照合する）。
 fn same(a: &str, b: &str) -> bool {
     a.trim() == b.trim()
 }
 
-/// 当てる案：前後の半角空白を除き、今の行が段落頭の全角空白で始まっていて案に無ければ、それを残す
+/// 適用する案：前後の半角空白を除き、今の行が段落頭の全角空白で始まっていて案に無ければ、それを残す
 /// （段落頭の字下げ。AI が落としやすい）。
 fn effective_after(current: &str, after: &str) -> String {
     let after = after.trim_matches([' ', '\t']);
@@ -396,7 +396,7 @@ pub fn char_diff(before: &str, after: &str) -> Vec<DiffPart> {
     out
 }
 
-/// 提案の見せ方（今の本文と照らしたもの）。
+/// 提案の見せ方（今の本文と照合したもの）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProposalView {
     pub proposal: Proposal,
@@ -404,7 +404,7 @@ pub struct ProposalView {
     pub file: Option<String>,
     pub scene: Option<String>,
     pub span: Option<Span>,
-    /// 今の行の中身（字下げと行IDを除く）。
+    /// 今の行の内容（字下げと行IDを除く）。
     pub current: Option<String>,
     pub status: ProposalStatus,
     /// 今の文（無ければ提案の「今」）から案への、文字ごとの差分。
@@ -460,7 +460,7 @@ fn status_in(text: &str, proposal: &Proposal) -> (Option<String>, ProposalStatus
                 None => (
                     Some(current),
                     blocked(
-                        "提案に「今」の文がありません（今の行と照らせないので採用しません）"
+                        "提案に「今」の文がありません（今の行と照合できないので採用しません）"
                             .to_owned(),
                     ),
                 ),
@@ -502,7 +502,7 @@ pub fn project_blocks(project: &Project, ir: &Ir, ids: &[&str]) -> Vec<(String, 
         if multi {
             out.push((
                 (*id).to_owned(),
-                "複数行の台詞の提案は採用しません（行IDのある最後の行だけでは照らせないため）"
+                "複数行の台詞の提案は採用しません（行IDのある最後の行だけでは照合できないため）"
                     .to_owned(),
             ));
         }
@@ -510,7 +510,7 @@ pub fn project_blocks(project: &Project, ir: &Ir, ids: &[&str]) -> Vec<(String, 
     out
 }
 
-/// 提案を今の本文と照らす（ファイル・シーン・今の文・採用できるか・差分）。
+/// 提案を今の本文と照合する（ファイル・シーン・今の文・採用できるか・差分）。
 pub fn view_proposals(project: &Project, ir: &Ir, proposals: &[Proposal]) -> Vec<ProposalView> {
     let index = build_index(project, ir);
     let ids: Vec<&str> = proposals.iter().map(|p| p.line.as_str()).collect();
@@ -541,7 +541,7 @@ pub fn view_proposals(project: &Project, ir: &Ir, proposals: &[Proposal]) -> Vec
                     reason: reason.clone(),
                 };
             }
-            // 当ててみて、行IDが効かなくなる案なら採用できない。
+            // 適用してみて、行IDが効かなくなる案なら採用できない。
             if status == ProposalStatus::Ready
                 && let Some(text) = file_text
                 && let Some((_, reason)) =
@@ -569,7 +569,7 @@ pub fn view_proposals(project: &Project, ir: &Ir, proposals: &[Proposal]) -> Vec
         .collect()
 }
 
-/// 採用の結果（本文に当てたもの）。
+/// 採用の結果（本文に適用したもの）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Applied {
     pub text: String,
@@ -594,9 +594,9 @@ fn shape(text: &str, options: &ParseOptions) -> (Vec<String>, usize) {
     (ids, problems)
 }
 
-/// 採用する提案を本文に当てる。採用できる行（[`ProposalStatus::Ready`]）だけを、字下げ・段落頭の全角空白・
+/// 採用する提案を本文に適用する。採用できる行（[`ProposalStatus::Ready`]）だけを、字下げ・段落頭の全角空白・
 /// 行IDとその前後の空白を残して置き換える。`blocked` は本文全体で見て採用できない行ID（[`project_blocks`]）。
-/// 当てた後の章を解析して、有効な行IDの集まりが変わる案（台詞の括弧を落とす、`@選択` をほかの命令にするなど、
+/// 適用した後の章を解析して、有効な行IDの集まりが変わる案（台詞の括弧を落とす、`@選択` をほかの命令にするなど、
 /// 行IDが効かなくなる案）は採用しない。
 pub fn apply_proposals(
     text: &str,

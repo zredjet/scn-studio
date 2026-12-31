@@ -27,7 +27,7 @@ struct SceneSummary<'a> {
     choices: usize,
 }
 
-/// 表示に要る分（D042）。フロントの型は `app/src/core/types.ts` の `Summary`。
+/// 表示に必要なデータ（D042）。フロントの型は `app/src/core/types.ts` の `Summary`。
 #[derive(Serialize)]
 struct Summary<'a> {
     start_scene: Option<&'a str>,
@@ -46,7 +46,7 @@ pub(crate) struct Analyzed {
     pub(crate) summary: Value,
     /// 検証の段階1の診断（はみ出しは `summary` に入れるので除く）。
     pub(crate) checks: Option<Value>,
-    /// 頼まれたシーンの情報（文脈パネル）。
+    /// 依頼されたシーンの情報（文脈パネル）。
     pub(crate) scene: Option<Value>,
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn to_json<T: Serialize>(value: &T, what: &str) -> Result<Value, Stri
     serde_json::to_value(value).map_err(|e| format!("{what}をJSONにできません：{e}"))
 }
 
-/// 大きなスタックのスレッドで解析し、表示に要る分と、`with_checks` なら検証の段階1の診断と、
+/// 大きなスタックのスレッドで解析し、表示に必要なデータと、`with_checks` なら検証の段階1の診断と、
 /// `scene` があればそのシーンの情報を返す。
 ///
 /// 入れ子の深いIRは、作るのも、索引を作るのも、捨てるのも深く再帰する。IRはこのスレッドの中で捨て、

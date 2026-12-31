@@ -1,8 +1,8 @@
 // エディタの状態（CodeMirror 6）の作り方。React を使わない部分で、テストから直接使う。
 //
-// 本文を黙って変えない：Enter で字下げや全角空白を消さない。改行の `\r\n` を `\n` に変えない。
+// 本文を通知なしに変えない：Enter で字下げや全角空白を消さない。改行の `\r\n` を `\n` に変えない。
 // 改行の種類が混ざった本文だけは、エディタが1種類しか持てないので、多いほうにそろえて読み込み、
-// 画面で知らせる（保存するとそろう。D045）。
+// 画面で通知する（保存するとそろう。D045）。
 // 補完と括弧の自動補完は入れない（basicSetup を使わず、拡張を1つずつ選ぶ。.claude/rules/frontend.md）。
 // 表示は2つ：執筆表示（writing.ts。記号を畳む）とソース表示（生のテキストと行番号）。Mod-/ で切り替える（D046）。
 
@@ -122,7 +122,7 @@ const W406_ACTIONS: Diagnostic["actions"] = [
   },
 ];
 
-/** エディタの見た目。テストで中身を確かめるので、書き出す。 */
+/** エディタの見た目。テストで内容を確認するので、書き出す。 */
 export const editorThemeSpec = {
   "&": {
     height: "100%",
@@ -157,7 +157,7 @@ export const editorThemeSpec = {
   "&.cm-editor .cm-tooltip-section:not(:first-child)": {
     borderTop: "1px solid var(--border)",
   },
-  // 補完の窓（T1-8）。選ばれている行は、一覧の選択と同じ色（docs/ui/README.md）。基本テーマより詳細度を上げる。
+  // 補完ウィンドウ（T1-8）。選ばれている行は、一覧の選択と同じ色（docs/ui/README.md）。基本テーマより詳細度を上げる。
   "&.cm-editor .cm-tooltip.cm-tooltip-autocomplete": {
     border: "1px solid var(--border)",
     borderRadius: "var(--r-lg)",
@@ -174,7 +174,7 @@ export const editorThemeSpec = {
     backgroundColor: "var(--accent-tint)",
     color: "var(--accent-strong)",
   },
-  // 検索と置換の欄（T4-14、U9。中身は `findPanel.ts` の自前の欄で、見た目は app.css の .findbar。T4-20）。
+  // 検索と置換の欄（T4-14、U9。内容は `findPanel.ts` の自前の欄で、見た目は app.css の .findbar。T4-20）。
   "&.cm-editor .cm-panels": {
     backgroundColor: "var(--panel-bg-2)",
     color: "var(--ink)",
@@ -264,7 +264,7 @@ export interface ViewOptions {
 }
 
 export interface Hooks {
-  /** 本文が変わった。`byUser` は人の編集か（`programmatic` の印の無い変更）。`changes` はその変更。 */
+  /** 本文が変わった。`byUser` は人の編集か（`programmatic` のマークの無い変更）。`changes` はその変更。 */
   readonly changed: (byUser: boolean, changes: ChangeSet) => void;
   /** 保存のキー（Ctrl+S／Cmd+S）が押された。 */
   readonly save: () => void;

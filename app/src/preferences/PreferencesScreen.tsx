@@ -1,7 +1,7 @@
-// 環境設定（左端のバーの「環境設定」。T3-5、D066）：頁を左の一覧で選ぶ（見本 11。T4-25）。AIの接続先は作品
-// フォルダの project.toml の [ai.<名前>] に書き、URL・モデル・文脈の長さ（T4-1）・返す分の上限（T4-10）の上書き・
+// 環境設定（左端のバーの「環境設定」。T3-5、D066）：ページを左の一覧で選ぶ（モック 11。T4-25）。AIの接続先は作品
+// フォルダの project.toml の [ai.<名前>] に書き、URL・モデル・コンテキスト長（T4-1）・出力トークンの上限（T4-10）の上書き・
 // クラウドへの送信の許可・キーは、この端末だけの設定にする。キーは入力をコアへ渡すだけで、画面には戻ってこない。
-// ほかの頁（文字と表示、キーの割り当て、作品の情報、メッセージウィンドウ、エディタ）は `SettingsPages.tsx`。
+// ほかのページ（文字と表示、キーの割り当て、作品の情報、メッセージウィンドウ、エディタ）は `SettingsPages.tsx`。
 
 import { useEffect, useState } from "react";
 import { globalConnectionOptions } from "../ai/model.ts";
@@ -57,7 +57,7 @@ interface Props {
   readonly onActiveConnection: (connection: string | null) => Promise<void>;
   /** タスク個別の接続先の上書きをすべて解除する（D093）。 */
   readonly onClearTaskConnections: () => Promise<void>;
-  /** クラウドへ送る前に毎回送る中身を確認するかを変える（D093）。 */
+  /** クラウドへ送る前に毎回送信内容を確認するかを変える（D093）。 */
   readonly onCloudConfirm: (confirm: boolean) => Promise<void>;
   readonly onAllow: (endpoint: string, allowed: boolean) => Promise<void>;
   readonly onSaveKey: (endpoint: string, key: string) => Promise<void>;
@@ -70,18 +70,18 @@ interface Props {
   ) => Promise<void>;
   readonly onTest: (name: string, confirmedDestination: string | null) => void;
   readonly onCancel: (name: string) => void;
-  /** 表示の好み（文字と表示の頁。T4-25）。 */
+  /** 表示設定（文字と表示のページ。T4-25）。 */
   readonly view: ViewPrefsValue;
   readonly onView: (next: Partial<ViewPrefsValue>) => void;
   /** シーン（開始シーンの選択肢）。 */
   readonly scenes: readonly SceneSummary[];
-  /** 設定ファイルが外で変わった回数（project.toml を読み直す）。 */
+  /** 設定ファイルが外部で変わった回数（project.toml を読み直す）。 */
   readonly settingsVersion: number;
   /** project.toml を書いた後（作品名・括弧・エディタの設定・解析の結果を入れる）。 */
   readonly onProjectWritten: (result: ProjectSettingsWritten) => void;
 }
 
-/** 頁（見本 11 の一覧のうち、今ある設定の頁）。 */
+/** ページ（モック 11 の一覧のうち、今ある設定のページ）。 */
 type Page = "display" | "ai" | "keys" | "project" | "window" | "editor";
 
 const APP_PAGES: readonly (readonly [Page, string])[] = [
@@ -125,7 +125,7 @@ export function PreferencesScreen({
   onProjectWritten,
 }: Props) {
   const [page, setPage] = useState<Page>("ai");
-  // project.toml の値（開いたとき・外で変わったときに読み直し、書いたら書いた後の値にする。T4-25）。
+  // project.toml の値（開いたとき・外部で変わったときに読み直し、書いたら書いた後の値にする。T4-25）。
   const [project, setProject] = useState<ProjectSettings | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   useEffect(() => {
@@ -184,7 +184,7 @@ export function PreferencesScreen({
   );
   return (
     <div className="preferences-body">
-      <nav className="preferences-list list-column" aria-label="設定の頁">
+      <nav className="preferences-list list-column" aria-label="設定のページ">
         <div className="panel-head">
           <h2 className="h-label">このアプリ（すべての作品）</h2>
         </div>
@@ -329,7 +329,7 @@ export function PreferencesScreen({
                       .then(() =>
                         setGlobalMessage(
                           next
-                            ? "クラウドへ送る前に毎回中身を確認します"
+                            ? "クラウドへ送る前に毎回内容を確認します"
                             : "クラウドも確認なしで1クリック実行します",
                         ),
                       )
@@ -338,7 +338,7 @@ export function PreferencesScreen({
                   }}
                 />
                 <span>
-                  クラウドへ送る前に、毎回送る中身を確認する（既定はオフ：1クリックで実行）
+                  クラウドへ送る前に、毎回送信内容を確認する（既定はオフ：1クリックで実行）
                 </span>
               </label>
               {globalMessage !== null && (

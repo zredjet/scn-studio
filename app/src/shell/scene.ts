@@ -40,7 +40,7 @@ export function formatChars(n: number): string {
   return `${n.toLocaleString("en-US")}字`;
 }
 
-/** 道の文字数と、読み終えるまでの目安（ステータスバー。T2-8）。`灯ルート 12,345字・約31分`。 */
+/** 経路の文字数と、読み終えるまでの目安（ステータスバー。T2-8）。`灯ルート 12,345字・約31分`。 */
 export function routeStatText(stat: {
   readonly label: string;
   readonly chars: number;
@@ -53,7 +53,7 @@ export function routeStatText(stat: {
   return `${stat.label} ${formatChars(stat.chars)}・${time}`;
 }
 
-/** 今のシーンのルートの道（無ければ共通。どれも無ければ null）。 */
+/** 今のシーンのルートの経路（無ければ共通。どれも無ければ null）。 */
 export function statOfRoute<
   T extends { readonly route: string | null; readonly label: string },
 >(stats: readonly T[], route: string | null): T | null {

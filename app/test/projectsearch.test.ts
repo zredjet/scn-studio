@@ -120,7 +120,7 @@ test("執筆表示では、隠れた行IDにかかる一致を除く（範囲は
   assert.equal(findAll(one, spec("k3f9"), ranges, true).total, 1);
 });
 
-test("CodeMirror にそろえる：文字どおりの \\n と、1行ずつ当てる正規表現", () => {
+test("CodeMirror にそろえる：文字どおりの \\n と、1行ずつ適用する正規表現", () => {
   const one = [{ file: "story/a.scn", text: "あい\nうえ\n" }];
   // 文字どおりに探す \n は改行として読む。
   assert.equal(findAll(one, spec("い\\nう"), new Map(), false).total, 1);
@@ -154,7 +154,7 @@ test("一致のシーン：同じ章で、一致より前に見出しのある�
   assert.equal(sceneAt(scenes, { file: "story/a.scn", start: 30 })?.id, "s1");
   // 見出しの位置ちょうどは、そのシーン。
   assert.equal(sceneAt(scenes, { file: "story/a.scn", start: 50 })?.id, "s2");
-  // 最初の見出しより前（章の見出しなど）は無し。別の章のシーンは拾わない。
+  // 最初の見出しより前（章の見出しなど）は無し。別の章のシーンは検出しない。
   assert.equal(sceneAt(scenes, { file: "story/a.scn", start: 3 }), null);
   assert.equal(sceneAt(scenes, { file: "story/c.scn", start: 30 }), null);
 });

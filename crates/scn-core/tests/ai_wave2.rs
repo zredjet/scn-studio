@@ -1219,7 +1219,7 @@ fn t6_08_tri_review_regressions_sanitization_long_line_scene_stale_corrupt_and_s
         "scene-level finding must be detected stale after scene edit"
     );
 
-    // 3. 構造欠落した `{}` ファイルや未知版を破損として拒否し、黙って上書きしない。
+    // 3. 構造欠落した `{}` ファイルや未知のバージョンを破損として拒否し、通知なしに上書きしない。
     let dir = temp_dir("hist-corrupt");
     fs::create_dir_all(dir.join(".cache")).unwrap();
     fs::write(dir.join(".cache/ai-history.json"), "{}\n").unwrap();

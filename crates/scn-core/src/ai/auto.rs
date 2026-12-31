@@ -1,12 +1,12 @@
 //! 自律（T3-9、D070）：章のスタブのシーンを、上から順に「展開メモ → 本文 → 点検（`check` と AI のレビュー）→
 //! 直す」で下書きにし、条件を満たすか反復の上限に達したらスタブに書き込む。トークン数の上限に達したら止める。
 //!
-//! - 点検と直しは、書き込む前に、下書きを差し込んだ作品の写しで行う。書き込むのは各シーンで1回だけ（人の行は
+//! - 点検と修正は、書き込む前に、下書きを差し込んだ作品のコピーで行う。書き込むのは各シーンで1回だけ（人の行は
 //!   変えない。書き込みはワークスペースの [`crate::workspace::Workspace::write_draft`]）。
-//! - LLM の呼び出し・書き込み・進み具合の知らせは [`AutoHost`] が受け持つ（アプリは、呼び出しの間ワークスペースを
+//! - LLM の呼び出し・書き込み・進み具合の通知は [`AutoHost`] が担当する（アプリは、呼び出しの間ワークスペースを
 //!   ロックしないように、書き込みのときだけロックする）。
 //! - 取り消しとトークン数の上限は、段（呼び出し）の合間ごとに見る。取り消したら、できている下書きも書かない。上限に
-//!   達したら、できている下書きは書き込み（点検の残りを知らせる）、次の段を始めない。
+//!   達したら、できている下書きは書き込み（点検の残りを通知する）、次の段を始めない。
 
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,7 @@ use crate::workspace::{EntriesWritten, FieldsWritten};
 /// 反復の上限を書かないときの既定。
 pub const DEFAULT_MAX_ITERATIONS: u32 = 3;
 
-/// 自律の進み具合の知らせ。
+/// 自律の進み具合の通知。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutoEvent {
@@ -53,13 +53,13 @@ pub enum AutoEvent {
     SceneDone { scene: AutoScene },
     /// 使ったトークン数（総数とキャッシュ読取内数。T6-02、D102）。
     Tokens { used: u64, cached: u64 },
-    /// 企画と設定の段を始めた（`concept`・`entries`・`entries_after`。T4-6）。
+    /// 企画と設定の段階を始めた（`concept`・`entries`・`entries_after`。T4-6）。
     Stage { stage: &'static str },
-    /// 企画と設定の段が終わった（T4-6）。
+    /// 企画と設定の段階が終わった（T4-6）。
     StageDone { stage: AutoStage },
 }
 
-/// 自律の企画と設定の段（T4-6）：前段の企画書の空欄、前段の足りない設定、章の後の設定。既定はどれも行わない。
+/// 自律の企画と設定の段階（T4-6）：前段の企画書の空欄、前段の不足している設定、章の後の設定。既定はどれも行わない。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoStages {
     #[serde(default)]
@@ -70,11 +70,11 @@ pub struct AutoStages {
     pub entries_after: bool,
 }
 
-/// 企画と設定の段で使う組み込みのタスク。
+/// 企画と設定の段階で使う組み込みのタスク。
 pub const CONCEPT_STAGE_TASK: &str = "draft_concept";
 pub const ENTRIES_STAGE_TASK: &str = "draft_entries";
 
-/// 企画と設定の段の結果（T4-6）。
+/// 企画と設定の段階の結果（T4-6）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutoStage {
     /// `concept`・`entries`・`entries_after`。
@@ -89,9 +89,9 @@ pub struct AutoStage {
     pub created: Vec<String>,
     /// ファイルごとの書いた項目と案。
     pub files: Vec<FieldsWritten>,
-    /// 読まなかった・書かなかったもののわけ。
+    /// 読まなかった・書かなかったものの理由。
     pub notes: Vec<String>,
-    /// 段の後の検証の結果（企画書：W701・W702、設定：W805・W806・W202）。
+    /// 段階の後の検証の結果（企画書：W701・W702、設定：W805・W806・W202）。
     pub issues: Vec<String>,
     /// JSON 自動修復で救済された新規エントリ作成候補（無人自動作成せず人の確認へ回す。T6-04、D102）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,9 +130,9 @@ pub struct AutoOutcome {
     #[serde(default)]
     pub usage: Usage,
     pub budget: Option<u64>,
-    /// 途中で止めたわけ（上限、取り消し、呼び出しの失敗）。
+    /// 途中で止めた理由（上限、取り消し、呼び出しの失敗）。
     pub stopped: Option<String>,
-    /// 企画と設定の段の結果（行った順。T4-6）。
+    /// 企画と設定の段階の結果（行った順。T4-6）。
     pub stages: Vec<AutoStage>,
 }
 
@@ -159,7 +159,7 @@ pub trait AutoHost {
     ) -> Result<Completion, AiError> {
         self.complete(conn, key, request)
     }
-    /// スタブに書き込む（書き込んだ行の行ID。書き込まなかったらわけ）。
+    /// スタブに書き込む（書き込んだ行の行ID。書き込まなかったら理由）。
     fn write(&mut self, file: &str, scene: &str, body: &[String]) -> Result<Vec<String>, String>;
     /// 企画書の下書きを書く（T4-6。`Workspace::write_concept_draft`）。
     fn write_concept(
@@ -214,7 +214,7 @@ fn scene_task(task: &AiTask, prompt: String) -> AiTask {
     t
 }
 
-/// 点検のための写し：下書きを差し込んだ作品、差し込んだ範囲、仮の行ID（書き込むときは付け直す）。
+/// 点検のためのコピー：下書きを差し込んだ作品、差し込んだ範囲、仮の行ID（書き込むときは付け直す）。
 struct Candidate {
     project: Project,
     range: (usize, usize),
@@ -246,7 +246,7 @@ fn candidate(
     let mut copy = project.clone();
     let f = copy.files.iter_mut().find(|f| f.path == file)?;
     f.text = with_ids;
-    // 行IDを付けた分だけ、範囲の終わりがずれる。
+    // 行IDを付けた行だけ、範囲の終わりがずれる。
     let grown = f.text.len().saturating_sub(new_text.len());
     Some(Candidate {
         project: copy,
@@ -255,7 +255,7 @@ fn candidate(
     })
 }
 
-/// 止めたわけ。
+/// 止めた理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Halt {
     /// 人が取り消した（下書きを書かない）。
@@ -287,7 +287,7 @@ struct Meter<'a> {
     /// 累積の使用量内訳（input / output / cached / cache_creation）。
     usage: Usage,
     budget: Option<u64>,
-    /// 章の点検で数えない診断（章の後に設定を作る段があれば、未登録の話者 W202 はその段で拾う。T4-6）。
+    /// 章の点検で数えない診断（章の後に設定を作る段があれば、未登録の話者 W202 はその段で検出する。T4-6）。
     skip_codes: &'static [&'static str],
 }
 
@@ -337,14 +337,14 @@ impl Meter<'_> {
                 }
             })?;
         self.record_usage(done.usage);
-        // 考えるだけで上限に達し、答えが無ければ、呼び出しの失敗として止める（T4-2）。
+        // 思考だけで上限に達し、回答が無ければ、呼び出しの失敗として止める（T4-2）。
         ensure_answer(&done, request.max_tokens).map_err(|e| Halt::Error(e.to_string()))?;
         Ok(done)
     }
 
     /// 修復専用の呼び出し（T6-04、D102）：取り消しのみ `Err(Halt::Cancelled)` で伝播し、
     /// 上限到達・通信失敗・`ThinkingOnly` では全体を止めず `Ok(None)` を返して初回結果へ戻す。
-    /// 応答が届いた分のトークンは成否にかかわらず必ず計上する。
+    /// 応答が届いた部分のトークンは成否にかかわらず必ず計上する。
     fn call_repair(
         &mut self,
         task: &AiTask,
@@ -401,8 +401,8 @@ impl Meter<'_> {
 /// もの）と、`checks` の指摘のタスク（下書きの行への指摘だけ）。
 ///
 /// 戻り値は `(actionable_issues, check_warnings)`：
-/// - `actionable_issues`：本文の直し（`fix` ループ）へ渡す実在の指摘
-/// - `check_warnings`：点検不能（読めない応答・拒否・途中切れ等）の知らせ（表示用 `issues` には残すが `fix` ループは回さない）
+/// - `actionable_issues`：本文の修正（`fix` ループ）へ渡す実在の指摘
+/// - `check_warnings`：点検不能（読めない応答・拒否・途中切れ等）の通知（表示用 `issues` には残すが `fix` ループは回さない）
 #[allow(clippy::too_many_arguments)]
 fn inspect(
     meter: &mut Meter<'_>,
@@ -536,15 +536,15 @@ fn rename_ids(issues: &[String], temp: &[String], written: &[String]) -> Vec<Str
         .collect()
 }
 
-/// 出自を書けなかったわけを、段の知らせにする。
+/// 出自を書けなかった理由を、段階の通知にする。
 fn provenance_note(problem: Option<&str>) -> Vec<String> {
     problem
         .map(|p| vec![format!("出自を記録できませんでした：{p}")])
         .unwrap_or_default()
 }
 
-/// 企画と設定の段を1つ行う（T4-6）：組み込みのタスクで下書きを頼み、書き、段の後の検証の結果を数える。止めたら
-/// そのわけも返す（取り消したら、その段の下書きは書かない）。
+/// 企画と設定の段階を1つ行う（T4-6）：組み込みのタスクで下書きを依頼し、書き、段階の後の検証の結果を数える。止めたら
+/// その理由も返す（取り消したら、その段の下書きは書かない）。
 fn run_stage(
     meter: &mut Meter<'_>,
     stage: &'static str,
@@ -575,7 +575,7 @@ fn run_stage(
         .find(|t| t.id == id && t.level == TaskLevel::Generate && t.output == expected)
     else {
         result.message = Some(format!(
-            "ai/{id}.yaml（生成の段階で output: {}）が無いので、この段は行いませんでした",
+            "ai/{id}.yaml（生成の段階で output: {}）が無いので、この段階は行いませんでした",
             if concept { "concept" } else { "entries" }
         ));
         return (result, None);
@@ -768,7 +768,7 @@ fn run_stage(
             result.message = Some(e);
         }
     }
-    // 段の後の検証（企画書：本文と照らしたエンディング、設定：項目の値と参照、未登録の話者）。
+    // 段階の後の検証（企画書：本文と照合したエンディング、設定：項目の値と参照、未登録の話者）。
     if let Ok(project) = meter.host.project() {
         let ir = crate::analyze(&project);
         let index = build_index(&project, &ir);
@@ -789,7 +789,7 @@ fn run_stage(
 }
 
 /// 自律で、章（`file`）のスタブのシーンを下書きにする。`all` は作品のすべてのタスク（`checks` が指す）。`stages` は
-/// 企画と設定の段（前段は章のスタブより前、`entries_after` は章の後。T4-6）。
+/// 企画と設定の段階（前段は章のスタブより前、`entries_after` は章の後。T4-6）。
 pub fn run_auto(
     host: &mut dyn AutoHost,
     task: &AiTask,
@@ -824,14 +824,14 @@ pub fn run_auto(
         outcome.usage = meter.usage;
         outcome
     };
-    // 前段（T4-6）：企画書の空欄 → 足りない設定。上から下へ降りる。
+    // 前段（T4-6）：企画書の空欄 → 不足している設定。上から下へ降りる。
     let before = [
         (stages.concept, "concept", CONCEPT_STAGE_TASK),
         (stages.entries, "entries", ENTRIES_STAGE_TASK),
     ];
     for (_, stage, id) in before.into_iter().filter(|(on, _, _)| *on) {
         let (result, halt) = run_stage(&mut meter, stage, id, all);
-        // 段がどこで終わっても、終わったことを知らせる（進み具合に「実行中」を残さない）。
+        // 段がどこで終わっても、終わったことを通知する（進み具合に「実行中」を残さない）。
         meter.host.event(AutoEvent::StageDone {
             stage: result.clone(),
         });
@@ -981,7 +981,7 @@ pub fn run_auto(
             outcome.stopped = Some(halt.message());
         }
     }
-    // 最後のシーンで上限に達していたら、それも知らせる。
+    // 最後のシーンで上限に達していたら、それも通知する。
     if outcome.stopped.is_none()
         && let Some(halt) = meter.over()
     {
@@ -1003,7 +1003,7 @@ impl Draft {
     }
 }
 
-/// 1つのシーンの、展開メモ → 本文 → 点検 → 直す。止めたら、そのわけも返す。
+/// 1つのシーンの、展開メモ → 本文 → 点検 → 直す。止めたら、その理由も返す。
 #[allow(clippy::too_many_arguments)]
 fn draft_scene(
     meter: &mut Meter<'_>,
@@ -1068,7 +1068,7 @@ fn draft_scene(
             return (draft, Some(halt));
         }
     }
-    // 3. 点検と直し（反復の上限まで）。
+    // 3. 点検と修正（反復の上限まで）。
     // 直した後、点検し直す前に止めたら、前の点検の結果は今の下書きのものではないので捨てる。
     let unchecked = |result: &mut AutoScene, halt: Halt| {
         if result.iterations > 0 {
@@ -1094,7 +1094,7 @@ fn draft_scene(
         draft.temp_ids = cand.temp_ids.clone();
         match inspect(meter, task, all, sources, &cand, file, scene) {
             Ok((actionable, warnings)) => {
-                // 表示用には点検不能の知らせも含めて残すが、`fix` ループへ渡すのは実在の指摘のみ（T6-04）。
+                // 表示用には点検不能の通知も含めて残すが、`fix` ループへ渡すのは実在の指摘のみ（T6-04）。
                 let mut combined = actionable.clone();
                 combined.extend(warnings);
                 result.issues = combined;

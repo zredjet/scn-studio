@@ -377,7 +377,7 @@ pub(crate) async fn current_project_snapshot(
     json_response(&snapshot)
 }
 
-/// 同期されてきた AI コンテキストが現在開いている作品のものか確かめる。
+/// 同期されてきた AI コンテキストが現在開いている作品のものか確認する。
 fn context_matches_workspace(state: &AppState, context: &Value) -> Result<bool, String> {
     let guard = locked(&state.workspace)?;
     let Some(workspace) = guard.as_ref() else {

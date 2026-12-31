@@ -1,8 +1,8 @@
 // 位置の変換。コアのスパンはUTF-8のバイト位置、CodeMirrorはUTF-16の位置を使う。
-// 変換はこのモジュールだけで行う（.claude/rules/frontend.md、CLAUDE.md「コードの約束」）。
+// 変換はこのモジュールだけで行う（.claude/rules/frontend.md、CLAUDE.md「コーディング規約」）。
 //
 // CodeMirrorは、改行の `\r\n` を1つの位置として数える。そのため、ここで言う「エディタの位置」は、
-// UTF-16の位置から、`\r\n` の `\r` の分を除いたものになる。
+// UTF-16の位置から、`\r\n` の `\r` を除いたものになる。
 
 /** 1つの文字（コードポイント）のUTF-8でのバイト数。 */
 function utf8Length(codePoint: number): number {

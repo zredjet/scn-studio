@@ -3,7 +3,7 @@
 //! 翻訳ファイルは作品フォルダの `i18n/<lang>.yaml` に置き、行ID（`^` なし）→ 訳文のマップで管理する。
 //! 手編集しやすい `k3f9: "Hello"` 形式を正としつつ、将来の拡張に備えて
 //! `k3f9: { text: "Hello", source_hash: "..." }` 形式も読み込み、更新時に既存メタ情報・BOM・CRLF・
-//! 複数行末尾改行を保持する。壊れた YAML や重複キーは黙って上書きせず拒否する。
+//! 複数行末尾改行を保持する。壊れた YAML や重複キーは通知なしに上書きせず拒否する。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -595,7 +595,7 @@ pub fn validate_translation_text(source: &TranslatableLine, translated: &str) ->
     warnings
 }
 
-/// 翻訳ファイルの中身。
+/// 翻訳ファイルの内容。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TranslationFile {
     pub lang: String,

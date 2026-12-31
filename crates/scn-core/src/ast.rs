@@ -226,14 +226,14 @@ pub struct Choice {
     pub end: Option<Span>,
 }
 
-/// 選択肢（`- 表示文 [if 式] [-> シーンID]`）と、その中身。
+/// 選択肢（`- 表示文 [if 式] [-> シーンID]`）と、その内容。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceOption {
     /// 選択肢の行。
     pub span: Span,
     pub text: Text,
     pub cond: Option<SourceExpr>,
-    /// 中身を実行してから飛ぶ先。
+    /// 内容を実行してから飛ぶ先。
     pub jump: Option<Spanned<String>>,
     pub line_id: LineIdSlot,
     pub body: Vec<Stmt>,

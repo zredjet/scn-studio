@@ -34,7 +34,7 @@ fn copy_sample(name: &str, tag: &str) -> PathBuf {
     dir
 }
 
-/// 2つの中身の、違う行（前だけにある行、後だけにある行）。前と後の頭と終わりの同じ行を除いた残り。
+/// 2つの内容の、違う行（前だけにある行、後だけにある行）。前と後の頭と終わりの同じ行を除いた残り。
 fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();
@@ -75,7 +75,7 @@ fn variable_fields() {
         .find(|v| v.key == "akari.好感度")
         .unwrap();
     assert_eq!(decl.default.as_deref(), Some("2"));
-    // 外で同じ項目が変わっていたら書かない。ほかの項目なら今の中身に重ねる。
+    // 外部で同じ項目が変わっていたら書かない。ほかの項目なら今の内容に重ねる。
     let outside = text.replace("  default: 2", "  default: 5");
     fs::write(&path, &outside).unwrap();
     let edit = ws
@@ -177,7 +177,7 @@ fn type_fields() {
         )
         .unwrap();
     assert!(matches!(edit, EntryEdit::Saved { .. }), "{edit:?}");
-    // 外で変わっていれば書かない。
+    // 外部で変わっていれば書かない。
     let edit = ws
         .edit_type(
             "character",
@@ -218,8 +218,8 @@ fn type_fields() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// 完了条件（T4-9）：型のテンプレートと今ある型から、項目ごと写した新しい型を作れる。名前を替え、`builtin` は
-/// 写さない。使われている型IDと、無いテンプレート・型は断る。
+/// 完了条件（T4-9）：型のテンプレートと今ある型から、項目ごとコピーした新しい型を作れる。名前を替え、`builtin` は
+/// コピーしない。使われている型IDと、無いテンプレート・型は拒否する。
 #[test]
 fn types_from_templates_and_copies() {
     let root = copy_sample("houkago", "type-sources");
@@ -236,7 +236,7 @@ fn types_from_templates_and_copies() {
             .map(|f| f.key.clone())
             .collect()
     };
-    // テンプレートから：テンプレートの中身のまま（名前だけ替える）。
+    // テンプレートから：テンプレートの内容のまま（名前だけ替える）。
     let file = ws
         .create_type(
             "dungeon",
@@ -267,7 +267,7 @@ fn types_from_templates_and_copies() {
     assert!(!npc.contains("builtin"));
     assert_eq!(ws.project().bible.character_type(), "character");
     assert!(field_keys(&ws, "npc").contains(&"role".to_owned()));
-    // 今ある型の複製：項目もコメントも写し、builtin を除く。元のファイルは変えない。
+    // 今ある型の複製：項目もコメントもコピーし、builtin を除く。元のファイルは変えない。
     let character = fs::read_to_string(root.join("bible/types/character.yaml")).unwrap();
     ws.create_type(
         "rival",
@@ -290,7 +290,7 @@ fn types_from_templates_and_copies() {
         "{:?}",
         ws.project().load_diagnostics
     );
-    // 断る：使われている型ID、無いテンプレート、無い型、写せない書き方（名前をブロックで書いた型）。
+    // 拒否する：使われている型ID、無いテンプレート、無い型、コピーできない書き方（名前をブロックで書いた型）。
     let place = TypeSource::Template {
         id: "place".to_owned(),
     };

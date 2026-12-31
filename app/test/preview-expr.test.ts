@@ -58,7 +58,7 @@ test("式：整数の演算、比較、真偽、列挙", () => {
   assert.equal(evaluate(b("+", v("flag.ルート"), n(1)), vars).ok, false);
 });
 
-test("条件：誤りと崩れた式は偽として扱い、知らせる", () => {
+test("条件：誤りと崩れた式は偽として扱い、通知する", () => {
   assert.deepEqual(
     condition(b(">=", v("flag.勇気"), n(1)), "勇気 >= 1", vars),
     {
