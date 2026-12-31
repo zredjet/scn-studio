@@ -11,7 +11,7 @@ use scn_core::navigate::{
     DefinitionTarget, HoverKind, Place, definition, definition_target_in_source, hover,
     hover_info_in_source, references,
 };
-use scn_core::{Ir, Project, analyze, load_project};
+use scn_core::{Ir, Project, Span, analyze, load_project};
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -202,6 +202,38 @@ fn completions() {
         .map(|c| c.kind)
         .collect();
     assert!(kinds.iter().all(|k| *k == CompletionKind::Directive));
+}
+
+/// カーソルの直前が `\r` のときは、後ろに `\n` が続くかによらず候補を出さない。
+#[test]
+fn no_completions_right_after_cr() {
+    let (project, ir) = houkago();
+    for (source, offset) in [
+        ("@\ra", 2),           // 単独の `\r`
+        ("@\r", 2),            // 本文の終わりの `\r`
+        ("@\r\ra", 3),         // 続けて2つ
+        ("@if 灯\ra", 8),      // 引数の途中
+        ("@\r\n", 2),          // `\r\n` の途中
+        ("@背景\r\n@\ra", 11), // 2行目以降
+    ] {
+        assert_eq!(source.as_bytes()[offset - 1], b'\r', "{source:?}");
+        let items = complete_at(&project, &ir, source, offset);
+        assert!(items.is_empty(), "{source:?} の {offset}：{items:?}");
+    }
+    // 行単位の入口（アプリのエディタの IPC）も同じ。
+    assert!(complete_line(&project, &[], "@\r", "a", 0, CompleteOptions::default()).is_empty());
+
+    // `\r` の前と、`\r\n` の次の行では、これまでどおり出す。
+    for (source, offset) in [("@\ra", 1), ("@\r\n", 1), ("@\r\n@", 4)] {
+        let items = complete_at(&project, &ir, source, offset);
+        assert!(!items.is_empty(), "{source:?} の {offset}");
+        assert!(
+            items
+                .iter()
+                .all(|c| c.span == Span::new(offset - 1, offset)),
+            "{source:?} の {offset}：{items:?}"
+        );
+    }
 }
 
 #[test]
