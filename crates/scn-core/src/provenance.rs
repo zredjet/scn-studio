@@ -201,7 +201,7 @@ impl Drop for ProvenanceLock {
 }
 
 fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> {
-    let lock_path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_LOCK_FILE)?;
+    let lock_path = crate::comments::ensure_no_symlink_parents(root, PROVENANCE_LOCK_FILE)?;
     if let Some(dir) = lock_path.parent() {
         crate::project::ensure_inside_root(root, dir)?;
         fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
@@ -209,40 +209,13 @@ fn acquire_provenance_lock(root: &Path) -> Result<ProvenanceLock, ProjectError> 
             source,
         })?;
     }
-    let lock_path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_LOCK_FILE)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(_) => return Ok(ProvenanceLock { path: lock_path }),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                // 異常終了等で 30 秒以上残留したロックを安全に掃除する。
-                if let Ok(meta) = fs::metadata(&lock_path)
-                    && let Ok(modified) = meta.modified()
-                    && modified.elapsed().unwrap_or_default() > std::time::Duration::from_secs(30)
-                {
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(ProjectError::Refused(
-                        "出自の記録（ai/provenance.jsonl）への同時書き込みロック待ちがタイムアウトしました"
-                            .to_owned(),
-                    ));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(source) => {
-                return Err(ProjectError::Write {
-                    path: lock_path,
-                    source,
-                });
-            }
-        }
-    }
+    // フォルダを作った後にも検証する（作る前の検証は、まだ無いフォルダを許す）。
+    let lock_path = crate::comments::ensure_no_symlink_parents(root, PROVENANCE_LOCK_FILE)?;
+    crate::comments::create_lock_file(
+        &lock_path,
+        "出自の記録（ai/provenance.jsonl）への同時書き込みロック待ちがタイムアウトしました",
+    )?;
+    Ok(ProvenanceLock { path: lock_path })
 }
 
 /// 記録を書き足す（今の内容の後ろに足すだけ）。`ai/` が無ければ作る。
@@ -251,8 +224,9 @@ pub fn append_provenance(root: &Path, records: &[Record]) -> Result<(), ProjectE
     if records.is_empty() {
         return Ok(());
     }
-    let path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
+    // 記録のファイルの検証は、ほかのスレッドやプロセスが置き換えている途中に当たらないよう、ロックを取得してから行う。
     let _lock = acquire_provenance_lock(root)?;
+    let path = crate::comments::ensure_no_symlink_components(root, PROVENANCE_FILE)?;
     let current = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -1113,5 +1087,57 @@ mod tests {
             (edited[0].task.as_str(), edited[0].at.as_str()),
             ("t", "now")
         );
+    }
+
+    /// ロックファイルは、ほかのスレッドが作って消す。取得の途中で無くなっても、失敗せずに順番を待つ。
+    #[test]
+    fn lock_waits_while_others_create_and_delete_it() {
+        let root = std::env::temp_dir().join(format!("scn-core-prov-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let errors: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..200)
+                            .filter_map(|_| acquire_provenance_lock(&root).err())
+                            .map(|e| e.to_string())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert_eq!(errors, Vec::<String>::new());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 異常終了で残った古いロックファイルは消して取得する。消せないときは、待ち続けずに拒否する。
+    #[cfg(unix)]
+    #[test]
+    fn stale_lock_is_removed_or_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("scn-core-prov-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let ai = root.join("ai");
+        fs::create_dir_all(&ai).unwrap();
+        let put_stale = || {
+            let file = fs::File::create(root.join(PROVENANCE_LOCK_FILE)).unwrap();
+            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(60))
+                .unwrap();
+        };
+        put_stale();
+        drop(acquire_provenance_lock(&root).unwrap());
+        assert!(!root.join(PROVENANCE_LOCK_FILE).exists());
+
+        put_stale();
+        fs::set_permissions(&ai, fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = acquire_provenance_lock(&root).err();
+        fs::set_permissions(&ai, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(refused, Some(ProjectError::Refused(_))));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
