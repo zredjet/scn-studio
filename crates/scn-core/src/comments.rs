@@ -32,9 +32,23 @@ pub(crate) fn ensure_no_symlink_components(
     root: &Path,
     rel: &str,
 ) -> Result<PathBuf, ProjectError> {
+    ensure_components(root, rel, true)
+}
+
+/// [`ensure_no_symlink_components`] と同じ検証を、途中のディレクトリだけに行う。ロックファイルのように、
+/// ほかのスレッドやプロセスがいつでも作って消すファイルに使う（検証の途中でファイルが無くなると、
+/// リンク先の無いシンボリックリンクと区別できず、誤って拒否するため）。
+pub(crate) fn ensure_no_symlink_parents(root: &Path, rel: &str) -> Result<PathBuf, ProjectError> {
+    ensure_components(root, rel, false)
+}
+
+fn ensure_components(root: &Path, rel: &str, check_file: bool) -> Result<PathBuf, ProjectError> {
     let rel_path = Path::new(rel);
     let full = root.join(rel_path);
-    ensure_inside_root(root, &full)?;
+    match full.parent() {
+        Some(parent) if !check_file => ensure_inside_root(root, parent)?,
+        _ => ensure_inside_root(root, &full)?,
+    }
     let components: Vec<_> = rel_path.components().collect();
     if components.is_empty() {
         return Err(ProjectError::Refused(
@@ -49,6 +63,9 @@ pub(crate) fn ensure_no_symlink_components(
                 "安全でないパス {rel} のため読み書きできません"
             )));
         };
+        if idx == last_idx && !check_file {
+            break;
+        }
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
@@ -118,36 +135,66 @@ pub(crate) fn acquire_production_file_lock(
         source,
     })?;
     let lock_path = lock_dir.join(format!("{}.lock", lock_key_hex(root, rel)));
+    create_lock_file(
+        &lock_path,
+        &format!("{rel} への同時書き込みロック待ちがタイムアウトしました"),
+    )?;
+    Ok(ProductionFileLock { path: lock_path })
+}
+
+/// ロックファイルを新しく作る。ほかのスレッドやプロセスのロックファイルがあれば、無くなるまで待つ（最長5秒。
+/// 超えたら `timeout_message` で拒否する）。異常終了などで30秒以上残っているものは消す。
+///
+/// `create_new` は最後の要素のシンボリックリンクをたどらずに失敗するので、リンク先には書かない。
+pub(crate) fn create_lock_file(
+    lock_path: &Path,
+    timeout_message: &str,
+) -> Result<(), ProjectError> {
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut denied_since: Option<Instant> = None;
     loop {
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&lock_path)
+            .open(lock_path)
         {
-            Ok(_) => return Ok(ProductionFileLock { path: lock_path }),
+            Ok(_) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if let Ok(meta) = fs::metadata(&lock_path)
-                    && let Ok(modified) = meta.modified()
-                    && modified.elapsed().unwrap_or_default() > Duration::from_secs(30)
-                {
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
+                denied_since = None;
+                if let Ok(meta) = fs::symlink_metadata(lock_path) {
+                    if !meta.file_type().is_file() {
+                        return Err(ProjectError::Refused(format!(
+                            "{} が通常ファイルではないため、同時書き込みを防ぐロックを取得できません",
+                            lock_path.display()
+                        )));
+                    }
+                    // 消せなければ（フォルダに書けないなど）、下の期限まで待って拒否する。
+                    if let Ok(modified) = meta.modified()
+                        && modified.elapsed().unwrap_or_default() > Duration::from_secs(30)
+                        && fs::remove_file(lock_path).is_ok()
+                    {
+                        continue;
+                    }
                 }
                 if Instant::now() >= deadline {
-                    return Err(ProjectError::Refused(format!(
-                        "{rel} への同時書き込みロック待ちがタイムアウトしました"
-                    )));
+                    return Err(ProjectError::Refused(timeout_message.to_owned()));
                 }
-                std::thread::sleep(Duration::from_millis(5));
             }
+            // Windows では、消している途中のファイルと同じ名前で作ると、すでにある場合とは別の「アクセス拒否」に
+            // なる。短い間だけ待ち、続くなら本当に書けないフォルダとみなす。
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && denied_since.get_or_insert_with(Instant::now).elapsed()
+                        < Duration::from_secs(1) => {}
             Err(source) => {
                 return Err(ProjectError::Write {
-                    path: lock_path,
+                    path: lock_path.to_owned(),
                     source,
                 });
             }
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

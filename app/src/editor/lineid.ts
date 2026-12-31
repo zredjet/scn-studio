@@ -24,7 +24,7 @@
 // 行IDの位置は、Lezer の構文木の `LineId`（前の空白を含む）から取る。見た目のための文法だが、行IDの形は
 // コアと同じ規則（仕様書9節）で切り出している。
 
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { SearchQuery, setSearchQuery } from "@codemirror/search";
 import {
   Annotation,
@@ -52,6 +52,18 @@ const LINE_ID_AT_END = / \^[0-9A-Za-z]+[ \t]*$/;
 export interface IdRange {
   readonly from: number;
   readonly to: number;
+}
+
+/** 行IDを探すために、続きの構文解析を待つ時間の上限（ミリ秒）。 */
+const PARSE_TIMEOUT = 5000;
+
+/**
+ * `upto` まで解析した構文木。`syntaxTree` は解析の済んだ範囲（開いた直後は先頭の3,000文字、その後も表示範囲の
+ * 少し先）までしか返さず、その先の行IDを見落とすので、足りなければここで続きを解析する。時間の上限を超えたら、
+ * 解析の済んだ範囲だけを返す。
+ */
+function treeUpTo(state: EditorState, upto: number): Tree {
+  return ensureSyntaxTree(state, upto, PARSE_TIMEOUT) ?? syntaxTree(state);
 }
 
 /** その行の行ID（構文木の `LineId`）。無ければ null。 */
@@ -122,8 +134,12 @@ function anchorOf(
 
 /** 変更にかかった行（変更の前の文書）のうち、行IDのあるもの。 */
 function touchedIds(state: EditorState, changes: ChangeSet): OldId[] {
-  const tree = syntaxTree(state);
   const doc = state.doc;
+  let last = 0;
+  changes.iterChangedRanges((_fromA, toA) => {
+    last = Math.max(last, toA);
+  });
+  const tree = treeUpTo(state, doc.lineAt(last).to);
   const seen = new Set<number>();
   const result: OldId[] = [];
   changes.iterChangedRanges((fromA, toA) => {
@@ -149,29 +165,57 @@ function touchedIds(state: EditorState, changes: ChangeSet): OldId[] {
   return result;
 }
 
-/** 行が改行ごと消されたか（内容だけを消して空の行が残ったときは、消されていない）。 */
-function lineRemoved(changes: ChangeSet, old: OldId): boolean {
-  let removed = false;
-  changes.iterChanges((fromA, toA) => {
-    if (
-      fromA <= old.lineFrom &&
-      toA >= old.lineTo &&
-      (fromA < old.lineFrom || toA > old.lineTo)
-    ) {
-      removed = true;
-    }
+/** 変更した範囲（変更の前の文書）。前から順に並び、重ならない。 */
+function changedRanges(changes: ChangeSet): IdRange[] {
+  const ranges: IdRange[] = [];
+  changes.iterChanges((from, to) => {
+    ranges.push({ from, to });
   });
-  return removed;
+  return ranges;
+}
+
+/**
+ * `from`〜`to` に触れる変更。行IDごとにすべての変更を調べると、「すべて置換」で件数の2乗の時間がかかるので、
+ * 二分探索で近くの変更だけを取り出す。
+ */
+function changesNear(
+  ranges: readonly IdRange[],
+  from: number,
+  to: number,
+): IdRange[] {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((ranges[middle] as IdRange).to < from) low = middle + 1;
+    else high = middle;
+  }
+  const near: IdRange[] = [];
+  for (let i = low; i < ranges.length; i++) {
+    const range = ranges[i] as IdRange;
+    if (range.from > to) break;
+    near.push(range);
+  }
+  return near;
+}
+
+/** 行が改行ごと消されたか（内容だけを消して空の行が残ったときは、消されていない）。 */
+function lineRemoved(ranges: readonly IdRange[], old: OldId): boolean {
+  return changesNear(ranges, old.lineFrom, old.lineTo).some(
+    (r) =>
+      r.from <= old.lineFrom &&
+      r.to >= old.lineTo &&
+      (r.from < old.lineFrom || r.to > old.lineTo),
+  );
 }
 
 /** 行IDの文字が、変更で書き換えられていないか（前後に足しただけなら、そのまま）。 */
-function intact(changes: ChangeSet, id: IdRange): boolean {
-  let ok = true;
-  changes.iterChanges((fromA, toA) => {
-    if (fromA < id.to && toA > id.from) ok = false;
-    if (fromA === toA && fromA > id.from && fromA < id.to) ok = false;
-  });
-  return ok;
+function intact(ranges: readonly IdRange[], id: IdRange): boolean {
+  return changesNear(ranges, id.from, id.to).every((r) =>
+    r.from === r.to
+      ? r.from <= id.from || r.from >= id.to
+      : r.from >= id.to || r.to <= id.from,
+  );
 }
 
 interface Placed {
@@ -195,17 +239,18 @@ export function lineIdFixes(
   restore = true,
 ): Replacement[] {
   // `restore` が false（ソース表示）なら、書き換えられた行IDは置き直しの対象にしない。
+  const ranges = changedRanges(changes);
   const olds = touchedIds(state, changes).filter(
-    (old) => restore || intact(changes, old.id),
+    (old) => restore || intact(ranges, old.id),
   );
   if (olds.length === 0) return [];
   const placed: Placed[] = olds.map((old) => {
     // 引き継ぐ位置が消されたら（内容を消したなど）、行の頭で決める。
-    const head = lineRemoved(changes, old)
+    const head = lineRemoved(ranges, old)
       ? null
       : (changes.mapPos(old.anchor, 1, MapMode.TrackDel) ??
         changes.mapPos(old.lineFrom, 1, MapMode.TrackDel));
-    const whole = intact(changes, old.id);
+    const whole = intact(ranges, old.id);
     const from = changes.mapPos(old.id.from, 1);
     const to = changes.mapPos(old.id.to, -1);
     return {
@@ -323,8 +368,9 @@ export function clampSelection(
   after: EditorSelection,
   pointer: boolean,
 ): EditorSelection | null {
-  const tree = syntaxTree(state);
   const doc = state.doc;
+  const last = Math.max(...after.ranges.map((range) => range.to));
+  const tree = treeUpTo(state, doc.lineAt(last).to);
   let changed = false;
   const clamp = (pos: number, old: number | null): number => {
     const line = doc.lineAt(pos);
@@ -391,7 +437,7 @@ export const deleteForwardAtLineId: Command = ({ state, dispatch }) => {
   const range = state.selection.main;
   if (state.selection.ranges.length !== 1 || !range.empty) return false;
   const line = state.doc.lineAt(range.head);
-  const id = lineIdOf(syntaxTree(state), line);
+  const id = lineIdOf(treeUpTo(state, line.to), line);
   if (id === null || range.head !== id.from) return false;
   if (line.number >= state.doc.lines) return true;
   dispatch(
@@ -416,8 +462,9 @@ const sourceGuard = EditorState.transactionFilter.of(
 
 /** 変更の前の文書で、`from`〜`to` にかかる行の行ID（前の空白を含む）の範囲。 */
 function idsAround(state: EditorState, from: number, to: number): IdRange[] {
-  const tree = syntaxTree(state);
   const doc = state.doc;
+  // 検索と「すべて置換」は一致ごとに呼ぶ。一致の位置まで少しずつ解析すると遅いので、初めに全文を解析する。
+  const tree = treeUpTo(state, doc.length);
   const ids: IdRange[] = [];
   let line = doc.lineAt(from);
   for (;;) {
@@ -509,8 +556,9 @@ const searchOutsideIds = EditorState.transactionExtender.of((tr) => {
  * （CodeMirror と同じ）。テストから直接使う。
  */
 export function copyWithoutLineIds(state: EditorState): string {
-  const tree = syntaxTree(state);
   const doc = state.doc;
+  const last = Math.max(...state.selection.ranges.map((range) => range.to));
+  const tree = treeUpTo(state, doc.lineAt(last).to);
   const strip = (from: number, to: number): string => {
     let text = "";
     let at = from;
