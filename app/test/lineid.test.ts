@@ -10,7 +10,7 @@ import {
   insertNewline,
   undo,
 } from "@codemirror/commands";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import {
   getSearchQuery,
   SearchQuery,
@@ -272,6 +272,84 @@ test("執筆表示でコピーするときは行IDを外す（範囲が空なら
   assert.equal(copyWithoutLineIds(part), "「やあ」\n地の");
   const line = create(DOC, LINE2 + 1);
   assert.equal(copyWithoutLineIds(line), "地の文\n");
+});
+
+// ---- 構文解析が済んでいない範囲 ----
+
+/** 開いた直後に解析される範囲（先頭の3,000文字）より長い文書と、その最後の行の頭。 */
+const LONG = Array.from({ length: 400 }, (_, i) => {
+  const id = i.toString(36).padStart(4, "0");
+  return i % 2 === 0
+    ? `灯「今日は少し寒いね」 ^${id}\n`
+    : `窓の外で風が鳴っている。 ^${id}\n`;
+}).join("");
+const LONG_LAST = LONG.lastIndexOf("\n", LONG.length - 2) + 1;
+
+/** 続きの構文解析を待たない、開いた直後の状態。 */
+function opened(anchor: number, head = anchor): EditorState {
+  const state = EditorState.create({
+    doc: LONG,
+    selection: EditorSelection.single(anchor, head),
+    extensions: [scn(), history(), lineIdGuard("writing")],
+  });
+  // 最後の行はまだ解析されていない（このテストの前提）。
+  assert.ok(syntaxTree(state).length < LONG_LAST);
+  return state;
+}
+
+test("構文解析が済んでいない行でも、コピーするときは行IDを外す", () => {
+  const copied = copyWithoutLineIds(opened(0, LONG.length));
+  assert.equal(copied, LONG.replaceAll(/ \^[0-9a-z]+$/gm, ""));
+  assert.equal(
+    copyWithoutLineIds(opened(LONG_LAST)),
+    "窓の外で風が鳴っている。\n",
+  );
+});
+
+test("構文解析が済んでいない行でも、執筆表示の検索は行IDの中の一致を除く", () => {
+  const base = EditorState.create({
+    doc: LONG,
+    extensions: [scn(), search(), lineIdGuard("writing")],
+  });
+  assert.ok(syntaxTree(base).length < LONG_LAST);
+  // 「a」は行IDの中にだけある。
+  const state = base.update({
+    effects: setSearchQuery.of(new SearchQuery({ search: "a" })),
+  }).state;
+  assert.equal(getSearchQuery(state).getCursor(state).next().done, true);
+});
+
+test("構文解析が済んでいない行でも、分割・結合・置換・カーソルの移動で行IDを守る", () => {
+  const id = LONG.slice(-5, -1);
+  // 分割したら、前半が行IDを引き継ぐ。
+  const split = opened(LONG_LAST).update({
+    changes: { from: LONG_LAST + 5, insert: "\n" },
+    userEvent: "input",
+  }).state;
+  assert.equal(
+    split.sliceDoc(LONG_LAST),
+    `窓の外で風 ^${id}\nが鳴っている。\n`,
+  );
+  // 行IDにかかる置換は、何も変えない。
+  const replaced = opened(LONG_LAST).update({
+    changes: { from: LONG.length - 3, to: LONG.length - 2, insert: "x" },
+    userEvent: "input.replace",
+  }).state;
+  assert.equal(replaced.sliceDoc(), LONG);
+  // 行IDの後ろへ置いたカーソルは、行IDの手前に戻る。
+  const end = LONG_LAST + "窓の外で風が鳴っている。".length;
+  const clicked = opened(0).update({
+    selection: { anchor: LONG.length - 1 },
+    userEvent: "select.pointer",
+  }).state;
+  assert.equal(clicked.selection.main.head, end);
+  // 行IDの手前の Delete は、行IDを消さない（最後の行の1つ前で試す）。
+  const before = LONG_LAST - 1 - ` ^${id}`.length;
+  const joined = run(opened(before), deleteForwardAtLineId);
+  assert.equal(
+    joined.sliceDoc(LONG.lastIndexOf("\n", LONG_LAST - 2) + 1),
+    `灯「今日は少し寒いね」窓の外で風が鳴っている。 ^${LONG.slice(LONG_LAST - 5, LONG_LAST - 1)}\n`,
+  );
 });
 
 test("検索と置換（T4-14、U9）：置き換えは行IDにかかる部分を除く（執筆表示でもソース表示でも）", () => {
