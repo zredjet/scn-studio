@@ -3,14 +3,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use scn_core::check::check;
-use scn_core::graph::{Level, build_graph};
-use scn_core::index::build_index;
-use scn_core::scaffold::{
+use scn_lang::check::check;
+use scn_lang::graph::{Level, build_graph};
+use scn_lang::index::build_index;
+use scn_lang::{ProjectError, analyze, load_project};
+use scn_workspace::scaffold::{
     GENERATED_DOCS, TYPE_TEMPLATES, claude_md, create_project, format_doc, scn_doc, stale_docs,
     write_generated_docs,
 };
-use scn_core::{ProjectError, analyze, load_project};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")

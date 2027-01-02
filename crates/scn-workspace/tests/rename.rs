@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::index::build_index;
-use scn_core::ir::Ir;
-use scn_core::rename::{RenameTarget, plan_rename, symbol_at};
-use scn_core::workspace::Workspace;
-use scn_core::{Project, analyze, load_project};
+use scn_lang::index::build_index;
+use scn_lang::ir::Ir;
+use scn_lang::rename::{RenameTarget, plan_rename, symbol_at};
+use scn_lang::{Project, analyze, load_project};
+use scn_workspace::workspace::Workspace;
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -604,7 +604,7 @@ fn rename_checks_before_writing() {
     assert!(renamed.problem.is_none());
     assert_eq!(
         ws.external_change(&entry),
-        scn_core::workspace::Change::None
+        scn_workspace::workspace::Change::None
     );
     let _ = fs::remove_dir_all(&root);
 }

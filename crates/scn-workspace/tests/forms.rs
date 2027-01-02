@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::scaffold::type_template;
-use scn_core::typedef::TypeSource;
-use scn_core::workspace::{EntryEdit, Workspace};
+use scn_lang::typedef::TypeSource;
+use scn_workspace::scaffold::type_template;
+use scn_workspace::workspace::{EntryEdit, Workspace};
 use serde_json::json;
 
 fn sample(name: &str) -> PathBuf {
@@ -108,7 +108,7 @@ fn variable_fields() {
 
 #[test]
 fn type_fields() {
-    use scn_core::typedef::TypeEdit;
+    use scn_lang::typedef::TypeEdit;
     let root = copy_sample("houkago", "types");
     let path = root.join("bible/types/character.yaml");
     let before = fs::read_to_string(&path).unwrap();
@@ -358,7 +358,7 @@ fn settings_with_bom() {
         fs::write(root.join(path), text).unwrap();
     }
     let mut ws = Workspace::open(&root).unwrap();
-    let ir = scn_core::analyze(ws.project());
+    let ir = scn_lang::analyze(ws.project());
     let codes: Vec<&str> = ir.diagnostics.iter().map(|d| d.code).collect();
     assert!(!codes.contains(&"E801"), "{codes:?}");
     assert!(
@@ -392,7 +392,7 @@ fn settings_with_bom() {
     let edit = ws
         .edit_type(
             "place",
-            &scn_core::typedef::TypeEdit::Set {
+            &scn_lang::typedef::TypeEdit::Set {
                 key: "a".to_owned(),
                 label: "エー".to_owned(),
                 ty: "text".to_owned(),
@@ -407,7 +407,7 @@ fn settings_with_bom() {
         "\u{feff}name: 場所\nfields:\n  - { key: a, label: エー, type: text }\n"
     );
     let catalog = fs::read_to_string(root.join("assets/catalog.yaml")).unwrap();
-    let next = scn_core::assets::add_entry(&catalog, "background", None, "教室").unwrap();
+    let next = scn_lang::assets::add_entry(&catalog, "background", None, "教室").unwrap();
     assert_eq!(
         next,
         catalog.replace("bg/a.png\n", "bg/a.png\n  教室: {}\n")

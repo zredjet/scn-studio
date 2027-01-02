@@ -558,7 +558,7 @@ fn entry_contexts() {
 /// D093・D095 以降に足したタスクは自動補完で有効になるため、サンプルへ複製しなくてよい。
 #[test]
 fn builtin_tasks_match_templates() {
-    let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/ai");
+    let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scn-workspace/templates/ai");
     let mut names: Vec<_> = fs::read_dir(&templates)
         .unwrap()
         .map(|e| e.unwrap().file_name())

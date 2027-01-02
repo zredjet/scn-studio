@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
-use crate::index::build_index;
-use crate::ir::Ir;
-use crate::project::Project;
-use crate::provenance::id_lines;
-use crate::{ParseOptions, Span};
+use scn_lang::index::build_index;
+use scn_lang::ir::Ir;
+use scn_lang::project::Project;
+use scn_lang::provenance::id_lines;
+use scn_lang::{ParseOptions, Span};
 
 /// 外部のAIエージェントが提案を置くフォルダ。
 pub const PROPOSALS_DIR: &str = "ai/proposals";
@@ -586,10 +586,10 @@ fn shape(text: &str, options: &ParseOptions) -> (Vec<String>, usize) {
         .map(|(id, _)| id)
         .collect();
     ids.sort();
-    let problems = crate::parse(text, options)
+    let problems = scn_lang::parse(text, options)
         .diagnostics
         .iter()
-        .filter(|d| d.severity() != crate::Severity::Info)
+        .filter(|d| d.severity() != scn_lang::Severity::Info)
         .count();
     (ids, problems)
 }

@@ -4,11 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::concept::concept_data;
-use scn_core::flowedit::StubPlace;
-use scn_core::ideas::{IdeaTarget, Promotion, ideas};
-use scn_core::workspace::{Change, Promoted, Workspace};
-use scn_core::{analyze, load_project};
+use scn_lang::concept::concept_data;
+use scn_lang::flowedit::StubPlace;
+use scn_lang::ideas::{IdeaTarget, Promotion, ideas};
+use scn_lang::{analyze, load_project};
+use scn_workspace::workspace::{Change, Promoted, Workspace};
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

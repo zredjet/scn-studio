@@ -4,13 +4,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use scn_core::line_id::LineIdGenerator;
-use scn_core::provenance::{
+use scn_lang::line_id::LineIdGenerator;
+use scn_lang::provenance::{
     AI, AI_EDITED, BODY_KEY, PROVENANCE_FILE, Record, append_provenance, parse_provenance,
     provenance_csv, provenance_field_rows, provenance_rows, read_provenance,
 };
-use scn_core::workspace::{SaveOutcome, Workspace};
-use scn_core::{analyze, load_project};
+use scn_lang::{analyze, load_project};
+use scn_workspace::workspace::{SaveOutcome, Workspace};
 
 fn temp_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("scn-core-prov-{}-{name}", std::process::id()));
@@ -156,7 +156,7 @@ fn rows_and_csv() {
 /// そのものは数えない）。
 #[test]
 fn keep_mine_and_rename() {
-    use scn_core::rename::RenameTarget;
+    use scn_lang::rename::RenameTarget;
     let text = "## a #s1\n灯「AIの台詞」 ^aaaa\n　AIの地の文。 ^aaab\n　人の行。 ^aaac\n-> s2\n\n## b #s2\n@エンディング end1\n";
     let records = "{\"line\":\"aaaa\",\"origin\":\"ai\",\"task\":\"t\",\"model\":\"m\",\"at\":\"x\"}\n{\"line\":\"aaab\",\"origin\":\"ai\",\"task\":\"t\",\"model\":\"m\",\"at\":\"x\"}\n";
     let dir = temp_project(
@@ -395,7 +395,7 @@ fn edited_fields_from_forms() {
 /// 書き足す（出自と時刻はそのまま。T4-3）。
 #[test]
 fn field_records_follow_entry_rename() {
-    use scn_core::rename::RenameTarget;
+    use scn_lang::rename::RenameTarget;
     let records = records_text(&[
         field_record(SORA, "first_person", AI),
         field_record(SORA, "name", AI_EDITED),

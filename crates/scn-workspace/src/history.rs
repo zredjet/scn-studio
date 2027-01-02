@@ -13,10 +13,10 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bible::{body_of, front_fields, has_unterminated_front};
-use crate::concept::CONCEPT_FILE;
 use crate::gitops;
-use crate::project::Project;
+use scn_lang::bible::{body_of, front_fields, has_unterminated_front};
+use scn_lang::concept::CONCEPT_FILE;
+use scn_lang::project::Project;
 
 /// 履歴比較に許可する作品フォルダ内パスか検証する（ドット始まり隠しファイルや不正階層を拒否）。
 pub fn validate_history_path(rel_path: &str) -> Result<String, String> {

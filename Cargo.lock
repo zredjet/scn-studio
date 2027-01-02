@@ -4033,12 +4033,12 @@ dependencies = [
  "proptest",
  "reqwest",
  "scn-lang",
+ "scn-workspace",
  "serde",
  "serde_json",
  "similar 3.2.0",
  "thiserror 2.0.21",
  "toml 1.1.6+spec-1.1.0",
- "toml_edit 0.25.15+spec-1.1.0",
  "ts-rs",
  "unicode-ident",
  "url",
@@ -4071,6 +4071,23 @@ dependencies = [
  "tokio",
  "tower",
  "tower-lsp-server",
+]
+
+[[package]]
+name = "scn-workspace"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "proptest",
+ "scn-lang",
+ "serde",
+ "serde_json",
+ "similar 3.2.0",
+ "thiserror 2.0.21",
+ "toml 1.1.6+spec-1.1.0",
+ "toml_edit 0.25.15+spec-1.1.0",
+ "ts-rs",
+ "yaml_serde",
 ]
 
 [[package]]

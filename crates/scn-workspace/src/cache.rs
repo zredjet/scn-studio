@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::project::ensure_inside_root;
+use scn_lang::project::ensure_inside_root;
 
 /// `.cache` フォルダ名。
 pub const CACHE_DIR: &str = ".cache";

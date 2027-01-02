@@ -6,12 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
-use scn_core::assets::{
+use scn_lang::assets::{
     AssetList, AssetState, CatalogEditError, add_entry, asset_list, asset_location, orders,
     orders_csv, set_file,
 };
-use scn_core::index::build_index;
-use scn_core::{analyze, load_project};
+use scn_lang::index::build_index;
+use scn_lang::{analyze, load_project};
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -451,7 +451,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
     let proj_dir = base.join("project");
     let ext_dir = base.join("external");
     fs::create_dir_all(&ext_dir).unwrap();
-    scn_core::scaffold::create_project(&proj_dir, "素材D&Dテスト").unwrap();
+    scn_workspace::scaffold::create_project(&proj_dir, "素材D&Dテスト").unwrap();
     fs::write(
         proj_dir.join("bible/entries/character/akari.md"),
         "---\nid: akari\nname: 灯\n---\n",
@@ -475,10 +475,10 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
     let ext_bad = ext_dir.join("script.sh");
     fs::write(&ext_bad, b"#!/bin/sh").unwrap();
 
-    let mut ws = scn_core::workspace::Workspace::open(&proj_dir).unwrap();
+    let mut ws = scn_workspace::workspace::Workspace::open(&proj_dir).unwrap();
 
     // 1. 外部ファイルドロップ -> assets/bg/sky.png へコピーして割り当て。
-    let bg_key = scn_core::workspace::AssetKey {
+    let bg_key = scn_workspace::workspace::AssetKey {
         kind: "background".to_owned(),
         character: None,
         name: "屋上/夕方".to_owned(),
@@ -486,7 +486,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
     let (edit, copied) = ws.import_and_assign_asset_file(&bg_key, &ext_bg1).unwrap();
     assert!(matches!(
         edit,
-        scn_core::workspace::CatalogEdit::Saved { .. }
+        scn_workspace::workspace::CatalogEdit::Saved { .. }
     ));
     assert_eq!(copied.as_deref(), Some("assets/bg/sky.png"));
     assert_eq!(
@@ -495,7 +495,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
     );
 
     // 2. 同名で内容が異なる外部ファイル -> 非破壊リネーム assets/bg/sky-2.png へコピー（未登録名も同時追加）。
-    let bg_unreg = scn_core::workspace::AssetKey {
+    let bg_unreg = scn_workspace::workspace::AssetKey {
         kind: "background".to_owned(),
         character: None,
         name: "教室/朝".to_owned(),
@@ -505,7 +505,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         .unwrap();
     assert!(matches!(
         edit2,
-        scn_core::workspace::CatalogEdit::Saved { .. }
+        scn_workspace::workspace::CatalogEdit::Saved { .. }
     ));
     assert_eq!(copied2.as_deref(), Some("assets/bg/sky-2.png"));
     assert_eq!(
@@ -523,12 +523,12 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         .unwrap();
     assert!(matches!(
         edit3,
-        scn_core::workspace::CatalogEdit::Saved { .. }
+        scn_workspace::workspace::CatalogEdit::Saved { .. }
     ));
     assert!(copied3.is_none());
 
     // 4. 立ち絵外部ファイル -> catalog.yaml の characters.akari.dir (`characters/akari/`) へコピーして割り当て。
-    let expr_key = scn_core::workspace::AssetKey {
+    let expr_key = scn_workspace::workspace::AssetKey {
         kind: "expression".to_owned(),
         character: Some("akari".to_owned()),
         name: "笑顔".to_owned(),
@@ -538,7 +538,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         .unwrap();
     assert!(matches!(
         edit4,
-        scn_core::workspace::CatalogEdit::Saved { .. }
+        scn_workspace::workspace::CatalogEdit::Saved { .. }
     ));
     assert_eq!(
         copied4.as_deref(),
@@ -549,23 +549,23 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
     let (bad_ext, _) = ws.import_and_assign_asset_file(&bg_key, &ext_bad).unwrap();
     assert!(matches!(
         bad_ext,
-        scn_core::workspace::CatalogEdit::Unsupported { .. }
+        scn_workspace::workspace::CatalogEdit::Unsupported { .. }
     ));
     let ext_svg = ext_dir.join("vector.svg");
     fs::write(&ext_svg, b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
     let (bad_svg, _) = ws.import_and_assign_asset_file(&bg_key, &ext_svg).unwrap();
     assert!(matches!(
         bad_svg,
-        scn_core::workspace::CatalogEdit::Unsupported { .. }
+        scn_workspace::workspace::CatalogEdit::Unsupported { .. }
     ));
     let (bad_dir, _) = ws.import_and_assign_asset_file(&bg_key, &ext_dir).unwrap();
     assert!(matches!(
         bad_dir,
-        scn_core::workspace::CatalogEdit::Unsupported { .. }
+        scn_workspace::workspace::CatalogEdit::Unsupported { .. }
     ));
-    assert!(scn_core::assets::safe_asset_filename(Path::new("CON.png")).is_none());
-    assert!(scn_core::assets::safe_asset_filename(Path::new("foo:bar.png")).is_none());
-    assert!(scn_core::assets::safe_asset_filename(Path::new("dir/a:b.png")).is_none());
+    assert!(scn_lang::assets::safe_asset_filename(Path::new("CON.png")).is_none());
+    assert!(scn_lang::assets::safe_asset_filename(Path::new("foo:bar.png")).is_none());
+    assert!(scn_lang::assets::safe_asset_filename(Path::new("dir/a:b.png")).is_none());
 
     // 6. 既存の立ち絵がキャラクターの dir 外にあるとき、Unsupported（dir不一致）が NotFound に誤変換されない。
     let outside_dir_img = proj_dir.join("assets/bg/sky.png");
@@ -574,7 +574,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         .unwrap();
     assert!(matches!(
         wrong_dir,
-        scn_core::workspace::CatalogEdit::Unsupported { ref message } if message.contains("dir")
+        scn_workspace::workspace::CatalogEdit::Unsupported { ref message } if message.contains("dir")
     ));
 
     // 7. `./` 付き dir を持つキャラへ外部ファイルを取り込める。
@@ -583,7 +583,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         "backgrounds:\n  屋上/夕方: {}\ncharacters:\n  akari:\n    dir: ./characters/akari/\n    expressions:\n      笑顔: {}\n",
     )
     .unwrap();
-    let mut ws_dot = scn_core::workspace::Workspace::open(&proj_dir).unwrap();
+    let mut ws_dot = scn_workspace::workspace::Workspace::open(&proj_dir).unwrap();
     let ext_dot = ext_dir.join("dot_smile.png");
     fs::write(&ext_dot, b"PNG-DOT").unwrap();
     let (dot_edit, dot_copied) = ws_dot
@@ -591,7 +591,7 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
         .unwrap();
     assert!(matches!(
         dot_edit,
-        scn_core::workspace::CatalogEdit::Saved { .. }
+        scn_workspace::workspace::CatalogEdit::Saved { .. }
     ));
     assert_eq!(
         dot_copied.as_deref(),
@@ -608,13 +608,13 @@ fn import_and_assign_asset_file_handles_internal_external_conflict_and_guards() 
             .unwrap();
         assert!(matches!(
             sym_res,
-            scn_core::workspace::CatalogEdit::Unsupported { .. }
+            scn_workspace::workspace::CatalogEdit::Unsupported { .. }
         ));
 
         let outside_escape = base.join("outside_escape");
         fs::create_dir_all(&outside_escape).unwrap();
         std::os::unix::fs::symlink(&outside_escape, proj_dir.join("assets/chara")).unwrap();
-        let copy_res = scn_core::assets::copy_into_assets_non_destructive(
+        let copy_res = scn_lang::assets::copy_into_assets_non_destructive(
             &proj_dir,
             Path::new("chara/ren"),
             &ext_bg1,

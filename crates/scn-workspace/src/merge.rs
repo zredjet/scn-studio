@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
-use crate::line::{Piece, RawLineId, is_indent, split_line_id};
+use scn_lang::internal::line::{Piece, RawLineId, is_indent, split_line_id};
 
 /// 競合の選び方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

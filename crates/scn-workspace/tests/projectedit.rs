@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use scn_core::project::read_settings;
-use scn_core::projectedit::{SettingEdit, edit_project_toml};
+use scn_lang::project::read_settings;
+use scn_workspace::projectedit::{SettingEdit, edit_project_toml};
 use serde_json::{Value, json};
 
 fn sample() -> String {

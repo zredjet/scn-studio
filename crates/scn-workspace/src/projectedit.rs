@@ -3,14 +3,14 @@
 //! - 直せるのは決まったキーだけ（作品名、開始シーン、台詞の括弧、画面とメッセージウィンドウの大きさ、`[editor]`）。
 //!   ほかのキー（`format_version`・`[ai.*]` など）は変えない。
 //! - 値の形を確認してから書く（正しくない値は書かない）。値を差し替えるときは、行末のコメントを残す。
-//! - 書いた後の内容を読み直し（[`crate::project::read_settings`]）、直したキーが書いた値で読めることと、新しい
+//! - 書いた後の内容を読み直し（[`scn_lang::project::read_settings`]）、直したキーが書いた値で読めることと、新しい
 //!   診断（E802 など）が出ないことを確認する。確認できなければ書かない。
 
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
-use crate::project::{Settings, read_settings};
-use crate::syntax::ParseOptions;
+use scn_lang::project::{Settings, read_settings};
+use scn_lang::syntax::ParseOptions;
 
 /// 1つのキーの修正方法。`value` が `None`（JSON の null）なら消す。
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]

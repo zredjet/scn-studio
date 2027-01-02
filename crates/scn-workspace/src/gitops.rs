@@ -413,7 +413,7 @@ pub fn file_at_commit(root: &Path, rev: &str, rel_path: &str) -> Result<String, 
 
 /// 日時の文字列（`20261008-1205`。協定世界時）。
 pub fn date_stamp() -> String {
-    let now = crate::provenance::now();
+    let now = scn_lang::provenance::now();
     // `2026-10-08T12:05:00Z` から。
     let digits: String = now.chars().filter(char::is_ascii_digit).collect();
     let date = digits.get(..8).unwrap_or_default();

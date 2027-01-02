@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
-use scn_core::line_id::LineIdGenerator;
-use scn_core::merge::{Choice, Hunk, merge_scn, merge_text};
-use scn_core::workspace::{Change, EntryEdit, SaveOutcome, Workspace};
+use scn_lang::line_id::LineIdGenerator;
+use scn_workspace::merge::{Choice, Hunk, merge_scn, merge_text};
+use scn_workspace::workspace::{Change, EntryEdit, SaveOutcome, Workspace};
 
 const BASE: &str =
     "## 屋上 #s1\n灯「やっと来た」 ^aaaa\n　夕日が差す。 ^bbbb\n湊「待たせた」 ^cccc\n";

@@ -245,10 +245,19 @@ function measureWorkspacePubMethods(rootDir) {
         ) {
           const slice = block.slice(i);
           const fnMatch = slice.match(
-            /^pub(?:\s*\([^)]*\))?\s+(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+)?fn\s+\w+/,
+            /^pub(?:\s*\(([^)]*)\))?\s+(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+)?fn\s+\w+/,
           );
           if (fnMatch) {
-            fileCount += 1;
+            const vis = (fnMatch[1] ?? "").trim();
+            // `workspace/` 配下の子モジュール（`mod.rs` 除く）の `pub(super)` は `mod workspace` 内部限定であり、
+            // 単一ファイル時の非公開 `fn` と同一可視性のため除外する（`mod.rs` での `pub(super)` は crate 公開扱いで計上）。
+            const isWorkspaceChild =
+              rel.includes("/workspace/") && !rel.endsWith("/workspace/mod.rs");
+            const isInternalOnly =
+              vis === "self" || (vis === "super" && isWorkspaceChild);
+            if (!isInternalOnly) {
+              fileCount += 1;
+            }
             i += fnMatch[0].length;
             continue;
           }

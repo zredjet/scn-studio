@@ -11,10 +11,11 @@ autotests = false
 
 [features]
 # TypeScript 境界型の自動生成時のみ有効化する（既定 OFF：scn-lsp や通常ビルドへ ts-rs を混入させない）。
-ts-export = ["dep:ts-rs", "scn-lang/ts-export"]
+ts-export = ["dep:ts-rs", "scn-lang/ts-export", "scn-workspace/ts-export"]
 
 [dependencies]
 scn-lang = { path = "../scn-lang" }
+scn-workspace = { path = "../scn-workspace" }
 # OS のキーチェーン（macOS のキーチェーン、Windows の資格情報マネージャー）。AI の接続のキー（T3-5）
 keyring = "4.2.0"
 # 書き出しのプラグインのテンプレート（T3-14）。tojson と break・continue を使えるようにする
@@ -26,8 +27,6 @@ serde_json = "1.0.151"
 similar = { version = "3.2.0", default-features = false, features = ["std"] }
 thiserror = "2.0.21"
 toml = "1.1.6"
-# 環境設定で project.toml を直す（コメントと並びを残す。T4-25）
-toml_edit = "0.25.15"
 ts-rs = { version = "12.0.1", features = ["serde-json-impl"], optional = true }
 unicode-ident = "1.0.26"
 url = "2.5.8"

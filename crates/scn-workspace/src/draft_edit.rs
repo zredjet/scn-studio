@@ -11,9 +11,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::ir::Ir;
-use crate::line_id::{LineIdGenerator, assign_line_ids, insert};
-use crate::project::Project;
+use scn_lang::ir::Ir;
+use scn_lang::line_id::{LineIdGenerator, assign_line_ids, insert};
+use scn_lang::project::Project;
 
 /// 書き込んでよい演出の命令（日本語名と英語名）。
 const PRESENTATION: [&str; 14] = [
@@ -355,8 +355,8 @@ pub fn line_ids_in(text: &str) -> BTreeSet<String> {
 /// 「AI下書きを含める」を切ったとき）。シーンの流れ（選択肢・条件・ジャンプ・変数・演出）は残し、台詞・地の文・
 /// 段落の区切りを除いて、シーンの初めに「省いた」ことを示す地の文を1つ置く。
 pub fn without_ai_drafts(ir: &Ir) -> Ir {
-    fn strip(ops: &mut Vec<crate::ir::Op>) {
-        use crate::ir::Op;
+    fn strip(ops: &mut Vec<scn_lang::ir::Op>) {
+        use scn_lang::ir::Op;
         ops.retain(|op| !matches!(op, Op::Say { .. } | Op::Narrate { .. } | Op::Break { .. }));
         for op in ops.iter_mut() {
             match op {
@@ -389,10 +389,10 @@ pub fn without_ai_drafts(ir: &Ir) -> Ir {
         strip(&mut scene.ops);
         scene.ops.insert(
             0,
-            crate::ir::Op::Narrate {
+            scn_lang::ir::Op::Narrate {
                 span: scene.span,
                 line_id: None,
-                text: vec![crate::ir::IrInline::Text {
+                text: vec![scn_lang::ir::IrInline::Text {
                     text: format!("（AI下書きのため省いたシーン「{}」）", scene.title),
                 }],
             },
@@ -475,7 +475,7 @@ pub fn skeleton_scene_text(scene: &SkeletonScene, route: Option<&str>, nl: &str)
     if let Some(summary) = scene
         .summary
         .as_deref()
-        .and_then(crate::ideas::summary_line)
+        .and_then(scn_lang::ideas::summary_line)
     {
         out.push_str(&format!("summary: {summary}{nl}"));
     }
@@ -501,11 +501,11 @@ pub fn scene_at_offset(ir: &Ir, file: &str, at: usize) -> Option<String> {
 
 /// 書き足した後の検証（T3-10）：検証の段階 1 の、`scenes` のシーンの中の誤りと警告（`コード シーン：メッセージ`）。
 pub fn scene_checks(project: &Project, ir: &Ir, scenes: &[String]) -> Vec<String> {
-    let index = crate::index::build_index(project, ir);
+    let index = scn_lang::index::build_index(project, ir);
     ir.diagnostics
         .iter()
         .cloned()
-        .chain(crate::check::check(project, ir, &index))
+        .chain(scn_lang::check::check(project, ir, &index))
         .filter(|d| d.code.starts_with('E') || d.code.starts_with('W'))
         .filter_map(|d| {
             let scene = scene_at_offset(ir, &d.file, d.span.start)?;

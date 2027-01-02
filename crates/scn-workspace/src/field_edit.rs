@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bible::{EditError, body_of, front_fields, set_body, set_field};
-use crate::project::{FieldDef, Project};
-use crate::provenance::BODY_KEY;
 use crate::scaffold::CONCEPT_TEMPLATE;
-use crate::sema::{Resolution, resolve_character_in};
+use scn_lang::bible::{EditError, body_of, front_fields, set_body, set_field};
+use scn_lang::internal::sema::{Resolution, resolve_character_in};
+use scn_lang::project::{FieldDef, Project};
+use scn_lang::provenance::BODY_KEY;
 
 /// 企画書の下書き（読めた項目と本文）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

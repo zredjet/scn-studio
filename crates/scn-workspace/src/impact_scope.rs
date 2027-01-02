@@ -9,18 +9,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Span;
-use crate::bible::{
+use crate::cache::{CacheRead, read_cache_json};
+use crate::field_edit::is_empty_value;
+use scn_lang::Span;
+use scn_lang::bible::{
     FORESHADOW_PAYOFF, FORESHADOW_TYPE, FieldType, body_of, entry_usage, front_fields,
     has_unterminated_front, scalar_text,
 };
-use crate::cache::{CacheRead, read_cache_json};
-use crate::field_edit::is_empty_value;
-use crate::index::{Index, build_index};
-use crate::ir::Ir;
-use crate::project::{Entry, FieldDef, Project};
-use crate::provenance::BODY_KEY;
-use crate::synopsis::{Synopses, read_synopses};
+use scn_lang::index::{Index, build_index};
+use scn_lang::ir::Ir;
+use scn_lang::project::{Entry, FieldDef, Project};
+use scn_lang::provenance::BODY_KEY;
+use scn_lang::synopsis::{Synopses, read_synopses};
 
 /// ルート未設定シーンの標準ラベル。
 pub const NO_ROUTE_LABEL: &str = "ルートの無いシーン";
@@ -696,7 +696,7 @@ fn expected_asset_kind(field_key: &str) -> Option<&'static str> {
     }
 }
 
-pub fn asset_matches(asset: &crate::index::IndexAsset, kind: Option<&str>, name: &str) -> bool {
+pub fn asset_matches(asset: &scn_lang::index::IndexAsset, kind: Option<&str>, name: &str) -> bool {
     if let Some(expected) = kind {
         return asset.kind == expected && asset.name == name;
     }
@@ -997,7 +997,7 @@ pub fn searchable_scene_lines(src: &str) -> Vec<(usize, &str)> {
 
 fn extract_refs_from_value(
     type_id: &str,
-    def: &crate::project::FieldDef,
+    def: &scn_lang::project::FieldDef,
     value: &Value,
     out: &mut Vec<(String, String, String)>,
 ) {

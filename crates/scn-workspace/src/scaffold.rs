@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::project::{ProjectError, parse_entry_type, write_source};
+use scn_lang::project::{ProjectError, parse_entry_type, write_source};
 
 /// `.scn` の仕様書。`FORMAT.md` には、1〜16節（IRの形と、決定の経緯の節を除く）を入れる。
 const SPEC: &str = include_str!("../../../docs/spec/scn-format-v0.md");
@@ -507,7 +507,7 @@ mod tests {
     /// （1行の `- { … }`）で書いてある（T4-9）。
     #[test]
     fn type_templates_are_readable_and_editable() {
-        use crate::typedef::{TypeEdit, edit_type};
+        use scn_lang::typedef::{TypeEdit, edit_type};
         let mut ids = Vec::new();
         for template in TYPE_TEMPLATES {
             assert!(!ids.contains(&template.id), "{}", template.id);

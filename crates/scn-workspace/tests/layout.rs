@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use scn_core::layout::{
+use scn_lang::layout::{
     Layout, LayoutError, LayoutState, Point, layout_text, read_layout, update_layout, write_layout,
 };
-use scn_core::workspace::{Change, Workspace};
+use scn_workspace::workspace::{Change, Workspace};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("scn-core-layout-{}-{name}", std::process::id()));
@@ -270,12 +270,12 @@ fn renaming_character_id_updates_relation_layout_key() {
     update_layout(&dir, "relation", &points(&[("akari", 120.0, 80.0)]), false).unwrap();
 
     let mut ws = Workspace::open(&dir).unwrap();
-    let target = scn_core::rename::RenameTarget::EntryId {
+    let target = scn_lang::rename::RenameTarget::EntryId {
         type_id: "character".to_owned(),
         id: "akari".to_owned(),
     };
     let plan =
-        scn_core::rename::plan_rename(ws.project(), ws.root(), &target, "akari_new").unwrap();
+        scn_lang::rename::plan_rename(ws.project(), ws.root(), &target, "akari_new").unwrap();
     assert!(plan.layout.is_some());
     ws.rename(&target, "akari_new").unwrap();
 

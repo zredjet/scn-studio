@@ -8,7 +8,8 @@
 | クレート | パス | ワークスペース内依存 | 主要な外部依存 |
 | --- | --- | --- | --- |
 | `scn-lang` | `crates/scn-lang` | なし | `ts-rs (optional)` |
-| `scn-core` | `crates/scn-core` | `scn-lang` | `keyring`, `minijinja`, `reqwest`, `similar`, `toml_edit`, `ts-rs (optional)`, `url` |
+| `scn-workspace` | `crates/scn-workspace` | `scn-lang` | `similar`, `toml_edit`, `ts-rs (optional)` |
+| `scn-core` | `crates/scn-core` | `scn-lang`, `scn-workspace` | `keyring`, `minijinja`, `reqwest`, `similar`, `ts-rs (optional)`, `url` |
 | `scn-app-core` | `crates/scn-app-core` | `scn-core` | `ts-rs (optional)` |
 | `scn-cli` | `crates/scn-cli` | `scn-core`, `scn-lsp` | `tokio` |
 | `scn-lsp` | `crates/scn-lsp` | `scn-lang` | `tokio`, `tower-lsp-server` |

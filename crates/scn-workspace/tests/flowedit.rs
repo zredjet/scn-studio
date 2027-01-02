@@ -4,11 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::analyze;
-use scn_core::flowedit::{FlowEdge, StubPlace, set_heading_title};
-use scn_core::ir::Op;
-use scn_core::layout::Point;
-use scn_core::workspace::{FileChange, RouteChange, Workspace};
+use scn_lang::analyze;
+use scn_lang::flowedit::{FlowEdge, StubPlace, set_heading_title};
+use scn_lang::ir::Op;
+use scn_lang::layout::Point;
+use scn_workspace::workspace::{FileChange, RouteChange, Workspace};
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

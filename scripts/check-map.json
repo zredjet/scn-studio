@@ -24,7 +24,7 @@
       "id": "scn-format-spec",
       "reason": "仕様書は scaffold.rs が埋め込み、app/test/checkscreen.test.ts も診断表を直接検証する",
       "match": ["docs/spec/scn-format-v0.md"],
-      "rust_crates": ["scn-lang", "scn-core", "scn-cli"],
+      "rust_crates": ["scn-lang", "scn-workspace", "scn-core", "scn-cli"],
       "frontend_pkgs": ["app"],
       "need_grammar": false,
       "run_biome": false
@@ -33,7 +33,7 @@
       "id": "scn-docs-embedded",
       "reason": "project-files.md と docs/guide/scn.md は scaffold.rs / scn-cli が include_str! で埋め込み検証する",
       "match": ["docs/spec/project-files.md", "docs/guide/scn.md"],
-      "rust_crates": ["scn-lang", "scn-core", "scn-cli"],
+      "rust_crates": ["scn-lang", "scn-workspace", "scn-core", "scn-cli"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false
@@ -95,10 +95,26 @@
       "match": ["crates/scn-lang/**"],
       "rust_crates": [
         "scn-lang",
+        "scn-workspace",
         "scn-core",
         "scn-app-core",
         "scn-cli",
         "scn-lsp",
+        "scn-app"
+      ],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "workspace-rust",
+      "reason": "scn-workspace 変更時は依存する Rust クレートを検証する（scn-lang・scn-lsp は非依存）",
+      "match": ["crates/scn-workspace/**"],
+      "rust_crates": [
+        "scn-workspace",
+        "scn-core",
+        "scn-app-core",
+        "scn-cli",
         "scn-app"
       ],
       "frontend_pkgs": [],

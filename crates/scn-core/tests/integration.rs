@@ -51,23 +51,11 @@ mod ai_wave0;
 mod ai_wave1;
 mod ai_wave2;
 mod ai_wave3;
-mod assets;
 mod book;
-mod flowedit;
-mod forms;
-mod gitops;
-mod graph;
-mod ideas;
-mod layout;
 mod mcp;
-mod merge;
 mod plugin;
 mod production;
-mod projectedit;
-mod provenance;
 mod reading;
-mod relations;
-mod rename;
 mod renpy;
 mod review_and_skeletons;
 mod robustness;
@@ -75,7 +63,6 @@ mod script;
 mod synopsis;
 mod tyrano;
 mod utage;
-mod workspace;
 
 /// `autotests = false` のため、`tests/*.rs` を足したのに `integration.rs` へ `mod` を書き忘れると
 /// 通知なしに実行されない。全テストファイルが登録されていることを確認する。

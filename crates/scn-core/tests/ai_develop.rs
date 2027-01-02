@@ -149,7 +149,7 @@ fn target_entry_context_deduplicates_trims_related_and_discloses_usage() {
     copy_dir_all(&houkago_dir(), &dir);
     fs::write(
         dir.join("bible/types/relationship.yaml"),
-        include_str!("../templates/types/relationship.yaml"),
+        include_str!("../../scn-workspace/templates/types/relationship.yaml"),
     )
     .unwrap();
     fs::create_dir_all(dir.join("bible/entries/relationship")).unwrap();
@@ -165,7 +165,7 @@ fn target_entry_context_deduplicates_trims_related_and_discloses_usage() {
     // 関連キャラ（湊）を akari.related に設定して重複送信されないことも確認する。
     fs::write(
         dir.join("bible/types/character.yaml"),
-        include_str!("../templates/types/character.yaml"),
+        include_str!("../../scn-workspace/templates/types/character.yaml"),
     )
     .unwrap();
     let akari_path = dir.join("bible/entries/character/akari.md");
@@ -321,7 +321,7 @@ fn parse_field_candidates_handles_local_quirks_single_object_lists_and_refs() {
     // 30項目の標準 character.yaml に加え、負数リスト・スラッシュ含む multiselect・独自 `body` 項目を検証する。
     let extra_type = format!(
         "{}\n  - {{ key: scores, label: 数値リスト, type: list<number> }}\n  - {{ key: genres, label: ジャンル, type: multiselect, options: [\"SF/ファンタジー\", \"学園\", \"日常\"] }}\n",
-        include_str!("../templates/types/character.yaml")
+        include_str!("../../scn-workspace/templates/types/character.yaml")
     );
     fs::write(dir.join("bible/types/character.yaml"), extra_type).unwrap();
     // 中黒を含む名前のキャラクターを追加（アリス・カーター）。
@@ -435,7 +435,7 @@ fn parse_field_candidates_handles_local_quirks_single_object_lists_and_refs() {
     // 3. カスタム項目 `body` が宣言されている型では `"body"` が `#body` に奪われない！
     let body_type = format!(
         "{}\n  - {{ key: body, label: 体格, type: text }}\n",
-        include_str!("../templates/types/character.yaml")
+        include_str!("../../scn-workspace/templates/types/character.yaml")
     );
     fs::write(dir.join("bible/types/character.yaml"), body_type).unwrap();
     let project_body = load_project(&dir).unwrap();

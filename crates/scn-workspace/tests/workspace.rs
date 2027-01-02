@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::line_id::LineIdGenerator;
-use scn_core::workspace::{Change, EntryEdit, SaveOutcome, Saved, Workspace};
+use scn_lang::line_id::LineIdGenerator;
+use scn_workspace::workspace::{Change, EntryEdit, SaveOutcome, Saved, Workspace};
 
 fn temp_project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("scn-core-ws-{}-{name}", std::process::id()));
@@ -799,7 +799,7 @@ fn entry_files_include_unreadable_entries() {
 /// 設定を読み直す（I403 が消える）。`assets/` の外のファイルは割り当てない。
 #[test]
 fn catalog_edits() {
-    use scn_core::workspace::{AssetKey, CatalogEdit};
+    use scn_workspace::workspace::{AssetKey, CatalogEdit};
     let dir = temp_project(
         "catalog",
         &[
@@ -957,7 +957,7 @@ fn unreadable_story_subfolder() {
         let _ = fs::remove_dir_all(&dir);
         return;
     }
-    let project = scn_core::load_project(&dir);
+    let project = scn_lang::load_project(&dir);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let project = project.unwrap();
     let paths: Vec<&str> = project.files.iter().map(|f| f.path.as_str()).collect();
@@ -966,7 +966,7 @@ fn unreadable_story_subfolder() {
         project
             .load_diagnostics
             .iter()
-            .any(|d| d.diag.code == scn_core::diag::Code::E801 && d.file == "story/locked"),
+            .any(|d| d.diag.code == scn_lang::diag::Code::E801 && d.file == "story/locked"),
         "{:?}",
         project.load_diagnostics
     );

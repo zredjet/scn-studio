@@ -3,12 +3,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scn_core::analyze;
-use scn_core::check::check;
-use scn_core::index::build_index;
-use scn_core::load_project;
-use scn_core::relations::{RelationEdgeKind, build_relation_graph};
-use scn_core::workspace::Workspace;
+use scn_lang::analyze;
+use scn_lang::check::check;
+use scn_lang::index::build_index;
+use scn_lang::load_project;
+use scn_lang::relations::{RelationEdgeKind, build_relation_graph};
+use scn_workspace::workspace::Workspace;
 
 /// 最小の正当な PNG ヘッダ（マジックバイト検証を通す）。
 const VALID_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
