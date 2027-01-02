@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use scn_core::Project;
-use scn_core::ai;
+use scn_ai as ai;
+use scn_lang::Project;
 
 fn fnv_feed(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {

@@ -43,16 +43,18 @@
   - `node scripts/arch-check.mjs --report`（構造ラチェット残高と巨大ファイル等の観察警告を表示）
   - `node scripts/gen-arch-map.mjs`（`docs/generated/arch-map.md` を再生成。`--check` で差分検証）
 - **個別検証の例**：
-  - Rust：`cargo test -p scn-core --test integration ai::` / `cargo test -p scn-lsp` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo fmt --all`
-  - 外部 CLI 模擬テスト：`cargo test -p scn-core --test claude_code --test codex_cli --test agy_cli`
-  - スナップショット更新：差分を目視確認し、`*.snap.new` を消してから `INSTA_UPDATE=always cargo test -p scn-core`
-  - パニック耐性検査：`PROPTEST_CASES=20000 cargo test -p scn-core --release --test integration robustness::`
-  - 解析ベンチマーク：`cargo bench -p scn-core --bench analyze`
+  - Rust：`cargo test -p scn-lang -p scn-lsp` / `cargo test -p scn-workspace` / `cargo test -p scn-ai --test integration` / `cargo test -p scn-ext` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo fmt --all`
+  - 外部 CLI 模擬テスト：`cargo test -p scn-ai --test claude_code --test codex_cli --test agy_cli`
+  - スナップショット更新：差分を目視確認し、`*.snap.new` を消してから `INSTA_UPDATE=always cargo test -p <対象クレート>`
+  - パニック耐性検査：`PROPTEST_CASES=20000 cargo test -p scn-lang --release --test integration robustness::`
+  - 解析ベンチマーク：`cargo bench -p scn-lang --bench analyze`
+  - 推移依存境界検査：`node scripts/check-deps.mjs`
+  - 越境決定論テスト：`cargo test -p scn-app-core --test dst_exhaustive --test dst_fault_gate` / `pnpm -C app run test:dst`
   - フロント：`pnpm lint` / `pnpm fmt` / `pnpm typecheck` / `pnpm test` / `pnpm -C app tauri dev` / `pnpm -C app build`
   - Lezer 文法再生成：`pnpm -C packages/lezer-scn build`（生成される `src/parser.ts`・`src/parser.terms.ts` はコミットしない）
   - Ren'Py 実機自動テスト（macOS）：`scripts/renpy-check [SDKのフォルダ]`
   - VS Code 拡張実機テスト：`cargo build -p scn-cli && pnpm -C packages/vscode-scn test:vscode`
-- **ビルド高速化設定**：`[profile.dev]` は `debug = false`（デバッガ用シンボルが必要なときのみ `CARGO_PROFILE_DEV_DEBUG=line-tables-only`）。macOS では Spotlight の検索対象から `target/` を外し、長時間作業中は `caffeinate -i` でスリープを抑止すると安定する。`scn-core` 等は `autotests = false` で結合テストを単一バイナリへ統合しているため、新規テストファイル追加時は `tests/integration.rs` に `mod` 登録する（漏れは `every_test_file_is_registered` が検出）。
+- **ビルド高速化設定**：`[profile.dev]` は `debug = false`（デバッガ用シンボルが必要なときのみ `CARGO_PROFILE_DEV_DEBUG=line-tables-only`）。macOS では Spotlight の検索対象から `target/` を外し、長時間作業中は `caffeinate -i` でスリープを抑止すると安定する。`scn-lang`・`scn-workspace`・`scn-ai`・`scn-ext` は `autotests = false` で結合テストを単一バイナリへ統合しているため、新規テストファイル追加時は各クレートの `tests/integration.rs` に `mod` 登録する（漏れは `every_test_file_is_registered` が検出）。
 - **CI・リリース**：`.github/workflows/ci.yml`（`arch-gate`・`frontend`・`rust` 並列実行）、`.github/workflows/release.yml`（タグ `v<バージョン>` push でビルド＆下書き作成、`.github/scripts/version.py` がバージョン整合を検証）。
 
 ## 作業の進め方
@@ -84,5 +86,5 @@
 - テキストは UTF-8。全角空白（U+3000）は本文の一部として扱い、行頭の半角空白とタブは整形用として無視する。文字列全般を通知なしに正規化（NFC 化・記号の置き換え）しない。
 - 位置情報はコアでは UTF-8 バイト位置、フロントとの変換は境界 1 箇所（`app/src/core/position.ts`）のみで行う。
 - 言語ごとの詳細規約は `.claude/rules/rust.md`・`.claude/rules/frontend.md`・`.claude/rules/spec-and-samples.md` を参照する（フェーズ 8 ではサンプル不変を優先し、新規例は fixture に置く）。
-- `scn-core` 等のライブラリコードでは `unwrap` / `expect` / `panic!` / 添字スライスによるパニックを禁じる（テストコードのみ可）。
+- `scn-lang`・`scn-workspace`・`scn-ai`・`scn-ext`・`scn-app-core` のライブラリコードでは `unwrap` / `expect` / `panic!` / 添字スライスによるパニックを禁じる（テストコードのみ可）。
 - 範囲の規律：現フェーズの範囲外や先回りの抽象化を作らず、1 つの変更に関係のない整形・リネームを混ぜない。

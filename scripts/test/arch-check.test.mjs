@@ -30,24 +30,26 @@ function makeTempRepo() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "scn-arch-test-"));
   mkdirSync(path.join(dir, "app/src/core"), { recursive: true });
   mkdirSync(path.join(dir, "app/src-tauri/src"), { recursive: true });
-  mkdirSync(path.join(dir, "crates/scn-core/src"), { recursive: true });
+  mkdirSync(path.join(dir, "crates/scn-workspace/src/workspace"), {
+    recursive: true,
+  });
   mkdirSync(path.join(dir, "docs/generated"), { recursive: true });
   mkdirSync(path.join(dir, "scripts"), { recursive: true });
 
   writeFileSync(
     path.join(dir, "Cargo.toml"),
-    '[workspace]\nmembers = ["crates/scn-core", "app/src-tauri"]\n',
+    '[workspace]\nmembers = ["crates/scn-workspace", "app/src-tauri"]\n',
   );
   writeFileSync(
-    path.join(dir, "crates/scn-core/Cargo.toml"),
-    '[package]\nname = "scn-core"\n[dependencies]\n',
+    path.join(dir, "crates/scn-workspace/Cargo.toml"),
+    '[package]\nname = "scn-workspace"\n[dependencies]\n',
   );
   writeFileSync(
     path.join(dir, "app/src-tauri/Cargo.toml"),
-    '[package]\nname = "scn-app"\n[dependencies]\nscn-core = { path = "../../crates/scn-core" }\n',
+    '[package]\nname = "scn-app"\n[dependencies]\nscn-workspace = { path = "../../crates/scn-workspace" }\n',
   );
   writeFileSync(
-    path.join(dir, "crates/scn-core/src/workspace.rs"),
+    path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
     "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
   );
   writeFileSync(
@@ -72,7 +74,7 @@ function makeTempRepo() {
           {
             id: "docs-spec",
             match: ["docs/spec/spec.md"],
-            rust_crates: ["scn-core"],
+            rust_crates: ["scn-workspace"],
             frontend_pkgs: [],
           },
         ],
@@ -114,12 +116,12 @@ test("matchGlob が ** と * と Windows 区切りを正しく判定する", () 
   assert.equal(
     matchGlob(
       "crates/*/tests/fixtures/**",
-      "crates\\scn-core\\tests\\fixtures\\a.scn",
+      "crates\\scn-lang\\tests\\fixtures\\a.scn",
     ),
     true,
   );
   assert.equal(
-    matchGlob("crates/scn-core/src/*.rs", "crates/scn-core/src/ai/run.rs"),
+    matchGlob("crates/scn-ai/src/*.rs", "crates/scn-ai/src/sub/run.rs"),
     false,
   );
 });
@@ -271,7 +273,7 @@ test("構造ゲートの全バイパス形（use crate::ai;・修飾impl・別�
 
     // 2. `use crate::ai;` による workspace_to_ai_refs バイパスを検出する。
     writeFileSync(
-      path.join(dir, "crates/scn-core/src/workspace.rs"),
+      path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
       "use crate::ai;\npub struct Workspace;\nimpl Workspace {\n    pub fn open() { let _ = ai::x(); }\n}\n",
     );
     res = runArchCheck(dir);
@@ -280,14 +282,44 @@ test("構造ゲートの全バイパス形（use crate::ai;・修飾impl・別�
 
     // 3. 修飾パス impl + #[inline] pub const fn によるメソッド数回避を検出する。
     writeFileSync(
-      path.join(dir, "crates/scn-core/src/workspace.rs"),
+      path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
       "pub struct Workspace;\nimpl crate::workspace::Workspace {\n    pub fn open() { let _ = '}'; }\n    #[inline] pub const fn extra() {}\n}\n",
     );
     res = runArchCheck(dir);
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
+
+    // 3b. workspace 子モジュールの pub(super) は非公開相当で除外しつつ、workspace/mod.rs の pub(super) は計上する（T8-14 バイパス防止回帰）。
     writeFileSync(
-      path.join(dir, "crates/scn-core/src/workspace.rs"),
+      path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
+      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
+    );
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/story.rs"),
+      "impl Workspace {\n    pub(super) fn internal_helper() {}\n}\n",
+    );
+    res = runArchCheck(dir);
+    assert.equal(
+      res.ok,
+      true,
+      "子モジュールの pub(super) は mod 内部限定のため計上しない",
+    );
+
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
+      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n    pub(super) fn leak_to_crate() {}\n}\n",
+    );
+    res = runArchCheck(dir);
+    assert.equal(
+      res.ok,
+      false,
+      "workspace/mod.rs の pub(super) はクレート内公開のため計上する",
+    );
+    assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
+
+    rmSync(path.join(dir, "crates/scn-workspace/src/workspace/story.rs"));
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
       "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
     );
 
@@ -357,7 +389,7 @@ test("route__*.snap ルールが欠けると check_map_uncovered_cross_refs が�
       path.join(dir, "app/test/route.test.ts"),
       `import { readFileSync } from "node:fs";
 function snap(name: string) {
-  return readFileSync(new URL(\`../../crates/scn-core/tests/snapshots/\${name}.snap\`, import.meta.url), "utf8");
+  return readFileSync(new URL(\`../../crates/scn-lang/tests/snapshots/\${name}.snap\`, import.meta.url), "utf8");
 }
 snap("route__houkago");
 `,
@@ -370,8 +402,8 @@ snap("route__houkago");
         rules: [
           {
             id: "preview-only",
-            match: ["crates/scn-core/tests/snapshots/preview__*.snap"],
-            rust_crates: ["scn-core"],
+            match: ["crates/scn-lang/tests/snapshots/preview__*.snap"],
+            rust_crates: ["scn-lang"],
             frontend_pkgs: ["app"],
           },
         ],

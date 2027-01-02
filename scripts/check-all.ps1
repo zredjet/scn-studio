@@ -37,6 +37,7 @@ Invoke-Step 'スクリプト自己テスト（scripts/test）' 'node' @('--test'
 Invoke-Step 'Rust：書式（cargo fmt --check）' 'cargo' @('fmt', '--all', '--', '--check')
 Invoke-Step 'Rust：静的検査（clippy）' 'cargo' @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings')
 Invoke-Step 'Rust：静的検査（ts-export フィーチャ）' 'cargo' @('clippy', '-p', 'scn-app-core', '--features', 'ts-export', '--all-targets', '--', '-D', 'warnings')
+Invoke-Step 'クレート推移依存検査（check-deps）' 'node' @('scripts/check-deps.mjs')
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
 Invoke-Step 'Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）' 'cargo' @('test', '--workspace', '--lib', '--bins', '--tests', '--no-fail-fast')
 Invoke-Step 'pnpm：依存の導入（lockfileは変えない）' 'pnpm' @('install', '--frozen-lockfile')

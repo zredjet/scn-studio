@@ -18,15 +18,15 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use scn_ai as ai;
 use scn_app_core::{
     AppCore, AutoLease, AutoTarget, BatchKind, BatchLease, BatchRunning, EditOutcome, EditRequest,
     EditScope, LongReadRequest, LongTicket, PreparedBatchPlan, PreparedCompareSlot,
     PreparedCompareSnapshot, RevisionGuard, next_prepared_seq, refuse_stale_ai_window_story_write,
 };
-use scn_core::ai;
-use scn_core::comments::CommentAdoptMode;
-use scn_core::i18n::collect_project_lines;
-use scn_core::workspace::{CommentAdoptItem, FileChange, SaveOutcome, Workspace};
+use scn_lang::comments::CommentAdoptMode;
+use scn_lang::i18n::collect_project_lines;
+use scn_workspace::workspace::{CommentAdoptItem, FileChange, SaveOutcome, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -1049,7 +1049,7 @@ impl Harness {
                 Ok((proj, fp))
             },
         )?;
-        let ir = scn_core::analyze(&project);
+        let ir = scn_lang::analyze(&project);
         let lines = collect_project_lines(&ir);
         let normalized_id = p.line_id.strip_prefix('^').unwrap_or(&p.line_id);
         let source_hash = lines

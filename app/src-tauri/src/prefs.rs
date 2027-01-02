@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use scn_app_core::dto::DevSettingsDto;
-use scn_core::workspace::Workspace;
+use scn_workspace::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+use scn_ai as ai;
 use scn_app_core::{
     AI_WINDOW, AppCore, AutoTarget, BatchKind, BatchRunning, EditOutcome, EditRequest, EditScope,
     LongReadRequest, MAX_PREPARED_ITEMS, MAX_UNDO_TOKENS, PreparedBatchPlan, PreparedCompareSlot,
@@ -16,8 +17,7 @@ use scn_app_core::{
     compute_file_fingerprint, compute_non_summary_sources_fingerprint, compute_project_fingerprint,
     next_prepared_seq, refuse_stale_ai_window_story_write,
 };
-use scn_core::ai;
-use scn_core::workspace::{FileChange, SaveOutcome, Workspace};
+use scn_workspace::workspace::{FileChange, SaveOutcome, Workspace};
 use serde_json::json;
 
 struct TempDir {

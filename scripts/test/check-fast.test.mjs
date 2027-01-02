@@ -1,6 +1,6 @@
-// scripts/check-fast.mjs の自己テスト（T8-01 / D107）。
-// Wave 1 /tri-review で見つかった CLI 専用クレートの --lib 回避、不正 --scope 拒否、
-// full fallback の frozen install、tauri JSON の Biome 連動、fixtures の scn-app 連動等を検証する。
+// scripts/check-fast.mjs の自己テスト（T8-01・T8-15 / D107）。
+// Wave 1〜4 で導入した 4 クレート分割ルーティング・CLI 専用クレートの --lib 回避・
+// 不正 --scope 拒否・full fallback の frozen install・check-deps 連動等を検証する。
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -33,7 +33,7 @@ test("parseCliArgs が未知フラグ・不正 --scope・空 --base を確実に
   assert.throws(() => parseCliArgs(["extra-arg"]));
 });
 
-test("scn-cli 単独変更時は --lib を付けず --bins --tests で実行する（回帰）", () => {
+test("scn-cli 単独変更時は --lib を付けず --bins --tests で実行し check-deps も走らせる（回帰）", () => {
   const plan = planChecks(["crates/scn-cli/src/main.rs"], CHECK_MAP);
   assert.equal(plan.fullFallback, false);
   assert.deepEqual(plan.rustCrates, ["scn-cli"]);
@@ -45,9 +45,13 @@ test("scn-cli 単独変更時は --lib を付けず --bins --tests で実行す�
   );
   assert.ok(testStep.args.includes("--bins"));
   assert.ok(testStep.args.includes("--tests"));
+  assert.ok(
+    plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")),
+    "Rust 変更時は check-deps.mjs を実行すること",
+  );
 });
 
-test("フロントのみの変更では Rust を走らせず、重複文法ビルドも行わない", () => {
+test("フロントのみの変更では Rust と check-deps を走らせず、重複文法ビルドも行わない", () => {
   const plan = planChecks(["app/src/styles/app.css"], CHECK_MAP, {
     lezerParserExists: false,
   });
@@ -56,6 +60,7 @@ test("フロントのみの変更では Rust を走らせず、重複文法ビ�
   assert.deepEqual(plan.frontendPkgs, ["app"]);
   assert.ok(plan.steps.some((s) => s.label.includes("Biome")));
   assert.ok(!plan.steps.some((s) => s.cmd === "cargo"));
+  assert.ok(!plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")));
   // app の typecheck 自身が grammar を実行するため、独立した Lezer 文法生成工程は重複しない。
   assert.equal(
     plan.steps.filter((s) => s.label.includes("Lezer 文法生成")).length,
@@ -73,31 +78,81 @@ test("app/src-tauri/tauri.conf.json 変更時は Biome と scn-app の双方を�
   assert.ok(plan.steps.some((s) => s.label.includes("Biome")));
 });
 
-test("crates/scn-core/tests/fixtures 変更時は scn-core・scn-app-core・scn-cli・scn-app を検証する（回帰）", () => {
+test("crates/scn-lang/tests/fixtures 変更時は依存クレート群を検証し scn-lsp は省く（回帰）", () => {
   const plan = planChecks(
-    ["crates/scn-core/tests/fixtures/check/overflow/story/a.scn"],
+    ["crates/scn-lang/tests/fixtures/check/overflow/story/a.scn"],
     CHECK_MAP,
   );
   assert.equal(plan.fullFallback, false);
   assert.deepEqual(plan.rustCrates, [
+    "scn-ai",
     "scn-app",
     "scn-app-core",
     "scn-cli",
-    "scn-core",
+    "scn-ext",
+    "scn-lang",
+    "scn-workspace",
   ]);
 });
 
-test("route.rs 変更時は全 Rust クレート（scn-app-core・scn-lsp 含む）と app テストを連動させる（回帰）", () => {
-  const plan = planChecks(["crates/scn-core/src/route.rs"], CHECK_MAP);
+test("crates/scn-lang/src/route.rs 変更時は全 8 Rust クレートと app テストを連動させる（回帰）", () => {
+  const plan = planChecks(["crates/scn-lang/src/route.rs"], CHECK_MAP);
   assert.equal(plan.fullFallback, false);
   assert.deepEqual(plan.rustCrates, [
+    "scn-ai",
     "scn-app",
     "scn-app-core",
     "scn-cli",
-    "scn-core",
+    "scn-ext",
+    "scn-lang",
     "scn-lsp",
+    "scn-workspace",
   ]);
   assert.deepEqual(plan.frontendPkgs, ["app"]);
+});
+
+test("4 クレート DAG 分離：scn-workspace / scn-ai / scn-ext の変更で非依存クレートを巻き込まない（T8-15 回帰）", () => {
+  const wsPlan = planChecks(
+    ["crates/scn-workspace/src/workspace/io.rs"],
+    CHECK_MAP,
+  );
+  assert.equal(wsPlan.fullFallback, false);
+  assert.deepEqual(wsPlan.rustCrates, [
+    "scn-ai",
+    "scn-app",
+    "scn-app-core",
+    "scn-cli",
+    "scn-ext",
+    "scn-workspace",
+  ]);
+  assert.ok(!wsPlan.rustCrates.includes("scn-lang"));
+  assert.ok(!wsPlan.rustCrates.includes("scn-lsp"));
+
+  const aiPlan = planChecks(["crates/scn-ai/src/client.rs"], CHECK_MAP);
+  assert.equal(aiPlan.fullFallback, false);
+  assert.deepEqual(aiPlan.rustCrates, [
+    "scn-ai",
+    "scn-app",
+    "scn-app-core",
+    "scn-cli",
+  ]);
+  assert.ok(!aiPlan.rustCrates.includes("scn-lang"));
+  assert.ok(!aiPlan.rustCrates.includes("scn-lsp"));
+  assert.ok(!aiPlan.rustCrates.includes("scn-workspace"));
+  assert.ok(!aiPlan.rustCrates.includes("scn-ext"));
+
+  const extPlan = planChecks(["crates/scn-ext/src/renpy.rs"], CHECK_MAP);
+  assert.equal(extPlan.fullFallback, false);
+  assert.deepEqual(extPlan.rustCrates, [
+    "scn-ai",
+    "scn-app",
+    "scn-cli",
+    "scn-ext",
+  ]);
+  assert.ok(!extPlan.rustCrates.includes("scn-lang"));
+  assert.ok(!extPlan.rustCrates.includes("scn-lsp"));
+  assert.ok(!extPlan.rustCrates.includes("scn-workspace"));
+  assert.ok(!extPlan.rustCrates.includes("scn-app-core"));
 });
 
 test("crates/scn-app-core 変更時は scn-app-core・scn-app・ts-export clippy・gen-ipc-types --check・app テストを連動させる", () => {
@@ -113,10 +168,20 @@ test("crates/scn-app-core 変更時は scn-app-core・scn-app・ts-export clippy
   );
 });
 
-test("--scope rust は scn-app-core・ts-export clippy・gen-ipc-types --check を含む（回帰）", () => {
+test("--scope rust は全 8 クレート・check-deps・ts-export clippy・gen-ipc-types --check を含む（回帰）", () => {
   const plan = planChecks([], CHECK_MAP, { scope: "rust" });
   assert.equal(plan.fullFallback, false);
-  assert.ok(plan.rustCrates.includes("scn-app-core"));
+  assert.deepEqual(plan.rustCrates, [
+    "scn-ai",
+    "scn-app",
+    "scn-app-core",
+    "scn-cli",
+    "scn-ext",
+    "scn-lang",
+    "scn-lsp",
+    "scn-workspace",
+  ]);
+  assert.ok(plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")));
   assert.ok(
     plan.steps.some((s) => s.cmd === "cargo" && s.args.includes("ts-export")),
   );
@@ -168,10 +233,11 @@ test("app/src/core/generated や ipc-contract フィクスチャ編集時は gen
   }
 });
 
-test("docs/spec/scn-format-v0.md 変更時は Rust と app テストの双方を連動させる", () => {
+test("docs/spec/scn-format-v0.md 変更時は scn-lang・scn-workspace・scn-cli と app テストを連動させる", () => {
   const plan = planChecks(["docs/spec/scn-format-v0.md"], CHECK_MAP);
   assert.equal(plan.fullFallback, false);
-  assert.ok(plan.rustCrates.includes("scn-core"));
+  assert.ok(plan.rustCrates.includes("scn-lang"));
+  assert.ok(plan.rustCrates.includes("scn-workspace"));
   assert.ok(plan.rustCrates.includes("scn-cli"));
   assert.ok(plan.frontendPkgs.includes("app"));
 });
@@ -182,7 +248,7 @@ test("packages/lezer-scn 変更時は lezer-scn -> vscode-scn -> app の順で�
   assert.deepEqual(plan.frontendPkgs, ["lezer-scn", "vscode-scn", "app"]);
 });
 
-test("全量フォールバックは pnpm install --frozen-lockfile を含み check-all と一致する（回帰）", () => {
+test("全量フォールバックは check-deps と pnpm install --frozen-lockfile を含み check-all と一致する（回帰）", () => {
   for (const file of [
     "samples/houkago/story/chapter01.scn",
     "Cargo.toml",
@@ -196,6 +262,10 @@ test("全量フォールバックは pnpm install --frozen-lockfile を含み ch
       plan.fullFallback,
       true,
       `${file} で全量フォールバックされなかった`,
+    );
+    assert.ok(
+      plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")),
+      `${file} の全量フォールバックに check-deps.mjs が欠落`,
     );
     assert.ok(
       plan.steps.some(

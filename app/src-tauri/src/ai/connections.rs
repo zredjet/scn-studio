@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
+use scn_ai::{self as ai, KeyStore, MachineSettings, SystemKeys};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};

@@ -4,7 +4,7 @@
 //! - 10万行（20ファイル、約3200シーン）：打鍵ごとに全体を解析し直してよいかの判断（T1-3、D040）。
 //!   解析、索引、IRのJSONへの直列化を測る。JSONは `CARGO_TARGET_TMPDIR` に書き出す（フロントでの読み込みを別に測るため）
 //!
-//! 実行：`cargo bench -p scn-core --bench analyze`
+//! 実行：`cargo bench -p scn-lang --bench analyze`
 
 use std::hint::black_box;
 use std::path::PathBuf;

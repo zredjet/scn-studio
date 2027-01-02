@@ -1,6 +1,6 @@
 //! scn-studio のデスクトップアプリ（Tauri）。
 //!
-//! コマンドは薄く保ち、処理は scn-core に置く（`.claude/rules/rust.md`）。開いている作品フォルダは
+//! コマンドは薄く保ち、状態管理と処理は `scn-app-core` と 4 コアクレートに置く（`.claude/rules/rust.md`）。開いている作品フォルダは
 //! コアの `Workspace` が持ち、ファイルを読み書きするのはコアだけにする。フロントには任意のパスを読ませない。
 //!
 //! 入力が止まるたびに渡すのは、表示に必要なデータ（診断、シーンの一覧、辺）だけにする（D042）。命令列（IR全体）は
@@ -252,7 +252,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::thread;
 
-    use scn_core::Project;
+    use scn_lang::Project;
     use serde_json::Value;
 
     use super::*;
@@ -283,7 +283,7 @@ mod tests {
             text.push_str("@if a\n");
         }
         let project = Project {
-            files: vec![scn_core::project::SourceFile {
+            files: vec![scn_lang::project::SourceFile {
                 path: "story/a.scn".into(),
                 text,
             }],
@@ -306,7 +306,7 @@ mod tests {
     /// 渡すのは表示に必要なデータだけで、命令列（`ops`）を含まない（D042）。
     #[test]
     fn summary_has_no_ops() {
-        let project = scn_core::load_project(
+        let project = scn_lang::load_project(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"),
         )
         .unwrap();
@@ -336,7 +336,7 @@ mod tests {
     /// はみ出し（W203）は、入力が止まるたびの診断（summary）に入れ、検証の段階1（checks）からは除く（D047）。
     #[test]
     fn overflow_in_summary_not_in_checks() {
-        let project = scn_core::load_project(
+        let project = scn_lang::load_project(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../crates/scn-lang/tests/fixtures/check/overflow"),
         )

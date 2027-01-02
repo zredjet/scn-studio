@@ -159,14 +159,9 @@ function measureRawInvokeOutsideApi(rootDir) {
  * `crate::ai::`, `use crate::ai;`, `use crate::{..., ai}`, `super::ai`, `scn_ai`, 短縮 `ai::` をすべて検出。
  */
 function measureWorkspaceToAiRefs(rootDir) {
-  const candidateFiles = [
-    ...walkFiles(rootDir, "crates/scn-core/src", [".rs"]).filter(
-      (f) =>
-        f === "crates/scn-core/src/workspace.rs" ||
-        f.startsWith("crates/scn-core/src/workspace/"),
-    ),
-    ...walkFiles(rootDir, "crates/scn-workspace/src", [".rs"]),
-  ];
+  const candidateFiles = walkFiles(rootDir, "crates/scn-workspace/src", [
+    ".rs",
+  ]);
   let count = 0;
   const details = [];
   for (const rel of candidateFiles) {
@@ -201,10 +196,7 @@ function measureWorkspaceToAiRefs(rootDir) {
  * 属性同行 `#[inline] pub fn` 対応）の公開メソッド総数。
  */
 function measureWorkspacePubMethods(rootDir) {
-  const files = [
-    ...walkFiles(rootDir, "crates/scn-core/src", [".rs"]),
-    ...walkFiles(rootDir, "crates/scn-workspace/src", [".rs"]),
-  ];
+  const files = walkFiles(rootDir, "crates/scn-workspace/src", [".rs"]);
   let total = 0;
   const details = [];
   for (const rel of files) {

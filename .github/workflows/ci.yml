@@ -130,6 +130,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: クレート推移依存検査（check-deps）
+        run: node scripts/check-deps.mjs
+
       - name: pnpm：Biome 用依存の導入（lockfileは変えない）
         run: pnpm install --frozen-lockfile
 

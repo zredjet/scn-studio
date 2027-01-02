@@ -1,4 +1,4 @@
-//! `scn` の端から端までのテスト（`assert_cmd`）。サンプル作品と、scn-core のfixtureを使う。
+//! `scn` の端から端までのテスト（`assert_cmd`）。サンプル作品と、`scn-lang` のfixtureを使う。
 
 use std::collections::BTreeSet;
 use std::fs;

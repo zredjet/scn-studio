@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use scn_core::Project;
-use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
+use scn_ai::{self as ai, KeyStore, MachineSettings, SystemKeys};
+use scn_lang::Project;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
@@ -38,7 +38,7 @@ pub(crate) fn read_machine_settings_strict(app: &AppHandle) -> Result<MachineSet
     read_machine_settings_strict_at(&ai_settings_file(app)?)
 }
 
-pub(super) fn project_ai_settings(state: &AppState) -> Result<scn_core::project::Settings, String> {
+pub(super) fn project_ai_settings(state: &AppState) -> Result<scn_lang::project::Settings, String> {
     state
         .core
         .read_session(None, |ws, _| Ok(ws.project().settings.clone()))
@@ -46,12 +46,12 @@ pub(super) fn project_ai_settings(state: &AppState) -> Result<scn_core::project:
 
 pub(super) fn ai_decls(
     state: &AppState,
-) -> Result<Vec<scn_core::project::AiConnectionDecl>, String> {
+) -> Result<Vec<scn_lang::project::AiConnectionDecl>, String> {
     Ok(ai::effective_decls_for(&project_ai_settings(state)?))
 }
 
 pub(crate) fn ensure_known_connection(
-    settings: &scn_core::project::Settings,
+    settings: &scn_lang::project::Settings,
     name: &str,
 ) -> Result<(), String> {
     if settings.broken_ai.iter().any(|b| b == name) {

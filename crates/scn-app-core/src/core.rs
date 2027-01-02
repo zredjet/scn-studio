@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use scn_core::Project;
-use scn_core::line_id::LineIdGenerator;
-use scn_core::workspace::{Change, FileChange, PriorFieldProvenance, SaveOutcome, Workspace};
+use scn_lang::Project;
+use scn_lang::line_id::LineIdGenerator;
+use scn_workspace::workspace::{Change, FileChange, PriorFieldProvenance, SaveOutcome, Workspace};
 use serde_json::Value;
 
 use crate::AI_WINDOW;

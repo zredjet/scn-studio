@@ -9,11 +9,12 @@
 | --- | --- | --- | --- |
 | `scn-lang` | `crates/scn-lang` | なし | `ts-rs (optional)` |
 | `scn-workspace` | `crates/scn-workspace` | `scn-lang` | `similar`, `toml_edit`, `ts-rs (optional)` |
-| `scn-core` | `crates/scn-core` | `scn-lang`, `scn-workspace` | `keyring`, `minijinja`, `reqwest`, `similar`, `ts-rs (optional)`, `url` |
-| `scn-app-core` | `crates/scn-app-core` | `scn-core` | `ts-rs (optional)` |
-| `scn-cli` | `crates/scn-cli` | `scn-core`, `scn-lsp` | `tokio` |
+| `scn-ai` | `crates/scn-ai` | `scn-lang`, `scn-workspace` | `keyring`, `reqwest`, `similar`, `ts-rs (optional)`, `url` |
+| `scn-ext` | `crates/scn-ext` | `scn-lang`, `scn-workspace` | `minijinja` |
+| `scn-app-core` | `crates/scn-app-core` | `scn-ai`, `scn-lang`, `scn-workspace` | `ts-rs (optional)` |
+| `scn-cli` | `crates/scn-cli` | `scn-ai`, `scn-ext`, `scn-lang`, `scn-lsp`, `scn-workspace` | `tokio` |
 | `scn-lsp` | `crates/scn-lsp` | `scn-lang` | `tokio`, `tower-lsp-server` |
-| `scn-app` | `app/src-tauri` | `scn-app-core`, `scn-core` | `tauri` |
+| `scn-app` | `app/src-tauri` | `scn-ai`, `scn-app-core`, `scn-ext`, `scn-lang`, `scn-workspace` | `tauri` |
 
 ## 2. Tauri コマンド一覧とガード状況
 

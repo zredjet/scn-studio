@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use scn_ai as ai;
 use scn_app_core::{
     AI_WINDOW, AppCore, AutoLease, AutoTarget, BatchKind, BatchLease, BatchRunning, EditOutcome,
     EditRequest, EditScope, LongReadRequest, LongTicket, PreparedBatchPlan, RevisionGuard,
     next_prepared_seq, refuse_stale_ai_window_story_write,
 };
-use scn_core::ai;
-use scn_core::workspace::{FileChange, SaveOutcome, Workspace};
+use scn_workspace::workspace::{FileChange, SaveOutcome, Workspace};
 
 const CH1: &str = "story/01_intro.scn";
 const CH2: &str = "story/02_next.scn";

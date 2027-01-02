@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::thread;
 
+use scn_ai::{self as ai, AiHistoryList, AiHistoryRecord, HistoryPayload};
 use scn_app_core::dto::{AiHistoryDetailDto, HistoryDeleteDto};
-use scn_core::ai::{self, AiHistoryList, AiHistoryRecord, HistoryPayload};
-use scn_core::analyze;
+use scn_lang::analyze;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
 
@@ -107,9 +107,9 @@ pub(crate) fn ai_history_get(
                     .stack_size(ANALYZE_STACK_SIZE)
                     .spawn_scoped(scope, || -> Result<_, String> {
                         let ir = analyze(&project);
-                        let file = scn_core::i18n::read_translations(&root_ref, &lang)
+                        let file = scn_lang::i18n::read_translations(&root_ref, &lang)
                             .map_err(|e| e.to_string())?;
-                        let prov = scn_core::provenance::read_provenance(&root_ref)
+                        let prov = scn_lang::provenance::read_provenance(&root_ref)
                             .map_err(|e| e.to_string())?;
                         Ok(ai::verify_translation_items_live(
                             &ir, &lang, &file, &prov, &items,
@@ -131,8 +131,8 @@ pub(crate) fn ai_history_get(
                     .stack_size(ANALYZE_STACK_SIZE)
                     .spawn_scoped(scope, || -> Result<_, String> {
                         let ir = analyze(&project);
-                        let comments = scn_core::comments::read_comments(&root_ref);
-                        let prov = scn_core::provenance::read_provenance(&root_ref)
+                        let comments = scn_lang::comments::read_comments(&root_ref);
+                        let prov = scn_lang::provenance::read_provenance(&root_ref)
                             .map_err(|e| e.to_string())?;
                         Ok(ai::verify_acting_note_items_live(
                             &ir, &comments, &prov, &items,

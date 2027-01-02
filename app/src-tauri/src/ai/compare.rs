@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use scn_core::ai::{self, HistoryRecordKind, SystemKeys};
-use scn_core::analyze;
+use scn_ai::{self as ai, HistoryRecordKind, SystemKeys};
+use scn_lang::analyze;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};

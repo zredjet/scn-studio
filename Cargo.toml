@@ -3,7 +3,8 @@ resolver = "3"
 members = [
     "crates/scn-lang",
     "crates/scn-workspace",
-    "crates/scn-core",
+    "crates/scn-ai",
+    "crates/scn-ext",
     "crates/scn-app-core",
     "crates/scn-cli",
     "crates/scn-lsp",

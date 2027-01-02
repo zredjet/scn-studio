@@ -10,11 +10,11 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 
-use scn_core::ai::{
-    self, TranslateBatchCheckpoint, TranslateBatchHost, TranslateBatchProgress,
+use scn_ai::{
+    self as ai, TranslateBatchCheckpoint, TranslateBatchHost, TranslateBatchProgress,
     TranslateBatchScope, TranslateMode, TranslateProposalResolution,
 };
-use scn_core::{analyze, i18n, provenance};
+use scn_lang::{analyze, i18n, provenance};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -54,7 +54,7 @@ impl Drop for TranslateBatchBroadcastGuard {
 }
 
 fn live_checks_for_checkpoint(
-    project: &scn_core::Project,
+    project: &scn_lang::Project,
     root: &std::path::Path,
     cp: &TranslateBatchCheckpoint,
 ) -> Result<BTreeMap<String, ai::LiveTranslationCheck>, String> {
@@ -347,8 +347,8 @@ struct AppTranslateBatchHost<'a> {
     base_task: ai::AiTask,
     expected_signature: String,
     confirmed_cloud: Vec<String>,
-    project: &'a scn_core::Project,
-    ir: &'a scn_core::Ir,
+    project: &'a scn_lang::Project,
+    ir: &'a scn_lang::Ir,
     sources: &'a ai::ContextSources,
 }
 

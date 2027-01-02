@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use scn_core::Project;
-use scn_core::ai;
-use scn_core::workspace::{FileChange, PriorFieldProvenance};
+use scn_ai as ai;
+use scn_lang::Project;
+use scn_workspace::workspace::{FileChange, PriorFieldProvenance};
 
 /// 準備済みバッチ計画・翻訳バッチ計画・比較スナップショットの各保持上限。
 pub const MAX_PREPARED_ITEMS: usize = 8;

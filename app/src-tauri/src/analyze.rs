@@ -2,11 +2,11 @@
 
 use std::thread;
 
-use scn_core::assist::{self, scene_chars, scene_options};
-use scn_core::check::{check, overflow};
-use scn_core::index::build_index;
-use scn_core::ir::{Edge, IrDiagnostic, IrMeta};
-use scn_core::{ChapterTitle, Project, Span, analyze, analyze_with_chapters};
+use scn_lang::assist::{self, scene_chars, scene_options};
+use scn_lang::check::{check, overflow};
+use scn_lang::index::build_index;
+use scn_lang::ir::{Edge, IrDiagnostic, IrMeta};
+use scn_lang::{ChapterTitle, Project, Span, analyze, analyze_with_chapters};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -129,19 +129,19 @@ pub(crate) fn analyze_summary(
 }
 
 /// 書き出しと通読の IR。`ai_drafts` が偽なら、AI下書きのシーンの台詞と地の文を省く（T3-9、D070）。
-pub(crate) fn export_ir(project: &Project, ai_drafts: bool) -> scn_core::Ir {
+pub(crate) fn export_ir(project: &Project, ai_drafts: bool) -> scn_lang::Ir {
     let ir = analyze(project);
     if ai_drafts {
         ir
     } else {
-        scn_core::ai::without_ai_drafts(&ir)
+        scn_ai::without_ai_drafts(&ir)
     }
 }
 
 /// 大きなスタックのスレッドで解析して、`f` に渡す。
 pub(crate) fn with_ir<T: Send>(
     project: &Project,
-    f: impl FnOnce(&scn_core::Ir) -> Result<T, String> + Send,
+    f: impl FnOnce(&scn_lang::Ir) -> Result<T, String> + Send,
 ) -> Result<T, String> {
     with_export_ir(project, true, f)
 }
@@ -150,7 +150,7 @@ pub(crate) fn with_ir<T: Send>(
 pub(crate) fn with_export_ir<T: Send>(
     project: &Project,
     ai_drafts: bool,
-    f: impl FnOnce(&scn_core::Ir) -> Result<T, String> + Send,
+    f: impl FnOnce(&scn_lang::Ir) -> Result<T, String> + Send,
 ) -> Result<T, String> {
     thread::scope(|scope| {
         thread::Builder::new()
@@ -166,7 +166,7 @@ pub(crate) fn with_export_ir<T: Send>(
 /// 大きなスタックのスレッドで解析して索引を作り、`f` に渡す（IRはこのスレッドの中で捨てる）。
 pub(crate) fn with_index<T: Send>(
     project: &Project,
-    f: impl FnOnce(&scn_core::Ir, &scn_core::index::Index) -> Result<T, String> + Send,
+    f: impl FnOnce(&scn_lang::Ir, &scn_lang::index::Index) -> Result<T, String> + Send,
 ) -> Result<T, String> {
     thread::scope(|scope| {
         thread::Builder::new()

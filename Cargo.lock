@@ -3987,12 +3987,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "scn-ai"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "keyring",
+ "reqwest",
+ "scn-ext",
+ "scn-lang",
+ "scn-workspace",
+ "serde",
+ "serde_json",
+ "similar 3.2.0",
+ "thiserror 2.0.21",
+ "toml 1.1.6+spec-1.1.0",
+ "ts-rs",
+ "url",
+ "yaml_serde",
+]
+
+[[package]]
 name = "scn-app"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "scn-ai",
  "scn-app-core",
- "scn-core",
+ "scn-ext",
+ "scn-lang",
+ "scn-workspace",
  "serde",
  "serde_json",
  "tauri",
@@ -4004,7 +4027,9 @@ dependencies = [
 name = "scn-app-core"
 version = "0.1.0"
 dependencies = [
- "scn-core",
+ "scn-ai",
+ "scn-lang",
+ "scn-workspace",
  "serde",
  "serde_json",
  "ts-rs",
@@ -4016,32 +4041,29 @@ version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "clap",
- "scn-core",
+ "scn-ai",
+ "scn-ext",
+ "scn-lang",
  "scn-lsp",
+ "scn-workspace",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "scn-core"
+name = "scn-ext"
 version = "0.1.0"
 dependencies = [
  "insta",
- "keyring",
  "minijinja",
  "proptest",
- "reqwest",
  "scn-lang",
  "scn-workspace",
  "serde",
  "serde_json",
- "similar 3.2.0",
  "thiserror 2.0.21",
- "toml 1.1.6+spec-1.1.0",
- "ts-rs",
  "unicode-ident",
- "url",
  "yaml_serde",
 ]
 

@@ -89,7 +89,10 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
     reasons.push("明示スコープ --scope all");
   } else if (opts.scope === "rust") {
     for (const c of [
-      "scn-core",
+      "scn-lang",
+      "scn-workspace",
+      "scn-ai",
+      "scn-ext",
       "scn-app-core",
       "scn-cli",
       "scn-lsp",
@@ -176,6 +179,11 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
         ],
       },
       {
+        label: "クレート推移依存検査（check-deps）",
+        cmd: process.execPath,
+        args: ["scripts/check-deps.mjs"],
+      },
+      {
         label: "Rust テスト（全ワークスペース）",
         cmd: "cargo",
         args: [
@@ -234,6 +242,11 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       label: `Rust clippy（${sortedRust.join(", ")}）`,
       cmd: "cargo",
       args: ["clippy", ...pkgArgs, "--all-targets", "--", "-D", "warnings"],
+    });
+    steps.push({
+      label: "クレート推移依存検査（check-deps）",
+      cmd: process.execPath,
+      args: ["scripts/check-deps.mjs"],
     });
     // バイナリ専用クレート（例：scn-cli）だけのときに `--lib` を渡すと Cargo がエラーになるため分岐する。
     const allBinaryOnly = sortedRust.every((c) => binaryOnlyCrates.has(c));

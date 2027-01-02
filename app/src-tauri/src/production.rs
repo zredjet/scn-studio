@@ -1,8 +1,8 @@
 //! 実制作支援（行コメント・多言語翻訳・収録ボイス解決）と AI 別ウィンドウ連携の Tauri コマンド（T5-15・T5-17、D101）。
 
-use scn_core::assist::completion_data;
-use scn_core::workspace::{CommentAdoptItem, TranslationAdoptItem};
-use scn_core::{comments, i18n, voice};
+use scn_lang::assist::completion_data;
+use scn_lang::{comments, i18n, voice};
+use scn_workspace::workspace::{CommentAdoptItem, TranslationAdoptItem};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};

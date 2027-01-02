@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::thread;
 
-use scn_core::ai;
-use scn_core::analyze;
-use scn_core::workspace::{FileChange, PriorLineProvenance};
+use scn_ai as ai;
+use scn_lang::analyze;
+use scn_workspace::workspace::{FileChange, PriorLineProvenance};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -371,7 +371,7 @@ pub(crate) fn replace_ai_draft(
 pub(crate) fn resolve_diagnostic_fix(
     code: String,
     file: String,
-    span: scn_core::Span,
+    span: scn_lang::Span,
     message: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
@@ -397,8 +397,8 @@ pub(crate) fn resolve_diagnostic_fix(
 #[tauri::command]
 pub(crate) fn apply_w406_quickfix(
     file: String,
-    span: scn_core::Span,
-    mode: scn_core::workspace::W406QuickfixMode,
+    span: scn_lang::Span,
+    mode: scn_workspace::workspace::W406QuickfixMode,
     expected_text: String,
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
@@ -436,8 +436,8 @@ pub(crate) fn apply_w406_quickfix(
 
 /// AI が書いた結果（T3-10）を、フロントの形にし、書いた章の前と後（取り消し用）と行出自を添える。
 fn plot_response_from(
-    project: &scn_core::Project,
-    written: &scn_core::workspace::PlotWritten,
+    project: &scn_lang::Project,
+    written: &scn_workspace::workspace::PlotWritten,
     changes: &[FileChange],
 ) -> Result<Response, String> {
     if let Some(reason) = &written.written.refused {
@@ -647,11 +647,11 @@ pub(crate) fn write_plot_draft(
                 .map_err(|e| e.to_string())?;
             let provenance_problem = workspace.take_field_provenance_problem();
             match &draft {
-                scn_core::workspace::PlotDraft::Written { file, .. } => {
+                scn_workspace::workspace::PlotDraft::Written { file, .. } => {
                     let f = file.clone();
                     Ok(EditOutcome::disk((draft, provenance_problem), vec![f]))
                 }
-                scn_core::workspace::PlotDraft::Proposed { .. } => {
+                scn_workspace::workspace::PlotDraft::Proposed { .. } => {
                     Ok(EditOutcome::unchanged((draft, provenance_problem)))
                 }
             }
@@ -691,11 +691,11 @@ pub(crate) fn adopt_plot_draft(
                 )
                 .map_err(|e| e.to_string())?;
             match &written {
-                scn_core::workspace::SynopsisWritten::Saved { file, .. } => {
+                scn_workspace::workspace::SynopsisWritten::Saved { file, .. } => {
                     let f = file.clone();
                     Ok(EditOutcome::disk(written, vec![f]))
                 }
-                scn_core::workspace::SynopsisWritten::Conflict { .. } => {
+                scn_workspace::workspace::SynopsisWritten::Conflict { .. } => {
                     Ok(EditOutcome::unchanged(written))
                 }
             }
@@ -829,7 +829,7 @@ pub(crate) fn set_scene_summary(
                         let ir = analyze(workspace.project());
                         let cache_text = if cache_adopted_summary == Some(true) {
                             Some(
-                                scn_core::ideas::summary_line(&summary)
+                                scn_lang::ideas::summary_line(&summary)
                                     .unwrap_or(summary.clone()),
                             )
                         } else {

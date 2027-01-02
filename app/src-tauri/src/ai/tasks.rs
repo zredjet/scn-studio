@@ -5,9 +5,9 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
-use scn_core::Project;
-use scn_core::ai::{self, SystemKeys};
-use scn_core::analyze;
+use scn_ai::{self as ai, SystemKeys};
+use scn_lang::Project;
+use scn_lang::analyze;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -187,7 +187,7 @@ pub(super) fn task_for(
 /// 解析済み `Ir` を共有してタスク定義と構造化依頼を解決する（`finding_fix_scene` 対応。T6-06、D103）。
 pub(super) fn task_for_with_ir(
     project: &Project,
-    ir: Option<&scn_core::Ir>,
+    ir: Option<&scn_lang::Ir>,
     task: &str,
     route: Option<&str>,
     scene: Option<&str>,
@@ -389,7 +389,7 @@ pub(super) fn task_for_with_ir(
 
 /// ワークスペース内の未保存／競合中章ファイル一覧をロック保持中に収集する（T6-11・T6-12、D105）。
 pub(super) fn collect_dirty_or_conflicted_chapters(
-    workspace: &scn_core::workspace::Workspace,
+    workspace: &scn_workspace::workspace::Workspace,
 ) -> Vec<String> {
     workspace
         .project()
@@ -456,7 +456,7 @@ struct ReadyPreparedTask {
 #[allow(clippy::too_many_arguments)]
 fn resolve_prepared_task(
     project: &Project,
-    ir: &scn_core::Ir,
+    ir: &scn_lang::Ir,
     sources: &ai::ContextSources,
     dirty_chapters: &[String],
     task: &str,

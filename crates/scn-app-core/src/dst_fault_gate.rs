@@ -17,8 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use scn_core::ai;
-use scn_core::workspace::{FileChange, SaveOutcome, Workspace};
+use scn_ai as ai;
+use scn_workspace::workspace::{FileChange, SaveOutcome, Workspace};
 
 use crate::{
     AI_WINDOW, AppCore, AutoLease, AutoTarget, BatchKind, BatchLease, BatchRunning, EditOutcome,
@@ -1103,7 +1103,7 @@ fn dst_fault_gate_catches_all_ten_historical_bugs() {
         let ir = w
             .core
             .read_session(Some(w.session_id), |ws, _| {
-                Ok(scn_core::analyze(ws.project()))
+                Ok(scn_lang::analyze(ws.project()))
             })
             .unwrap();
         assert_eq!(ir.scenes.len(), 1);

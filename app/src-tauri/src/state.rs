@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use notify::RecommendedWatcher;
-use scn_core::Project;
-use scn_core::workspace::Workspace;
+use scn_lang::Project;
+use scn_workspace::workspace::Workspace;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 

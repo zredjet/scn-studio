@@ -4,19 +4,19 @@ use std::collections::BTreeSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use scn_ai as ai;
 use scn_app_core::dto::{
     MarkSceneReviewedDto, PreparedStorySkeletons, ReviewSummary, SkeletonAdoptionPlan,
     StaticScenesReportDto, StorySkeletonsResult, SummaryChangeImpact,
 };
-use scn_core::ai;
-use scn_core::analyze;
-use scn_core::provenance::{now as provenance_now, read_provenance};
-use scn_core::review::{
+use scn_lang::analyze;
+use scn_lang::provenance::{now as provenance_now, read_provenance};
+use scn_lang::review::{
     DEFAULT_UNREAD_CHAR_LIMIT, DEFAULT_UNREAD_SCENE_LIMIT, REVIEW_FILE, append_review_records,
     collect_scene_review_records, compute_review_summary, detect_static_scenes, read_review_log,
     spot_check_scenes, summary_change_impact,
 };
-use scn_core::workspace::{FileChange, PlotDraft, PriorFieldProvenance};
+use scn_workspace::workspace::{FileChange, PlotDraft, PriorFieldProvenance};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -34,7 +34,7 @@ use crate::{
 };
 
 fn resolve_skeleton_connection(
-    project: &scn_core::project::Project,
+    project: &scn_lang::project::Project,
     machine: &ai::MachineSettings,
     connection: Option<&str>,
 ) -> Result<ai::Connection, String> {
@@ -118,7 +118,7 @@ pub(crate) fn mark_scene_reviewed(
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(
                 scope,
-                || -> Result<(String, String, Vec<scn_core::review::ReviewRecord>), String> {
+                || -> Result<(String, String, Vec<scn_lang::review::ReviewRecord>), String> {
                     let ir = analyze(&project);
                     let mut matching = ir.scenes.iter().filter(|s| s.id == scene_id);
                     let scene = matching

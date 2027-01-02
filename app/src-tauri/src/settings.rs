@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use scn_core::ai;
-use scn_core::assets;
-use scn_core::assist::completion_data;
-use scn_core::bible;
-use scn_core::concept::concept_data;
-use scn_core::ideas::{self, Promotion};
-use scn_core::typedef::TypeEdit;
-use scn_core::workspace::{
+use scn_ai as ai;
+use scn_lang::assets;
+use scn_lang::assist::completion_data;
+use scn_lang::bible;
+use scn_lang::concept::concept_data;
+use scn_lang::ideas::{self, Promotion};
+use scn_lang::typedef::TypeEdit;
+use scn_workspace::workspace::{
     AdoptEdit, AssetKey, CatalogEdit, EntryEdit, FieldAdoptItem, FileChange, PriorFieldProvenance,
     Promoted, Workspace,
 };
@@ -62,10 +62,10 @@ fn bible_data(workspace: &Workspace) -> Value {
 
 /// 企画書と設定DBのエントリの、今の出自が `ai`・`ai-edited` の項目（画面のマーク。T4-3）。記録を読めなければ空。
 pub(crate) fn ai_field_list(workspace: &Workspace) -> Vec<Value> {
-    let Ok(provenance) = scn_core::provenance::read_provenance(workspace.root()) else {
+    let Ok(provenance) = scn_lang::provenance::read_provenance(workspace.root()) else {
         return Vec::new();
     };
-    let (rows, _) = scn_core::provenance::provenance_field_rows(
+    let (rows, _) = scn_lang::provenance::provenance_field_rows(
         workspace.root(),
         workspace.project(),
         &provenance,
@@ -80,7 +80,7 @@ pub(crate) fn ai_field_list(workspace: &Workspace) -> Vec<Value> {
 pub(crate) struct SettingsWritePayload {
     edit: Value,
     bible: Value,
-    project: scn_core::Project,
+    project: scn_lang::Project,
     ai_fields: Vec<Value>,
     provenance_problem: Option<String>,
 }
@@ -388,7 +388,7 @@ pub(crate) fn restore_bible_files(
 #[tauri::command(async)]
 pub(crate) fn history_entry_diff(
     file: String,
-    source: scn_core::history::HistorySourceRef,
+    source: scn_workspace::history::HistorySourceRef,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let (root, project, current_text) = state.core.read_session(None, |workspace, _| {
@@ -398,8 +398,9 @@ pub(crate) fn history_entry_diff(
             .map_err(|e| e.to_string())?;
         Ok((root, workspace.project().clone(), current))
     })?;
-    let old_text = scn_core::history::read_history_source(&root, &file, &source)?;
-    let fields = scn_core::history::diff_entry_fields(&project, &file, &old_text, &current_text)?;
+    let old_text = scn_workspace::history::read_history_source(&root, &file, &source)?;
+    let fields =
+        scn_workspace::history::diff_entry_fields(&project, &file, &old_text, &current_text)?;
     json_response(&json!({
         "old_text": old_text,
         "current_text": current_text,
@@ -411,7 +412,7 @@ pub(crate) fn history_entry_diff(
 #[tauri::command]
 pub(crate) fn restore_entry_fields_from_history(
     file: String,
-    items: Vec<scn_core::history::FieldRestoreItem>,
+    items: Vec<scn_workspace::history::FieldRestoreItem>,
     seen: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
@@ -841,8 +842,8 @@ pub(crate) fn write_synopsis(
                 .write_synopsis(file.as_deref(), route.as_deref(), seen.as_deref(), &body)
                 .map_err(|e| e.to_string())?;
             let changed = match &written {
-                scn_core::workspace::SynopsisWritten::Saved { file, .. } => vec![file.clone()],
-                scn_core::workspace::SynopsisWritten::Conflict { .. } => Vec::new(),
+                scn_workspace::workspace::SynopsisWritten::Saved { file, .. } => vec![file.clone()],
+                scn_workspace::workspace::SynopsisWritten::Conflict { .. } => Vec::new(),
             };
             if changed.is_empty() {
                 Ok(EditOutcome::unchanged(written))
@@ -924,7 +925,7 @@ pub(crate) fn edit_type(
 pub(crate) fn create_type(
     type_id: String,
     name: String,
-    source: scn_core::typedef::TypeSource,
+    source: scn_lang::typedef::TypeSource,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let receipt = state.core.edit_session(
@@ -985,12 +986,12 @@ pub(crate) fn create_relationship(
 
 /// 設定DBの型のテンプレート集（「＋ 型」の元。T4-9）。作品に依らない。
 #[tauri::command]
-pub(crate) fn type_templates() -> Vec<scn_core::scaffold::TypeTemplateRow> {
-    scn_core::scaffold::type_template_rows()
+pub(crate) fn type_templates() -> Vec<scn_workspace::scaffold::TypeTemplateRow> {
+    scn_workspace::scaffold::type_template_rows()
 }
 
 /// 変数の画面の内容：`variables.yaml` の内容（無ければ null）と、変数の一覧（読み書きの位置を含む）。
-fn variables_data_from(project: &scn_core::Project, text: Option<String>) -> Result<Value, String> {
+fn variables_data_from(project: &scn_lang::Project, text: Option<String>) -> Result<Value, String> {
     let rows = with_index(project, |_, index| {
         to_json(&bible::variable_rows(project, index), "変数の一覧")
     })?;
@@ -1042,7 +1043,7 @@ pub(crate) fn write_variables(
 
 /// 変数の宣言を書いた後に返すもの（`write_variables` と同じ形）。
 fn finish_variables_write(
-    project: &scn_core::Project,
+    project: &scn_lang::Project,
     var_text: Option<String>,
     edit: Value,
 ) -> Result<Response, String> {
@@ -1060,7 +1061,7 @@ fn finish_variables_write(
 
 /// 環境設定の「この作品」のページに出す `project.toml` の値（T4-25、N6）。読んだ設定（無いキーは既定の値か null）と、
 /// `project.toml` の診断の文。
-fn project_settings_data(project: &scn_core::Project) -> Value {
+fn project_settings_data(project: &scn_lang::Project) -> Value {
     let s = &project.settings;
     json!({
         "title": s.title,
@@ -1097,7 +1098,7 @@ pub(crate) fn project_settings(state: State<'_, AppState>) -> Result<Response, S
 /// 括弧・エディタの設定・補完の材料・解析の結果を返す（外部で変わったときの通知と同じもの）。
 #[tauri::command]
 pub(crate) fn set_project_settings(
-    edits: Vec<scn_core::projectedit::SettingEdit>,
+    edits: Vec<scn_workspace::projectedit::SettingEdit>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     // 台詞の括弧が変わると、どの章も読み方が変わるので、自律の実行中は書かない。
@@ -1210,7 +1211,7 @@ pub(crate) fn add_variable(
 // ---- 素材カタログ（T2-3、D054） ----
 
 /// 素材の一覧（保存していない本文も含めて数える）。
-fn asset_list_of(project: &scn_core::Project, root: &Path) -> Result<Value, String> {
+fn asset_list_of(project: &scn_lang::Project, root: &Path) -> Result<Value, String> {
     with_index(project, |_, index| {
         to_json(&assets::asset_list(project, root, index), "素材の一覧")
     })
@@ -1218,7 +1219,7 @@ fn asset_list_of(project: &scn_core::Project, root: &Path) -> Result<Value, Stri
 
 /// カタログを書いた後に返すもの：書いた結果、素材の一覧、補完の材料、表示に必要なデータ、検証の段階1の診断。
 fn finish_catalog_write(
-    project: &scn_core::Project,
+    project: &scn_lang::Project,
     root: &Path,
     edit: Value,
 ) -> Result<Response, String> {

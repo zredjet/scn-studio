@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "変更パスから最小の検査集合を選ぶための機械可読ルーティング表（T8-01 / D107）。判定不能なパスやルート設定は自動で全量検査へフォールバックする。",
+  "description": "変更パスから最小の検査集合を選ぶための機械可読ルーティング表（T8-01・T8-15 / D107）。判定不能なパスやルート設定は自動で全量検査へフォールバックする。",
   "binary_only_crates": ["scn-cli"],
   "full_fallback_patterns": [
     "Cargo.toml",
@@ -22,18 +22,18 @@
   "rules": [
     {
       "id": "scn-format-spec",
-      "reason": "仕様書は scaffold.rs が埋め込み、app/test/checkscreen.test.ts も診断表を直接検証する",
+      "reason": "仕様書は scn-workspace の scaffold.rs が埋め込み、app/test/checkscreen.test.ts も診断表を直接検証する",
       "match": ["docs/spec/scn-format-v0.md"],
-      "rust_crates": ["scn-lang", "scn-workspace", "scn-core", "scn-cli"],
+      "rust_crates": ["scn-lang", "scn-workspace", "scn-cli"],
       "frontend_pkgs": ["app"],
       "need_grammar": false,
       "run_biome": false
     },
     {
       "id": "scn-docs-embedded",
-      "reason": "project-files.md と docs/guide/scn.md は scaffold.rs / scn-cli が include_str! で埋め込み検証する",
+      "reason": "project-files.md と docs/guide/scn.md は scn-workspace（scaffold.rs）と scn-cli が include_str! で埋め込み検証する",
       "match": ["docs/spec/project-files.md", "docs/guide/scn.md"],
-      "rust_crates": ["scn-lang", "scn-workspace", "scn-core", "scn-cli"],
+      "rust_crates": ["scn-workspace", "scn-cli"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false
@@ -64,7 +64,9 @@
       ],
       "rust_crates": [
         "scn-lang",
-        "scn-core",
+        "scn-workspace",
+        "scn-ai",
+        "scn-ext",
         "scn-app-core",
         "scn-cli",
         "scn-lsp",
@@ -76,11 +78,13 @@
     },
     {
       "id": "lang-fixtures",
-      "reason": "scn-lang の fixture は scn-lang・scn-core・scn-cli・scn-app（overflow テスト）が直接参照する",
+      "reason": "scn-lang の fixture は scn-lang・scn-workspace・scn-ai・scn-ext・scn-cli・scn-app（overflow テスト）が直接参照する",
       "match": ["crates/scn-lang/tests/fixtures/**"],
       "rust_crates": [
         "scn-lang",
-        "scn-core",
+        "scn-workspace",
+        "scn-ai",
+        "scn-ext",
         "scn-app-core",
         "scn-cli",
         "scn-app"
@@ -96,7 +100,8 @@
       "rust_crates": [
         "scn-lang",
         "scn-workspace",
-        "scn-core",
+        "scn-ai",
+        "scn-ext",
         "scn-app-core",
         "scn-cli",
         "scn-lsp",
@@ -112,7 +117,8 @@
       "match": ["crates/scn-workspace/**"],
       "rust_crates": [
         "scn-workspace",
-        "scn-core",
+        "scn-ai",
+        "scn-ext",
         "scn-app-core",
         "scn-cli",
         "scn-app"
@@ -122,10 +128,19 @@
       "run_biome": false
     },
     {
-      "id": "core-rust",
-      "reason": "scn-core 変更時は依存する Rust クレートを検証する（scn-lsp は非依存）",
-      "match": ["crates/scn-core/**"],
-      "rust_crates": ["scn-core", "scn-app-core", "scn-cli", "scn-app"],
+      "id": "ai-rust",
+      "reason": "scn-ai 変更時は依存する Rust クレートのみを検証する（scn-lang・scn-lsp・scn-workspace・scn-ext は非依存）",
+      "match": ["crates/scn-ai/**"],
+      "rust_crates": ["scn-ai", "scn-app-core", "scn-cli", "scn-app"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "ext-rust",
+      "reason": "scn-ext 変更時は依存する Rust クレート（dev-dep の scn-ai 含む）を検証する（scn-lang・scn-lsp・scn-workspace・scn-app-core は非依存）",
+      "match": ["crates/scn-ext/**"],
+      "rust_crates": ["scn-ext", "scn-ai", "scn-cli", "scn-app"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false

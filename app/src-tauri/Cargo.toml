@@ -18,8 +18,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 notify = "8.2.0"
+scn-ai = { path = "../../crates/scn-ai" }
 scn-app-core = { path = "../../crates/scn-app-core" }
-scn-core = { path = "../../crates/scn-core" }
+scn-ext = { path = "../../crates/scn-ext" }
+scn-lang = { path = "../../crates/scn-lang" }
+scn-workspace = { path = "../../crates/scn-workspace" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 tauri = { version = "2", features = ["protocol-asset"] }

@@ -100,7 +100,7 @@ impl ExecutionGate {
         path: Option<&str>,
     ) -> Result<(), String> {
         if path.is_some_and(|p| {
-            scn_core::ideas::is_idea_path(p) || !scn_core::provenance::is_field_file(p)
+            scn_lang::ideas::is_idea_path(p) || !scn_lang::provenance::is_field_file(p)
         }) {
             return Ok(());
         }

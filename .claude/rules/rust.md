@@ -7,9 +7,9 @@ paths:
 
 # Rustの規約
 
-## scn-core の構成
+## 4 クレート分割構成（T8-13〜T8-15 / D107）
 
-解析は段階に分け、各段階の出力を独立にテストできるようにする。
+コアは依存方向を単方向 DAG（`scn-lang` → `scn-workspace` → 並列 `scn-ai` / `scn-ext` → `scn-app-core` / `scn-cli` / `scn-app`、`scn-lsp` は `scn-lang` のみ依存）で分割し、`node scripts/check-deps.mjs` が推移依存の境界違反を自動検出する。解析は段階に分け、各段階の出力を独立にテストできるようにする。
 
 | モジュール | 役割 |
 | --- | --- |
@@ -65,13 +65,13 @@ paths:
 
 ## エラーと診断
 
-- `scn-core` のライブラリコードでは `unwrap`、`expect`、`panic!`、添字アクセスによるパニックを使わない。テストコードでは使ってよい。
+- `scn-lang`・`scn-workspace`・`scn-ai`・`scn-ext`・`scn-app-core` のライブラリコードでは `unwrap`、`expect`、`panic!`、添字アクセスによるパニックを使わない。テストコードでは使ってよい。
 - 回復できる問題は診断として集め、解析は続ける。回復できない入出力エラーだけを `Result` のエラーで返す（`thiserror` で型を定義する）。
-- 新しい診断を追加するときは、仕様書の診断表にコードを足し、そのコードを出すfixtureを `crates/scn-core/tests/fixtures/` に置く。
+- 新しい診断を追加するときは、仕様書の診断表にコードを足し、そのコードを出すfixtureを `crates/scn-lang/tests/fixtures/` に置く。
 
 ## テスト
 
-- スナップショットテストに `insta` を使う。入力は `samples/houkago/` と `crates/scn-core/tests/fixtures/*.scn`、出力はAST・IR・診断のJSONまたはデバッグ表示。
+- スナップショットテストに `insta` を使う。入力は `samples/houkago/` と `crates/scn-lang/tests/fixtures/*.scn`、出力はAST・IR・診断のJSONまたはデバッグ表示。
 - スナップショットの更新は内容を読んで確認してから受け入れる。差分の理由を説明できない更新は受け入れない。
 - 任意の入力でパニックしないことを、`proptest` などで確認する（ランダムな行の組み合わせ、途中で切れた入力）。
 
@@ -87,10 +87,10 @@ paths:
 
 ## Tauri側（app/src-tauri）
 
-- コマンドは薄く保ち、処理は `scn-core` に置く。コマンドの入出力は、IRや診断の型をそのまま直列化する。
+- コマンドは薄く保ち、状態管理と処理は `scn-app-core` と 4 コアクレート（`scn-lang`・`scn-workspace`・`scn-ai`・`scn-ext`）に置く。コマンドの入出力は、IRや診断・`ts-rs` 契約 DTO をそのまま直列化する。
 - ファイルの読み書きはコア側のコマンドだけで行い、フロントには任意のパスを読ませない。
 - AI のキーはフロントに返さない（`ai_connections` はあるかどうかだけ）。キーとクラウドの許可は、今の作品フォルダの接続先のエンドポイントにだけ書く（T3-5）。
-- 自律の実行中（`AppState.auto`。T3-9）は、本文を書き換えるコマンドの初めで `refuse_during_auto` を呼んで拒否する（ブランチならどの章も、直接なら書く章だけ）。本文を書き換えるコマンドを足したら、ここにも足す。企画と設定の段階を選んだ自律の間（T4-6）は、企画書と設定DBのエントリを書き換えるコマンドの初めで `refuse_settings_during_auto` を呼んで拒否する（アイデアメモのパスは拒否しない）。
-- 言語サーバー（`crates/scn-lsp`。T3-15）も Tauri と同じく薄く保つ：LSP の形との受け渡しと、位置の変換（`position`。UTF-8 のバイト位置と LSP の UTF-16 の位置の変換はここだけ）。処理は `scn-core` に置く。
+- 自律の実行中（`scn-app-core` の `AutoState`。T3-9・T8-04）は、本文を書き換えるコマンドの初めで `refuse_during_auto` を呼んで拒否する（ブランチならどの章も、直接なら書く章だけ）。本文を書き換えるコマンドを足したら、ここにも足す。企画と設定の段階を選んだ自律の間（T4-6）は、企画書と設定DBのエントリを書き換えるコマンドの初めで `refuse_settings_during_auto` を呼んで拒否する（アイデアメモのパスは拒否しない）。
+- 言語サーバー（`crates/scn-lsp`。T3-15・T8-13）も Tauri と同じく薄く保つ：LSP の形との受け渡しと、位置の変換（`position`。UTF-8 のバイト位置と LSP の UTF-16 の位置の変換はここだけ）。処理は `scn-lang` のみに依存する。
 - OS のファイルの画面で開く（素材の画面の `asset_location`。T3-1、R191）のは、作品フォルダの `assets/` の中だけ（場所の決め方と範囲外の判断はコアの `assets::asset_location`）。開くのは OS のコマンド（macOS は `open`、Windows は `explorer`）で、プラグインを足さない。素材のフォルダそのもの以外は選んだ状態で見せる（macOS で `.app` のようなバンドルを起動しない）。
 - 作品フォルダのコマンド（書き出しのプラグインの `command`、`export/book.yaml` の `pdf_command`。T3-14）は、`command_approved` でこの端末で確認したかを見て、確認していなければ実行せずに `needs_approval` を返す（画面が人に確認して `approve` で呼び直す）。確認した記録はアプリの設定のフォルダの `export-commands.json` だけに書く。実行は `spawn_blocking` で、ワークスペースのロックを持ったまま待たない。

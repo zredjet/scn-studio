@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use scn_core::plugin::{self, PluginKind};
-use scn_core::preview;
-use scn_core::renpy;
-use scn_core::route;
-use scn_core::script;
-use scn_core::{Project, analyze};
+use scn_ext::plugin::{self, PluginKind};
+use scn_ext::renpy;
+use scn_ext::script;
+use scn_lang::preview;
+use scn_lang::route;
+use scn_lang::{Project, analyze};
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -81,16 +81,16 @@ pub(crate) fn ai_lines(state: State<'_, AppState>) -> Result<Response, String> {
         Ok((workspace.project().clone(), workspace.root().to_owned()))
     })?;
     let payload = with_ir(&project, |ir| {
-        let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
-        let (rows, counts) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
+        let provenance = scn_lang::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
+        let (rows, counts) = scn_lang::provenance::provenance_rows(&project, ir, &provenance);
         let lines: BTreeMap<&str, &str> = rows
             .iter()
             .map(|r| (r.id.as_str(), r.origin.as_str()))
             .collect();
         let (field_rows, field_counts) =
-            scn_core::provenance::provenance_field_rows(&root, &project, &provenance);
+            scn_lang::provenance::provenance_field_rows(&root, &project, &provenance);
         let (prod_rows, production_counts) =
-            scn_core::provenance::provenance_production_rows(&root, &provenance);
+            scn_lang::provenance::provenance_production_rows(&root, &provenance);
         let fields: Vec<Value> = field_rows
             .iter()
             .chain(prod_rows.iter())
@@ -116,15 +116,15 @@ pub(crate) fn export_provenance(state: State<'_, AppState>) -> Result<Response, 
         Ok((workspace.project().clone(), workspace.root().to_owned()))
     })?;
     let payload = with_ir(&project, |ir| {
-        let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
-        let (mut rows, _) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
+        let provenance = scn_lang::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
+        let (mut rows, _) = scn_lang::provenance::provenance_rows(&project, ir, &provenance);
         let (field_rows, _) =
-            scn_core::provenance::provenance_field_rows(&root, &project, &provenance);
-        let (prod_rows, _) = scn_core::provenance::provenance_production_rows(&root, &provenance);
+            scn_lang::provenance::provenance_field_rows(&root, &project, &provenance);
+        let (prod_rows, _) = scn_lang::provenance::provenance_production_rows(&root, &provenance);
         rows.extend(field_rows);
         rows.extend(prod_rows);
         let path =
-            scn_core::provenance::write_provenance_csv(&root, &rows).map_err(|e| e.to_string())?;
+            scn_lang::provenance::write_provenance_csv(&root, &rows).map_err(|e| e.to_string())?;
         Ok(json!({
             "path": path.display().to_string(),
             "rows": rows.len(),
@@ -148,7 +148,7 @@ pub(crate) fn playthrough(state: State<'_, AppState>) -> Result<Response, String
             .name("playthrough".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
-                scn_core::playthrough::stage2(&project, &analyze(&project))
+                scn_lang::playthrough::stage2(&project, &analyze(&project))
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
             .join()
@@ -176,7 +176,7 @@ pub(crate) async fn script_sheet(
         let problem = with_retakes(&root, &mut sheet);
         script::attach_voices(&root, &mut sheet);
         let comments_problem = if with_comments {
-            let comments = scn_core::comments::read_comments(&root);
+            let comments = scn_lang::comments::read_comments(&root);
             script::apply_comments(&mut sheet, &comments.comments);
             comments.problem
         } else {
@@ -228,7 +228,7 @@ pub(crate) async fn export_script(
             ));
         }
         if filter.with_comments {
-            let comments = scn_core::comments::read_comments(&root);
+            let comments = scn_lang::comments::read_comments(&root);
             if let Some(problem) = comments.problem {
                 return Err(format!("行コメントを読めません：{problem}"));
             }
@@ -441,7 +441,7 @@ pub(crate) async fn export_text(
         let lang = lang.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
         let translations = match lang.as_deref() {
             Some(lang_code) => Some(
-                scn_core::i18n::read_existing_translations(&root, lang_code)
+                scn_lang::i18n::read_existing_translations(&root, lang_code)
                     .map_err(|e| e.to_string())?,
             ),
             None => None,
@@ -449,7 +449,7 @@ pub(crate) async fn export_text(
         let (label, text, message) = with_export_ir(&project, ai_drafts, |ir| {
             let reading = route::read(&project, ir, &target, &route::Variables::new());
             let label = route::target_label(ir, &target);
-            let text = scn_core::plaintext::plain_text_with_translations(
+            let text = scn_ext::plaintext::plain_text_with_translations(
                 &project,
                 &reading,
                 &label,
@@ -465,7 +465,7 @@ pub(crate) async fn export_text(
             Some(l) => format!("{label}_{l}"),
             None => label,
         };
-        scn_core::plaintext::write_plain_text(&root, &file_label, &text).map_err(|e| e.to_string())
+        scn_ext::plaintext::write_plain_text(&root, &file_label, &text).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("テキストを書き出せません：{e}"))??;
@@ -479,7 +479,7 @@ pub(crate) fn book_settings(state: State<'_, AppState>) -> Result<Response, Stri
     let root = state
         .core
         .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
-    let (profile, _) = scn_core::book::read_profile(&root);
+    let (profile, _) = scn_ext::book::read_profile(&root);
     json_response(&json!({
         "vertical": profile.vertical,
         "notes": profile.notes,
@@ -507,7 +507,7 @@ pub(crate) async fn export_book(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    use scn_core::book;
+    use scn_ext::book;
     let (project, root) = state.core.read_session(None, |ws, _| {
         Ok((ws.project().clone(), ws.root().to_owned()))
     })?;
@@ -534,7 +534,7 @@ pub(crate) async fn export_book(
         profile.vertical = false;
     }
     profile.notes = notes;
-    let modified = scn_core::provenance::now();
+    let modified = scn_lang::provenance::now();
     let (label, bytes, message) = with_export_ir(&project, ai_drafts.unwrap_or(true), |ir| {
         let reading = route::read(&project, ir, &target, &route::Variables::new());
         let label = route::target_label(ir, &target);
@@ -785,13 +785,13 @@ pub(crate) fn export_tyrano(
     let (project, root) = state.core.read_session(None, |ws, _| {
         Ok((ws.project().clone(), ws.root().to_owned()))
     })?;
-    let (profile, problems) = scn_core::tyrano::read_profile(&root);
+    let (profile, problems) = scn_ext::tyrano::read_profile(&root);
     let export = thread::scope(|scope| {
         thread::Builder::new()
             .name("tyrano".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
-                scn_core::tyrano::export_tyrano(
+                scn_ext::tyrano::export_tyrano(
                     &project,
                     &root,
                     &export_ir(&project, ai_drafts.unwrap_or(true)),
@@ -802,8 +802,8 @@ pub(crate) fn export_tyrano(
             .join()
             .map_err(|_| "解析が途中で止まりました".to_owned())
     })?;
-    let path = scn_core::tyrano::write_tyrano(&root, &profile, &export, None)
-        .map_err(|e| e.to_string())?;
+    let path =
+        scn_ext::tyrano::write_tyrano(&root, &profile, &export, None).map_err(|e| e.to_string())?;
     json_response(&json!({
         "path": path.display().to_string(),
         "files": export.files.len(),
@@ -822,13 +822,13 @@ pub(crate) fn export_utage(
     let (project, root) = state.core.read_session(None, |ws, _| {
         Ok((ws.project().clone(), ws.root().to_owned()))
     })?;
-    let (profile, problems) = scn_core::utage::read_profile(&root);
+    let (profile, problems) = scn_ext::utage::read_profile(&root);
     let export = thread::scope(|scope| {
         thread::Builder::new()
             .name("utage".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
-                scn_core::utage::export_utage(
+                scn_ext::utage::export_utage(
                     &project,
                     &root,
                     &export_ir(&project, ai_drafts.unwrap_or(true)),
@@ -840,7 +840,7 @@ pub(crate) fn export_utage(
             .map_err(|_| "解析が途中で止まりました".to_owned())
     })?;
     let path =
-        scn_core::utage::write_utage(&root, &profile, &export, None).map_err(|e| e.to_string())?;
+        scn_ext::utage::write_utage(&root, &profile, &export, None).map_err(|e| e.to_string())?;
     json_response(&json!({
         "path": path.display().to_string(),
         "files": export.files.len(),

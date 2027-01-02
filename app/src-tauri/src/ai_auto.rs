@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use scn_core::Project;
-use scn_core::ai;
-use scn_core::assist::completion_data;
+use scn_ai as ai;
+use scn_lang::Project;
+use scn_lang::assist::completion_data;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -203,7 +203,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
         draft: &ai::ConceptDraft,
         task: &str,
         model: &str,
-    ) -> Result<scn_core::workspace::FieldsWritten, String> {
+    ) -> Result<scn_workspace::workspace::FieldsWritten, String> {
         if self.cancelled() {
             return Err("取り消したので書き込みませんでした".to_owned());
         }
@@ -234,7 +234,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
         draft: &ai::EntriesDraft,
         task: &str,
         model: &str,
-    ) -> Result<scn_core::workspace::EntriesWritten, String> {
+    ) -> Result<scn_workspace::workspace::EntriesWritten, String> {
         if self.cancelled() {
             return Err("取り消したので書き込みませんでした".to_owned());
         }
@@ -263,7 +263,7 @@ impl ai::AutoHost for AppAutoHost<'_> {
     fn preview_concept(
         &mut self,
         draft: &ai::ConceptDraft,
-    ) -> Result<scn_core::workspace::FieldsWritten, String> {
+    ) -> Result<scn_workspace::workspace::FieldsWritten, String> {
         self.state
             .core
             .read_under_auto_lease(&self.lease, |workspace, _| {
@@ -276,7 +276,13 @@ impl ai::AutoHost for AppAutoHost<'_> {
     fn preview_entries(
         &mut self,
         draft: &ai::EntriesDraft,
-    ) -> Result<(scn_core::workspace::EntriesWritten, Vec<ai::EntryDraft>), String> {
+    ) -> Result<
+        (
+            scn_workspace::workspace::EntriesWritten,
+            Vec<ai::EntryDraft>,
+        ),
+        String,
+    > {
         self.state
             .core
             .read_under_auto_lease(&self.lease, |workspace, _| {
@@ -444,20 +450,20 @@ pub(crate) async fn ai_auto(
         .map_err(|e| format!("自律の接続先を確認できません：{e}"))??;
     let mut branch_info: Option<(String, String)> = None;
     if branch {
-        if !scn_core::gitops::is_repo(&root) {
+        if !scn_workspace::gitops::is_repo(&root) {
             return Err(
                 "作品フォルダが Git の作業ツリーではありません。ブランチを使わずに実行します（「ブランチで実行」を外す）"
                     .to_owned(),
             );
         }
-        let dirty = scn_core::gitops::uncommitted(&root)?;
+        let dirty = scn_workspace::gitops::uncommitted(&root)?;
         if !dirty.is_empty() {
             return Err(format!(
                 "コミットしていない変更があります（{}件）。コミットしてから、ブランチで実行します",
                 dirty.len()
             ));
         }
-        let base = scn_core::gitops::current_branch(&root)?;
+        let base = scn_workspace::gitops::current_branch(&root)?;
         if base == "HEAD" {
             return Err(
                 "Git がブランチの上にありません（detached HEAD）。ブランチに切り替えてから実行します"
@@ -468,11 +474,11 @@ pub(crate) async fn ai_auto(
             .branch
             .clone()
             .unwrap_or_else(|| "ai/{task}-{date}".to_owned());
-        let name = scn_core::gitops::branch_name(
+        let name = scn_workspace::gitops::branch_name(
             &root,
             &template,
             &definition.id,
-            &scn_core::gitops::date_stamp(),
+            &scn_workspace::gitops::date_stamp(),
         );
         branch_info = Some((base, name));
     }
@@ -494,7 +500,7 @@ pub(crate) async fn ai_auto(
         return Err("取り消しました".to_owned());
     }
     if let Some((_, name)) = &branch_info {
-        scn_core::gitops::start_branch(&root, name)?;
+        scn_workspace::gitops::start_branch(&root, name)?;
     }
     let host_app = app.clone();
     let task_id = definition.id.clone();
@@ -614,7 +620,7 @@ fn finish_branch(
     written: &BTreeSet<String>,
 ) -> Value {
     let paths: Vec<String> = written.iter().cloned().collect();
-    let committed = scn_core::gitops::commit_paths(
+    let committed = scn_workspace::gitops::commit_paths(
         root,
         &paths,
         &format!("ai: {} の下書き（{}）", outcome.task, outcome.file),
@@ -626,11 +632,11 @@ fn finish_branch(
                 "コミットできなかったので、ブランチ {name} にとどまりました（{e}）"
             )),
         ),
-        Ok(done) => match scn_core::gitops::switch(root, base) {
+        Ok(done) => match scn_workspace::gitops::switch(root, base) {
             Err(e) => (true, Some(format!("{base} に戻れませんでした（{e}）"))),
             Ok(()) if !done => (
                 false,
-                scn_core::gitops::delete_branch(root, name)
+                scn_workspace::gitops::delete_branch(root, name)
                     .err()
                     .map(|e| format!("空のブランチ {name} を消せませんでした（{e}）")),
             ),
@@ -652,13 +658,13 @@ pub(crate) fn ai_branches(state: State<'_, AppState>) -> Result<Response, String
     let root = state
         .core
         .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
-    if !scn_core::gitops::is_repo(&root) {
+    if !scn_workspace::gitops::is_repo(&root) {
         return json_response(&json!({ "repo": false, "current": null, "branches": [] }));
     }
     json_response(&json!({
         "repo": true,
-        "current": scn_core::gitops::current_branch(&root).ok(),
-        "branches": scn_core::gitops::ai_branches(&root)?,
+        "current": scn_workspace::gitops::current_branch(&root).ok(),
+        "branches": scn_workspace::gitops::ai_branches(&root)?,
     }))
 }
 
@@ -668,8 +674,8 @@ pub(crate) fn ai_branch_diff(name: String, state: State<'_, AppState>) -> Result
     let root = state
         .core
         .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
-    let base = scn_core::gitops::current_branch(&root)?;
-    let (stat, patch) = scn_core::gitops::diff(&root, &base, &name)?;
+    let base = scn_workspace::gitops::current_branch(&root)?;
+    let (stat, patch) = scn_workspace::gitops::diff(&root, &base, &name)?;
     json_response(&json!({ "base": base, "stat": stat, "patch": patch }))
 }
 
@@ -692,7 +698,7 @@ pub(crate) fn ai_branch_merge(
         }
         Ok(workspace.root().to_owned())
     })?;
-    scn_core::gitops::merge(&root, &name)
+    scn_workspace::gitops::merge(&root, &name)
 }
 
 /// AI のブランチを取り込まずに捨てる。
@@ -706,5 +712,5 @@ pub(crate) fn ai_branch_delete(
         state.core.refuse_during_auto(workspace.root(), None)?;
         Ok(workspace.root().to_owned())
     })?;
-    scn_core::gitops::delete_branch(&root, &name)
+    scn_workspace::gitops::delete_branch(&root, &name)
 }

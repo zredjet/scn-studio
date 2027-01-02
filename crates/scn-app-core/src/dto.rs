@@ -7,12 +7,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use scn_core::ai::{
+pub use scn_ai::{
     PreparedStorySkeletons, SkeletonAdoptionPlan, SkeletonRoutePlan, SkeletonScene,
     SkeletonScenePlan, StorySkeletonOption, StorySkeletonsRequest, StorySkeletonsResult, Usage,
 };
-pub use scn_core::diag::Span;
-pub use scn_core::review::{
+pub use scn_lang::diag::Span;
+pub use scn_lang::review::{
     ImpactSceneEntry, ReviewSummary, SceneReviewKind, SceneReviewStatus, SpotCheckCandidate,
     StaticSceneFinding, SummaryChangeImpact, UnreadGateStatus,
 };

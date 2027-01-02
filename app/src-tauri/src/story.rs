@@ -10,24 +10,24 @@ use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use scn_app_core::dto::WorkspaceChangedEventDto;
-use scn_core::assist::completion_data;
-use scn_core::complete::{self, CompleteOptions, utf8_to_utf16};
-use scn_core::flowedit::{FlowEdge, StubMeta, StubPlace};
-use scn_core::graph::{Level, build_graph};
-use scn_core::index::build_index;
-use scn_core::layout::{Point, read_layout as read_layout_file};
-use scn_core::merge::{Choice, merge_text};
-use scn_core::navigate;
-use scn_core::overview::build_overview;
-use scn_core::preview;
-use scn_core::relations::build_relation_graph;
-use scn_core::rename::{self, RenameTarget};
-use scn_core::route;
-use scn_core::scaffold::create_project as scaffold_project;
-use scn_core::workspace::{
+use scn_lang::assist::completion_data;
+use scn_lang::complete::{self, CompleteOptions, utf8_to_utf16};
+use scn_lang::flowedit::{FlowEdge, StubMeta, StubPlace};
+use scn_lang::graph::{Level, build_graph};
+use scn_lang::index::build_index;
+use scn_lang::layout::{Point, read_layout as read_layout_file};
+use scn_lang::navigate;
+use scn_lang::overview::build_overview;
+use scn_lang::preview;
+use scn_lang::relations::build_relation_graph;
+use scn_lang::rename::{self, RenameTarget};
+use scn_lang::route;
+use scn_lang::{analyze, analyze_with_chapters};
+use scn_workspace::merge::{Choice, merge_text};
+use scn_workspace::scaffold::create_project as scaffold_project;
+use scn_workspace::workspace::{
     FileChange, PriorFieldProvenance, PriorLineProvenance, SaveOutcome, Workspace,
 };
-use scn_core::{analyze, analyze_with_chapters};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -487,8 +487,8 @@ pub(crate) fn add_chapter(name: String, state: State<'_, AppState>) -> Result<Re
 
 /// 書き足した章と、表示に必要なデータと、検証の段階1の診断。
 fn story_written_from(
-    project: &scn_core::Project,
-    written: &scn_core::workspace::StoryWritten,
+    project: &scn_lang::Project,
+    written: &scn_workspace::workspace::StoryWritten,
 ) -> Result<Response, String> {
     let Analyzed {
         summary, checks, ..
@@ -544,8 +544,8 @@ pub(crate) fn add_stub(
 
 /// 書き足した章と、取り消しに使う前と後（プロット表示。T4-35）。
 fn story_changed_from(
-    project: &scn_core::Project,
-    written: &scn_core::workspace::StoryWritten,
+    project: &scn_lang::Project,
+    written: &scn_workspace::workspace::StoryWritten,
     before: Option<String>,
 ) -> Result<Response, String> {
     let Analyzed {
@@ -567,10 +567,10 @@ fn story_changed_from(
 
 /// プロット表示で動かした・消した・戻した章と、表示に必要なデータ（T4-35）。
 fn plot_edited_from(
-    project: &scn_core::Project,
-    written: &[scn_core::workspace::StoryWritten],
+    project: &scn_lang::Project,
+    written: &[scn_workspace::workspace::StoryWritten],
     changes: &[FileChange],
-    layout_removed: Option<scn_core::layout::Point>,
+    layout_removed: Option<scn_lang::layout::Point>,
     memo: Option<&str>,
 ) -> Result<Response, String> {
     let Analyzed {
@@ -797,7 +797,7 @@ pub(crate) fn edit_scene_card(
 #[tauri::command]
 pub(crate) fn story_search_ranges(state: State<'_, AppState>) -> Result<Response, String> {
     let ranges = state.core.read_session(None, |workspace, _| {
-        Ok(scn_core::search::story_search_ranges(workspace.project()))
+        Ok(scn_lang::search::story_search_ranges(workspace.project()))
     })?;
     json_response(&to_json(&ranges, "検索の範囲")?)
 }
@@ -876,7 +876,7 @@ pub(crate) fn symbol_at(
     json_response(&to_json(&sym, "名前")?)
 }
 
-/// エディタの現在行に対する補完候補（`scn-core::complete::complete_line` へ一本化。T5-02、X11）。
+/// エディタの現在行に対する補完候補（`scn_lang::complete::complete_line` へ一本化。T5-02、X11）。
 /// 現在行のカーソル前後文字列だけを受け取り、UTF-16 単位の置換開始位置・カーソル位置へ変換して返す。
 #[tauri::command]
 pub(crate) fn editor_complete(
@@ -921,7 +921,7 @@ pub(crate) fn editor_complete(
     json_response(&json!(payload))
 }
 
-/// エディタの定義へ移動（F12・Mod-クリック、`scn-core::navigate` へ一本化。T5-02、X11）。
+/// エディタの定義へ移動（F12・Mod-クリック、`scn_lang::navigate` へ一本化。T5-02、X11）。
 /// 未保存の編集を含む現在章のテキストと UTF-8 バイト位置（`PositionMap.utf16ToByte` で変換済み）を受け取り、型付き定義先を返す。
 #[tauri::command]
 pub(crate) fn editor_definition(
@@ -1104,7 +1104,7 @@ pub(crate) fn file_history(
     let root = state
         .core
         .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
-    let history = scn_core::history::list_file_history(&root, &path, limit.unwrap_or(40))?;
+    let history = scn_workspace::history::list_file_history(&root, &path, limit.unwrap_or(40))?;
     json_response(&to_json(&history, "ファイル履歴")?)
 }
 
@@ -1119,9 +1119,9 @@ pub(crate) fn history_story_diff(
     let root = state
         .core
         .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
-    let source = scn_core::history::HistorySourceRef::Git { hash: rev };
-    let old_text = scn_core::history::read_history_source(&root, &path, &source)?;
-    let hunks = scn_core::history::diff_line_hunks(&old_text, &current_text, 2);
+    let source = scn_workspace::history::HistorySourceRef::Git { hash: rev };
+    let old_text = scn_workspace::history::read_history_source(&root, &path, &source)?;
+    let hunks = scn_workspace::history::diff_line_hunks(&old_text, &current_text, 2);
     json_response(&json!({
         "old_text": old_text,
         "hunks": hunks,

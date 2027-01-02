@@ -3,7 +3,7 @@ paths:
   - "docs/spec/**"
   - "samples/**"
   - "**/*.scn"
-  - "crates/scn-core/tests/fixtures/**"
+  - "crates/scn-lang/tests/fixtures/**"
 ---
 
 # 仕様書とサンプルの規約
@@ -28,7 +28,7 @@ paths:
 - フェーズ1のゲートで Claude Code が書いた短編（D052）。プレビューのテストが、選択肢だけで3つのエンディングすべてに着くことを確認している。`scn check` はエラー・警告・情報とも0件にしておく（段階2の `scn check --stage 2` も0件。T3-2）。
 - 作品フォルダの指示書は `CLAUDE.template.md` の名前で置く（`CLAUDE.md` にすると、開発作業中に読み込まれる）。houkago と同じく、テストを通すために書き換えない。
 
-## fixture（crates/scn-core/tests/fixtures/）
+## fixture（crates/scn-lang/tests/fixtures/）
 
 - 1つのfixtureでは、1つの構文か1つの診断に絞る。ファイル名は内容が分かるようにする（例：`choice_unclosed.scn`、`dialogue_unknown_speaker.scn`）。
 - 正常系と異常系の両方を置く。異常系では、期待する診断コードをファイル先頭のコメントに書く（例：`// expect: E103`）。

@@ -14,8 +14,11 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
-scn-core = { path = "../scn-core" }
+scn-ai = { path = "../scn-ai" }
+scn-ext = { path = "../scn-ext" }
+scn-lang = { path = "../scn-lang" }
 scn-lsp = { path = "../scn-lsp" }
+scn-workspace = { path = "../scn-workspace" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 # `scn lsp` の非同期の実行環境（T3-15）

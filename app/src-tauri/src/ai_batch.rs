@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::thread;
 
-use scn_core::ai::{
-    self, BatchCheckpoint, BatchHost, BatchOptions, BatchProgressEvent, BatchScope,
+use scn_ai::{
+    self as ai, BatchCheckpoint, BatchHost, BatchOptions, BatchProgressEvent, BatchScope,
     HistoryRecordKind, HistoryTarget, SystemKeys,
 };
-use scn_core::analyze;
+use scn_lang::analyze;
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};

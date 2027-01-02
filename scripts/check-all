@@ -31,6 +31,9 @@ run_step "Rust：静的検査（clippy）" \
 run_step "Rust：静的検査（ts-export フィーチャ）" \
   cargo clippy -p scn-app-core --features ts-export --all-targets -- -D warnings
 
+run_step "クレート推移依存検査（check-deps）" \
+  node scripts/check-deps.mjs
+
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
 run_step "Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）" \
   cargo test --workspace --lib --bins --tests --no-fail-fast

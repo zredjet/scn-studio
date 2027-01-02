@@ -32,8 +32,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1
 | コマンド | 内容 |
 | --- | --- |
 | `pnpm -C app tauri dev` | アプリを開発用に起動する（`samples/houkago` を開く） |
-| `cargo test -p scn-core` | コアのテストだけ（スナップショットは `insta`） |
-| `pnpm -C app test` | フロントのテストだけ（`cargo test -p scn-core` の後に走らせる） |
+| `cargo test -p scn-lang -p scn-lsp` | 言語コアと言語サーバーのテスト（スナップショットは `insta`） |
+| `pnpm -C app test` | フロントのテストだけ（`cargo test -p scn-lang` の後に走らせる） |
 | `cargo run -p scn-cli -- check samples/houkago` | 入れずに `scn` を試す |
 | `pnpm fmt` / `cargo fmt --all` | 書式を整える |
 
@@ -43,9 +43,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1
 
 | パス | 内容 |
 | --- | --- |
-| `crates/scn-core/` | コア（Rust）：パーサ、AST、意味解析、IR、診断、検証、書き出し、AI の接続。ファイルの読み書きと解析はすべてここ |
+| `crates/scn-lang/` | 言語コア（Rust）：パーサ、AST、意味解析、IR、診断、検証、自動巡回、プレビュー・経路・出自（重い外部依存なし） |
+| `crates/scn-workspace/` | ワークスペース（Rust）：プロジェクトの編集・保存・3方向マージ・ひな形・Git 操作・変更影響範囲 |
+| `crates/scn-ai/` | AI 実行層（Rust）：接続先・クライアント・外部 CLI 連携・文脈構築・自律生成・提案適用 |
+| `crates/scn-ext/` | 書き出し・拡張（Rust）：台本（CSV/Excel）・Ren'Py・ティラノ・宴・EPUB/PDF・プラグイン・作品 MCP サーバー |
+| `crates/scn-app-core/` | アプリ状態コア（Rust・Tauri 非依存）：セッション管理・2フェーズ長時間ジョブ・IPC DTO（`ts-rs`） |
 | `crates/scn-cli/` | コマンド `scn` |
-| `crates/scn-lsp/` | 言語サーバー（`scn lsp`） |
+| `crates/scn-lsp/` | 言語サーバー（`scn lsp`。`scn-lang` のみに依存） |
 | `app/` | デスクトップアプリ（Tauri の `src-tauri/` と、React の `src/`）。フロントは表示と入力だけで、コアを Tauri のコマンドで呼ぶ |
 | `packages/lezer-scn/` | ハイライト用の Lezer 文法（CodeMirror 6） |
 | `packages/vscode-scn/` | VS Code 拡張 |
@@ -67,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1
 ## 変更の作り方
 
 - 1つのプルリクエストでは1つのことを変える。関係の無い整形や名前の変更を混ぜない。
-- `.scn` の文法や意味を変えるときは、[`docs/spec/scn-format-v0.md`](docs/spec/scn-format-v0.md) を先に直す（仕様書を正式な定義とし、パーサは仕様書に従う）。新しい診断コードには、仕様書の表と、それを出す fixture（`crates/scn-core/tests/fixtures/`）を足す。
+- `.scn` の文法や意味を変えるときは、[`docs/spec/scn-format-v0.md`](docs/spec/scn-format-v0.md) を先に直す（仕様書を正式な定義とし、パーサは仕様書に従う）。新しい診断コードには、仕様書の表と、それを出す fixture（`crates/scn-lang/tests/fixtures/`）を足す。
 - パーサの変更は、先に fixture とテストを書いてから実装する。スナップショットが変わったら、内容を読んで理由を説明できるものだけを受け入れる。
 - テストを通すためにサンプル作品（`samples/`）を書き換えない。サンプルには、わざと残している警告がある（[`samples/houkago/README.md`](samples/houkago/README.md)）。
 - 日本語入力の変換中に動く処理（補完、整形、保存、本文の置き換え）は、変換が終わってから行う。

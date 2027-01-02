@@ -172,7 +172,7 @@ fields:
 
 ### 既定の型と型のテンプレート（T4-9、D082）
 
-- 型のテンプレートは、ツールに入っている型定義のひな形（scn-studio の `crates/scn-core/templates/types/`）。キャラクター（`character`。組み込みの型）、場所（`place`）、組織（`organization`）、アイテム（`item`）、用語（`term`）、出来事（`event`。年表）、世界観の決まり（`world_rule`）、関係（`relationship`）、伏線（`foreshadow`）、種族（`species`）、能力（`ability`）、文化（`culture`）、モチーフ（`motif`）、汎用（`generic`）の14。項目は1行の `- { … }` で書く（型定義のフォームで直せる）。
+- 型のテンプレートは、ツールに入っている型定義のひな形（scn-studio の `crates/scn-workspace/templates/types/`）。キャラクター（`character`。組み込みの型）、場所（`place`）、組織（`organization`）、アイテム（`item`）、用語（`term`）、出来事（`event`。年表）、世界観の決まり（`world_rule`）、関係（`relationship`）、伏線（`foreshadow`）、種族（`species`）、能力（`ability`）、文化（`culture`）、モチーフ（`motif`）、汎用（`generic`）の14。項目は1行の `- { … }` で書く（型定義のフォームで直せる）。
 - `scn new` は、汎用のほかの13の型を、そのまま `bible/types/<型ID>.yaml` に置く。要らない型はファイルを消してよい（その型のエントリのフォルダが残っていれば W804）。項目も、型定義のフォームで消したり足したりしてよい。今ある作品フォルダには足さない（アプリの「＋ 型」でテンプレートから足す）。
 - キャラクターの型の項目：役割（`role`。`select`：主人公・ヒロイン・ヒーロー・攻略対象・メイン・サブ・ライバル・敵役・黒幕・家族・友人・恩師・案内役・モブ・その他）、読み（`reading`）、呼び名（`aliases`）、一人称（`first_person`）、二人称（`second_person`）、口調メモ（`speech`）、口癖（`catchphrase`）、年齢（`age`）、性別（`gender`）、誕生日（`birthday`）、身長（`height`）、外見（`appearance`）、性格（`personality`）、好きなもの（`likes`）、苦手なもの（`dislikes`）、得意なこと（`skills`）、欲求（`want`）、本当に必要なもの（`need`）、葛藤（`conflict`）、秘密（`secret`）、生い立ち（`backstory`）、物語での変化（`arc`）、所属（`org`。`ref<organization>`）、住まい（`home`。`ref<place>`）、関わりの深い人物（`related`）、初登場（`first_scene`。`ref<scene>`）、イメージカラー（`color`）、モチーフ（`motif`）、声優（`voice`）、演技メモ（`voice_note`）。年齢・誕生日・身長は、作品ごとに書き方が違う（「十代半ば」「4月2日」）ので `text`。
 - 用語の型の `variants`（避ける書き方）は `list<text>`。表記ゆれの検査（I205）に使う。型に書いたので、1つでもリストで書く（文字列で書くと W805）。
