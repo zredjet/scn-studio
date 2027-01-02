@@ -12,15 +12,16 @@ use serde::{Deserialize, Serialize};
 
 use super::context::ContextSources;
 use super::develop::{append_prompt, editable_fields, entry_display_name};
-use super::proposal::project_blocks;
 use super::refine::{fence_untrusted_block, has_disallowed_control};
 use super::task::{AiTask, DiffScope, TaskOutput};
 use crate::Span;
 use crate::bible::missing_refs;
+use crate::draft_edit::w406_halfwidth_replacement;
 use crate::flowedit::insert_choice;
 use crate::index::build_index;
 use crate::ir::Ir;
 use crate::project::Project;
+use crate::proposal::project_blocks;
 
 const MAX_MESSAGE_CHARS: usize = 2_000;
 const MAX_SOURCE_CHARS: usize = 120;
@@ -28,15 +29,6 @@ const MAX_HINT_CHARS: usize = 1_000;
 const MAX_EXCERPT_CHARS: usize = 600;
 const MAX_VALID_REF_IDS: usize = 40;
 const MAX_SYNOPSIS_EXCERPT_CHARS: usize = 600;
-
-/// 全角記号誤入力（W406）の確定的半角変換表（`app/src/editor/quickfix.ts` と同一規則）。
-const W406_FULLWIDTH: [(&str, &str); 5] = [
-    ("＠", "@"),
-    ("－＞", "->"),
-    ("ー＞", "->"),
-    ("＞", "->"),
-    ("＃＃", "##"),
-];
 
 /// 指摘・検証診断からシーン内の行差分修正案を作るリクエスト（`finding_fix_scene`、T6-06・D103）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -814,24 +806,6 @@ fn resolve_w202(
         actions,
         blocked_reason,
     }
-}
-
-/// W406（全角記号誤入力）の半角変換結果を計算する（`app/src/editor/quickfix.ts::halfwidthOf` と同一規則）。
-pub fn w406_halfwidth_replacement(
-    symbol: &str,
-    next_char: Option<char>,
-) -> Option<(String, usize)> {
-    let half = W406_FULLWIDTH
-        .iter()
-        .find_map(|&(fw, hw)| (fw == symbol).then_some(hw))?;
-    if half == "@" || matches!(next_char, None | Some(' ' | '\n' | '\r')) {
-        return Some((half.to_owned(), 0));
-    }
-    if matches!(next_char, Some('　' | '\t')) {
-        let consume = next_char.map_or(0, char::len_utf8);
-        return Some((format!("{half} "), consume));
-    }
-    Some((format!("{half} "), 0))
 }
 
 fn resolve_w406(project: &Project, file: &str, span: Span, identity: String) -> DiagnosticFixPlan {

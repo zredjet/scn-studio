@@ -131,12 +131,7 @@ fn run(
 }
 
 fn task(project: &Project, id: &str) -> ai::AiTask {
-    project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == id)
-        .unwrap()
-        .clone()
+    ai::AiTask::from(project.ai_tasks.iter().find(|t| t.id == id).unwrap())
 }
 
 /// 前の本文の行が、順も変えずに残っている（保存で付いた行IDと、`except` の行を除く）。

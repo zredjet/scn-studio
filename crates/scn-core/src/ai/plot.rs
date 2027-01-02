@@ -14,18 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::context::{SummaryCache, scene_source, source_hash};
-use super::proposal::{DiffPart, char_diff};
 use super::repair::ParseKind;
 use super::run::parse_json_items_report;
 use super::task::AiTask;
+pub(super) use crate::draft_edit::{
+    BranchProposal, SkeletonScene, StubPlan, is_scene_id, jump_target, scene_at_offset as scene_at,
+};
 use crate::ideas::STATUSES;
 use crate::ir::{Ir, IrOption, Op};
 use crate::project::Project;
-
-/// シーンIDに使える字（英数字と `_`）か。
-pub fn is_scene_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
+use crate::proposal::{DiffPart, char_diff};
 
 /// 見出しの行（`## 題名 #ID`）から、題名とID。IDが無ければ `None`。
 fn heading_of(line: &str) -> Option<(String, Option<String>)> {
@@ -76,42 +74,7 @@ fn meta_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     (k.trim() == key).then(|| v.trim())
 }
 
-/// 行の中のジャンプの行き先（`-> ID`）。
-fn jump_target(line: &str) -> Option<String> {
-    let (_, to) = line.rsplit_once("->")?;
-    let to = to.trim();
-    is_scene_id(to).then(|| to.to_owned())
-}
-
 // ---- 発散：提案ノード ----
-
-/// 提案ノードで足すスタブのシーン。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StubPlan {
-    pub id: String,
-    pub title: String,
-    pub summary: Option<String>,
-}
-
-/// 提案ノード（分岐案の1つ）：今のシーンに足す選択肢と、その行き先（今あるシーンか、足すスタブ）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchProposal {
-    /// 提案の名前（見出し）。
-    pub name: String,
-    /// 選択肢を足すシーン。
-    pub from: String,
-    /// 選択肢の表示文。
-    pub label: String,
-    /// 選んだときの `@設定` の行（`@設定 …` の形のまま）。
-    pub effects: Vec<String>,
-    /// 行き先のシーン。
-    pub target: String,
-    /// 足すスタブのシーン。
-    pub stubs: Vec<StubPlan>,
-    pub reason: Option<String>,
-    /// 採用できない理由（無ければ採用できる）。
-    pub problems: Vec<String>,
-}
 
 /// 提案ノードの応答（`output: proposals`）を読む。`from` は対象のシーン。提案ごとに `### ` の見出しで区切り、
 /// その中の最初の選択肢（`- 表示文`。字下げした `@設定` と `-> 行き先`）と、スタブのシーン（`## 題名 #ID` と
@@ -288,19 +251,6 @@ fn read_proposal(name: String, lines: &[&str], ir: &Ir, from: &str) -> Option<Br
 
 // ---- 生成：ルートの骨格 ----
 
-/// ルートの骨格の1つのシーン（スタブ）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
-pub struct SkeletonScene {
-    pub id: String,
-    pub title: String,
-    pub summary: Option<String>,
-    pub route: Option<String>,
-    /// 流れの行（`@選択`・選択肢・`@end`・`-> 行き先`・`@設定`・`@if`・`@elif`・`@else`・`@エンディング`）。
-    /// 字下げはそのまま。
-    pub lines: Vec<String>,
-}
-
 /// 骨格に書いてよい流れの行か。
 fn is_skeleton_line(t: &str) -> bool {
     if t.starts_with("->") || t.starts_with("- ") || t == "-" {
@@ -394,38 +344,6 @@ pub fn parse_skeleton(text: &str) -> (Vec<SkeletonScene>, Vec<String>) {
         }
     }
     (scenes, unread)
-}
-
-/// 骨格の行の行き先（ジャンプと `@呼出` は書かない）。
-pub fn skeleton_targets(scene: &SkeletonScene) -> Vec<String> {
-    scene
-        .lines
-        .iter()
-        .filter(|l| l.contains("->"))
-        .filter_map(|l| jump_target(l))
-        .collect()
-}
-
-/// 骨格のシーンの `.scn` の本文（見出し、メタ情報（`summary`・`route`・`status: ai-draft`）、流れの行）。
-/// `route` はシーンに書かれていなければ使うルート。
-pub fn skeleton_scene_text(scene: &SkeletonScene, route: Option<&str>, nl: &str) -> String {
-    let mut out = format!("## {} #{}{nl}---{nl}", scene.title, scene.id);
-    if let Some(summary) = scene
-        .summary
-        .as_deref()
-        .and_then(crate::ideas::summary_line)
-    {
-        out.push_str(&format!("summary: {summary}{nl}"));
-    }
-    if let Some(route) = scene.route.as_deref().or(route) {
-        out.push_str(&format!("route: {route}{nl}"));
-    }
-    out.push_str(&format!("status: ai-draft{nl}---{nl}"));
-    for line in &scene.lines {
-        out.push_str(line);
-        out.push_str(nl);
-    }
-    out
 }
 
 /// 骨格の依頼に、対象のルートを書き足したタスク。
@@ -975,15 +893,6 @@ pub fn same_outcome_choices(ir: &Ir) -> Vec<(String, Option<String>, Option<Stri
     out
 }
 
-/// 診断のあるシーン（ファイルの中で、診断の位置より前の見出しのうち、いちばん後ろ）。
-fn scene_at(ir: &Ir, file: &str, at: usize) -> Option<String> {
-    ir.scenes
-        .iter()
-        .filter(|s| s.file == file && s.span.start <= at)
-        .max_by_key(|s| s.span.start)
-        .map(|s| s.id.clone())
-}
-
 /// 構造の検証の結果（文脈の `structure`）：ルートごとの分量、エンディングへの到達とその例、カバレッジ、結果が
 /// 同じになる選択、流れと伏線の診断（検証の段階1と自動巡回）。どれもコアが計算したもの。
 pub fn structure_text(project: &Project, ir: &Ir) -> String {
@@ -1070,23 +979,6 @@ pub fn structure_text(project: &Project, ir: &Ir) -> String {
         out.push_str(&format!("- {} {scene}：{}\n", d.code, d.message));
     }
     out.trim_end().to_owned()
-}
-
-/// 書き足した後の検証（T3-10）：検証の段階1の、`scenes` のシーンの中の誤りと警告（`コード シーン：メッセージ`）。
-pub fn scene_checks(project: &Project, ir: &Ir, scenes: &[String]) -> Vec<String> {
-    let index = crate::index::build_index(project, ir);
-    ir.diagnostics
-        .iter()
-        .cloned()
-        .chain(crate::check::check(project, ir, &index))
-        .filter(|d| d.code.starts_with('E') || d.code.starts_with('W'))
-        .filter_map(|d| {
-            let scene = scene_at(ir, &d.file, d.span.start)?;
-            scenes
-                .contains(&scene)
-                .then(|| format!("{} {scene}：{}", d.code, d.message))
-        })
-        .collect()
 }
 
 /// 文脈に使うアイデアメモ（`ideas/*.md`）。
@@ -1235,69 +1127,6 @@ pub fn summaries_to_refresh(
         })
         .map(|s| s.id.clone())
         .collect()
-}
-
-/// シーンの本文（見出しから）のメタ情報の `key` の値を `value` にする（無ければ足し、メタ情報が無ければ作る）。
-/// ほかの行は1バイトも変えない。メタ情報が閉じていない（E102）なら、その理由。
-pub fn set_meta_line(scene_text: &str, key: &str, value: &str) -> Result<String, String> {
-    let nl = if scene_text.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let lines: Vec<&str> = scene_text.split_inclusive('\n').collect();
-    let Some(heading) = lines.first() else {
-        return Err("シーンがありません".to_owned());
-    };
-    let mut out = String::from(*heading);
-    if !heading.ends_with('\n') {
-        out.push_str(nl);
-    }
-    let is_fence = |l: &str| l.trim_end_matches(['\r', '\n']).trim() == "---";
-    let rest = lines.get(1..).unwrap_or_default();
-    if !rest.first().is_some_and(|l| is_fence(l)) {
-        out.push_str(&format!("---{nl}{key}: {value}{nl}---{nl}"));
-        for line in rest {
-            out.push_str(line);
-        }
-        return Ok(out);
-    }
-    if !rest.iter().skip(1).any(|l| is_fence(l)) {
-        return Err("メタ情報が閉じていない（E102）ので、書きません".to_owned());
-    }
-    let mut wrote = false;
-    let mut closed = false;
-    for (i, line) in rest.iter().enumerate() {
-        if closed || i == 0 {
-            out.push_str(line);
-            continue;
-        }
-        if is_fence(line) {
-            if !wrote {
-                out.push_str(&format!("{key}: {value}{nl}"));
-            }
-            out.push_str(line);
-            closed = true;
-            continue;
-        }
-        if !wrote && line.split(':').next().is_some_and(|k| k.trim() == key) {
-            let end = if line.ends_with("\r\n") {
-                "\r\n"
-            } else if line.ends_with('\n') {
-                "\n"
-            } else {
-                ""
-            };
-            // キーの前の字下げとキーの書き方は残す。
-            let colon = line.find(':').unwrap_or(0);
-            out.push_str(line.get(..=colon).unwrap_or(line));
-            out.push_str(&format!(" {value}{end}"));
-            wrote = true;
-            continue;
-        }
-        out.push_str(line);
-    }
-    Ok(out)
 }
 
 // ---- 問い返し：メモの分類案 ----

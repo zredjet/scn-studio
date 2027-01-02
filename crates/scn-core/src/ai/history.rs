@@ -12,10 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use super::assist::ContinuationCandidate;
 use super::brainstorm::IdeaCandidate;
-use super::cache::{
-    CacheRead, CorruptPolicy, cache_gitignore_warning, read_cache_json, remove_cache_file,
-    update_cache_json,
-};
 use super::client::Usage;
 use super::connection::{Connection, Effort, ModelRole, Via};
 use super::context::{scene_source, source_hash};
@@ -23,14 +19,18 @@ use super::develop::{EntryQuestion, FieldCandidate};
 use super::fielddraft::{ConceptDraft, EntriesDraft};
 use super::impact::{ImpactFinding, ImpactTargetKind};
 use super::plot::{BranchProposal, IdeaSuggestion, PlotAt, PlotCandidate, SkeletonScene};
-use super::proposal::Proposal;
 use super::run::{Finding, FindingSeverity, RunOutcome, is_skeleton};
 use super::task::{AiTask, DiffScope, TaskLevel, TaskOutput};
 use crate::Span;
+use crate::cache::{
+    CacheRead, CorruptPolicy, cache_gitignore_warning, read_cache_json, remove_cache_file,
+    update_cache_json,
+};
 use crate::index::{Index, build_index};
 use crate::ir::Ir;
 use crate::line::{Piece, split_line_id};
 use crate::project::Project;
+use crate::proposal::Proposal;
 
 /// `.cache/` 配下の実行履歴ファイル名。
 pub const HISTORY_FILE_NAME: &str = "ai-history.json";

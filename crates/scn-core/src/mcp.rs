@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::ai::{FieldDiffItem, compute_impact_scope, read_sources};
 use crate::bible::entry_usage;
 use crate::check::check;
 use crate::comments::read_comments;
+use crate::impact_scope::{FieldDiffItem, compute_impact_scope_with_sources, read_impact_sources};
 use crate::index::build_index;
 use crate::line_id::{LineIdGenerator, assign_line_ids};
 use crate::overview::build_overview;
@@ -405,8 +405,8 @@ impl McpServer {
         };
         let project = self.load()?;
         let ir = analyze(&project);
-        let sources = read_sources(&self.root);
-        let scope = compute_impact_scope(&project, &ir, &sources, &path, diffs)?;
+        let sources = read_impact_sources(&self.root);
+        let scope = compute_impact_scope_with_sources(&project, &ir, &sources, &path, diffs)?;
         serde_json::to_value(scope).map_err(|e| e.to_string())
     }
 

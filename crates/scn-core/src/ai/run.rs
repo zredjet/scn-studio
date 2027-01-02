@@ -22,12 +22,10 @@ use super::fielddraft::{
     ConceptDraft, EntriesDraft, concept_schema, entries_schema, parse_concept_draft_report,
     parse_entries_draft_report,
 };
-use super::generate::generated_body;
 use super::plot::{
     BranchProposal, IdeaSuggestion, SkeletonScene, parse_branch_proposals,
     parse_idea_suggestions_report, parse_skeleton,
 };
-use super::proposal::{Proposal, proposal_of};
 use super::repair::{
     ParseKind, RepairPolicy, build_repair_request, is_repair_blocked_completion,
     is_truncated_stop_reason, json_syntax_diagnostic, refusal_or_filter_reason,
@@ -35,9 +33,11 @@ use super::repair::{
 use super::schema::output_schema_for_task;
 use super::task::{AiTask, ContextItem, DiffScope, TaskLevel, TaskOutput};
 use crate::Span;
+use crate::draft_edit::generated_body;
 use crate::index::build_index;
 use crate::ir::Ir;
 use crate::project::Project;
+use crate::proposal::{Proposal, proposal_of};
 
 /// 指摘の重大度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]

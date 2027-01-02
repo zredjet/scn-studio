@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use yaml_serde::Value;
 
-use crate::ai::{AiTask, parse_task};
+use crate::ai_task::{AiTaskDef, parse_task_def};
 use crate::bible::{FieldType, value_problems};
 use crate::diag::{Code, Diagnostic, Span};
 use crate::syntax::{DialogueBracket, ParseOptions};
@@ -36,8 +36,8 @@ pub struct Project {
     pub concept: Option<Concept>,
     /// `story/` の下（下のフォルダも）の `*.scn`。パスの辞書順に並べてある。読めなかったファイル（E801）は含まない。
     pub files: Vec<SourceFile>,
-    /// AIタスクの定義（`ai/*.yaml`。T3-6）。ファイル名の順。読めなかったファイル（E801）は含まない。
-    pub ai_tasks: Vec<AiTask>,
+    /// AI タスクの定義（`ai/*.yaml`。T3-6）。ファイル名の順。読めなかったファイル（E801）は含まない。
+    pub ai_tasks: Vec<AiTaskDef>,
     /// `ai/*.yaml` に存在するが読み込み・解析に失敗したタスク ID（組み込みタスクで通知なしに置き換えないため。D093）。
     pub broken_ai_tasks: Vec<String>,
     /// 読み込みの診断（E801〜W805）。読んだ順に並べてある。
@@ -72,8 +72,8 @@ pub struct Settings {
     pub broken_ai: Vec<String>,
 }
 
-/// AIの接続先の宣言（`project.toml` の `[ai.<名前>]`。T3-5、D066）。値は書かれたとおりに持ち、
-/// 知らない `provider` や足りない値は、使うときに通知する（[`crate::ai::resolve`]）。
+/// AI の接続先の宣言（`project.toml` の `[ai.<名前>]`。T3-5、D066）。値は書かれたとおりに持ち、
+/// 知らない `provider` や足りない値は、使うときに通知する。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AiConnectionDecl {
     /// 接続先の名前（`[ai.local]` なら `local`）。AIタスクの `model` が指す。
@@ -299,7 +299,7 @@ pub enum ProjectError {
         #[source]
         source: io::Error,
     },
-    /// 新しい作品フォルダを作るフォルダが、空でない（[`crate::scaffold::create_project`]）。
+    /// 新しい作品フォルダを作るフォルダが、空でない（`scaffold::create_project`）。
     #[error(
         "{path} は空のフォルダではありません。新しい作品フォルダは、無いフォルダか空のフォルダに作ります"
     )]
@@ -803,7 +803,7 @@ impl Loader<'_> {
 
     /// `ai/*.yaml` を読む（下のフォルダは読まない）。読めないファイルは E801、項目の誤りは E802。
     /// 2つ目の戻り値は、存在するが読めなかったタスクの ID（組み込み定義で上書きしないため）。
-    fn ai_tasks(&mut self) -> (Vec<AiTask>, Vec<String>) {
+    fn ai_tasks(&mut self) -> (Vec<AiTaskDef>, Vec<String>) {
         let dir = self.root.join("ai");
         let Ok(entries) = fs::read_dir(&dir) else {
             return (Vec::new(), Vec::new());
@@ -839,7 +839,7 @@ impl Loader<'_> {
                 broken.push(id);
                 continue;
             }
-            let (task, problems) = parse_task(&id, &file, &root);
+            let (task, problems) = parse_task_def(&id, &file, &root);
             for (key, message) in problems {
                 self.diag(&file, Code::E802, key_span(&text, 0, key), message);
             }

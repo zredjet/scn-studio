@@ -101,11 +101,13 @@ fn context_sections() {
     let project = load_project(&dir).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&dir);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_entries")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_entries")
+            .unwrap(),
+    );
     assert_eq!(task.output, ai::TaskOutput::Entries);
     assert!(!ai::is_skeleton(task));
     let assembled = ai::assemble(&project, &ir, &sources, task, None, 32768);
@@ -340,11 +342,13 @@ fn run_entries_task() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_entries")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_entries")
+            .unwrap(),
+    );
     let (url, received) = serve(
         r#"{"entries": [{"type": "character", "id": "tenin", "name": "店員", "fields": {"first_person": "わたくし"}}]}"#,
     );

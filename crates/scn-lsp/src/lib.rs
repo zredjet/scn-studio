@@ -20,8 +20,8 @@ use scn_core::index::build_index;
 use scn_core::ir::Ir;
 use scn_core::layout::{LAYOUT_FILE, renamed_layout_text};
 use scn_core::navigate::{Place, definition, hover, references};
+use scn_core::project_buffers::ProjectBuffers;
 use scn_core::rename::{RenameTarget, plan_rename, symbol_at};
-use scn_core::workspace::Workspace;
 use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionOptions, CompletionParams,
@@ -54,7 +54,7 @@ pub struct Backend {
 
 #[derive(Default)]
 struct State {
-    workspace: Option<Workspace>,
+    workspace: Option<ProjectBuffers>,
     /// 今の内容の解析（変わったら捨てる）。
     ir: Option<Ir>,
     /// 診断を出したファイル（診断が無くなったら、空の診断を出す）。
@@ -87,25 +87,25 @@ fn project_root(dir: &Path) -> Option<PathBuf> {
 }
 
 /// 作品フォルダの中のファイルの URI。
-fn uri_of(workspace: &Workspace, file: &str) -> Option<Uri> {
+fn uri_of(workspace: &ProjectBuffers, file: &str) -> Option<Uri> {
     let root = std::path::absolute(workspace.root()).ok()?;
     Uri::from_file_path(root.join(file))
 }
 
 /// ファイルの内容（本文は保存していない編集を含む今の内容、ほかはディスク）。
-fn text_of(workspace: &Workspace, file: &str) -> Option<String> {
+fn text_of(workspace: &ProjectBuffers, file: &str) -> Option<String> {
     workspace
         .text(file)
         .map(str::to_owned)
         .or_else(|| std::fs::read_to_string(workspace.root().join(file)).ok())
 }
 
-fn location(workspace: &Workspace, place: &Place) -> Option<Location> {
+fn location(workspace: &ProjectBuffers, place: &Place) -> Option<Location> {
     locations(workspace, std::slice::from_ref(place)).pop()
 }
 
 /// 場所を LSP の場所にする（ファイルごとに内容を一度読み、行頭の表を一度作る）。
-fn locations(workspace: &Workspace, places: &[Place]) -> Vec<Location> {
+fn locations(workspace: &ProjectBuffers, places: &[Place]) -> Vec<Location> {
     let mut texts: BTreeMap<&str, String> = BTreeMap::new();
     for place in places {
         if !texts.contains_key(place.file.as_str())
@@ -160,7 +160,7 @@ impl Backend {
             return None;
         }
         let root = project_root(dir)?;
-        match Workspace::open(&root) {
+        match ProjectBuffers::open(&root) {
             Ok(workspace) => {
                 state.workspace = Some(workspace);
                 state.changed();
@@ -254,7 +254,7 @@ impl Backend {
     fn at<T>(
         &self,
         params: &TextDocumentPositionParams,
-        f: impl FnOnce(&Workspace, &Ir, &str, &str, usize) -> T,
+        f: impl FnOnce(&ProjectBuffers, &Ir, &str, &str, usize) -> T,
     ) -> Option<T> {
         let mut state = self.state();
         let file = self.file_of(&mut state, &params.text_document.uri)?;
@@ -269,7 +269,7 @@ impl Backend {
 
 /// 名前の変更の内容を、LSP の編集にする（本文は置き換えごと、設定ファイルと `layout.json` は丸ごと）。
 fn workspace_edit(
-    workspace: &Workspace,
+    workspace: &ProjectBuffers,
     target: &RenameTarget,
     new: &str,
 ) -> std::result::Result<(WorkspaceEdit, Vec<String>), String> {

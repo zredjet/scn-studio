@@ -26,12 +26,12 @@ use crate::ast::{DirectiveKind, Scene, Stmt};
 use crate::bible::{front_fields, set_field, yaml_scalar};
 use crate::concept::CONCEPT_FILE;
 use crate::diag::Span;
+use crate::export_profile::{RENPY_PROFILE, read_profile};
 use crate::expr::{Expr, ExprKind, SourceExpr, VarRef, parse_condition};
 use crate::ideas::idea_files;
 use crate::inline::{Inline, Text};
 use crate::line::Piece;
 use crate::project::{Character, Project};
-use crate::renpy::{RENPY_PROFILE, read_profile};
 use crate::sema::{Resolution, resolve_character_in};
 use crate::syntax::parse;
 

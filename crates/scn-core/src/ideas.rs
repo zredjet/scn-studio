@@ -25,10 +25,6 @@ pub const UNSORTED: &str = "未整理";
 /// 昇格したメモの状態。
 pub const ADOPTED: &str = "採用";
 
-/// 伏線の型（`bible/types/foreshadow.yaml`）が無いとき、伏線への昇格で作る標準の定義（project-files 5節）。
-/// 型のテンプレートの伏線と同じ（T4-9）。
-pub const FORESHADOW_TYPE_TEXT: &str = include_str!("../templates/types/foreshadow.yaml");
-
 /// 昇格先（`promoted_to`）を解いたもの。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

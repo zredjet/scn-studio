@@ -13,9 +13,9 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use yaml_serde::{Mapping, Value as Yaml};
 
+use crate::csv::csv_table;
 use crate::index::{Index, Location};
 use crate::project::{Project, ProjectError, without_bom, write_source};
-use crate::script::csv_table;
 
 /// 素材カタログのファイル（作品フォルダから）。
 pub const CATALOG_FILE: &str = "assets/catalog.yaml";

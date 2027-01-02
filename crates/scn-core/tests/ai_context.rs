@@ -111,11 +111,13 @@ fn sample_tasks_load() {
         (route.max_iterations, route.budget_tokens),
         (Some(3), Some(400_000))
     );
-    let tone = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let tone = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     assert_eq!(
         tone.context,
         [
@@ -134,7 +136,7 @@ fn sample_tasks_load() {
 fn sample_contexts() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    for task in &project.ai_tasks {
+    for task in &ai::project_tasks(&project) {
         let scene = if task.context.contains(&ContextItem::Scene) {
             Some(if task.id == "draft_stub" {
                 "s014"
@@ -165,11 +167,13 @@ fn sample_contexts() {
 fn trims_in_order() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let full = ai::assemble(&project, &ir, &sources, task, Some("s012"), 200_000);
     assert!(full.trimmed.is_empty());
     let scene = full
@@ -251,11 +255,13 @@ fn trims_in_order() {
 fn style_is_kept_for_generation() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let draft = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_stub")
-        .unwrap();
+    let draft = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_stub")
+            .unwrap(),
+    );
     let full = ai::assemble(&project, &ir, &sources, draft, Some("s014"), 200_000);
     let style = full
         .sections
@@ -283,11 +289,13 @@ fn style_is_kept_for_generation() {
     assert!(problem.contains("文体"), "{problem}");
     crate::assert_snapshot!("houkago_draft_stub_too_long", dump(&a));
 
-    let check = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "wording_check")
-        .unwrap();
+    let check = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "wording_check")
+            .unwrap(),
+    );
     let full = ai::assemble(&project, &ir, &sources, check, Some("s012"), 200_000);
     let scene = full
         .sections
@@ -315,11 +323,13 @@ fn style_is_kept_for_generation() {
 fn needs_scene_and_prompt() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let tone = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let tone = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     let a = ai::assemble(&project, &ir, &sources, tone, None, 8192);
     assert!(a.problem.as_deref().unwrap().contains("シーンを選びます"));
     let a = ai::assemble(&project, &ir, &sources, tone, Some("s999"), 8192);
@@ -343,11 +353,13 @@ fn needs_scene_and_prompt() {
 fn output_budget() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let tone = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let tone = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     let budget = |context_tokens, output_tokens| ai::TokenBudget {
         context_tokens,
         output_tokens,
@@ -465,11 +477,14 @@ fn summary_cache() {
     );
 
     // 前のシーンまでの要約と、作り直す通知。
-    let mut task = project.ai_tasks.first().cloned().unwrap_or_else(|| {
-        let root =
-            yaml_serde::from_str("name: x\ncontext: [previous_summaries]\nprompt: p\n").unwrap();
-        ai::parse_task("x", "ai/x.yaml", &root).0
-    });
+    let mut task = ai::project_tasks(&project)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| {
+            let root = yaml_serde::from_str("name: x\ncontext: [previous_summaries]\nprompt: p\n")
+                .unwrap();
+            ai::parse_task("x", "ai/x.yaml", &root).0
+        });
     task.context = vec![ContextItem::PreviousSummaries];
     let a = ai::assemble(&project, &ir, &reread, &task, Some("s2"), 8192);
     let previous = a
@@ -579,11 +594,13 @@ fn builtin_tasks_match_templates() {
 fn terms_mentioned_in_scene() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let a = ai::assemble(&project, &ir, &sources, task, Some("s021"), 200_000);
     let terms = a.sections.iter().find(|s| s.item == "terms").unwrap();
     assert!(terms.text.contains("### 髪留め（伏線）"), "{}", terms.text);
@@ -602,11 +619,13 @@ fn terms_mentioned_in_scene() {
 fn stub_characters_by_mention() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_stub")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_stub")
+            .unwrap(),
+    );
     let a = ai::assemble(&project, &ir, &sources, task, Some("s014"), 200_000);
     let characters = a.sections.iter().find(|s| s.item == "characters").unwrap();
     // s014 の summary「黙ってうなずいた主人公の隣に、灯は…」：主人公（湊の呼び名）、灯の順。
@@ -620,12 +639,13 @@ fn stub_characters_by_mention() {
 fn shortening_respects_fields() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let mut task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap()
-        .clone();
+    let mut task = ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     task.context = vec![
         ContextItem::Scene,
         ContextItem::Characters {
@@ -669,12 +689,13 @@ fn shortening_respects_fields() {
 fn generation_always_has_style() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let mut task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_stub")
-        .unwrap()
-        .clone();
+    let mut task = ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_stub")
+            .unwrap(),
+    );
     task.context = vec![ContextItem::Scene];
     let a = ai::assemble(&project, &ir, &sources, &task, Some("s014"), 200_000);
     assert!(a.sections.iter().any(|s| s.item == "style"));
@@ -688,11 +709,13 @@ fn generation_always_has_style() {
         a.problem
     );
     // 指摘のタスクは、文体が無くても実行できる。
-    let check = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "wording_check")
-        .unwrap();
+    let check = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "wording_check")
+            .unwrap(),
+    );
     let a = ai::assemble(&project, &ir, &no_style, check, Some("s012"), 200_000);
     assert_eq!(a.problem, None);
 }
@@ -702,11 +725,13 @@ fn generation_always_has_style() {
 fn plot_order_is_not_trimmed() {
     let (project, sources) = houkago();
     let ir = analyze(&project);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "plot_review")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "plot_review")
+            .unwrap(),
+    );
     let full = ai::assemble(&project, &ir, &sources, task, None, 200_000);
     assert!(full.trimmed.is_empty());
     let mut trimmed_any = false;

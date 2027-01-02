@@ -233,7 +233,7 @@
 | 指標キー | 意味・目的 |
 | --- | --- |
 | `raw_invoke_outside_api` | app/src/core/api.ts 以外での生 Tauri invoke() 呼び出し（常に 0 を維持） |
-| `workspace_to_ai_refs` | workspace から ai 実行層への参照数（Wave 4 完了時に 0 へ引き下げ） |
+| `workspace_to_ai_refs` | workspace から ai 実行層への参照数（T8-12 で 0 へ引き下げ達成） |
 | `workspace_pub_methods` | impl Workspace 全体（全ファイル横断）の pub / pub(crate) メソッド総数（分割回避不可） |
 | `tauri_direct_state_locks` | app/src-tauri/src 内の全ロック取得（AppState::watcher の 1 箇所のみ。他 12 ロックは scn-app-core へ移管済み） |
 | `tauri_appstate_raw_mutexes` | struct AppState 内の生 Mutex< フィールド数（watcher 1 個のみ。他 12 個は scn-app-core へ移管済み） |

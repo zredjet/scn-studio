@@ -340,11 +340,13 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let scene_a = &ir.scenes[0].id;
     let scene_b = &ir.scenes[1].id;
     assert_ne!(scene_a, scene_b);
@@ -403,11 +405,13 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     );
     assert_eq!(compact_a.stable_prefix_bytes, compact_b.stable_prefix_bytes);
     // 単発 Compact では静的節が 1,024 トークンを超えても Anthropic cache_breakpoint を付与しない（1.25x 割増回避）。
-    let concept_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_concept")
-        .unwrap();
+    let concept_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_concept")
+            .unwrap(),
+    );
     let mut big_sources = sources.clone();
     big_sources.concept = Some("あ".repeat(1_500));
     let single_compact = ai::assemble(&project, &ir, &big_sources, concept_task, None, budget);
@@ -544,11 +548,13 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     );
 
     // draft_entries の missing_entries は動的サフィックス側（ブレークポイント後）に置かれる。
-    let entries_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_entries")
-        .unwrap();
+    let entries_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_entries")
+            .unwrap(),
+    );
     let entries_asm = ai::assemble(&project, &ir, &sources, entries_task, None, budget);
     let entries_bp = entries_asm
         .stable_prefix_bytes
@@ -557,11 +563,13 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     assert!(entries_asm.user[entries_bp..].contains("## 不足している設定"));
 
     // plot_alternatives の plot_order は動的サフィックス側（ブレークポイント後）に置かれる。
-    let plot_alt = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "plot_alternatives")
-        .unwrap();
+    let plot_alt = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "plot_alternatives")
+            .unwrap(),
+    );
     let plot_alt_asm = ai::assemble(&project, &ir, &sources, plot_alt, None, budget);
     let plot_alt_bp = plot_alt_asm
         .stable_prefix_bytes
@@ -586,11 +594,13 @@ fn t6_01_fixed_prefix_cross_scene_stability_and_fallback() {
     let fb_proj = load_project(&dir_fb).unwrap();
     let fb_ir = analyze(&fb_proj);
     let fb_sources = ai::read_sources(&dir_fb);
-    let fb_task = fb_proj
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let fb_task = &ai::AiTask::from(
+        fb_proj
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let fb_scene = "s012"; // previous_summaries あり・登場キャラは少数
     let compact_full = ai::assemble_with_options(
         &fb_proj,
@@ -751,11 +761,13 @@ fn t6_01_anthropic_cache_control_openai_cache_key_and_digest() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let base_asm = ai::assemble_with_options(
         &project,
         &ir,
@@ -781,11 +793,13 @@ fn t6_01_anthropic_cache_control_openai_cache_key_and_digest() {
     assert_ne!(d0, ai::content_digest(&c_struct, &struct_asm));
 
     // 非 JSON タスク（scene_summary）では structured_output 設定差分で不要な Unconfirmed にならない。
-    let summary_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "scene_summary")
-        .unwrap();
+    let summary_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "scene_summary")
+            .unwrap(),
+    );
     let sum_a = ai::assemble_with_options(
         &project,
         &ir,
@@ -1105,7 +1119,7 @@ fn t6_02_auto_billable_budget_and_cached_tokens() {
     )
     .unwrap();
     let project = load_project(&dir).unwrap();
-    let all_tasks = project.ai_tasks.clone();
+    let all_tasks = ai::project_tasks(&project);
     let mut task = all_tasks
         .iter()
         .find(|t| t.id == "draft_chapter")
@@ -1877,11 +1891,13 @@ fn t6_04_json_auto_repair_rescues_broken_and_malformed_outputs() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let findings_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let findings_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let scene_id = &ir.scenes[0].id;
 
     // Case A: 末尾カンマ＋閉じ括弧欠落 -> 軽量修復リトライ 1 回で救済・Usage 合算・repaired == true。
@@ -1971,11 +1987,13 @@ fn t6_04_json_auto_repair_rescues_broken_and_malformed_outputs() {
     assert_eq!(outcome_b.findings[0].message, "誤キー");
 
     // Case C: Concept が未知キーのみ -> MalformedItems で救済。
-    let concept_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_concept")
-        .unwrap();
+    let concept_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_concept")
+            .unwrap(),
+    );
     let mock_c = MultiMock::start(vec![
         openai_ok(r#"{"unknown_key":"値"}"#, 400, 20),
         openai_ok(r#"{"logline":"救済した一文"}"#, 90, 15),
@@ -2002,11 +2020,13 @@ fn t6_04_json_auto_repair_rescues_broken_and_malformed_outputs() {
     );
 
     // Case D: Entries が破損 JSON -> 1 回修復で救済され、repaired == true になる。
-    let entries_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_entries")
-        .unwrap();
+    let entries_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_entries")
+            .unwrap(),
+    );
     let mock_d = MultiMock::start(vec![
         openai_ok(
             r#"{"entries":[{"type":"character","id":"sora","name":"空",}"#,
@@ -2044,11 +2064,13 @@ fn t6_04_fail_closed_and_non_trigger_guards() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let findings_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "setting_check")
-        .unwrap();
+    let findings_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "setting_check")
+            .unwrap(),
+    );
     let scene_id = &ir.scenes[0].id;
 
     // 1. Fail-closed: 非空の壊れた応答が修復後に {"findings":[]} へ化けても絶対に採用しない。
@@ -2212,11 +2234,13 @@ fn t6_04_fail_closed_and_non_trigger_guards() {
     assert_eq!(inline_findings[0].message, "同行フェンス");
 
     // 2d. 空の volume オブジェクト {"volume":{"chars":null,"routes":null}} は Concept 修復を発動させない。
-    let concept_task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_concept")
-        .unwrap();
+    let concept_task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_concept")
+            .unwrap(),
+    );
     let m_vol = MultiMock::start(vec![
         openai_ok(r#"{"volume":{"chars":null,"routes":null}}"#, 200, 10),
         openai_ok(r#"{"theme":"捏造"}"#, 50, 10),
@@ -2452,7 +2476,7 @@ fn t6_04_auto_mode_unreadable_inspect_and_repaired_stage_skip_autowrite() {
     )
     .unwrap();
     let project = load_project(&dir).unwrap();
-    let all_tasks = project.ai_tasks.clone();
+    let all_tasks = ai::project_tasks(&project);
     let mut task = all_tasks
         .iter()
         .find(|t| t.id == "draft_chapter")

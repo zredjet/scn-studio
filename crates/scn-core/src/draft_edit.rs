@@ -400,3 +400,243 @@ pub fn without_ai_drafts(ir: &Ir) -> Ir {
     }
     out
 }
+
+// ---- 純粋シーン／分岐／骨格／アイデア／テキスト検証ヘルパ（T8-12 / D107） ----
+
+use serde::{Deserialize, Serialize};
+
+/// シーン ID に使える字（英数字と `_`）か。
+pub fn is_scene_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// 行の中のジャンプの行き先（`-> ID`）。
+pub fn jump_target(line: &str) -> Option<String> {
+    let (_, to) = line.rsplit_once("->")?;
+    let to = to.trim();
+    is_scene_id(to).then(|| to.to_owned())
+}
+
+/// 提案ノードで足すスタブのシーン。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StubPlan {
+    pub id: String,
+    pub title: String,
+    pub summary: Option<String>,
+}
+
+/// 提案ノード（分岐案の 1 つ）：今のシーンに足す選択肢と、その行き先（今あるシーンか、足すスタブ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchProposal {
+    /// 提案の名前（見出し）。
+    pub name: String,
+    /// 選択肢を足すシーン。
+    pub from: String,
+    /// 選択肢の表示文。
+    pub label: String,
+    /// 選んだときの `@設定` の行（`@設定 …` の形のまま）。
+    pub effects: Vec<String>,
+    /// 行き先のシーン。
+    pub target: String,
+    /// 足すスタブのシーン。
+    pub stubs: Vec<StubPlan>,
+    pub reason: Option<String>,
+    /// 採用できない理由（無ければ採用できる）。
+    pub problems: Vec<String>,
+}
+
+/// ルートの骨格の 1 つのシーン（スタブ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct SkeletonScene {
+    pub id: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub route: Option<String>,
+    /// 流れの行（`@選択`・選択肢・`@end`・`-> 行き先`・`@設定`・`@if`・`@elif`・`@else`・`@エンディング`）。
+    /// 字下げはそのまま。
+    pub lines: Vec<String>,
+}
+
+/// 骨格の行の行き先（ジャンプと `@呼出` は書かない）。
+pub fn skeleton_targets(scene: &SkeletonScene) -> Vec<String> {
+    scene
+        .lines
+        .iter()
+        .filter(|l| l.contains("->"))
+        .filter_map(|l| jump_target(l))
+        .collect()
+}
+
+/// 骨格のシーンの `.scn` の本文（見出し、メタ情報（`summary`・`route`・`status: ai-draft`）、流れの行）。
+/// `route` はシーンに書かれていなければ使うルート。
+pub fn skeleton_scene_text(scene: &SkeletonScene, route: Option<&str>, nl: &str) -> String {
+    let mut out = format!("## {} #{}{nl}---{nl}", scene.title, scene.id);
+    if let Some(summary) = scene
+        .summary
+        .as_deref()
+        .and_then(crate::ideas::summary_line)
+    {
+        out.push_str(&format!("summary: {summary}{nl}"));
+    }
+    if let Some(route) = scene.route.as_deref().or(route) {
+        out.push_str(&format!("route: {route}{nl}"));
+    }
+    out.push_str(&format!("status: ai-draft{nl}---{nl}"));
+    for line in &scene.lines {
+        out.push_str(line);
+        out.push_str(nl);
+    }
+    out
+}
+
+/// ファイルの位置が属するシーン ID。
+pub fn scene_at_offset(ir: &Ir, file: &str, at: usize) -> Option<String> {
+    ir.scenes
+        .iter()
+        .filter(|s| s.file == file && s.span.start <= at)
+        .max_by_key(|s| s.span.start)
+        .map(|s| s.id.clone())
+}
+
+/// 書き足した後の検証（T3-10）：検証の段階 1 の、`scenes` のシーンの中の誤りと警告（`コード シーン：メッセージ`）。
+pub fn scene_checks(project: &Project, ir: &Ir, scenes: &[String]) -> Vec<String> {
+    let index = crate::index::build_index(project, ir);
+    ir.diagnostics
+        .iter()
+        .cloned()
+        .chain(crate::check::check(project, ir, &index))
+        .filter(|d| d.code.starts_with('E') || d.code.starts_with('W'))
+        .filter_map(|d| {
+            let scene = scene_at_offset(ir, &d.file, d.span.start)?;
+            scenes
+                .contains(&scene)
+                .then(|| format!("{} {scene}：{}", d.code, d.message))
+        })
+        .collect()
+}
+
+/// シーンの本文（見出しから）のメタ情報の `key` の値を `value` にする（無ければ足し、メタ情報が無ければ作る）。
+/// ほかの行は 1 バイトも変えない。メタ情報が閉じていない（E102）なら、その理由。
+pub fn set_meta_line(scene_text: &str, key: &str, value: &str) -> Result<String, String> {
+    let nl = if scene_text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines: Vec<&str> = scene_text.split_inclusive('\n').collect();
+    let Some(heading) = lines.first() else {
+        return Err("シーンがありません".to_owned());
+    };
+    let mut out = String::from(*heading);
+    if !heading.ends_with('\n') {
+        out.push_str(nl);
+    }
+    let is_fence = |l: &str| l.trim_end_matches(['\r', '\n']).trim() == "---";
+    let rest = lines.get(1..).unwrap_or_default();
+    if !rest.first().is_some_and(|l| is_fence(l)) {
+        out.push_str(&format!("---{nl}{key}: {value}{nl}---{nl}"));
+        for line in rest {
+            out.push_str(line);
+        }
+        return Ok(out);
+    }
+    if !rest.iter().skip(1).any(|l| is_fence(l)) {
+        return Err("メタ情報が閉じていない（E102）ので、書きません".to_owned());
+    }
+    let mut wrote = false;
+    let mut closed = false;
+    for (i, line) in rest.iter().enumerate() {
+        if closed || i == 0 {
+            out.push_str(line);
+            continue;
+        }
+        if is_fence(line) {
+            if !wrote {
+                out.push_str(&format!("{key}: {value}{nl}"));
+            }
+            out.push_str(line);
+            closed = true;
+            continue;
+        }
+        if !wrote && line.split(':').next().is_some_and(|k| k.trim() == key) {
+            let end = if line.ends_with("\r\n") {
+                "\r\n"
+            } else if line.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            let colon = line.find(':').unwrap_or(0);
+            out.push_str(line.get(..=colon).unwrap_or(line));
+            out.push_str(&format!(" {value}{end}"));
+            wrote = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    Ok(out)
+}
+
+/// アイデアの候補（T4-29、D088）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeaCandidate {
+    /// 一言の題（無ければ空）。
+    #[serde(default)]
+    pub title: String,
+    /// メモの本文。
+    pub body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl IdeaCandidate {
+    /// メモの本文にする（題があれば 1 行目に置く）。
+    pub fn memo_body(&self) -> String {
+        let title = self.title.trim();
+        let body = self.body.trim();
+        if title.is_empty() || body.starts_with(title) {
+            body.to_owned()
+        } else {
+            format!("{title}\n\n{body}")
+        }
+    }
+}
+
+/// 許可されない制御文字が含まれるか（複数行テキストでは `\n`・`\r`・`\t` を許可する）。
+pub fn has_disallowed_control(text: &str, allow_multiline: bool) -> bool {
+    text.chars().any(|c| {
+        if allow_multiline {
+            c.is_control() && !matches!(c, '\n' | '\r' | '\t')
+        } else {
+            c.is_control()
+        }
+    })
+}
+
+/// 全角記号誤入力（W406）の確定的半角変換表（`app/src/editor/quickfix.ts` と同一規則）。
+const W406_FULLWIDTH: [(&str, &str); 5] = [
+    ("＠", "@"),
+    ("－＞", "->"),
+    ("ー＞", "->"),
+    ("＞", "->"),
+    ("＃＃", "##"),
+];
+
+/// W406（全角記号誤入力）の半角変換結果を計算する（`app/src/editor/quickfix.ts::halfwidthOf` と同一規則）。
+pub fn w406_halfwidth_replacement(
+    symbol: &str,
+    next_char: Option<char>,
+) -> Option<(String, usize)> {
+    let half = W406_FULLWIDTH
+        .iter()
+        .find_map(|&(fw, hw)| (fw == symbol).then_some(hw))?;
+    if half == "@" || matches!(next_char, None | Some(' ' | '\n' | '\r')) {
+        return Some((half.to_owned(), 0));
+    }
+    if matches!(next_char, Some('　' | '\t')) {
+        let consume = next_char.map_or(0, char::len_utf8);
+        return Some((format!("{half} "), consume));
+    }
+    Some((format!("{half} "), 0))
+}

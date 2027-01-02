@@ -12,10 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{
-    CacheRead, CorruptPolicy, read_cache_json, remove_cache_file, update_cache_json,
-    write_cache_json,
-};
 use super::client::{AiError, CallOptions, Usage};
 use super::connection::{
     Connection, Effort, MachineSettings, ModelRole, task_connection_detailed_with_keys,
@@ -34,6 +30,10 @@ use super::run::{
     RunError, RunOptions, RunOutcome, content_digest, run_task_with_progress, runnable,
 };
 use super::task::{AiTask, ContextItem, TaskOutput, effective_tasks_for};
+use crate::cache::{
+    CacheRead, CorruptPolicy, read_cache_json, remove_cache_file, update_cache_json,
+    write_cache_json,
+};
 use crate::index::{Index, build_index};
 use crate::ir::Ir;
 use crate::project::Project;

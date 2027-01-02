@@ -196,88 +196,11 @@ pub enum FieldCandidatesRequest {
     Overhaul(EntryOverhaulRequest),
 }
 
-pub(super) fn find_entry<'a>(project: &'a Project, path: &str) -> Result<&'a Entry, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("対象のエントリが選ばれていません".to_owned());
-    }
-    project
-        .bible
-        .entries
-        .iter()
-        .find(|e| e.path == trimmed)
-        .ok_or_else(|| format!("設定DBのエントリ {trimmed} がありません"))
-}
-
-pub(super) fn entry_display_name(entry: &Entry) -> String {
-    entry
-        .fields
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| entry.id.clone(), str::to_owned)
-}
-
-pub(super) fn entry_type_name<'a>(project: &'a Project, entry: &'a Entry) -> &'a str {
-    project
-        .bible
-        .types
-        .iter()
-        .find(|t| t.id == entry.type_id)
-        .map_or(entry.type_id.as_str(), |t| t.name.as_str())
-}
-
-pub(super) fn type_context_note(project: &Project, entry: &Entry) -> Option<String> {
-    if entry.type_id == project.bible.character_type() {
-        return None;
-    }
-    Some(format!(
-        "対象はキャラクターではなく設定DBの「{}」（型ID：{}）エントリです。この型の項目定義に沿って提案・質問・分析してください。",
-        entry_type_name(project, entry),
-        entry.type_id
-    ))
-}
-
-/// 関係エントリ等から参照しているキャラクターエントリを項目定義の順で一意に抽出する（T5-06）。
-pub(super) fn relationship_characters<'a>(
-    project: &'a Project,
-    entry: &'a Entry,
-) -> Vec<&'a Entry> {
-    let char_type = project.bible.character_type();
-    let mut out: Vec<&'a Entry> = Vec::new();
-    for (target_type, id) in outgoing_refs(project, entry) {
-        if target_type != char_type {
-            continue;
-        }
-        if let Some(ch) = project
-            .bible
-            .entries
-            .iter()
-            .find(|e| e.type_id == char_type && e.id == id)
-            && !out.iter().any(|existing| existing.path == ch.path)
-        {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// 型の編集対象項目（`id`・`name`・`status` を除く）。
-pub(super) fn editable_fields<'a>(project: &'a Project, type_id: &str) -> Vec<&'a FieldDef> {
-    project
-        .bible
-        .types
-        .iter()
-        .find(|t| t.id == type_id)
-        .map(|t| {
-            t.fields
-                .iter()
-                .filter(|f| !matches!(f.key.as_str(), "id" | "name" | "status"))
-                .collect()
-        })
-        .unwrap_or_default()
-}
+pub(super) use crate::impact_scope::{
+    editable_fields, entry_display_name, entry_references, entry_type_name, extract_paren_id,
+    find_entry, outgoing_refs, relationship_characters, render_plain, render_value,
+    type_context_note,
+};
 
 /// キー文字列を正規化する。
 /// 優先順：`#body` → 型の実定義キー（`body` という独自項目があってもシャドウしない）→ 互換エイリアス（`body` / `__body__` / `本文`）→ 一意な日本語ラベル。
@@ -926,20 +849,6 @@ pub fn entry_questions_schema() -> OutputSchema {
 
 fn is_ascii_id(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-pub(super) fn extract_paren_id(s: &str) -> Option<&str> {
-    for (open, close) in [('（', '）'), ('(', ')')] {
-        if let Some(rest) = s.strip_suffix(close)
-            && let Some((_, inner)) = rest.rsplit_once(open)
-        {
-            let id = inner.trim();
-            if !id.is_empty() {
-                return Some(id);
-            }
-        }
-    }
-    None
 }
 
 /// 参照値（ID または名前・`名前（ID）` 形式）をプロジェクトのエントリ／シーン ID に検証つきで解決する。
@@ -1660,113 +1569,6 @@ pub(crate) fn is_related_to_any_character(project: &Project, entry: &Entry) -> b
                 && (entry_references(project, entry, &other.type_id, &other.id)
                     || entry_references(project, other, &entry.type_id, &entry.id))
         })
-}
-
-pub(super) fn outgoing_refs(project: &Project, entry: &Entry) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for def in editable_fields(project, &entry.type_id) {
-        let Some(val) = entry.fields.get(&def.key) else {
-            continue;
-        };
-        match &def.kind {
-            FieldType::Ref { target } => {
-                if let Some(id) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    out.push((target.clone(), id.to_owned()));
-                }
-            }
-            FieldType::List { item } => {
-                if let FieldType::Ref { target } = item.as_ref()
-                    && let Some(arr) = val.as_array()
-                {
-                    for v in arr {
-                        if let Some(id) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            out.push((target.clone(), id.to_owned()));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn entry_references(project: &Project, entry: &Entry, target_type: &str, target_id: &str) -> bool {
-    outgoing_refs(project, entry)
-        .iter()
-        .any(|(t, id)| t == target_type && id == target_id)
-}
-
-pub(super) fn render_plain(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::Null => return None,
-        Value::String(s) => s.trim().to_owned(),
-        Value::Array(items) => items
-            .iter()
-            .filter_map(render_plain)
-            .collect::<Vec<_>>()
-            .join("、"),
-        other => other.to_string(),
-    };
-    (!text.is_empty()).then_some(text)
-}
-
-fn render_ref(project: &Project, target: &str, id: &str) -> String {
-    let id = id.trim();
-    project
-        .bible
-        .entries
-        .iter()
-        .find(|e| e.type_id == target && e.id == id)
-        .map_or_else(
-            || id.to_owned(),
-            |e| format!("{}（{id}）", entry_display_name(e)),
-        )
-}
-
-pub(super) fn render_value(project: &Project, ty: &FieldType, value: &Value) -> Option<String> {
-    match ty {
-        FieldType::Ref { target } => match value {
-            Value::String(id) => {
-                let id = id.trim();
-                (!id.is_empty()).then(|| render_ref(project, target, id))
-            }
-            Value::Array(arr) => {
-                let items: Vec<String> = arr
-                    .iter()
-                    .filter_map(|v| {
-                        v.as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|id| render_ref(project, target, id))
-                            .or_else(|| render_plain(v))
-                    })
-                    .collect();
-                (!items.is_empty()).then(|| items.join("、"))
-            }
-            other => render_plain(other),
-        },
-        FieldType::List { item } => match item.as_ref() {
-            FieldType::Ref { target } => match value {
-                Value::Array(arr) => {
-                    let items: Vec<String> = arr
-                        .iter()
-                        .filter_map(|v| {
-                            v.as_str()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(|id| render_ref(project, target, id))
-                                .or_else(|| render_plain(v))
-                        })
-                        .collect();
-                    (!items.is_empty()).then(|| items.join("、"))
-                }
-                other => render_plain(other),
-            },
-            _ => render_plain(value),
-        },
-        _ => render_plain(value),
-    }
 }
 
 fn truncate_chars_compact(text: &str, max: usize) -> String {

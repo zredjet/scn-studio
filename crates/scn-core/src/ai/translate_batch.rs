@@ -17,9 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::batch::{MAX_CONSECUTIVE_TRANSIENT_ERRORS, classify_run_error};
-use super::cache::{
-    CACHE_DIR, CacheRead, CorruptPolicy, read_cache_json, remove_cache_file, update_cache_json,
-};
 use super::client::{AiError, Usage};
 use super::connection::{Connection, ModelRole};
 use super::context::{AssembleOptions, ContextSources, PrefixMode, assemble_with_options};
@@ -32,6 +29,9 @@ use super::production::{
 use super::repair::{RepairPolicy, is_truncated_stop_reason, refusal_or_filter_reason};
 use super::run::{RunError, RunOptions, RunOutcome, content_digest};
 use super::task::AiTask;
+use crate::cache::{
+    CACHE_DIR, CacheRead, CorruptPolicy, read_cache_json, remove_cache_file, update_cache_json,
+};
 use crate::i18n::{
     TranslatableLine, TranslationLineState, classify_translation_line, collect_project_lines,
     is_valid_lang,

@@ -21,25 +21,10 @@ use crate::index::build_index;
 use crate::ir::Ir;
 use crate::project::{Entry, Project, VarType};
 
-/// シーンの要約のキャッシュファイル名（`.cache/` 内）。
-pub const SUMMARY_CACHE_FILE_NAME: &str = "summaries.json";
-/// シーンの要約のキャッシュ（作品フォルダの中。`.gitignore` で除く）。
-pub const SUMMARY_CACHE_FILE: &str = ".cache/summaries.json";
-
-/// シーンの要約のキャッシュ。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SummaryCache {
-    #[serde(default)]
-    pub scenes: BTreeMap<String, CachedSummary>,
-}
-
-/// キャッシュの1つのシーン。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachedSummary {
-    /// 要約を作ったときのシーンの本文のハッシュ（[`source_hash`]）。
-    pub hash: String,
-    pub summary: String,
-}
+pub(super) use crate::impact_scope::{
+    CachedSummary, NO_ROUTE_LABEL, SUMMARY_CACHE_FILE_NAME, SceneSummary, SummaryCache,
+    scene_source, scene_summaries, source_hash,
+};
 
 /// 文脈に使う、本文以外のファイル。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,10 +76,10 @@ pub fn read_sources(root: &Path) -> ContextSources {
     let concept = read_optional(root, "concept.md", &mut problems);
     let style = read_optional(root, "style.md", &mut problems);
     let summaries =
-        match super::cache::read_cache_json::<SummaryCache>(root, SUMMARY_CACHE_FILE_NAME) {
-            super::cache::CacheRead::Missing => SummaryCache::default(),
-            super::cache::CacheRead::Ok(cache) => cache,
-            super::cache::CacheRead::Corrupt(e) | super::cache::CacheRead::Error(e) => {
+        match crate::cache::read_cache_json::<SummaryCache>(root, SUMMARY_CACHE_FILE_NAME) {
+            crate::cache::CacheRead::Missing => SummaryCache::default(),
+            crate::cache::CacheRead::Ok(cache) => cache,
+            crate::cache::CacheRead::Corrupt(e) | crate::cache::CacheRead::Error(e) => {
                 problems.push(format!("{e}。要約のキャッシュを使いません"));
                 SummaryCache::default()
             }
@@ -110,53 +95,6 @@ pub fn read_sources(root: &Path) -> ContextSources {
     }
 }
 
-/// 行末の行ID（` ^xxxx`）を除いた行。
-fn without_line_id(line: &str) -> &str {
-    // CRLF の本文でも、行IDの有無で行末をそろえる（行IDは `\r` の前に付く）。
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let trimmed = line.trim_end_matches([' ', '\t']);
-    match trimmed.rfind(" ^") {
-        Some(at)
-            if trimmed.get(at + 2..).is_some_and(|id| {
-                (4..=12).contains(&id.len())
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            }) =>
-        {
-            trimmed.get(..at).unwrap_or(trimmed)
-        }
-        _ => line,
-    }
-}
-
-/// シーンの本文のハッシュ（行末の行IDを除いた本文の FNV-1a 64 ビットの16進）。保存で行IDが付いただけでは
-/// 変わらない（T3-7）。
-pub fn source_hash(text: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for line in text.split('\n') {
-        for b in without_line_id(line).bytes().chain(std::iter::once(b'\n')) {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    format!("{hash:016x}")
-}
-
-/// シーンの本文（見出しの行から、同じファイルの次のシーンの見出しの手前まで。行IDつき）。
-pub fn scene_source<'a>(project: &'a Project, ir: &Ir, scene: &str) -> Option<&'a str> {
-    let this = ir.scenes.iter().find(|s| s.id == scene)?;
-    let file = project.files.iter().find(|f| f.path == this.file)?;
-    let end = ir
-        .scenes
-        .iter()
-        .filter(|s| s.file == this.file && s.span.start > this.span.start)
-        .map(|s| s.span.start)
-        .min()
-        .unwrap_or(file.text.len());
-    file.text.get(this.span.start..end)
-}
-
 /// 要約をロック保持下でトランザクション更新し、更新後の最新キャッシュ・更新前のエントリ・書き込んだエントリを返す（T6-08・T6-09、D104）。
 pub fn upsert_summary_with_prior(
     root: &Path,
@@ -168,13 +106,13 @@ pub fn upsert_summary_with_prior(
         hash: source_hash(source),
         summary: summary.trim().to_owned(),
     };
-    super::cache::update_cache_json::<
+    crate::cache::update_cache_json::<
         SummaryCache,
         (SummaryCache, Option<CachedSummary>, CachedSummary),
     >(
         root,
         SUMMARY_CACHE_FILE_NAME,
-        super::cache::CorruptPolicy::RebuildDefault,
+        crate::cache::CorruptPolicy::RebuildDefault,
         |disk_cache| {
             let prior = disk_cache.scenes.insert(scene.to_owned(), written.clone());
             Ok((true, (disk_cache.clone(), prior, written)))
@@ -201,10 +139,10 @@ pub fn restore_summary_entry_if_matches(
     expected_current: &CachedSummary,
     prior: Option<CachedSummary>,
 ) -> Result<(bool, SummaryCache), String> {
-    super::cache::update_cache_json::<SummaryCache, (bool, SummaryCache)>(
+    crate::cache::update_cache_json::<SummaryCache, (bool, SummaryCache)>(
         root,
         SUMMARY_CACHE_FILE_NAME,
-        super::cache::CorruptPolicy::RebuildDefault,
+        crate::cache::CorruptPolicy::RebuildDefault,
         |disk_cache| {
             if disk_cache.scenes.get(scene) != Some(expected_current) {
                 return Ok((false, (false, disk_cache.clone())));
@@ -228,10 +166,10 @@ pub fn restore_summary_entry(
     scene: &str,
     prior: Option<CachedSummary>,
 ) -> Result<SummaryCache, String> {
-    super::cache::update_cache_json::<SummaryCache, SummaryCache>(
+    crate::cache::update_cache_json::<SummaryCache, SummaryCache>(
         root,
         SUMMARY_CACHE_FILE_NAME,
-        super::cache::CorruptPolicy::RebuildDefault,
+        crate::cache::CorruptPolicy::RebuildDefault,
         |disk_cache| {
             match prior {
                 Some(entry) => {
@@ -258,58 +196,6 @@ pub fn store_summary(
     let committed = upsert_summary(root, scene, source, summary)?;
     *cache = committed;
     Ok(())
-}
-
-/// 要約の出どころ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummarySource {
-    /// 要約のキャッシュ（AI のシーン要約）。
-    Cache,
-    /// メタ情報の `summary`。
-    Meta,
-    /// 要約が無く、題名だけ。
-    Title,
-}
-
-/// シーンの要約。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SceneSummary {
-    pub scene: String,
-    pub title: String,
-    pub file: String,
-    pub route: Option<String>,
-    /// 要約（無ければ空）。
-    pub summary: String,
-    pub source: SummarySource,
-    /// キャッシュの要約が、本文が変わって使えない（作り直す）。
-    pub stale: bool,
-}
-
-/// すべてのシーンの要約（IR の順）。
-pub fn scene_summaries(project: &Project, ir: &Ir, cache: &SummaryCache) -> Vec<SceneSummary> {
-    ir.scenes
-        .iter()
-        .map(|s| {
-            let cached = cache.scenes.get(&s.id);
-            let hash = scene_source(project, ir, &s.id).map(source_hash);
-            let fresh = cached.filter(|c| Some(&c.hash) == hash.as_ref());
-            let (summary, source) = match (fresh, &s.meta.summary) {
-                (Some(c), _) => (c.summary.clone(), SummarySource::Cache),
-                (None, Some(meta)) => (meta.clone(), SummarySource::Meta),
-                (None, None) => (String::new(), SummarySource::Title),
-            };
-            SceneSummary {
-                scene: s.id.clone(),
-                title: s.title.clone(),
-                file: s.file.clone(),
-                route: s.meta.route.clone(),
-                summary,
-                source,
-                stale: cached.is_some() && fresh.is_none(),
-            }
-        })
-        .collect()
 }
 
 fn summary_line(s: &SceneSummary) -> String {
@@ -466,9 +352,6 @@ pub fn default_output_tokens(context_tokens: u64) -> u64 {
 pub fn context_limit(context_tokens: u64) -> u64 {
     context_tokens.saturating_sub(default_output_tokens(context_tokens))
 }
-
-/// ルートの無いあらすじに付けるラベル（`plot_text` と `impact::resolve_synopsis` で共有する）。
-pub(super) const NO_ROUTE_LABEL: &str = "ルートの無いシーン";
 
 /// 削る優先順位。`characters` は1度目で一人称と口調メモだけにし、2度目で節ごと削る。`impact_scope` は1度目で一覧のみ、
 /// 2度目で最小見出しに短くし、節ごとは削らない（根拠ゼロのままスキャンしない。T4-41）。`style` は指摘と提案のタスクだけ。

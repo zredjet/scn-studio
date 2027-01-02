@@ -221,11 +221,13 @@ fn run_review_task() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     let (url, received) = serve(
         "{\"line\": \"k3fg\", \"severity\": \"warning\", \"message\": \"「君には言っておく」は硬い\"}\nよく分かりませんでした",
     );
@@ -323,11 +325,13 @@ fn run_summary_task() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "scene_summary")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "scene_summary")
+            .unwrap(),
+    );
     let (url, _) = serve("灯が転校を打ち明けかけて、言えずに終わる。");
     let cancel = AtomicBool::new(false);
     let outcome = ai::run_task(
@@ -369,11 +373,13 @@ fn run_refuses_before_sending() {
         .unwrap(),
     )
     .0;
-    let draft_chapter = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_chapter")
-        .unwrap();
+    let draft_chapter = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_chapter")
+            .unwrap(),
+    );
     for task in [draft_chapter, &no_scene] {
         let id = &task.id;
         let error = ai::run_task(
@@ -392,11 +398,13 @@ fn run_refuses_before_sending() {
         .unwrap_err();
         assert!(matches!(error, RunError::Unsupported(_)), "{id}：{error:?}");
     }
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     let error = ai::run_task(
         &project,
         &ir,
@@ -461,11 +469,13 @@ fn cloud_runs_need_confirmed_content() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     // 既定（confirm_before_send = false）：要約値なしでも送れる（1クリック実行）。
     let (url, received_default) = serve("[]");
     let mut conn_default = connection(url);
@@ -584,11 +594,13 @@ fn run_diff_task() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "rephrase")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "rephrase")
+            .unwrap(),
+    );
     let (url, _) = serve(
         "{\"line\": \"k3fg\", \"before\": \"灯「やっぱり、君には言っておく」\", \"after\": \"灯「やっぱり、君には言っとく」\", \"reason\": \"軽口\"}",
     );
@@ -619,11 +631,13 @@ fn run_generate_task() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_stub")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_stub")
+            .unwrap(),
+    );
     let (url, received) = serve("## 沈黙のあと #s014\n灯「……」\n　風が止んだ。\n-> s020");
     let cancel = AtomicBool::new(false);
     let outcome = ai::run_task(
@@ -653,11 +667,13 @@ fn structured_findings_and_thinking() {
     let ir = analyze(&project);
     let sources =
         ai::read_sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/houkago"));
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "tone_check")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "tone_check")
+            .unwrap(),
+    );
     let (url, received) = serve(
         "<think>口調を見る。</think>{\"findings\": [{\"line\": \"k3fg\", \"severity\": \"warning\", \"message\": \"硬い\"}]}",
     );

@@ -17,7 +17,6 @@ mod assist;
 mod auto;
 mod batch;
 mod brainstorm;
-mod cache;
 mod claude_code;
 mod cli_common;
 mod client;
@@ -27,13 +26,11 @@ mod context;
 mod develop;
 mod fielddraft;
 mod fix;
-mod generate;
 mod history;
 mod impact;
 mod keys;
 mod plot;
 mod production;
-mod proposal;
 mod refine;
 mod repair;
 mod run;
@@ -42,6 +39,17 @@ mod skeletons;
 mod task;
 mod translate_batch;
 
+pub use crate::cache::*;
+pub use crate::draft_edit::*;
+pub use crate::field_edit::*;
+pub use crate::impact_scope::{
+    CachedSummary, FieldDiffItem, ImpactEntryRef, ImpactSceneRef, ImpactScope, ImpactSources,
+    ImpactSynopsisRef, ImpactTargetKind, SUMMARY_CACHE_FILE, SUMMARY_CACHE_FILE_NAME, SceneSummary,
+    SummaryCache, SummarySource, compute_impact_scope_with_sources, diff_entry_against_loaded,
+    diff_entry_maps, diff_entry_texts, normalize_explicit_diffs, read_impact_sources, scene_source,
+    scene_summaries, source_hash,
+};
+pub use crate::proposal::*;
 pub use agy::{
     CLI_NAME as AGY_CLI_NAME, cli_args as agy_cli_args, cli_logged_in as agy_cli_logged_in,
     cli_version as agy_cli_version, find_cli as find_agy_cli,
@@ -51,7 +59,6 @@ pub use assist::*;
 pub use auto::*;
 pub use batch::*;
 pub use brainstorm::*;
-pub use cache::*;
 pub use claude_code::{CLI_NAME, cli_args, cli_logged_in, cli_prompt, cli_version, find_cli};
 pub use cli_common::combined_prompt;
 pub use client::*;
@@ -65,13 +72,11 @@ pub use context::*;
 pub use develop::*;
 pub use fielddraft::*;
 pub use fix::*;
-pub use generate::*;
 pub use history::*;
 pub use impact::*;
 pub use keys::*;
 pub use plot::*;
 pub use production::*;
-pub use proposal::*;
 pub use refine::*;
 pub use repair::*;
 pub use run::*;

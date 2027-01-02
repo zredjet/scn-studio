@@ -22,18 +22,18 @@ use crate::flowedit::{
     placed_block, remove_meta_line, set_heading_title, stub_text, without_block,
 };
 use crate::ideas::{
-    ADOPTED, FORESHADOW_TYPE_TEXT, IDEAS_DIR, Promotion, UNSORTED, is_idea_path, new_idea_file,
-    new_idea_text, summary_line,
+    ADOPTED, IDEAS_DIR, Promotion, UNSORTED, is_idea_path, new_idea_file, new_idea_text,
+    summary_line,
 };
-use crate::layout::{
-    LAYOUT_FILE, LayoutError, Point, remove_layout_key, rename_layout_key, update_layout,
-};
+use crate::layout::{LayoutError, Point, remove_layout_key, rename_layout_key, update_layout};
 use crate::line_id::{AssignedLineId, LineIdGenerator, assign_line_ids};
 use crate::merge::{Choice, Merge, merge_scn, merge_text};
 use crate::project::{
-    Project, ProjectError, SourceFile, ensure_inside_root as check_inside_root, load_project,
-    parse_entry_type, scn_paths, without_bom, write_source,
+    Project, ProjectError, SourceFile, ensure_inside_root as check_inside_root, parse_entry_type,
+    without_bom, write_source,
 };
+pub use crate::project_buffers::Change;
+use crate::project_buffers::{DiskRead as Disk, ProjectBuffers, read_disk};
 use crate::projectedit::{SettingEdit, edit_project_toml};
 use crate::provenance::{
     AI, AI_EDITED, HUMAN, PROVENANCE_FILE, Record, append_provenance, edited_ai_fields,
@@ -42,7 +42,7 @@ use crate::provenance::{
     production_value_hash, read_provenance, reset_field_records,
 };
 use crate::rename::{RenameTarget, plan_rename};
-use crate::scaffold::CONCEPT_TEMPLATE;
+use crate::scaffold::{CONCEPT_TEMPLATE, FORESHADOW_TYPE_TEXT};
 use crate::sema::{Resolution, resolve_character_in};
 use crate::synopsis::{
     PLOT_DIR, Synopses, is_plot_path, new_synopsis_file, new_synopsis_text, read_synopses,
@@ -51,31 +51,11 @@ use crate::typedef::{TypeEdit, TypeSource, edit_type, retitle_type};
 use crate::vardecl::{add_decl, set_decl_field};
 
 /// 開いている作品フォルダ。
+///
+/// メモリ内バッファ・ディスク基準値・外部変更取込は軽量な [`ProjectBuffers`] へ集約・委譲し、
+/// 本構造体はディスク永続化・マージ・設定編集・AI 採用の責務を重ねる（T8-12 / D107）。
 pub struct Workspace {
-    /// 開いたときに渡されたパス。
-    root: PathBuf,
-    /// 実際のパス（シンボリックリンクを解いたもの）。ファイルの監視の通知のパスと照合する。
-    canonical: PathBuf,
-    /// 本文のファイルは、保存していない編集を含む今の内容を持つ。
-    project: Project,
-    /// 本文のファイルの、ディスクの内容（読み込んだか、保存したか、取り込みを決めたときのもの）。
-    /// `None` はディスクに無い（外部で消された）。
-    disk: BTreeMap<String, Option<String>>,
-    /// 保存していない変更があるのに外部で変わったファイルの、外部の内容（まだ取り込みを決めていない）。
-    pending: BTreeMap<String, Option<String>>,
-    /// 外部で消されて閉じたファイル。アプリにまだ送っていない編集があれば、「自分の変更を残す」で開き直す。
-    removed: BTreeSet<String>,
-    /// 最後に自分で書いた `layout.json` の内容。監視の通知で、ディスクの内容がこれと同じなら無視する。
-    layout_written: Option<String>,
-    /// 自分で書いた設定ファイル（設定DBのエントリ、`variables.yaml`）の内容。書いたときに設定を読み直して
-    /// いるので、監視の通知で、ディスクの内容がこれと同じなら無視する。
-    settings_written: BTreeMap<String, String>,
-    /// 名前の変更で、自分で移したエントリの元のパス（監視の通知を無視する。T2-8）。
-    moved_away: BTreeSet<String>,
-    /// 本文のファイルの、人が直し始めた元の内容（読んだか、書いたか、読み込み直したときの内容）。外部の変更と
-    /// 競合して「自分の変更を残す」・マージをしても変えない。出自の記録で、人が直した AI の行を見分ける
-    /// （T3-4、D065）。
-    base: BTreeMap<String, String>,
+    buffers: ProjectBuffers,
     /// 企画書・エントリの項目の出自を書けなかった理由（書いた後に呼ぶ側が受け取る。T4-3）。
     field_provenance_problem: Option<String>,
 }
@@ -104,39 +84,6 @@ pub struct MergeApplied {
     pub text: String,
     /// ディスクの内容（外部の内容）。
     pub disk: Option<String>,
-}
-
-/// 外部の変更を取り込んだ結果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Change {
-    /// 何もしない（自分で書いた変更、同じ内容、本文でも設定でもないファイル）。
-    None,
-    /// 保存していない変更が無いので、読み込み直した。
-    Reloaded { file: String, text: String },
-    /// 本文のファイルが外部で足された。
-    Added { file: String, text: String },
-    /// 本文のファイルが外部で消された（保存していない変更は無かった）。
-    Removed { file: String },
-    /// 保存していない変更があるのに、外部で変わった（`deleted` なら消された）。選ばせる。
-    Conflict { file: String, deleted: bool },
-    /// 本文のファイルが外部で変わったが、読めない（UTF-8でない、書いている途中など）。取り込まずに通知する。
-    Unreadable { file: String },
-    /// フロー図の配置（`layout.json`）が変わった（`git pull` など）。アプリは読み直す（D048）。
-    Layout,
-    /// 設定ファイル（`project.toml`、変数、素材カタログ、設定DB、企画書）が変わったので、設定を読み直した。
-    Settings,
-    /// アイデアメモ（`ideas/*.md`）が外部で変わった。アプリはメモの一覧を読み直す（T2-6）。
-    Ideas,
-    /// あらすじ（`plot/*.md`）が外部で変わった。アプリはあらすじを読み直す（T4-36）。
-    Plot,
-    /// 出自の記録（`ai/provenance.jsonl`）が変わった（外部のエージェントが書き足した、`git pull` など）。
-    /// アプリは AI の行のマークを取り直す（T3-4）。
-    Provenance,
-    /// 外部のAIエージェントの提案（`ai/proposals/*.md`）が変わった。アプリは提案の一覧を読み直す（T3-8）。
-    Proposals,
-    /// 行コメント（`notes/comments.yaml`）や多言語翻訳（`i18n/*.yaml`）が変わった（T5-15）。
-    Notes,
 }
 
 /// 書いた本文。
@@ -405,7 +352,7 @@ pub enum AdoptEdit {
     Saved {
         text: String,
         changes: Vec<FileChange>,
-        diffs: Vec<crate::ai::FieldDiffItem>,
+        diffs: Vec<crate::impact_scope::FieldDiffItem>,
         prior_provenance: Vec<PriorFieldProvenance>,
     },
     /// 外部で同じ項目が変わっていたため書かなかった。`text` は今のディスクの内容。
@@ -423,7 +370,7 @@ pub struct FieldsWritten {
     /// 書いた項目（キー。本文は `#body`）。
     pub written: Vec<String>,
     /// 値のある項目への案（人が採用する）。
-    pub proposals: Vec<crate::ai::FieldProposal>,
+    pub proposals: Vec<crate::field_edit::FieldProposal>,
     /// 書けなかった項目の理由。
     pub notes: Vec<String>,
     /// 出自を書けなかった理由。
@@ -692,14 +639,6 @@ fn chapter_name(name: &str) -> Option<String> {
     ok.then_some(name)
 }
 
-/// 設定ファイル（変われば設定を読み直す）。`bible/` の中はすべて。
-const SETTINGS_FILES: [&str; 4] = [
-    "project.toml",
-    "variables.yaml",
-    "assets/catalog.yaml",
-    "concept.md",
-];
-
 fn error(path: &Path, kind: io::ErrorKind, message: &str) -> ProjectError {
     ProjectError::Write {
         path: path.to_owned(),
@@ -711,112 +650,56 @@ fn not_open(path: &Path) -> ProjectError {
     error(path, io::ErrorKind::NotFound, "開いていないファイルです")
 }
 
-/// ディスクの本文のファイルを読んだ結果。
-enum Disk {
-    Text(String),
-    /// 無い。
-    Missing,
-    /// あるが読めない（UTF-8でない、読む権限が無い、書いている途中など）。消されたとは扱わない。
-    Unreadable,
-}
-
-fn read_disk(path: &Path) -> Disk {
-    match fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes).map_or(Disk::Unreadable, Disk::Text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Disk::Missing,
-        Err(_) => Disk::Unreadable,
-    }
-}
-
 impl Workspace {
     /// 作品フォルダを開く。
     pub fn open(root: &Path) -> Result<Self, ProjectError> {
-        let project = load_project(root)?;
-        let disk = project
-            .files
-            .iter()
-            .map(|f| (f.path.clone(), Some(f.text.clone())))
-            .collect();
-        let base = project
-            .files
-            .iter()
-            .map(|f| (f.path.clone(), f.text.clone()))
-            .collect();
         Ok(Self {
-            base,
-            root: root.to_owned(),
-            canonical: fs::canonicalize(root).unwrap_or_else(|_| root.to_owned()),
-            project,
-            disk,
-            pending: BTreeMap::new(),
-            removed: BTreeSet::new(),
-            layout_written: None,
-            settings_written: BTreeMap::new(),
-            moved_away: BTreeSet::new(),
+            buffers: ProjectBuffers::open(root)?,
             field_provenance_problem: None,
         })
     }
 
     pub fn root(&self) -> &Path {
-        &self.root
+        self.buffers.root()
     }
 
     /// 今の内容（保存していない編集を含む）。
     pub fn project(&self) -> &Project {
-        &self.project
+        self.buffers.project()
     }
 
     /// 本文のファイルの今の内容。
     pub fn text(&self, file: &str) -> Option<&str> {
-        self.file(file).map(|f| f.text.as_str())
+        self.buffers.text(file)
     }
 
     fn file(&self, file: &str) -> Option<&SourceFile> {
-        self.project.files.iter().find(|f| f.path == file)
+        self.buffers.project().files.iter().find(|f| f.path == file)
     }
 
     /// 保存していない編集を受け取る。知らないファイルなら `false`。
     pub fn set_buffer(&mut self, file: &str, text: &str) -> bool {
-        match self.project.files.iter_mut().find(|f| f.path == file) {
-            Some(existing) => {
-                text.clone_into(&mut existing.text);
-                true
-            }
-            None => false,
-        }
+        self.buffers.set_buffer(file, text)
     }
 
     /// 知っているディスクの内容（外部で消されたか、開いていなければ `None`）。
     pub fn disk_text(&self, file: &str) -> Option<&str> {
-        self.disk.get(file).and_then(|d| d.as_deref())
+        self.buffers.disk_text(file)
     }
 
     /// 保存していない変更があるか（今の内容がディスクの内容と違うか）。
     pub fn is_dirty(&self, file: &str) -> bool {
-        match (self.text(file), self.disk.get(file)) {
-            (Some(text), Some(Some(disk))) => text != disk,
-            (Some(_), _) => true,
-            (None, _) => false,
-        }
+        self.buffers.is_dirty(file)
     }
 
     /// まだ取り込みを決めていない外部変更（衝突）が残っているか。
     pub fn has_pending_conflict(&self, file: &str) -> bool {
-        self.pending.contains_key(file)
+        self.buffers.has_pending_conflict(file)
     }
 
     /// 対象章に未保存編集・未解決の外部競合・ディスクとの不一致があるか判定する（T6-11・T6-12、D105）。
     pub fn has_unsaved_or_conflicted_chapter(&self, file: &str) -> bool {
-        if self.is_dirty(file) || self.has_pending_conflict(file) {
-            return true;
-        }
-        let Some(current) = self.text(file) else {
-            return true;
-        };
-        match read_disk(&self.root.join(file)) {
-            Disk::Text(on_disk) => on_disk != current,
-            Disk::Missing | Disk::Unreadable => true,
-        }
+        self.buffers.has_unsaved_or_conflicted_chapter(file)
     }
 
     /// 本文のファイルを保存する。行IDの無い行に行IDを付けてから書く（D045）。本文の読み方に関わる設定を
@@ -832,18 +715,18 @@ impl Workspace {
         seen: Option<&str>,
         generator: &mut LineIdGenerator,
     ) -> Result<SaveOutcome, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
-        if let Some(known) = self.disk.get(file)
+        if let Some(known) = self.buffers.disk_map().get(file)
             && known.as_deref() != seen
         {
             return Ok(SaveOutcome::Conflict {
                 deleted: known.is_none(),
             });
         }
-        if let Some(on_disk) = self.pending.get(file) {
+        if let Some(on_disk) = self.buffers.pending_map().get(file) {
             return Ok(SaveOutcome::Conflict {
                 deleted: on_disk.is_none(),
             });
@@ -859,15 +742,17 @@ impl Workspace {
                 ));
             }
         };
-        if self.disk.get(file) != Some(&on_disk) {
+        if self.buffers.disk_map().get(file) != Some(&on_disk) {
             let deleted = on_disk.is_none();
-            self.pending.insert(file.to_owned(), on_disk);
+            self.buffers
+                .pending_map_mut()
+                .insert(file.to_owned(), on_disk);
             return Ok(SaveOutcome::Conflict { deleted });
         }
-        let (text, assigned) = if self.project.has_reading_errors() {
+        let (text, assigned) = if self.buffers.project().has_reading_errors() {
             (current, Vec::new())
         } else {
-            match assign_line_ids(&self.project, generator)
+            match assign_line_ids(self.buffers.project(), generator)
                 .into_iter()
                 .find(|r| r.path == file)
             {
@@ -875,11 +760,16 @@ impl Workspace {
                 None => (current, Vec::new()),
             }
         };
-        write_source(&self.root, file, &text)?;
+        write_source(self.buffers.root(), file, &text)?;
         self.set_buffer(file, &text);
         // アプリで直して保存した AI の行は、人が直した（`ai-edited`）と記録する（T3-4、D065）。比べるのは、
         // 人が直し始めた元の内容と、外部の内容（自分の変更を残したとき）。
-        let before = self.base.get(file).cloned().or_else(|| on_disk.clone());
+        let before = self
+            .buffers
+            .base_map()
+            .get(file)
+            .cloned()
+            .or_else(|| on_disk.clone());
         let (provenance, provenance_problem) = match &before {
             Some(before) => self.record_edited_ai_lines(before, on_disk.as_deref(), &text),
             None => (Vec::new(), None),
@@ -896,15 +786,12 @@ impl Workspace {
     /// 人が直し始めた元を覚え直す（アプリが覚えていた、通知の途中の競合の元。コアは読み込み直した後の
     /// 内容しか知らないので、そのまま比べると、外部で変わった行を人が直した行と数えてしまう。T3-4）。
     pub fn remember_base(&mut self, file: &str, base: &str) {
-        if self.file(file).is_some() {
-            self.base.insert(file.to_owned(), base.to_owned());
-        }
+        self.buffers.remember_base(file, base);
     }
 
     /// ディスクと本文がそろった（読んだ、書いた、読み込み直した）。人が直し始める元も、その内容にする。
     fn synced(&mut self, file: &str, text: &str) {
-        self.disk.insert(file.to_owned(), Some(text.to_owned()));
-        self.base.insert(file.to_owned(), text.to_owned());
+        self.buffers.synced(file, text);
     }
 
     /// 人が直した AI の行（今の出自が `ai`。行をつないだときは残った行）を、`ai-edited` として出自の記録に
@@ -915,7 +802,7 @@ impl Workspace {
         external: Option<&str>,
         after: &str,
     ) -> (Vec<String>, Option<String>) {
-        let provenance = match read_provenance(&self.root) {
+        let provenance = match read_provenance(self.buffers.root()) {
             Ok(p) => p,
             Err(e) => return (Vec::new(), Some(e.to_string())),
         };
@@ -926,12 +813,12 @@ impl Workspace {
             before,
             external,
             after,
-            &self.project.parse_options(),
+            &self.buffers.project().parse_options(),
             &provenance,
             &provenance_now(),
         );
         let ids: Vec<String> = records.iter().map(|r| r.line.clone()).collect();
-        match append_provenance(&self.root, &records) {
+        match append_provenance(self.buffers.root(), &records) {
             Ok(()) => (ids, None),
             Err(e) => (
                 Vec::new(),
@@ -942,62 +829,12 @@ impl Workspace {
 
     /// 作品フォルダの根からの相対パス（区切りは `/`）。作品フォルダの外なら `None`。
     pub fn relative(&self, path: &Path) -> Option<String> {
-        // 消されたファイルは解けないので、親のフォルダを解いてから名前をつなぐ。
-        let resolved = path
-            .parent()
-            .and_then(|p| fs::canonicalize(p).ok())
-            .zip(path.file_name())
-            .map(|(parent, name)| parent.join(name));
-        let rel = [Some(path.to_owned()), resolved]
-            .into_iter()
-            .flatten()
-            .find_map(|p| {
-                p.strip_prefix(&self.canonical)
-                    .or_else(|_| p.strip_prefix(&self.root))
-                    .ok()
-                    .map(Path::to_path_buf)
-            })?;
-        let parts: Vec<String> = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        Some(parts.join("/"))
+        self.buffers.relative(path)
     }
 
-    /// 外部の変更（ファイルとフォルダの監視の通知）を取り込む。`story/` の下のフォルダの通知（Finder で
-    /// フォルダごと動かした、消した、持ち込んだなど。中のファイルの通知が来ないことがある）では、そのフォルダの
-    /// 下の、知っている章とディスクの章をすべて調べる（T2-10、D061）。
+    /// 外部の変更（ファイルとフォルダの監視の通知）を取り込む（T2-10、D061）。
     pub fn external_changes(&mut self, path: &Path) -> Vec<Change> {
-        if let Some(rel) = self.relative(path) {
-            let parts: Vec<&str> = rel.split('/').collect();
-            let folder = parts.first() == Some(&"story")
-                && !rel.ends_with(".scn")
-                && !parts.iter().any(|p| p.starts_with('.'))
-                && !path.is_file();
-            if folder {
-                let prefix = format!("{rel}/");
-                let mut files: BTreeSet<String> = self
-                    .project
-                    .files
-                    .iter()
-                    .map(|f| f.path.clone())
-                    .filter(|p| p.starts_with(&prefix))
-                    .collect();
-                if path.is_dir() {
-                    let (found, _) = scn_paths(path);
-                    files.extend(found.iter().filter_map(|p| self.relative(p)));
-                }
-                return files
-                    .iter()
-                    .map(|file| self.story_change(file))
-                    .filter(|change| *change != Change::None)
-                    .collect();
-            }
-        }
-        match self.external_change(path) {
-            Change::None => Vec::new(),
-            change => vec![change],
-        }
+        self.buffers.external_changes(path)
     }
 
     /// 提案を採用する（T3-8、D069）：今の本文に当て（採用できる行だけを、字下げと行IDを残して置き換える）、保存し、
@@ -1009,22 +846,22 @@ impl Workspace {
     pub fn adopt_proposals(
         &mut self,
         file: &str,
-        proposals: &[crate::ai::Proposal],
+        proposals: &[crate::proposal::Proposal],
         task: &str,
         model: &str,
         seen: Option<&str>,
         generator: &mut LineIdGenerator,
     ) -> Result<Adopted, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
-        let base_ir = crate::analyze(&self.project);
+        let base_ir = crate::analyze(self.buffers.project());
         // 本文全体で見て採用できない行ID（ほかの章との行IDの重なり、複数行の台詞）。
         let ids: Vec<&str> = proposals.iter().map(|p| p.line.as_str()).collect();
-        let blocked = crate::ai::project_blocks(&self.project, &base_ir, &ids);
-        let options = self.project.parse_options();
-        let mut applied = crate::ai::apply_proposals(&current, proposals, &blocked, &options);
+        let blocked = crate::proposal::project_blocks(self.buffers.project(), &base_ir, &ids);
+        let options = self.buffers.project().parse_options();
+        let mut applied = crate::proposal::apply_proposals(&current, proposals, &blocked, &options);
         if applied.applied.is_empty() {
             return Ok(Adopted {
                 saved: None,
@@ -1036,7 +873,7 @@ impl Workspace {
         }
         // 採用前にプロジェクト全体を再解析し、新規エラー・未宣言変数・話者不能・意図しない辺変化を拒否する（T6-06、D103）。
         if let Some(reason) =
-            proposal_semantic_problem(&self.project, &base_ir, file, &applied.text)
+            proposal_semantic_problem(self.buffers.project(), &base_ir, file, &applied.text)
         {
             for line_id in applied.applied {
                 applied.skipped.push((line_id, reason.clone()));
@@ -1050,7 +887,7 @@ impl Workspace {
             });
         }
         // 保存・出自追記の前に、各行の現在の出自を fail-closed でスナップショットしておく（Undo 時の正確な復元用）。
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -1059,7 +896,7 @@ impl Workspace {
                 "出自の記録（ai/provenance.jsonl）が読み取り専用のため採用できません",
             ));
         }
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -1122,10 +959,10 @@ impl Workspace {
                         ..Record::default()
                     })
                     .collect();
-                if let Err(e) = append_provenance(&self.root, &records) {
+                if let Err(e) = append_provenance(self.buffers.root(), &records) {
                     let rollback_disk = disk_before.as_deref().unwrap_or(&current);
                     if let Err(rb_err) =
-                        safe_rollback_write(&self.root, file, &saved.text, rollback_disk)
+                        safe_rollback_write(self.buffers.root(), file, &saved.text, rollback_disk)
                     {
                         return Err(ProjectError::Refused(format!(
                             "出自の記録に失敗しました（{e}）。さらに本文の巻き戻しにも失敗しました：{rb_err}"
@@ -1163,8 +1000,10 @@ impl Workspace {
         model: &str,
         generator: &mut LineIdGenerator,
     ) -> Result<DraftReplaced, ProjectError> {
-        use crate::ai::{draft_into_scene, is_stub, line_ids_in, scene_range, with_line_ids};
-        let path = self.root.join(file);
+        use crate::draft_edit::{
+            draft_into_scene, is_stub, line_ids_in, scene_range, with_line_ids,
+        };
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
@@ -1176,7 +1015,7 @@ impl Workspace {
             changes: Vec::new(),
             prior_provenance: Vec::new(),
         };
-        if self.is_dirty(file) || self.pending.contains_key(file) {
+        if self.is_dirty(file) || self.buffers.pending_map().contains_key(file) {
             return Ok(refuse(
                 "この章には保存していない変更があります。保存してから置き換えてください（またはコピーして反映してください）"
                     .to_owned(),
@@ -1211,7 +1050,7 @@ impl Workspace {
                     .to_owned(),
             ));
         }
-        if self.project.has_reading_errors() {
+        if self.buffers.project().has_reading_errors() {
             return Ok(refuse(
                 "project.toml の本文の読み方の設定を読めないので、行IDを付けられず、置き換えません"
                     .to_owned(),
@@ -1231,14 +1070,15 @@ impl Workspace {
             }
         }
 
-        let cur_ir = crate::analyze(&self.project);
+        let cur_ir = crate::analyze(self.buffers.project());
         let cur_scene_count = cur_ir.scenes.iter().filter(|s| s.id == scene).count();
         if cur_scene_count != 1 {
             return Ok(refuse(format!(
                 "シーン {scene} が一意に定まらないため置き換えません"
             )));
         }
-        let Some((cur_scene_file, cur_start, cur_end)) = scene_range(&self.project, &cur_ir, scene)
+        let Some((cur_scene_file, cur_start, cur_end)) =
+            scene_range(self.buffers.project(), &cur_ir, scene)
         else {
             return Ok(refuse(format!("シーン {scene} がありません")));
         };
@@ -1247,7 +1087,7 @@ impl Workspace {
         }
 
         // 元の下書き行IDがすべて対象シーンに一意に存在することを検証する。
-        let cur_index = crate::index::build_index(&self.project, &cur_ir);
+        let cur_index = crate::index::build_index(self.buffers.project(), &cur_ir);
         for id in expected_written_ids {
             let matches: Vec<_> = cur_index
                 .line_ids
@@ -1266,7 +1106,7 @@ impl Workspace {
         }
 
         // `stub_before_text` から対象シーンのスタブ原文を取り出し、スタブ適合性を検証する。
-        let mut stub_project = self.project.clone();
+        let mut stub_project = self.buffers.project().clone();
         if let Some(f) = stub_project.files.iter_mut().find(|f| f.path == file) {
             f.text = stub_before_text.to_owned();
         }
@@ -1349,7 +1189,7 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text = new_text.clone();
         }
@@ -1360,12 +1200,12 @@ impl Workspace {
                     .to_owned(),
             ));
         }
-        if let Some(reason) = more_errors(&self.project, file, &new_text) {
+        if let Some(reason) = more_errors(self.buffers.project(), file, &new_text) {
             return Ok(refuse(reason));
         }
 
         // 出自を fail-closed で読み取り、Undo 復元用スナップショットを構築する。
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -1374,7 +1214,7 @@ impl Workspace {
                 "出自の記録（ai/provenance.jsonl）が読み取り専用のため置き換えられません",
             ));
         }
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -1393,7 +1233,8 @@ impl Workspace {
                 )));
             }
         }
-        let (with_ids, new_ids) = with_line_ids(&self.project, file, &new_text, range, generator);
+        let (with_ids, new_ids) =
+            with_line_ids(self.buffers.project(), file, &new_text, range, generator);
         let mut prior_provenance: Vec<PriorLineProvenance> = expected_written_ids
             .iter()
             .map(|line| match latest.get(line.as_str()) {
@@ -1454,10 +1295,10 @@ impl Workspace {
                     })
                     .collect();
                 if !records.is_empty()
-                    && let Err(e) = append_provenance(&self.root, &records)
+                    && let Err(e) = append_provenance(self.buffers.root(), &records)
                 {
                     if let Err(rb_err) =
-                        safe_rollback_write(&self.root, file, &saved.text, &current)
+                        safe_rollback_write(self.buffers.root(), file, &saved.text, &current)
                     {
                         return Err(ProjectError::Refused(format!(
                             "出自の記録に失敗しました（{e}）。さらに本文の巻き戻しにも失敗しました：{rb_err}"
@@ -1492,7 +1333,7 @@ impl Workspace {
         mode: W406QuickfixMode,
         expected_text: &str,
     ) -> Result<QuickfixApplied, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         self.check_clean_chapter(file)?;
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
@@ -1502,7 +1343,7 @@ impl Workspace {
                 "本文が変わっているため W406 修正を適用しませんでした".to_owned(),
             ));
         }
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let has_w406 = ir
             .diagnostics
             .iter()
@@ -1522,7 +1363,7 @@ impl Workspace {
             W406QuickfixMode::Halfwidth => {
                 let next_char = after.chars().next();
                 let Some((insert, consume)) =
-                    crate::ai::w406_halfwidth_replacement(symbol, next_char)
+                    crate::draft_edit::w406_halfwidth_replacement(symbol, next_char)
                 else {
                     return Err(ProjectError::Refused(
                         "半角へ変換できない記号です".to_owned(),
@@ -1566,8 +1407,10 @@ impl Workspace {
         seen: Option<&str>,
         generator: &mut LineIdGenerator,
     ) -> Result<DraftWritten, ProjectError> {
-        use crate::ai::{draft_into_scene, is_stub, line_ids_in, scene_range, with_line_ids};
-        let path = self.root.join(file);
+        use crate::draft_edit::{
+            draft_into_scene, is_stub, line_ids_in, scene_range, with_line_ids,
+        };
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
@@ -1577,8 +1420,8 @@ impl Workspace {
             refused: Some(reason),
             ids: Vec::new(),
         };
-        let ir = crate::analyze(&self.project);
-        let Some((scene_file, start, end)) = scene_range(&self.project, &ir, scene) else {
+        let ir = crate::analyze(self.buffers.project());
+        let Some((scene_file, start, end)) = scene_range(self.buffers.project(), &ir, scene) else {
             return Ok(refuse(format!("シーン {scene} がありません")));
         };
         if scene_file != file {
@@ -1589,7 +1432,7 @@ impl Workspace {
                 "シーン {scene} には台詞か地の文があるので、書き込みません（スタブにだけ書き込みます）"
             )));
         }
-        if self.project.has_reading_errors() {
+        if self.buffers.project().has_reading_errors() {
             // 本文の読み方の設定を読めないときは行IDを付けない（D042、D045）。下書きの出自を記録できないので書かない。
             return Ok(refuse(
                 "project.toml の本文の読み方の設定を読めないので、行IDを付けられず、書き込みません"
@@ -1630,7 +1473,7 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text = new_text.clone();
         }
@@ -1639,7 +1482,8 @@ impl Workspace {
                 "下書きを差し込むとシーンの流れ（ジャンプ・選択肢・条件）が変わるので、書き込みません".to_owned(),
             ));
         }
-        let (with_ids, ids) = with_line_ids(&self.project, file, &new_text, range, generator);
+        let (with_ids, ids) =
+            with_line_ids(self.buffers.project(), file, &new_text, range, generator);
         self.set_buffer(file, &with_ids);
         let outcome = match self.save(file, seen, generator) {
             Ok(outcome) => outcome,
@@ -1671,7 +1515,7 @@ impl Workspace {
                         ..Record::default()
                     })
                     .collect();
-                if let Err(e) = append_provenance(&self.root, &records) {
+                if let Err(e) = append_provenance(self.buffers.root(), &records) {
                     saved.provenance_problem = Some(format!(
                         "{e}（下書きの {}行を記録できませんでした）",
                         ids.len()
@@ -1702,7 +1546,7 @@ impl Workspace {
         generator: &mut LineIdGenerator,
     ) -> Result<DraftWritten, ProjectError> {
         if !ids.is_empty() {
-            let prov_path = self.root.join(PROVENANCE_FILE);
+            let prov_path = self.buffers.root().join(PROVENANCE_FILE);
             self.ensure_inside_root(&prov_path)?;
             if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
                 return Err(error(
@@ -1711,7 +1555,7 @@ impl Workspace {
                     "出自の記録（ai/provenance.jsonl）が読み取り専用のため保存できません",
                 ));
             }
-            let prov = read_provenance(&self.root)?;
+            let prov = read_provenance(self.buffers.root())?;
             if !prov.problems.is_empty() {
                 return Err(error(
                     &prov_path,
@@ -1753,11 +1597,11 @@ impl Workspace {
                     })
                     .collect();
                 if !records.is_empty()
-                    && let Err(e) = append_provenance(&self.root, &records)
+                    && let Err(e) = append_provenance(self.buffers.root(), &records)
                 {
                     let rollback_disk = disk_before.as_deref().unwrap_or(current);
                     if let Err(rb_err) =
-                        safe_rollback_write(&self.root, file, &saved.text, rollback_disk)
+                        safe_rollback_write(self.buffers.root(), file, &saved.text, rollback_disk)
                     {
                         return Err(ProjectError::Refused(format!(
                             "出自の記録に失敗しました（{e}）。さらに本文の巻き戻しにも失敗しました：{rb_err}"
@@ -1790,7 +1634,7 @@ impl Workspace {
         seen: Option<&str>,
     ) -> Result<DraftWritten, ProjectError> {
         if !ids.is_empty() {
-            let prov_path = self.root.join(PROVENANCE_FILE);
+            let prov_path = self.buffers.root().join(PROVENANCE_FILE);
             self.ensure_inside_root(&prov_path)?;
             if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
                 return Err(error(
@@ -1799,7 +1643,7 @@ impl Workspace {
                     "出自の記録（ai/provenance.jsonl）が読み取り専用のため保存できません",
                 ));
             }
-            let prov = read_provenance(&self.root)?;
+            let prov = read_provenance(self.buffers.root())?;
             if !prov.problems.is_empty() {
                 return Err(error(
                     &prov_path,
@@ -1809,7 +1653,7 @@ impl Workspace {
             }
         }
         let disk_before = self.disk_text(file).map(str::to_owned);
-        let full = self.root.join(file);
+        let full = self.buffers.root().join(file);
         match read_disk(&full) {
             Disk::Text(on_disk) if seen == Some(on_disk.as_str()) => {}
             Disk::Missing => {
@@ -1829,7 +1673,7 @@ impl Workspace {
                 });
             }
         }
-        write_source(&self.root, file, text)?;
+        write_source(self.buffers.root(), file, text)?;
         self.set_buffer(file, text);
         self.synced(file, text);
         let at = provenance_now();
@@ -1845,10 +1689,11 @@ impl Workspace {
             })
             .collect();
         if !records.is_empty()
-            && let Err(e) = append_provenance(&self.root, &records)
+            && let Err(e) = append_provenance(self.buffers.root(), &records)
         {
             let rollback_disk = disk_before.as_deref().unwrap_or(current);
-            if let Err(rb_err) = safe_rollback_write(&self.root, file, text, rollback_disk) {
+            if let Err(rb_err) = safe_rollback_write(self.buffers.root(), file, text, rollback_disk)
+            {
                 return Err(ProjectError::Refused(format!(
                     "出自の記録に失敗しました（{e}）。さらに本文の巻き戻しにも失敗しました：{rb_err}"
                 )));
@@ -1873,16 +1718,16 @@ impl Workspace {
     /// AI がシーンを書き足す章を確認する（T3-10）：開いている、保存していない変更もまだ取り込んでいない外部の
     /// 変更も無い。今の本文を返す。だめならその理由。
     fn plot_target(&self, file: &str) -> Result<String, String> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(format!("作品フォルダに無い章です：{file}"));
         };
-        if self.is_dirty(file) || self.pending.contains_key(file) {
+        if self.is_dirty(file) || self.buffers.pending_map().contains_key(file) {
             return Err(
                 "この章には保存していない変更があります。保存してから書き足します".to_owned(),
             );
         }
-        if self.project.has_reading_errors() {
+        if self.buffers.project().has_reading_errors() {
             return Err(
                 "project.toml の本文の読み方の設定を読めないので、行IDを付けられず、書き足しません"
                     .to_owned(),
@@ -1899,7 +1744,7 @@ impl Workspace {
     /// 出自を `ai` と記録し、足したシーンと選択肢を足したシーンを検証する。人が書いた行は変えない。
     pub fn adopt_branch(
         &mut self,
-        proposal: &crate::ai::BranchProposal,
+        proposal: &crate::draft_edit::BranchProposal,
         task: &str,
         model: &str,
         generator: &mut LineIdGenerator,
@@ -1919,7 +1764,7 @@ impl Workspace {
         if !proposal.problems.is_empty() {
             return Ok(refuse("", proposal.problems.join("。")));
         }
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let Some(file) = ir
             .scenes
             .iter()
@@ -1949,8 +1794,8 @@ impl Workspace {
         let mut with_stubs = current.clone();
         for stub in &proposal.stubs {
             with_stubs.push_str(&scene_separator(&with_stubs, nl));
-            with_stubs.push_str(&crate::ai::skeleton_scene_text(
-                &crate::ai::SkeletonScene {
+            with_stubs.push_str(&crate::draft_edit::skeleton_scene_text(
+                &crate::draft_edit::SkeletonScene {
                     id: stub.id.clone(),
                     title: stub.title.trim().to_owned(),
                     summary: stub.summary.clone(),
@@ -1961,7 +1806,7 @@ impl Workspace {
                 nl,
             ));
         }
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text = with_stubs.clone();
         }
@@ -1975,9 +1820,14 @@ impl Workspace {
             Ok(insert) => insert,
             Err(reason) => return Ok(refuse(&file, reason)),
         };
-        let (text, ids) =
-            crate::ai::with_line_ids(&trial, &file, &insert.text, insert.inserted, generator);
-        if let Some(reason) = more_errors(&self.project, &file, &text) {
+        let (text, ids) = crate::draft_edit::with_line_ids(
+            &trial,
+            &file,
+            &insert.text,
+            insert.inserted,
+            generator,
+        );
+        if let Some(reason) = more_errors(self.buffers.project(), &file, &text) {
             return Ok(refuse(&file, reason));
         }
         let seen = self.disk_text(&file).map(str::to_owned);
@@ -1994,7 +1844,7 @@ impl Workspace {
         let mut scenes = vec![proposal.from.clone()];
         scenes.extend(proposal.stubs.iter().map(|s| s.id.clone()));
         let (checks, before_text, prior_provenance) = if written.saved.is_some() {
-            let ir = crate::analyze(&self.project);
+            let ir = crate::analyze(self.buffers.project());
             let prior = written
                 .ids
                 .iter()
@@ -2006,7 +1856,7 @@ impl Workspace {
                 })
                 .collect();
             (
-                crate::ai::scene_checks(&self.project, &ir, &scenes),
+                crate::draft_edit::scene_checks(self.buffers.project(), &ir, &scenes),
                 Some(current),
                 prior,
             )
@@ -2028,7 +1878,7 @@ impl Workspace {
     pub fn write_skeleton(
         &mut self,
         file: &str,
-        scenes: &[crate::ai::SkeletonScene],
+        scenes: &[crate::draft_edit::SkeletonScene],
         route: Option<&str>,
         task: &str,
         model: &str,
@@ -2053,11 +1903,11 @@ impl Workspace {
             Ok(text) => text,
             Err(reason) => return Ok(refuse(reason)),
         };
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let mut problems = Vec::new();
         let mut ids = BTreeSet::new();
         for scene in scenes {
-            if !crate::ai::is_scene_id(&scene.id) {
+            if !crate::draft_edit::is_scene_id(&scene.id) {
                 problems.push(format!("シーンID {} は英数字と _ で書きます", scene.id));
             } else if ir.scenes.iter().any(|s| s.id == scene.id) {
                 problems.push(format!("シーンID {} はもう使われています", scene.id));
@@ -2083,7 +1933,7 @@ impl Workspace {
             }
         }
         for scene in scenes {
-            for to in crate::ai::skeleton_targets(scene) {
+            for to in crate::draft_edit::skeleton_targets(scene) {
                 if !ids.contains(to.as_str()) && !ir.scenes.iter().any(|s| s.id == to) {
                     problems.push(format!("シーン {} の行き先 {to} がありません", scene.id));
                 }
@@ -2101,9 +1951,9 @@ impl Workspace {
         let start = text.len() + scene_separator(&text, nl).len();
         for scene in scenes {
             text.push_str(&scene_separator(&text, nl));
-            text.push_str(&crate::ai::skeleton_scene_text(scene, route, nl));
+            text.push_str(&crate::draft_edit::skeleton_scene_text(scene, route, nl));
         }
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text = text.clone();
         }
@@ -2120,7 +1970,7 @@ impl Workspace {
             )));
         }
         let (text, line_ids) =
-            crate::ai::with_line_ids(&trial, file, &text, (start, text.len()), generator);
+            crate::draft_edit::with_line_ids(&trial, file, &text, (start, text.len()), generator);
         let seen = self.disk_text(file).map(str::to_owned);
         // 既存の人が書いた範囲（0..start）へ未採番行IDを書き足して変更しないよう、プレフィックス保持で保存する。
         let written = self.save_ai_text_preserving_prefix(
@@ -2133,7 +1983,7 @@ impl Workspace {
             seen.as_deref(),
         )?;
         let (checks, before_text, prior_provenance) = if written.saved.is_some() {
-            let ir = crate::analyze(&self.project);
+            let ir = crate::analyze(self.buffers.project());
             let added: Vec<String> = scenes.iter().map(|s| s.id.clone()).collect();
             let prior = written
                 .ids
@@ -2146,7 +1996,7 @@ impl Workspace {
                 })
                 .collect();
             (
-                crate::ai::scene_checks(&self.project, &ir, &added),
+                crate::draft_edit::scene_checks(self.buffers.project(), &ir, &added),
                 Some(current),
                 prior,
             )
@@ -2179,15 +2029,16 @@ impl Workspace {
             refused: Some(reason),
             ids: Vec::new(),
         };
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let Some(current) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
         let Some(summary) = crate::ideas::summary_line(summary) else {
             return Ok(refuse("要約が空か、メタ情報に書けない形です".to_owned()));
         };
-        let ir = crate::analyze(&self.project);
-        let Some((scene_file, start, end)) = crate::ai::scene_range(&self.project, &ir, scene)
+        let ir = crate::analyze(self.buffers.project());
+        let Some((scene_file, start, end)) =
+            crate::draft_edit::scene_range(self.buffers.project(), &ir, scene)
         else {
             return Ok(refuse(format!("シーン {scene} がありません")));
         };
@@ -2195,7 +2046,7 @@ impl Workspace {
             return Ok(refuse(format!("シーン {scene} は {file} にありません")));
         }
         let scene_text = current.get(start..end).unwrap_or_default();
-        let replaced = match crate::ai::set_meta_line(scene_text, "summary", &summary) {
+        let replaced = match crate::draft_edit::set_meta_line(scene_text, "summary", &summary) {
             Ok(text) => text,
             Err(reason) => return Ok(refuse(reason)),
         };
@@ -2209,227 +2060,36 @@ impl Workspace {
 
     /// 外部の変更（ファイルの監視の通知）を取り込む。
     pub fn external_change(&mut self, path: &Path) -> Change {
-        let Some(rel) = self.relative(path) else {
-            return Change::None;
-        };
-        let parts: Vec<&str> = rel.split('/').collect();
-        let hidden = parts.last().is_some_and(|name| name.starts_with('.'));
-        if hidden {
-            return Change::None;
-        }
-        match parts.as_slice() {
-            // `story/` の下のフォルダの章も（T2-10、D061）。隠しフォルダの中は読まない（上で隠しファイルは除いた）。
-            ["story", .., name]
-                if name.ends_with(".scn") && !parts.iter().any(|p| p.starts_with('.')) =>
-            {
-                self.story_change(&rel)
-            }
-            [LAYOUT_FILE] => {
-                let on_disk = fs::read(self.root.join(LAYOUT_FILE)).ok();
-                let mine = self.layout_written.as_deref().map(str::as_bytes);
-                if on_disk.is_some() && on_disk.as_deref() == mine {
-                    Change::None
-                } else {
-                    // 外部で変わった。後で自分の書いた内容に戻されても（取り消しなど）、読み直すように忘れる。
-                    self.layout_written = None;
-                    Change::Layout
-                }
-            }
-            _ if rel == PROVENANCE_FILE || rel == crate::review::REVIEW_FILE => Change::Provenance,
-            ["ai", "proposals", name] if name.ends_with(".md") => Change::Proposals,
-            _ if rel == crate::comments::COMMENTS_FILE
-                || matches!(parts.as_slice(), [dir, name] if *dir == crate::i18n::I18N_DIR && name.ends_with(".yaml")) =>
-            {
-                let on_disk = fs::read(self.root.join(&rel)).ok();
-                let mine = self.settings_written.get(&rel).map(String::as_bytes);
-                if on_disk.is_some() && on_disk.as_deref() == mine {
-                    return Change::None;
-                }
-                if on_disk.is_none() && self.moved_away.remove(&rel) {
-                    self.settings_written.remove(&rel);
-                    return Change::None;
-                }
-                self.settings_written.remove(&rel);
-                self.moved_away.remove(&rel);
-                Change::Notes
-            }
-            _ if is_idea_path(&rel) || is_plot_path(&rel) => {
-                let on_disk = fs::read(self.root.join(&rel)).ok();
-                let mine = self.settings_written.get(&rel).map(String::as_bytes);
-                if on_disk.is_some() && on_disk.as_deref() == mine {
-                    return Change::None;
-                }
-                self.settings_written.remove(&rel);
-                if is_plot_path(&rel) {
-                    Change::Plot
-                } else {
-                    Change::Ideas
-                }
-            }
-            // AIタスクの定義（`ai/` の直下の `*.yaml`。T3-6）も設定として読み直す。
-            _ if SETTINGS_FILES.contains(&rel.as_str())
-                || parts.first() == Some(&"bible")
-                || matches!(parts.as_slice(), ["ai", name] if name.ends_with(".yaml")) =>
-            {
-                let on_disk = fs::read(self.root.join(&rel)).ok();
-                let mine = self.settings_written.get(&rel).map(String::as_bytes);
-                if on_disk.is_some() && on_disk.as_deref() == mine {
-                    return Change::None;
-                }
-                if on_disk.is_none() && self.moved_away.contains(&rel) {
-                    return Change::None;
-                }
-                // 外部で変わった。後で自分の書いた内容に戻されても（取り消しなど）、読み直すように忘れる。
-                self.settings_written.remove(&rel);
-                self.moved_away.remove(&rel);
-                match self.reload_settings() {
-                    Ok(()) => Change::Settings,
-                    Err(_) => Change::None,
-                }
-            }
-            _ => Change::None,
-        }
-    }
-
-    fn story_change(&mut self, file: &str) -> Change {
-        let on_disk = match read_disk(&self.root.join(file)) {
-            Disk::Text(text) => Some(text),
-            Disk::Missing => None,
-            Disk::Unreadable => {
-                return Change::Unreadable {
-                    file: file.to_owned(),
-                };
-            }
-        };
-        if self.file(file).is_none() {
-            let Some(text) = on_disk else {
-                return Change::None;
-            };
-            self.insert_file(file, &text);
-            return Change::Added {
-                file: file.to_owned(),
-                text,
-            };
-        }
-        // 自分で書いた内容や、もう通知した内容なら、何もしない。
-        if self.disk.get(file) == Some(&on_disk) || self.pending.get(file) == Some(&on_disk) {
-            return Change::None;
-        }
-        if self.is_dirty(file) {
-            let deleted = on_disk.is_none();
-            self.pending.insert(file.to_owned(), on_disk);
-            return Change::Conflict {
-                file: file.to_owned(),
-                deleted,
-            };
-        }
-        match on_disk {
-            Some(text) => {
-                self.set_buffer(file, &text);
-                self.synced(file, &text);
-                Change::Reloaded {
-                    file: file.to_owned(),
-                    text,
-                }
-            }
-            None => {
-                self.remove_file(file);
-                Change::Removed {
-                    file: file.to_owned(),
-                }
-            }
-        }
+        self.buffers.external_change(path)
     }
 
     fn insert_file(&mut self, file: &str, text: &str) {
-        self.project.files.push(SourceFile {
-            path: file.to_owned(),
-            text: text.to_owned(),
-        });
-        self.project.files.sort_by(|a, b| a.path.cmp(&b.path));
-        self.synced(file, text);
-        self.removed.remove(file);
+        self.buffers.insert_file(file, text);
     }
 
     /// 外部で消されたファイルを閉じる。
     fn remove_file(&mut self, file: &str) {
-        self.project.files.retain(|f| f.path != file);
-        self.disk.remove(file);
-        self.base.remove(file);
-        self.pending.remove(file);
-        self.removed.insert(file.to_owned());
+        self.buffers.remove_file(file);
     }
 
     /// 「読み込み直す」：外部の内容にする。外部で消されていれば、ファイルを閉じて `None` を返す。
-    /// 開いているファイル（と、外部で消されて閉じたファイル）だけを受け付ける。ほかのパスは読まない
-    /// （フロントに任意のパスを読ませない。`.claude/rules/rust.md`）。
     pub fn reload_from_disk(&mut self, file: &str) -> Result<Option<String>, ProjectError> {
-        let path = self.root.join(file);
-        let on_disk = if let Some(pending) = self.pending.remove(file) {
-            pending
-        } else if self.file(file).is_some() {
-            match read_disk(&path) {
-                Disk::Text(text) => Some(text),
-                Disk::Missing => None,
-                Disk::Unreadable => {
-                    return Err(error(
-                        &path,
-                        io::ErrorKind::InvalidData,
-                        "UTF-8で読めません",
-                    ));
-                }
-            }
-        } else if self.removed.contains(file) {
-            return Ok(None);
-        } else {
-            return Err(not_open(&path));
-        };
-        match on_disk {
-            Some(text) => {
-                self.set_buffer(file, &text);
-                self.synced(file, &text);
-                Ok(Some(text))
-            }
-            None => {
-                self.remove_file(file);
-                Ok(None)
-            }
-        }
+        self.buffers.reload_from_disk(file)
     }
 
-    /// 「自分の変更を残す」：`text`（保存していない変更）のままにする。同じ外部の内容については、もう聞かない。
-    /// 外部で消されていたなら、保存でファイルを作り直す。コアが先に閉じたファイル（アプリにまだ送っていない
-    /// 編集があった）は開き直す。ディスクの内容（外部の内容。消されていれば `None`）を返す。
+    /// 「自分の変更を残す」：`text`（保存していない変更）のままにする。
     pub fn keep_mine(&mut self, file: &str, text: &str) -> Result<Option<String>, ProjectError> {
-        if let Some(on_disk) = self.pending.remove(file) {
-            self.disk.insert(file.to_owned(), on_disk);
-        }
-        if !self.set_buffer(file, text) {
-            if !self.removed.remove(file) {
-                return Err(not_open(&self.root.join(file)));
-            }
-            self.project.files.push(SourceFile {
-                path: file.to_owned(),
-                text: text.to_owned(),
-            });
-            self.project.files.sort_by(|a, b| a.path.cmp(&b.path));
-            self.disk.insert(file.to_owned(), None);
-        }
-        Ok(self.disk.get(file).cloned().flatten())
+        self.buffers.keep_mine(file, text)
     }
 
-    /// 設定ファイルを読み直す。本文は今の内容（保存していない編集）のまま。
     pub fn reload_settings(&mut self) -> Result<(), ProjectError> {
-        let mut fresh = load_project(&self.root)?;
-        fresh.files = std::mem::take(&mut self.project.files);
-        self.project = fresh;
-        Ok(())
+        self.buffers.reload_settings()
     }
 
     /// 未登録の話者（W202）を、設定DBのキャラクターとして登録する（T1-8、D047）。キャラクターの型で
     /// [`Workspace::create_entry`] を呼ぶ。
     pub fn register_character(&mut self, id: &str, name: &str) -> Result<String, ProjectError> {
-        let type_id = self.project.bible.character_type().to_owned();
+        let type_id = self.buffers.project().bible.character_type().to_owned();
         self.create_entry(&type_id, id, name)
     }
 
@@ -2445,12 +2105,12 @@ impl Workspace {
             ["bible", "entries", type_id, name]
                 if safe(type_id) && safe(name) && name.ends_with(".md") =>
             {
-                Ok(self.root.join(file))
+                Ok(self.buffers.root().join(file))
             }
-            [CONCEPT_FILE] => Ok(self.root.join(file)),
-            _ if is_idea_path(file) => Ok(self.root.join(file)),
+            [CONCEPT_FILE] => Ok(self.buffers.root().join(file)),
+            _ if is_idea_path(file) => Ok(self.buffers.root().join(file)),
             _ => Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "設定DBのエントリ、企画書、アイデアメモのパスではありません",
             )),
@@ -2473,9 +2133,10 @@ impl Workspace {
     /// 設定ファイルを書き、覚えて（監視の通知を無視するため）、設定を読み直す。アイデアメモは設定ではない
     /// ので、読み直さない。
     fn write_settings_file(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
-        self.ensure_inside_root(&self.root.join(file))?;
-        write_source(&self.root, file, text)?;
-        self.settings_written
+        self.ensure_inside_root(&self.buffers.root().join(file))?;
+        write_source(self.buffers.root(), file, text)?;
+        self.buffers
+            .settings_written_mut()
             .insert(file.to_owned(), text.to_owned());
         if is_idea_path(file) || is_plot_path(file) {
             return Ok(());
@@ -2485,7 +2146,7 @@ impl Workspace {
 
     /// 書き込み先パスがシンボリックリンク経由で作品フォルダの外に出ていないか確認する（fail-closed。T4-39・T4-40）。
     fn ensure_inside_root(&self, path: &Path) -> Result<(), ProjectError> {
-        check_inside_root(&self.root, path)
+        check_inside_root(self.buffers.root(), path)
     }
 
     /// 人が企画書かエントリを書いた後に、直した AI の項目を記録する（T4-3）。書けなかったら、わけを
@@ -2494,9 +2155,9 @@ impl Workspace {
         if !is_field_file(file) {
             return;
         }
-        let result = read_provenance(&self.root).and_then(|provenance| {
+        let result = read_provenance(self.buffers.root()).and_then(|provenance| {
             let records = edited_ai_fields(file, before, after, &provenance, &provenance_now());
-            append_provenance(&self.root, &records)
+            append_provenance(self.buffers.root(), &records)
         });
         self.field_provenance_problem = result.err().map(|e| e.to_string());
     }
@@ -2504,9 +2165,9 @@ impl Workspace {
     /// 企画書の下書きを書き込まず、全項目を人が確認・採用する案（`proposals`）として組み立てる（T6-04、D102）。
     pub fn preview_concept_draft(
         &self,
-        draft: &crate::ai::ConceptDraft,
+        draft: &crate::field_edit::ConceptDraft,
     ) -> Result<FieldsWritten, ProjectError> {
-        let path = self.root.join(CONCEPT_FILE);
+        let path = self.buffers.root().join(CONCEPT_FILE);
         let current = match read_disk(&path) {
             Disk::Text(text) => Some(text),
             Disk::Missing => None,
@@ -2518,8 +2179,9 @@ impl Workspace {
                 ));
             }
         };
-        let plan = crate::ai::plan_concept_proposals(CONCEPT_FILE, current.as_deref(), draft)
-            .map_err(|message| error(&path, io::ErrorKind::InvalidData, &message))?;
+        let plan =
+            crate::field_edit::plan_concept_proposals(CONCEPT_FILE, current.as_deref(), draft)
+                .map_err(|message| error(&path, io::ErrorKind::InvalidData, &message))?;
         Ok(FieldsWritten {
             file: CONCEPT_FILE.to_owned(),
             text: current.unwrap_or_default(),
@@ -2533,15 +2195,15 @@ impl Workspace {
     /// 設定の下書きを書き込まず、既存エントリは全項目を案（`proposals`）に、新規エントリは作成候補リストとして返す（T6-04、D102）。
     pub fn preview_entries_draft(
         &self,
-        draft: &crate::ai::EntriesDraft,
+        draft: &crate::field_edit::EntriesDraft,
         only: Option<&str>,
-    ) -> Result<(EntriesWritten, Vec<crate::ai::EntryDraft>), ProjectError> {
+    ) -> Result<(EntriesWritten, Vec<crate::field_edit::EntryDraft>), ProjectError> {
         let mut out = EntriesWritten::default();
         let mut pending_new = Vec::new();
         for entry in &draft.entries {
             let label = format!("{}（{}）", entry.id, entry.type_id);
             let existing = self
-                .project
+                .project()
                 .bible
                 .entries
                 .iter()
@@ -2567,14 +2229,18 @@ impl Workspace {
                         continue;
                     }
                 };
-                let plan =
-                    match crate::ai::plan_entry_proposals(&self.project, &path, &current, entry) {
-                        Ok(plan) => plan,
-                        Err(message) => {
-                            out.notes.push(message);
-                            continue;
-                        }
-                    };
+                let plan = match crate::field_edit::plan_entry_proposals(
+                    self.buffers.project(),
+                    &path,
+                    &current,
+                    entry,
+                ) {
+                    Ok(plan) => plan,
+                    Err(message) => {
+                        out.notes.push(message);
+                        continue;
+                    }
+                };
                 out.files.push(FieldsWritten {
                     file: path,
                     text: current,
@@ -2585,7 +2251,8 @@ impl Workspace {
                 });
                 continue;
             }
-            if let Some(name) = crate::ai::character_overlap(&self.project, entry) {
+            if let Some(name) = crate::field_edit::character_overlap(self.buffers.project(), entry)
+            {
                 out.notes.push(format!(
                     "{label}「{}」は、今あるキャラクターと「{name}」が重なるので作成候補から省きました",
                     entry.name
@@ -2602,15 +2269,15 @@ impl Workspace {
     }
 
     /// 企画書の下書き（T4-4）を書く：空いている項目と、ひな形のままの本文にだけ書き、値のある項目は提案にする
-    /// （[`crate::ai::plan_concept_write`]）。企画書が無ければ、ひな形で作ってから書く。書いた項目の出自を `ai` と
+    /// （[`crate::field_edit::plan_concept_write`]）。企画書が無ければ、ひな形で作ってから書く。書いた項目の出自を `ai` と
     /// 記録する。読めない企画書（フロントマターが YAML として読めない）には書かない。
     pub fn write_concept_draft(
         &mut self,
-        draft: &crate::ai::ConceptDraft,
+        draft: &crate::field_edit::ConceptDraft,
         task: &str,
         model: &str,
     ) -> Result<FieldsWritten, ProjectError> {
-        let path = self.root.join(CONCEPT_FILE);
+        let path = self.buffers.root().join(CONCEPT_FILE);
         let current = match read_disk(&path) {
             Disk::Text(text) => Some(text),
             Disk::Missing => None,
@@ -2622,7 +2289,7 @@ impl Workspace {
                 ));
             }
         };
-        let plan = crate::ai::plan_concept_write(CONCEPT_FILE, current.as_deref(), draft)
+        let plan = crate::field_edit::plan_concept_write(CONCEPT_FILE, current.as_deref(), draft)
             .map_err(|message| error(&path, io::ErrorKind::InvalidData, &message))?;
         let mut provenance_problem = None;
         let text = if plan.written.is_empty() {
@@ -2652,7 +2319,7 @@ impl Workspace {
     /// エントリにだけ書く（新しいエントリは作らない）。
     pub fn write_entries_draft(
         &mut self,
-        draft: &crate::ai::EntriesDraft,
+        draft: &crate::field_edit::EntriesDraft,
         task: &str,
         model: &str,
         only: Option<&str>,
@@ -2662,7 +2329,7 @@ impl Workspace {
         for entry in &draft.entries {
             let label = format!("{}（{}）", entry.id, entry.type_id);
             let existing = self
-                .project
+                .project()
                 .bible
                 .entries
                 .iter()
@@ -2688,8 +2355,12 @@ impl Workspace {
                         continue;
                     }
                 };
-                let plan = match crate::ai::plan_entry_write(&self.project, &path, &current, entry)
-                {
+                let plan = match crate::field_edit::plan_entry_write(
+                    self.buffers.project(),
+                    &path,
+                    &current,
+                    entry,
+                ) {
                     Ok(plan) => plan,
                     Err(message) => {
                         out.notes.push(message);
@@ -2719,7 +2390,8 @@ impl Workspace {
                 });
                 continue;
             }
-            if let Some(name) = crate::ai::character_overlap(&self.project, entry) {
+            if let Some(name) = crate::field_edit::character_overlap(self.buffers.project(), entry)
+            {
                 out.notes.push(format!(
                     "{label}「{}」は、今あるキャラクターと「{name}」が重なるので作りませんでした（人が書いた台詞の話者が決まらなくなるため）",
                     entry.name
@@ -2733,14 +2405,18 @@ impl Workspace {
                     continue;
                 }
             };
-            let (text, written) = match crate::ai::new_entry_text(&self.project, entry) {
-                Ok(made) => made,
-                Err(message) => {
-                    out.notes.push(format!("{label} を作れません：{message}"));
-                    continue;
-                }
-            };
-            let folder = self.root.join(format!("bible/entries/{}", entry.type_id));
+            let (text, written) =
+                match crate::field_edit::new_entry_text(self.buffers.project(), entry) {
+                    Ok(made) => made,
+                    Err(message) => {
+                        out.notes.push(format!("{label} を作れません：{message}"));
+                        continue;
+                    }
+                };
+            let folder = self
+                .buffers
+                .root()
+                .join(format!("bible/entries/{}", entry.type_id));
             let made = fs::create_dir_all(&folder)
                 .map_err(|e| format!("{}：{e}", folder.display()))
                 .and_then(|()| {
@@ -2785,7 +2461,7 @@ impl Workspace {
     ) -> Result<AdoptEdit, ProjectError> {
         if !is_field_file(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
@@ -2846,7 +2522,7 @@ impl Workspace {
             }
         };
 
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -2855,7 +2531,7 @@ impl Workspace {
                 "出自の記録（ai/provenance.jsonl）が読み取り専用のため採用できません",
             ));
         }
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -2909,7 +2585,7 @@ impl Workspace {
                 prior_provenance: Vec::new(),
             });
         }
-        let diffs = vec![crate::ai::FieldDiffItem {
+        let diffs = vec![crate::impact_scope::FieldDiffItem {
             key: key.to_owned(),
             before: before_val,
             after: after_val,
@@ -2933,7 +2609,7 @@ impl Workspace {
                 let _ = self.reload_settings();
                 return Ok(AdoptEdit::Conflict { text: latest_disk });
             }
-            write_source(&self.root, file, &text)?;
+            write_source(self.buffers.root(), file, &text)?;
         }
         let at = provenance_now();
         let mut records = Vec::new();
@@ -2949,11 +2625,11 @@ impl Workspace {
             at,
             ..Record::default()
         });
-        if let Err(e) = append_provenance(&self.root, &records) {
+        if let Err(e) = append_provenance(self.buffers.root(), &records) {
             let rb_res = if created_concept {
-                safe_rollback_remove(&self.root, file, &text)
+                safe_rollback_remove(self.buffers.root(), file, &text)
             } else {
-                safe_rollback_write(&self.root, file, &text, &current)
+                safe_rollback_write(self.buffers.root(), file, &text, &current)
             };
             if let Err(rb_err) = rb_res {
                 return Err(ProjectError::Refused(format!(
@@ -2962,7 +2638,9 @@ impl Workspace {
             }
             return Err(e);
         }
-        self.settings_written.insert(file.to_owned(), text.clone());
+        self.buffers
+            .settings_written_mut()
+            .insert(file.to_owned(), text.clone());
         if !is_idea_path(file) && !is_plot_path(file) {
             self.reload_settings()?;
         }
@@ -3003,7 +2681,7 @@ impl Workspace {
                 "エンディング名が空か制御文字を含んでいます".to_owned(),
             ));
         }
-        if crate::ai::has_disallowed_control(intent_trimmed, true) {
+        if crate::draft_edit::has_disallowed_control(intent_trimmed, true) {
             return Err(ProjectError::Refused(
                 "エンディングの狙いに使用できない制御文字が含まれています".to_owned(),
             ));
@@ -3094,7 +2772,7 @@ impl Workspace {
             }
         };
 
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -3103,7 +2781,7 @@ impl Workspace {
                 "出自の記録（ai/provenance.jsonl）が読み取り専用のため追記できません",
             ));
         }
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -3135,7 +2813,7 @@ impl Workspace {
                 },
             }
         }];
-        let diffs = vec![crate::ai::FieldDiffItem {
+        let diffs = vec![crate::impact_scope::FieldDiffItem {
             key: "endings".to_owned(),
             before: cur_front.get("endings").cloned(),
             after: Some(next_val),
@@ -3159,7 +2837,7 @@ impl Workspace {
                 let _ = self.reload_settings();
                 return Ok(AdoptEdit::Conflict { text: latest_disk });
             }
-            write_source(&self.root, CONCEPT_FILE, &text)?;
+            write_source(self.buffers.root(), CONCEPT_FILE, &text)?;
         }
         let at = provenance_now();
         let mut records = Vec::new();
@@ -3175,11 +2853,11 @@ impl Workspace {
             at,
             ..Record::default()
         });
-        if let Err(e) = append_provenance(&self.root, &records) {
+        if let Err(e) = append_provenance(self.buffers.root(), &records) {
             let rb_res = if created_concept {
-                safe_rollback_remove(&self.root, CONCEPT_FILE, &text)
+                safe_rollback_remove(self.buffers.root(), CONCEPT_FILE, &text)
             } else {
-                safe_rollback_write(&self.root, CONCEPT_FILE, &text, &current)
+                safe_rollback_write(self.buffers.root(), CONCEPT_FILE, &text, &current)
             };
             if let Err(rb_err) = rb_res {
                 return Err(ProjectError::Refused(format!(
@@ -3188,7 +2866,8 @@ impl Workspace {
             }
             return Err(e);
         }
-        self.settings_written
+        self.buffers
+            .settings_written_mut()
             .insert(CONCEPT_FILE.to_owned(), text.clone());
         self.reload_settings()?;
         Ok(AdoptEdit::Saved {
@@ -3203,7 +2882,7 @@ impl Workspace {
     /// 既存エントリや同名ファイルが既に存在する場合は必ず拒否する（`create_new(true)` で TOCTOU 上書きも防止）。
     pub fn create_ai_entry_only(
         &mut self,
-        draft: &crate::ai::EntryDraft,
+        draft: &crate::field_edit::EntryDraft,
         task: &str,
         model: &str,
     ) -> Result<EntryCreated, ProjectError> {
@@ -3213,7 +2892,7 @@ impl Workspace {
             ));
         }
         if !self
-            .project
+            .project()
             .bible
             .types
             .iter()
@@ -3225,7 +2904,7 @@ impl Workspace {
             )));
         }
         if self
-            .project
+            .project()
             .bible
             .entries
             .iter()
@@ -3236,7 +2915,7 @@ impl Workspace {
                 draft.id, draft.type_id
             )));
         }
-        if let Some(name) = crate::ai::character_overlap(&self.project, draft) {
+        if let Some(name) = crate::field_edit::character_overlap(self.buffers.project(), draft) {
             return Err(ProjectError::Refused(format!(
                 "{}「{}」は今あるキャラクターと「{name}」が重なるため作成しません",
                 draft.id, draft.name
@@ -3248,12 +2927,12 @@ impl Workspace {
                 "不正なエントリ作成先パスです：{file}"
             )));
         }
-        let full = self.root.join(&file);
+        let full = self.buffers.root().join(&file);
         self.ensure_inside_root(&full)?;
-        let (text, written) =
-            crate::ai::new_entry_text(&self.project, draft).map_err(ProjectError::Refused)?;
+        let (text, written) = crate::field_edit::new_entry_text(self.buffers.project(), draft)
+            .map_err(ProjectError::Refused)?;
 
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -3262,7 +2941,7 @@ impl Workspace {
                 "出自の記録（ai/provenance.jsonl）が読み取り専用のため作成できません",
             ));
         }
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -3279,7 +2958,10 @@ impl Workspace {
             })
             .collect();
 
-        let folder = self.root.join(format!("bible/entries/{}", draft.type_id));
+        let folder = self
+            .buffers
+            .root()
+            .join(format!("bible/entries/{}", draft.type_id));
         fs::create_dir_all(&folder).map_err(|source| ProjectError::Write {
             path: folder.clone(),
             source,
@@ -3328,9 +3010,9 @@ impl Workspace {
             });
         }
         if !records.is_empty()
-            && let Err(e) = append_provenance(&self.root, &records)
+            && let Err(e) = append_provenance(self.buffers.root(), &records)
         {
-            if let Err(rb_err) = safe_rollback_remove(&self.root, &file, &text) {
+            if let Err(rb_err) = safe_rollback_remove(self.buffers.root(), &file, &text) {
                 return Err(ProjectError::Refused(format!(
                     "出自の記録に失敗しました（{e}）。さらに作成ファイルの巻き戻しにも失敗しました：{rb_err}"
                 )));
@@ -3339,7 +3021,9 @@ impl Workspace {
         }
 
         self.field_provenance_problem = None;
-        self.settings_written.insert(file.clone(), text.clone());
+        self.buffers
+            .settings_written_mut()
+            .insert(file.clone(), text.clone());
         self.reload_settings()?;
         Ok(EntryCreated {
             path: file,
@@ -3363,7 +3047,7 @@ impl Workspace {
                 "{path} は設定DBのエントリではないため作成を取り消せません"
             )));
         }
-        let full = self.root.join(path);
+        let full = self.buffers.root().join(path);
         self.ensure_inside_root(&full)?;
         match read_disk(&full) {
             Disk::Text(on_disk) if on_disk == expected_text => {}
@@ -3387,7 +3071,7 @@ impl Workspace {
             ));
         }
 
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -3444,9 +3128,9 @@ impl Workspace {
             source,
         })?;
         if !records.is_empty()
-            && let Err(e) = append_provenance(&self.root, &records)
+            && let Err(e) = append_provenance(self.buffers.root(), &records)
         {
-            if let Err(rb_err) = write_source(&self.root, path, expected_text) {
+            if let Err(rb_err) = write_source(self.buffers.root(), path, expected_text) {
                 return Err(refused(format!(
                     "出自の復元に失敗しました（{e}）。さらに削除の巻き戻しにも失敗しました：{rb_err}"
                 )));
@@ -3454,7 +3138,7 @@ impl Workspace {
             let _ = self.reload_settings();
             return Err(e);
         }
-        self.settings_written.remove(path);
+        self.buffers.settings_written_mut().remove(path);
         self.reload_settings()?;
         Ok(())
     }
@@ -3474,7 +3158,7 @@ impl Workspace {
     ) -> Result<EntryEdit, ProjectError> {
         if !is_field_file(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
@@ -3549,14 +3233,14 @@ impl Workspace {
     ) -> Result<AdoptEdit, ProjectError> {
         if !is_field_file(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
         }
         if items.is_empty() {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "採用する項目がありません",
             ));
@@ -3570,14 +3254,14 @@ impl Workspace {
                 || matches!(k, "id" | "name" | "status")
             {
                 return Err(error(
-                    &self.root.join(file),
+                    &self.buffers.root().join(file),
                     io::ErrorKind::InvalidInput,
                     &format!("項目 {k:?} は採用で書き換えられません"),
                 ));
             }
             if !seen_keys.insert(k) {
                 return Err(error(
-                    &self.root.join(file),
+                    &self.buffers.root().join(file),
                     io::ErrorKind::InvalidInput,
                     &format!("項目 {k} が重複しています"),
                 ));
@@ -3630,7 +3314,14 @@ impl Workspace {
 
         // 設定DBのエントリなら現在の型定義を突き合わせて、削除済み項目や型不一致の書き込みを防ぐ。
         let bible_entry = if file.starts_with("bible/entries/") {
-            let Some(e) = self.project.bible.entries.iter().find(|e| e.path == file) else {
+            let Some(e) = self
+                .buffers
+                .project()
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.path == file)
+            else {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidInput,
@@ -3642,7 +3333,8 @@ impl Workspace {
             None
         };
         let type_fields = bible_entry.as_ref().and_then(|(_, type_id)| {
-            self.project
+            self.buffers
+                .project()
                 .bible
                 .types
                 .iter()
@@ -3650,8 +3342,8 @@ impl Workspace {
                 .map(|t| t.fields.clone())
         });
         let other_characters: Vec<_> = match &bible_entry {
-            Some((id, type_id)) if type_id == self.project.bible.character_type() => self
-                .project
+            Some((id, type_id)) if type_id == self.buffers.project().bible.character_type() => self
+                .project()
                 .characters
                 .iter()
                 .filter(|c| &c.id != id)
@@ -3914,9 +3606,9 @@ impl Workspace {
 
         // 出自の読込と差分計算は、最終ディスク一致検証の「前」に済ませて TOCTOU ウィンドウを最小化する。
         // 出自記録が読めない・壊れているときは元の出自を human と偽造せず採用を中止する（fail-closed）。
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         if !prov.problems.is_empty() {
             return Err(error(
                 &prov_path,
@@ -3945,36 +3637,37 @@ impl Workspace {
             .collect();
 
         // 変更前→変更後の項目差分を組み立てる（第3段の影響範囲スキャンへ渡せる形。T4-41）。
-        let diffs: Vec<crate::ai::FieldDiffItem> =
-            if let Ok(d) = crate::ai::diff_entry_texts(&self.project, file, &current, &text) {
-                d
-            } else {
-                written_keys
-                    .iter()
-                    .map(|key| {
-                        let (before, after) = if key == crate::provenance::BODY_KEY {
-                            let b = body_of(&current).replace("\r\n", "\n");
-                            let a = body_of(&text).replace("\r\n", "\n");
-                            (
-                                (!b.trim().is_empty())
-                                    .then(|| serde_json::Value::String(b.trim().to_owned())),
-                                (!a.trim().is_empty())
-                                    .then(|| serde_json::Value::String(a.trim().to_owned())),
-                            )
-                        } else {
-                            (
-                                orig_front.as_ref().ok().and_then(|m| m.get(key).cloned()),
-                                after_front.get(key).cloned(),
-                            )
-                        };
-                        crate::ai::FieldDiffItem {
-                            key: key.clone(),
-                            before,
-                            after,
-                        }
-                    })
-                    .collect()
-            };
+        let diffs: Vec<crate::impact_scope::FieldDiffItem> = if let Ok(d) =
+            crate::impact_scope::diff_entry_texts(self.buffers.project(), file, &current, &text)
+        {
+            d
+        } else {
+            written_keys
+                .iter()
+                .map(|key| {
+                    let (before, after) = if key == crate::provenance::BODY_KEY {
+                        let b = body_of(&current).replace("\r\n", "\n");
+                        let a = body_of(&text).replace("\r\n", "\n");
+                        (
+                            (!b.trim().is_empty())
+                                .then(|| serde_json::Value::String(b.trim().to_owned())),
+                            (!a.trim().is_empty())
+                                .then(|| serde_json::Value::String(a.trim().to_owned())),
+                        )
+                    } else {
+                        (
+                            orig_front.as_ref().ok().and_then(|m| m.get(key).cloned()),
+                            after_front.get(key).cloned(),
+                        )
+                    };
+                    crate::impact_scope::FieldDiffItem {
+                        key: key.clone(),
+                        before,
+                        after,
+                    }
+                })
+                .collect()
+        };
 
         let changes = vec![FileChange {
             path: file.to_owned(),
@@ -3999,7 +3692,7 @@ impl Workspace {
         }
 
         self.field_provenance_problem = None;
-        write_source(&self.root, file, &text)?;
+        write_source(self.buffers.root(), file, &text)?;
         let at = provenance_now();
         let prov_records: Vec<Record> = written_keys
             .iter()
@@ -4014,16 +3707,18 @@ impl Workspace {
             })
             .collect();
         if !prov_records.is_empty()
-            && let Err(e) = append_provenance(&self.root, &prov_records)
+            && let Err(e) = append_provenance(self.buffers.root(), &prov_records)
         {
-            if let Err(rb_err) = safe_rollback_write(&self.root, file, &text, &current) {
+            if let Err(rb_err) = safe_rollback_write(self.buffers.root(), file, &text, &current) {
                 return Err(ProjectError::Refused(format!(
                     "出自の記録に失敗しました（{e}）。さらにファイルの巻き戻しにも失敗しました：{rb_err}"
                 )));
             }
             return Err(e);
         }
-        self.settings_written.insert(file.to_owned(), text.clone());
+        self.buffers
+            .settings_written_mut()
+            .insert(file.to_owned(), text.clone());
         if !is_idea_path(file) && !is_plot_path(file) {
             self.reload_settings()?;
         }
@@ -4044,7 +3739,7 @@ impl Workspace {
     ) -> Result<(String, String), ProjectError> {
         if !is_entry_or_concept_path(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
@@ -4061,7 +3756,13 @@ impl Workspace {
         let (display_name, mut summary_lines) = if file == CONCEPT_FILE {
             ("企画書".to_owned(), Vec::new())
         } else {
-            let entry_meta = self.project.bible.entries.iter().find(|e| e.path == file);
+            let entry_meta = self
+                .buffers
+                .project()
+                .bible
+                .entries
+                .iter()
+                .find(|e| e.path == file);
             let type_id_owned = entry_meta
                 .map(|e| e.type_id.clone())
                 .or_else(|| file.split('/').nth(2).map(str::to_owned));
@@ -4083,7 +3784,14 @@ impl Workspace {
             if let Some(ref map) = parsed_front {
                 let defs = type_id_owned
                     .as_deref()
-                    .and_then(|tid| self.project.bible.types.iter().find(|t| t.id == tid))
+                    .and_then(|tid| {
+                        self.buffers
+                            .project()
+                            .bible
+                            .types
+                            .iter()
+                            .find(|t| t.id == tid)
+                    })
                     .map(|t| t.fields.as_slice())
                     .unwrap_or_default();
                 let mut seen_keys = BTreeSet::new();
@@ -4203,7 +3911,7 @@ impl Workspace {
                 )));
             }
 
-            let full = self.root.join(path_str);
+            let full = self.buffers.root().join(path_str);
             self.ensure_inside_root(&full)?;
             match read_disk(&full) {
                 Disk::Text(on_disk) if on_disk == *after => {}
@@ -4225,7 +3933,7 @@ impl Workspace {
             }
         }
 
-        let prov_path = self.root.join(PROVENANCE_FILE);
+        let prov_path = self.buffers.root().join(PROVENANCE_FILE);
         self.ensure_inside_root(&prov_path)?;
         if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
             return Err(error(
@@ -4283,7 +3991,7 @@ impl Workspace {
                 ..Record::default()
             });
         }
-        if let Ok(prov) = read_provenance(&self.root) {
+        if let Ok(prov) = read_provenance(self.buffers.root()) {
             for change in changes {
                 if let (Some(after), Some(before)) = (&change.after, &change.before) {
                     for rec in edited_ai_fields(&change.path, after, before, &prov, &at) {
@@ -4315,7 +4023,7 @@ impl Workspace {
             let Some(after) = change.after.as_deref() else {
                 continue;
             };
-            let full = self.root.join(path_str);
+            let full = self.buffers.root().join(path_str);
             let step_err = self
                 .ensure_inside_root(&full)
                 .and_then(|()| match read_disk(&full) {
@@ -4325,14 +4033,14 @@ impl Workspace {
                     ))),
                 })
                 .and_then(|()| match change.before.as_deref() {
-                    Some(before) => write_source(&self.root, path_str, before),
+                    Some(before) => write_source(self.buffers.root(), path_str, before),
                     None => fs::remove_file(&full).map_err(|source| ProjectError::Write {
                         path: full.clone(),
                         source,
                     }),
                 });
             if let Err(err) = step_err {
-                let rb_errs = rollback_committed(&self.root, &committed);
+                let rb_errs = rollback_committed(self.buffers.root(), &committed);
                 if rb_errs.is_empty() {
                     return Err(err);
                 }
@@ -4348,9 +4056,9 @@ impl Workspace {
         //    出自不整合のまま成功扱いにしない（T4-40）。
         self.field_provenance_problem = None;
         if !records.is_empty()
-            && let Err(err) = append_provenance(&self.root, &records)
+            && let Err(err) = append_provenance(self.buffers.root(), &records)
         {
-            let rb_errs = rollback_committed(&self.root, &committed);
+            let rb_errs = rollback_committed(self.buffers.root(), &committed);
             let _ = self.reload_settings();
             if rb_errs.is_empty() {
                 return Err(err);
@@ -4364,11 +4072,12 @@ impl Workspace {
         for (path_str, before, _) in &committed {
             match before {
                 Some(b) => {
-                    self.settings_written
+                    self.buffers
+                        .settings_written_mut()
                         .insert((*path_str).to_owned(), (*b).to_owned());
                 }
                 None => {
-                    self.settings_written.remove(*path_str);
+                    self.buffers.settings_written_mut().remove(*path_str);
                 }
             }
         }
@@ -4397,14 +4106,14 @@ impl Workspace {
                 ..Record::default()
             })
             .collect();
-        append_provenance(&self.root, &records).map_err(|e| e.to_string())
+        append_provenance(self.buffers.root(), &records).map_err(|e| e.to_string())
     }
 
     /// 企画書かエントリを作り直したパスに残っている AI の項目の記録を打ち消す（T4-3）。
     fn reset_stale_fields(&mut self, file: &str) {
-        let result = read_provenance(&self.root).and_then(|provenance| {
+        let result = read_provenance(self.buffers.root()).and_then(|provenance| {
             append_provenance(
-                &self.root,
+                self.buffers.root(),
                 &reset_field_records(&provenance, file, &provenance_now()),
             )
         });
@@ -4420,7 +4129,7 @@ impl Workspace {
     /// パスの順。作品フォルダ外を指すシンボリックリンクは読み飛ばし、内容がUTF-8で読めなければ `None`。
     pub fn entry_files(&self) -> Vec<(String, Option<String>)> {
         let mut files = Vec::new();
-        let entries_root = self.root.join("bible/entries");
+        let entries_root = self.buffers.root().join("bible/entries");
         if self.ensure_inside_root(&entries_root).is_err() {
             return files;
         }
@@ -4465,7 +4174,7 @@ impl Workspace {
     pub fn read_entry_or_concept_text(&self, file: &str) -> Result<String, ProjectError> {
         if !is_entry_or_concept_path(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
@@ -4497,7 +4206,7 @@ impl Workspace {
     ) -> Result<EntryEdit, ProjectError> {
         if !is_entry_or_concept_path(file) {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "企画書か設定DBのエントリのパスではありません",
             ));
@@ -4578,7 +4287,8 @@ impl Workspace {
 
         // 型定義または企画書の既知スキーマに対して復元値の妥当性を事前検証する。
         let type_id = (file != CONCEPT_FILE).then(|| {
-            self.project
+            self.buffers
+                .project()
                 .bible
                 .entries
                 .iter()
@@ -4588,7 +4298,8 @@ impl Workspace {
         });
         let type_id = type_id.flatten();
         let type_fields = type_id.as_deref().and_then(|tid| {
-            self.project
+            self.buffers
+                .project()
                 .bible
                 .types
                 .iter()
@@ -4701,13 +4412,15 @@ impl Workspace {
 
         if next != current {
             self.ensure_inside_root(&path)?;
-            write_source(&self.root, file, &next)?;
+            write_source(self.buffers.root(), file, &next)?;
             if let Err(err) = self.reload_settings() {
-                let _ = write_source(&self.root, file, &current);
+                let _ = write_source(self.buffers.root(), file, &current);
                 let _ = self.reload_settings();
                 return Err(err);
             }
-            self.settings_written.insert(file.to_owned(), next.clone());
+            self.buffers
+                .settings_written_mut()
+                .insert(file.to_owned(), next.clone());
             self.record_edited_ai_fields(file, &current, &next);
         }
         Ok(EntryEdit::Saved { text: next })
@@ -4736,10 +4449,10 @@ impl Workspace {
     ) -> Result<crate::comments::CommentsData, ProjectError> {
         let key = crate::comments::normalize_line_id(line_id)?;
         let _file_lock = crate::comments::acquire_production_file_lock(
-            &self.root,
+            self.buffers.root(),
             crate::comments::COMMENTS_FILE,
         )?;
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         let prior_prov = prov
             .latest_fields()
             .get(&(crate::comments::COMMENTS_FILE, key.as_str()))
@@ -4751,11 +4464,11 @@ impl Workspace {
             _ => false,
         };
         if needs_prov_write {
-            preflight_provenance_writable(&self.root)?;
+            preflight_provenance_writable(self.buffers.root())?;
         }
 
         let outcome = crate::comments::set_comment_with_options(
-            &self.root,
+            self.buffers.root(),
             line_id,
             text,
             kind,
@@ -4804,13 +4517,20 @@ impl Workspace {
         };
 
         if let Some(rec) = record
-            && let Err(err) = append_provenance(&self.root, &[rec])
+            && let Err(err) = append_provenance(self.buffers.root(), &[rec])
         {
             let rb = match &outcome.before {
-                Some(prev) => {
-                    safe_rollback_write(&self.root, crate::comments::COMMENTS_FILE, &content, prev)
-                }
-                None => safe_rollback_remove(&self.root, crate::comments::COMMENTS_FILE, &content),
+                Some(prev) => safe_rollback_write(
+                    self.buffers.root(),
+                    crate::comments::COMMENTS_FILE,
+                    &content,
+                    prev,
+                ),
+                None => safe_rollback_remove(
+                    self.buffers.root(),
+                    crate::comments::COMMENTS_FILE,
+                    &content,
+                ),
             };
             if let Err(rb_err) = rb {
                 return Err(ProjectError::Refused(format!(
@@ -4820,8 +4540,11 @@ impl Workspace {
             return Err(err);
         }
 
-        self.moved_away.remove(crate::comments::COMMENTS_FILE);
-        self.settings_written
+        self.buffers
+            .moved_away_mut()
+            .remove(crate::comments::COMMENTS_FILE);
+        self.buffers
+            .settings_written_mut()
             .insert(crate::comments::COMMENTS_FILE.to_owned(), content);
         Ok(outcome.data)
     }
@@ -4831,12 +4554,12 @@ impl Workspace {
         &mut self,
         lang: &str,
     ) -> Result<crate::i18n::TranslationFile, ProjectError> {
-        let lang = crate::i18n::ensure_canonical_lang(&self.root, lang)?;
+        let lang = crate::i18n::ensure_canonical_lang(self.buffers.root(), lang)?;
         let rel = crate::i18n::lang_rel_path(&lang)?;
-        let (data, written) = crate::i18n::create_language_with_text(&self.root, &lang)?;
+        let (data, written) = crate::i18n::create_language_with_text(self.buffers.root(), &lang)?;
         if let Some(content) = written {
-            self.moved_away.remove(&rel);
-            self.settings_written.insert(rel, content);
+            self.buffers.moved_away_mut().remove(&rel);
+            self.buffers.settings_written_mut().insert(rel, content);
         }
         Ok(data)
     }
@@ -4863,11 +4586,11 @@ impl Workspace {
         ir: Option<&crate::ir::Ir>,
         expected_current: Option<Option<&str>>,
     ) -> Result<SetTranslationOutcome, ProjectError> {
-        let lang = crate::i18n::ensure_canonical_lang(&self.root, lang)?;
+        let lang = crate::i18n::ensure_canonical_lang(self.buffers.root(), lang)?;
         let rel = crate::i18n::lang_rel_path(&lang)?;
         let key = crate::comments::normalize_line_id(line_id)?;
-        let _file_lock = crate::comments::acquire_production_file_lock(&self.root, &rel)?;
-        let prov = read_provenance(&self.root)?;
+        let _file_lock = crate::comments::acquire_production_file_lock(self.buffers.root(), &rel)?;
+        let prov = read_provenance(self.buffers.root())?;
         let prior_prov = prov
             .latest_fields()
             .get(&(rel.as_str(), key.as_str()))
@@ -4879,7 +4602,7 @@ impl Workspace {
             _ => false,
         };
         if needs_prov_write {
-            preflight_provenance_writable(&self.root)?;
+            preflight_provenance_writable(self.buffers.root())?;
         }
 
         let mut dirty_chapter = false;
@@ -4902,7 +4625,7 @@ impl Workspace {
         };
 
         let outcome = crate::i18n::set_translation_with_options(
-            &self.root,
+            self.buffers.root(),
             &lang,
             line_id,
             text,
@@ -4952,11 +4675,11 @@ impl Workspace {
         };
 
         if let Some(rec) = record
-            && let Err(err) = append_provenance(&self.root, &[rec])
+            && let Err(err) = append_provenance(self.buffers.root(), &[rec])
         {
             let rb = match &outcome.before {
-                Some(prev) => safe_rollback_write(&self.root, &rel, &content, prev),
-                None => safe_rollback_remove(&self.root, &rel, &content),
+                Some(prev) => safe_rollback_write(self.buffers.root(), &rel, &content, prev),
+                None => safe_rollback_remove(self.buffers.root(), &rel, &content),
             };
             if let Err(rb_err) = rb {
                 return Err(ProjectError::Refused(format!(
@@ -4966,8 +4689,8 @@ impl Workspace {
             return Err(err);
         }
 
-        self.moved_away.remove(&rel);
-        self.settings_written.insert(rel, content);
+        self.buffers.moved_away_mut().remove(&rel);
+        self.buffers.settings_written_mut().insert(rel, content);
         Ok(SetTranslationOutcome {
             file: outcome.data,
             measured: source_hash.is_some(),
@@ -4984,14 +4707,14 @@ impl Workspace {
         task: &str,
         model: &str,
     ) -> Result<TranslationAdoptReport, ProjectError> {
-        let lang = crate::i18n::ensure_canonical_lang(&self.root, lang)?;
+        let lang = crate::i18n::ensure_canonical_lang(self.buffers.root(), lang)?;
         let rel = crate::i18n::lang_rel_path(&lang)?;
-        crate::comments::ensure_no_symlink_components(&self.root, &rel)?;
-        let _file_lock = crate::comments::acquire_production_file_lock(&self.root, &rel)?;
-        preflight_provenance_writable(&self.root)?;
+        crate::comments::ensure_no_symlink_components(self.buffers.root(), &rel)?;
+        let _file_lock = crate::comments::acquire_production_file_lock(self.buffers.root(), &rel)?;
+        preflight_provenance_writable(self.buffers.root())?;
 
         let (current_file, before_raw) =
-            crate::i18n::read_translations_with_raw(&self.root, &lang)?;
+            crate::i18n::read_translations_with_raw(self.buffers.root(), &lang)?;
         if let Some(problem) = &current_file.problem {
             return Err(ProjectError::Refused(format!(
                 "{rel} が壊れているため採用できません：{problem}"
@@ -5008,7 +4731,7 @@ impl Workspace {
             }
         }
 
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         let latest_fields = prov.latest_fields();
         let collected = crate::i18n::collect_project_lines(ir);
 
@@ -5151,16 +4874,16 @@ impl Workspace {
         }
 
         let (translation_file, before, after) = crate::i18n::apply_translations_batch(
-            &self.root,
+            self.buffers.root(),
             &lang,
             &updates,
             Some(before_raw.as_deref()),
         )?;
 
-        if let Err(err) = append_provenance(&self.root, &prov_records) {
+        if let Err(err) = append_provenance(self.buffers.root(), &prov_records) {
             let rb = match &before {
-                Some(prev) => safe_rollback_write(&self.root, &rel, &after, prev),
-                None => safe_rollback_remove(&self.root, &rel, &after),
+                Some(prev) => safe_rollback_write(self.buffers.root(), &rel, &after, prev),
+                None => safe_rollback_remove(self.buffers.root(), &rel, &after),
             };
             if let Err(rb_err) = rb {
                 return Err(ProjectError::Refused(format!(
@@ -5170,8 +4893,10 @@ impl Workspace {
             return Err(err);
         }
 
-        self.moved_away.remove(&rel);
-        self.settings_written.insert(rel.clone(), after.clone());
+        self.buffers.moved_away_mut().remove(&rel);
+        self.buffers
+            .settings_written_mut()
+            .insert(rel.clone(), after.clone());
         Ok(TranslationAdoptReport {
             lang,
             file: rel.clone(),
@@ -5197,11 +4922,12 @@ impl Workspace {
         model: &str,
     ) -> Result<CommentAdoptReport, ProjectError> {
         let rel = crate::comments::COMMENTS_FILE;
-        crate::comments::ensure_no_symlink_components(&self.root, rel)?;
-        let _file_lock = crate::comments::acquire_production_file_lock(&self.root, rel)?;
-        preflight_provenance_writable(&self.root)?;
+        crate::comments::ensure_no_symlink_components(self.buffers.root(), rel)?;
+        let _file_lock = crate::comments::acquire_production_file_lock(self.buffers.root(), rel)?;
+        preflight_provenance_writable(self.buffers.root())?;
 
-        let (current_data, before_raw) = crate::comments::read_comments_with_raw(&self.root);
+        let (current_data, before_raw) =
+            crate::comments::read_comments_with_raw(self.buffers.root());
         if let Some(problem) = &current_data.problem {
             return Err(ProjectError::Refused(format!(
                 "{rel} が壊れているため採用できません：{problem}"
@@ -5218,7 +4944,7 @@ impl Workspace {
             }
         }
 
-        let prov = read_provenance(&self.root)?;
+        let prov = read_provenance(self.buffers.root())?;
         let latest_fields = prov.latest_fields();
         let collected = crate::i18n::collect_project_lines(ir);
 
@@ -5390,15 +5116,15 @@ impl Workspace {
         }
 
         let (comments_data, before, after) = crate::comments::apply_comments_batch(
-            &self.root,
+            self.buffers.root(),
             &updates,
             Some(before_raw.as_deref()),
         )?;
 
-        if let Err(err) = append_provenance(&self.root, &prov_records) {
+        if let Err(err) = append_provenance(self.buffers.root(), &prov_records) {
             let rb = match &before {
-                Some(prev) => safe_rollback_write(&self.root, rel, &after, prev),
-                None => safe_rollback_remove(&self.root, rel, &after),
+                Some(prev) => safe_rollback_write(self.buffers.root(), rel, &after, prev),
+                None => safe_rollback_remove(self.buffers.root(), rel, &after),
             };
             if let Err(rb_err) = rb {
                 return Err(ProjectError::Refused(format!(
@@ -5408,8 +5134,10 @@ impl Workspace {
             return Err(err);
         }
 
-        self.moved_away.remove(rel);
-        self.settings_written.insert(rel.to_owned(), after.clone());
+        self.buffers.moved_away_mut().remove(rel);
+        self.buffers
+            .settings_written_mut()
+            .insert(rel.to_owned(), after.clone());
         Ok(CommentAdoptReport {
             file: rel.to_owned(),
             applied,
@@ -5444,9 +5172,10 @@ impl Workspace {
             )));
         };
 
-        let full = crate::comments::ensure_no_symlink_components(&self.root, path_str)?;
-        let _file_lock = crate::comments::acquire_production_file_lock(&self.root, path_str)?;
-        preflight_provenance_writable(&self.root)?;
+        let full = crate::comments::ensure_no_symlink_components(self.buffers.root(), path_str)?;
+        let _file_lock =
+            crate::comments::acquire_production_file_lock(self.buffers.root(), path_str)?;
+        preflight_provenance_writable(self.buffers.root())?;
 
         // 1. 変更前後のキー差分を算出し、未変更キーへの出自偽造・必須キーの欠落を防ぐ。
         let changed_keys = production_changed_keys(path_str, change.before.as_deref(), after)?;
@@ -5538,7 +5267,7 @@ impl Workspace {
 
         // 4. ファイルを `before` へ戻す（新規作成時はファイル削除）。
         match change.before.as_deref() {
-            Some(before) => write_source(&self.root, path_str, before)?,
+            Some(before) => write_source(self.buffers.root(), path_str, before)?,
             None => fs::remove_file(&full).map_err(|source| ProjectError::Write {
                 path: full.clone(),
                 source,
@@ -5547,14 +5276,13 @@ impl Workspace {
 
         // 5. 出自を巻き戻す。失敗した場合は `after` へ対称ロールバックする。
         if !records.is_empty()
-            && let Err(err) = append_provenance(&self.root, &records)
+            && let Err(err) = append_provenance(self.buffers.root(), &records)
         {
             let rb = match change.before.as_deref() {
-                Some(before) => safe_rollback_write(&self.root, path_str, before, after),
+                Some(before) => safe_rollback_write(self.buffers.root(), path_str, before, after),
                 None => match read_disk(&full) {
-                    Disk::Missing => {
-                        write_source(&self.root, path_str, after).map_err(|e| e.to_string())
-                    }
+                    Disk::Missing => write_source(self.buffers.root(), path_str, after)
+                        .map_err(|e| e.to_string()),
                     _ => Err(format!(
                         "{path_str} が外部で再作成されたため自動巻き戻しを中止しました"
                     )),
@@ -5571,13 +5299,14 @@ impl Workspace {
         // 6. 監視抑制状態を対称更新（新規作成の取消時は自己削除を `moved_away` へ登録して偽警告を防ぐ）。
         match change.before.as_deref() {
             Some(before) => {
-                self.moved_away.remove(path_str);
-                self.settings_written
+                self.buffers.moved_away_mut().remove(path_str);
+                self.buffers
+                    .settings_written_mut()
                     .insert(path_str.to_owned(), before.to_owned());
             }
             None => {
-                self.settings_written.remove(path_str);
-                self.moved_away.insert(path_str.to_owned());
+                self.buffers.settings_written_mut().remove(path_str);
+                self.buffers.moved_away_mut().insert(path_str.to_owned());
             }
         }
         Ok(())
@@ -5748,8 +5477,13 @@ impl Workspace {
     ) -> Result<String, ProjectError> {
         let file = self.check_new_entry(type_id, id, name, false)?;
         let dir = format!("bible/entries/{type_id}");
-        let invalid =
-            |message: &str| error(&self.root.join(&dir), io::ErrorKind::InvalidInput, message);
+        let invalid = |message: &str| {
+            error(
+                &self.buffers.root().join(&dir),
+                io::ErrorKind::InvalidInput,
+                message,
+            )
+        };
         let name = name.trim();
         // `0x1F`・`1e3`・`null` のように、素のままでは文字列として読めないIDは引用して書く。
         let text = set_field(
@@ -5763,8 +5497,8 @@ impl Workspace {
         } else {
             set_body(&text, body)
         };
-        let folder = self.root.join(&dir);
-        crate::project::ensure_inside_root(&self.root, &folder)?;
+        let folder = self.buffers.root().join(&dir);
+        crate::project::ensure_inside_root(self.buffers.root(), &folder)?;
         fs::create_dir_all(&folder).map_err(|source| ProjectError::Write {
             path: folder,
             source,
@@ -5783,10 +5517,15 @@ impl Workspace {
         name: &str,
         type_to_come: bool,
     ) -> Result<String, ProjectError> {
-        let bible = &self.project.bible;
+        let bible = &self.buffers.project().bible;
         let dir = format!("bible/entries/{type_id}");
-        let invalid =
-            |message: &str| error(&self.root.join(&dir), io::ErrorKind::InvalidInput, message);
+        let invalid = |message: &str| {
+            error(
+                &self.buffers.root().join(&dir),
+                io::ErrorKind::InvalidInput,
+                message,
+            )
+        };
         let known = type_to_come
             || bible.types.iter().any(|t| t.id == type_id)
             || type_id == bible.character_type();
@@ -5807,7 +5546,7 @@ impl Workspace {
             return Err(invalid("名前が空か、改行を含んでいます"));
         }
         let file = format!("{dir}/{id}.md");
-        let path = self.root.join(&file);
+        let path = self.buffers.root().join(&file);
         let taken = bible
             .entries
             .iter()
@@ -5824,7 +5563,7 @@ impl Workspace {
 
     /// `variables.yaml` の内容（無ければ `None`）。
     pub fn variables_text(&self) -> Result<Option<String>, ProjectError> {
-        let path = self.root.join(VARIABLES_FILE);
+        let path = self.buffers.root().join(VARIABLES_FILE);
         match read_disk(&path) {
             Disk::Text(text) => Ok(Some(text)),
             Disk::Missing => Ok(None),
@@ -5895,7 +5634,7 @@ impl Workspace {
         &mut self,
         edits: &[SettingEdit],
     ) -> Result<EntryEdit, ProjectError> {
-        let current = self.read_settings_file(&self.root.join("project.toml"))?;
+        let current = self.read_settings_file(&self.buffers.root().join("project.toml"))?;
         match edit_project_toml(&current, edits) {
             Ok(text) => {
                 self.write_settings_file("project.toml", &text)?;
@@ -5937,7 +5676,7 @@ impl Workspace {
     /// 型定義のファイルの内容（T2-10）。
     pub fn type_text(&self, type_id: &str) -> Result<String, ProjectError> {
         let file = self.type_path(type_id)?;
-        self.read_settings_file(&self.root.join(file))
+        self.read_settings_file(&self.buffers.root().join(file))
     }
 
     /// 型定義を編集する（フォーム。T2-10、D061。[`crate::typedef`]）。`seen` が今の内容と違えば（外部で変わった）
@@ -5949,7 +5688,7 @@ impl Workspace {
         seen: &str,
     ) -> Result<EntryEdit, ProjectError> {
         let file = self.type_path(type_id)?;
-        let current = self.read_settings_file(&self.root.join(&file))?;
+        let current = self.read_settings_file(&self.buffers.root().join(&file))?;
         if current != seen {
             return Ok(EntryEdit::Conflict { text: current });
         }
@@ -5978,8 +5717,16 @@ impl Workspace {
         if name.is_empty() || name.contains(['\n', '\r']) {
             return Err(ProjectError::Refused("型の名前を1行で書きます".to_owned()));
         }
-        let path = self.root.join(&file);
-        if path.exists() || self.project.bible.types.iter().any(|t| t.id == type_id) {
+        let path = self.buffers.root().join(&file);
+        if path.exists()
+            || self
+                .buffers
+                .project()
+                .bible
+                .types
+                .iter()
+                .any(|t| t.id == type_id)
+        {
             return Err(ProjectError::Refused(format!(
                 "型 {type_id} はもうあります"
             )));
@@ -5990,7 +5737,7 @@ impl Workspace {
                 let template = crate::scaffold::type_template(id).ok_or_else(|| {
                     ProjectError::Refused(format!("型のテンプレート {id} はありません"))
                 })?;
-                let char_type = self.project.bible.character_type();
+                let char_type = self.buffers.project().bible.character_type();
                 let source_text =
                     if id == crate::relations::RELATIONSHIP_TYPE && char_type != "character" {
                         template
@@ -6002,7 +5749,7 @@ impl Workspace {
                 copied_type(&source_text, type_id, name)?
             }
             TypeSource::Type { id } => {
-                let source_path = self.root.join(self.type_path(id)?);
+                let source_path = self.buffers.root().join(self.type_path(id)?);
                 if !source_path.is_file() {
                     return Err(ProjectError::Refused(format!(
                         "型 {id} の定義（bible/types/{id}.yaml）がありません"
@@ -6012,7 +5759,7 @@ impl Workspace {
                 copied_type(&source_text, type_id, name)?
             }
         };
-        let dir = self.root.join("bible/types");
+        let dir = self.buffers.root().join("bible/types");
         fs::create_dir_all(&dir).map_err(|source| ProjectError::Write { path: dir, source })?;
         self.write_settings_file(&file, &text)?;
         Ok(file)
@@ -6031,9 +5778,10 @@ impl Workspace {
         from_view: Option<&str>,
         to_view: Option<&str>,
     ) -> Result<String, ProjectError> {
-        let char_type = self.project.bible.character_type().to_owned();
+        let char_type = self.buffers.project().bible.character_type().to_owned();
         let char_name = |cid: &str| -> Option<String> {
-            self.project
+            self.buffers
+                .project()
                 .bible
                 .entries
                 .iter()
@@ -6058,7 +5806,7 @@ impl Workspace {
         };
 
         let existing_rel_type = self
-            .project
+            .project()
             .bible
             .types
             .iter()
@@ -6067,7 +5815,8 @@ impl Workspace {
                     && crate::relations::is_relationship_type(t, &char_type)
             })
             .or_else(|| {
-                self.project
+                self.buffers
+                    .project()
                     .bible
                     .types
                     .iter()
@@ -6084,8 +5833,13 @@ impl Workspace {
         // ディスクへ書き込む前に ID 重複・書式・パス安全性をすべて検証する。
         let file = self.check_new_entry(&type_id, id, &entry_name, needs_type)?;
         let dir = format!("bible/entries/{type_id}");
-        let invalid =
-            |message: &str| error(&self.root.join(&dir), io::ErrorKind::InvalidInput, message);
+        let invalid = |message: &str| {
+            error(
+                &self.buffers.root().join(&dir),
+                io::ErrorKind::InvalidInput,
+                message,
+            )
+        };
 
         let mut text = format!("---\nid: {}\n---\n", yaml_scalar(id));
         let mut pairs: Vec<(&str, String)> = vec![
@@ -6120,7 +5874,7 @@ impl Workspace {
             None
         };
 
-        let folder = self.root.join(&dir);
+        let folder = self.buffers.root().join(&dir);
         let write_result = fs::create_dir_all(&folder)
             .map_err(|source| ProjectError::Write {
                 path: folder,
@@ -6130,7 +5884,7 @@ impl Workspace {
 
         if let Err(err) = write_result {
             if let Some(type_file) = created_type_file {
-                let _ = fs::remove_file(self.root.join(&type_file));
+                let _ = fs::remove_file(self.buffers.root().join(&type_file));
                 let _ = self.reload_settings();
             }
             return Err(err);
@@ -6143,7 +5897,7 @@ impl Workspace {
 
     /// 素材カタログのテキスト（無ければ `None`）。
     pub fn catalog_text(&self) -> Result<Option<String>, ProjectError> {
-        let path = self.root.join(CATALOG_FILE);
+        let path = self.buffers.root().join(CATALOG_FILE);
         match read_disk(&path) {
             Disk::Text(text) => Ok(Some(text)),
             Disk::Missing => Ok(None),
@@ -6173,25 +5927,26 @@ impl Workspace {
         if text == current {
             return Ok(CatalogEdit::Unchanged);
         }
-        let dir = self.root.join("assets");
+        let dir = self.buffers.root().join("assets");
         fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
             path: dir.clone(),
             source,
         })?;
-        let catalog_path = self.root.join(CATALOG_FILE);
+        let catalog_path = self.buffers.root().join(CATALOG_FILE);
         self.ensure_inside_root(&catalog_path)?;
         let had_file = catalog_path.exists();
-        write_source(&self.root, CATALOG_FILE, &text)?;
+        write_source(self.buffers.root(), CATALOG_FILE, &text)?;
         if let Err(err) = self.reload_settings() {
             if had_file {
-                let _ = write_source(&self.root, CATALOG_FILE, &current);
+                let _ = write_source(self.buffers.root(), CATALOG_FILE, &current);
             } else {
                 let _ = fs::remove_file(&catalog_path);
             }
             let _ = self.reload_settings();
             return Err(err);
         }
-        self.settings_written
+        self.buffers
+            .settings_written_mut()
             .insert(CATALOG_FILE.to_owned(), text.clone());
         Ok(CatalogEdit::Saved { text })
     }
@@ -6204,7 +5959,7 @@ impl Workspace {
                 && !item
                     .character
                     .as_deref()
-                    .is_some_and(|id| self.project.characters.iter().any(|c| c.id == id))
+                    .is_some_and(|id| self.buffers.project().characters.iter().any(|c| c.id == id))
         });
         if let Some(item) = unknown {
             return Ok(CatalogEdit::Unsupported {
@@ -6230,7 +5985,7 @@ impl Workspace {
         item: &AssetKey,
         file: &Path,
     ) -> Result<CatalogEdit, ProjectError> {
-        let Some(relative) = assets_relative(file, &self.root) else {
+        let Some(relative) = assets_relative(file, self.buffers.root()) else {
             return Ok(CatalogEdit::Unsupported {
                 message: "作品フォルダの assets/ の中のファイルを選んでください".to_owned(),
             });
@@ -6295,10 +6050,13 @@ impl Workspace {
             ));
         }
         if item.kind == "expression" {
-            let registered = item
-                .character
-                .as_deref()
-                .is_some_and(|cid| self.project.characters.iter().any(|c| c.id == cid));
+            let registered = item.character.as_deref().is_some_and(|cid| {
+                self.buffers
+                    .project()
+                    .characters
+                    .iter()
+                    .any(|c| c.id == cid)
+            });
             if !registered {
                 return Ok((
                     CatalogEdit::Unsupported {
@@ -6311,11 +6069,11 @@ impl Workspace {
         }
 
         let (relative, copied_rel, created_path) = if let Some(existing_rel) =
-            assets_relative(source, &self.root)
+            assets_relative(source, self.buffers.root())
         {
             (existing_rel, None, None)
         } else {
-            let catalog_path = self.root.join(crate::assets::CATALOG_FILE);
+            let catalog_path = self.buffers.root().join(crate::assets::CATALOG_FILE);
             if catalog_path.exists() {
                 self.ensure_inside_root(&catalog_path)?;
             }
@@ -6329,12 +6087,14 @@ impl Workspace {
                 Err(message) => return Ok((CatalogEdit::Unsupported { message }, None)),
             };
             let (dest_path, newly_created) = match crate::assets::copy_into_assets_non_destructive(
-                &self.root, &subdir, source,
+                self.buffers.root(),
+                &subdir,
+                source,
             ) {
                 Ok(pair) => pair,
                 Err(message) => return Ok((CatalogEdit::Unsupported { message }, None)),
             };
-            let Some(rel) = assets_relative(&dest_path, &self.root) else {
+            let Some(rel) = assets_relative(&dest_path, self.buffers.root()) else {
                 if newly_created {
                     let _ = fs::remove_file(&dest_path);
                 }
@@ -6399,8 +6159,8 @@ impl Workspace {
         positions: &BTreeMap<String, Point>,
         replace: bool,
     ) -> Result<(), LayoutError> {
-        let text = update_layout(&self.root, level, positions, replace)?;
-        self.layout_written = Some(text);
+        let text = update_layout(self.buffers.root(), level, positions, replace)?;
+        *self.buffers.layout_written_mut() = Some(text);
         Ok(())
     }
 
@@ -6409,13 +6169,13 @@ impl Workspace {
     pub fn add_chapter(&mut self, name: &str) -> Result<String, ProjectError> {
         let name = chapter_name(name).ok_or_else(|| {
             error(
-                &self.root.join("story"),
+                &self.buffers.root().join("story"),
                 io::ErrorKind::InvalidInput,
                 "章のファイル名は、`.` で始まらない名前を `/` で区切って書きます（`..` は使えません）",
             )
         })?;
         let file = format!("story/{name}");
-        let path = self.root.join(&file);
+        let path = self.buffers.root().join(&file);
         if self.file(&file).is_some() || path.exists() {
             return Err(error(
                 &path,
@@ -6423,7 +6183,7 @@ impl Workspace {
                 "同じ名前の章があります",
             ));
         }
-        crate::comments::ensure_no_symlink_parents(&self.root, &file)?;
+        crate::comments::ensure_no_symlink_parents(self.buffers.root(), &file)?;
         if let Some(dir) = path.parent() {
             self.ensure_inside_root(dir)?;
             fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
@@ -6431,7 +6191,7 @@ impl Workspace {
                 source,
             })?;
         }
-        crate::comments::ensure_no_symlink_components(&self.root, &file)?;
+        crate::comments::ensure_no_symlink_components(self.buffers.root(), &file)?;
         if !create_new_file_atomic(&path, "")? {
             return Err(error(
                 &path,
@@ -6449,13 +6209,14 @@ impl Workspace {
         file: &str,
         expected_disk: &str,
     ) -> Result<(), ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         if self.file(file).is_none() {
             return Err(not_open(&path));
         }
-        safe_rollback_remove(&self.root, file, expected_disk).map_err(ProjectError::Refused)?;
+        safe_rollback_remove(self.buffers.root(), file, expected_disk)
+            .map_err(ProjectError::Refused)?;
         self.remove_file(file);
-        self.removed.remove(file);
+        self.buffers.removed_set_mut().remove(file);
         Ok(())
     }
 
@@ -6547,17 +6308,23 @@ impl Workspace {
         } = *meta;
         let title = self.check_new_scene(file, id, title)?;
         let summary = summary.and_then(summary_line);
-        let refused =
-            |message: String| error(&self.root.join(file), io::ErrorKind::InvalidInput, &message);
+        let refused = |message: String| {
+            error(
+                &self.buffers.root().join(file),
+                io::ErrorKind::InvalidInput,
+                &message,
+            )
+        };
         let route = route
             .map(|r| meta_value(r).map_err(|e| refused(format!("ルート：{e}"))))
             .transpose()?;
         let current = self.text(file).unwrap_or_default();
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let at = match place {
             StubPlace::End => current.len(),
             StubPlace::Before { scene } | StubPlace::After { scene } => {
-                let Some((at_file, start, end)) = crate::ai::scene_range(&self.project, &ir, scene)
+                let Some((at_file, start, end)) =
+                    crate::draft_edit::scene_range(self.buffers.project(), &ir, scene)
                 else {
                     return Err(refused(format!("シーン {scene} がありません")));
                 };
@@ -6580,7 +6347,13 @@ impl Workspace {
             .as_ref()
             .is_some_and(|s| ir.scenes.iter().any(|x| &x.id == s));
         if !configured && let Some(first) = ir.scenes.first() {
-            let index = |path: &str| self.project.files.iter().position(|f| f.path == path);
+            let index = |path: &str| {
+                self.buffers
+                    .project()
+                    .files
+                    .iter()
+                    .position(|f| f.path == path)
+            };
             let earlier = match (index(file), index(&first.file)) {
                 (Some(a), Some(b)) => a < b || (a == b && at <= first.span.start),
                 _ => false,
@@ -6616,12 +6389,14 @@ impl Workspace {
         title: Option<&str>,
         summary: Option<&str>,
     ) -> Result<StoryWritten, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let refused = |message: &str| error(&path, io::ErrorKind::InvalidInput, message);
         self.check_clean_chapter(file)?;
         let current = self.text(file).unwrap_or_default().to_owned();
-        let ir = crate::analyze(&self.project);
-        let Some((at_file, start, end)) = crate::ai::scene_range(&self.project, &ir, id) else {
+        let ir = crate::analyze(self.buffers.project());
+        let Some((at_file, start, end)) =
+            crate::draft_edit::scene_range(self.buffers.project(), &ir, id)
+        else {
             return Err(refused(&format!("シーン {id} がありません")));
         };
         if at_file != file {
@@ -6650,8 +6425,8 @@ impl Workspace {
             }
             Some(s) => {
                 let value = meta_value(s).map_err(|e| refused(&format!("要約：{e}")))?;
-                scene =
-                    crate::ai::set_meta_line(&scene, "summary", &value).map_err(|e| refused(&e))?;
+                scene = crate::draft_edit::set_meta_line(&scene, "summary", &value)
+                    .map_err(|e| refused(&e))?;
                 Some(Some(value))
             }
             None => None,
@@ -6662,7 +6437,7 @@ impl Workspace {
             current.get(end..).unwrap_or_default()
         );
         // 読み直して、書いたとおりに読めることを確認する。
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         if let Some(f) = trial.files.iter_mut().find(|f| f.path == file) {
             f.text.clone_from(&text);
         }
@@ -6679,7 +6454,7 @@ impl Workspace {
                 "書いたとおりに読めない（行IDやメタ情報の書き方と読み違える）ので、書きません",
             ));
         }
-        if let Some(reason) = more_errors(&self.project, file, &text) {
+        if let Some(reason) = more_errors(self.buffers.project(), file, &text) {
             return Err(refused(&reason));
         }
         self.write_chapter(file, &text)?;
@@ -6699,9 +6474,9 @@ impl Workspace {
 
     /// 辺を書き足した後の章。書き足す章に保存していない変更か、まだ取り込んでいない外部の変更があれば拒否する。
     fn checked_edge(&self, edge: &FlowEdge) -> Result<crate::flowedit::FlowInsert, ProjectError> {
-        let insert = insert_edge(&self.project, edge).map_err(ProjectError::Refused)?;
-        let path = self.root.join(&insert.file);
-        if self.is_dirty(&insert.file) || self.pending.contains_key(&insert.file) {
+        let insert = insert_edge(self.buffers.project(), edge).map_err(ProjectError::Refused)?;
+        let path = self.buffers.root().join(&insert.file);
+        if self.is_dirty(&insert.file) || self.buffers.pending_map().contains_key(&insert.file) {
             return Err(error(
                 &path,
                 io::ErrorKind::InvalidInput,
@@ -6715,7 +6490,7 @@ impl Workspace {
     /// 変更か、まだ取り込んでいない外部の変更があれば拒否する。
     pub fn add_edge(&mut self, edge: &FlowEdge) -> Result<StoryWritten, ProjectError> {
         let insert = self.checked_edge(edge)?;
-        let path = self.root.join(&insert.file);
+        let path = self.buffers.root().join(&insert.file);
         match read_disk(&path) {
             Disk::Text(on_disk) if self.disk_text(&insert.file) == Some(on_disk.as_str()) => {}
             _ => {
@@ -6726,7 +6501,7 @@ impl Workspace {
                 ));
             }
         }
-        write_source(&self.root, &insert.file, &insert.text)?;
+        write_source(self.buffers.root(), &insert.file, &insert.text)?;
         self.set_buffer(&insert.file, &insert.text);
         self.synced(&insert.file, &insert.text);
         Ok(StoryWritten {
@@ -6740,17 +6515,17 @@ impl Workspace {
     /// 名前を変える（[`crate::rename`]）。置き換える本文のファイルは、保存していない変更ごと書く（変わるファイルを
     /// すべてそろえて書くため）。まだ取り込んでいない外部の変更のある章があれば、何も変えずに拒否する。
     pub fn rename(&mut self, target: &RenameTarget, new: &str) -> Result<Renamed, ProjectError> {
-        let plan =
-            plan_rename(&self.project, &self.root, target, new).map_err(ProjectError::Refused)?;
+        let plan = plan_rename(self.buffers.project(), self.buffers.root(), target, new)
+            .map_err(ProjectError::Refused)?;
         // 書く前に、すべてを確認する（途中で拒否して、一部だけ書かないため）。
         let read_only = |path: &Path| fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
         for change in &plan.story {
-            let path = self.root.join(&change.file);
+            let path = self.buffers.root().join(&change.file);
             let same = match read_disk(&path) {
                 Disk::Text(text) => self.disk_text(&change.file) == Some(text.as_str()),
                 Disk::Missing | Disk::Unreadable => false,
             };
-            if self.pending.contains_key(&change.file) || !same {
+            if self.buffers.pending_map().contains_key(&change.file) || !same {
                 return Err(error(
                     &path,
                     io::ErrorKind::InvalidData,
@@ -6767,7 +6542,10 @@ impl Workspace {
         }
         let moved_to: BTreeSet<&str> = plan.moves.iter().map(|m| m.to.as_str()).collect();
         for m in &plan.moves {
-            let (from, to) = (self.root.join(&m.from), self.root.join(&m.to));
+            let (from, to) = (
+                self.buffers.root().join(&m.from),
+                self.buffers.root().join(&m.to),
+            );
             if !from.exists() || to.exists() {
                 return Err(error(
                     &to,
@@ -6784,7 +6562,7 @@ impl Workspace {
             }
         }
         for change in &plan.settings {
-            let path = self.root.join(&change.file);
+            let path = self.buffers.root().join(&change.file);
             if !moved_to.contains(change.file.as_str()) && read_only(&path) {
                 return Err(error(
                     &path,
@@ -6820,10 +6598,10 @@ impl Workspace {
         for change in &plan.story {
             // 保存していない変更ごと書くので、名前を置き換える前の本文で、人が直した AI の行を記録する
             // （名前の置き換えそのものは数えない。本文を書けてから記録する。T3-4、D065）。
-            let before = self.base.get(&change.file).cloned();
+            let before = self.buffers.base_map().get(&change.file).cloned();
             let current = self.text(&change.file).map(str::to_owned);
-            let external = self.disk.get(&change.file).cloned().flatten();
-            write_source(&self.root, &change.file, &change.text)?;
+            let external = self.buffers.disk_map().get(&change.file).cloned().flatten();
+            write_source(self.buffers.root(), &change.file, &change.text)?;
             if let (Some(before), Some(current)) = (before, current)
                 && before != current
             {
@@ -6843,15 +6621,18 @@ impl Workspace {
             });
         }
         for m in &plan.moves {
-            let (from, to) = (self.root.join(&m.from), self.root.join(&m.to));
+            let (from, to) = (
+                self.buffers.root().join(&m.from),
+                self.buffers.root().join(&m.to),
+            );
             fs::rename(&from, &to).map_err(|source| ProjectError::Write { path: to, source })?;
-            self.moved_away.insert(m.from.clone());
+            self.buffers.moved_away_mut().insert(m.from.clone());
             // 項目の出自を新しいパスへコピーする（移り先に残っていた古い記録は打ち消す。T4-3）。
             if is_field_file(&m.from) {
-                let moved = read_provenance(&self.root).and_then(|provenance| {
+                let moved = read_provenance(self.buffers.root()).and_then(|provenance| {
                     let mut records = reset_field_records(&provenance, &m.to, &provenance_now());
                     records.extend(moved_field_records(&provenance, &m.from, &m.to));
-                    append_provenance(&self.root, &records)
+                    append_provenance(self.buffers.root(), &records)
                 });
                 if let Err(e) = moved {
                     done.notes
@@ -6860,16 +6641,17 @@ impl Workspace {
             }
         }
         for change in &plan.settings {
-            write_source(&self.root, &change.file, &change.text)?;
-            self.settings_written
+            write_source(self.buffers.root(), &change.file, &change.text)?;
+            self.buffers
+                .settings_written_mut()
                 .insert(change.file.clone(), change.text.clone());
             done.settings.push(change.file.clone());
         }
         if let Some(layout) = &plan.layout
             && let Ok(Some(text)) =
-                rename_layout_key(&self.root, &layout.level, &layout.from, &layout.to)
+                rename_layout_key(self.buffers.root(), &layout.level, &layout.from, &layout.to)
         {
-            self.layout_written = Some(text);
+            *self.buffers.layout_written_mut() = Some(text);
         }
         Ok(())
     }
@@ -6877,11 +6659,11 @@ impl Workspace {
     /// 章のファイル名を変える（`story/` の中で）。保存していない変更はそのまま持ち越す。`layout.json` の章の
     /// 位置も移す。変えた後のパスを返す。
     pub fn rename_chapter(&mut self, file: &str, name: &str) -> Result<String, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         if self.file(file).is_none() {
             return Err(not_open(&path));
         }
-        if self.pending.contains_key(file) {
+        if self.buffers.pending_map().contains_key(file) {
             return Err(error(
                 &path,
                 io::ErrorKind::InvalidData,
@@ -6903,7 +6685,7 @@ impl Workspace {
         if to == file {
             return Ok(to);
         }
-        let to_path = self.root.join(&to);
+        let to_path = self.buffers.root().join(&to);
         if self.file(&to).is_some() || to_path.exists() {
             return Err(error(
                 &to_path,
@@ -6915,25 +6697,34 @@ impl Workspace {
             path: to_path.clone(),
             source,
         })?;
-        if let Some(source) = self.project.files.iter_mut().find(|f| f.path == file) {
+        if let Some(source) = self
+            .buffers
+            .project_mut()
+            .files
+            .iter_mut()
+            .find(|f| f.path == file)
+        {
             to.clone_into(&mut source.path);
         }
-        self.project.files.sort_by(|a, b| a.path.cmp(&b.path));
-        if let Some(disk) = self.disk.remove(file) {
-            self.disk.insert(to.clone(), disk);
+        self.buffers
+            .project_mut()
+            .files
+            .sort_by(|a, b| a.path.cmp(&b.path));
+        if let Some(disk) = self.buffers.disk_map_mut().remove(file) {
+            self.buffers.disk_map_mut().insert(to.clone(), disk);
         }
-        if let Some(base) = self.base.remove(file) {
-            self.base.insert(to.clone(), base);
+        if let Some(base) = self.buffers.base_map_mut().remove(file) {
+            self.buffers.base_map_mut().insert(to.clone(), base);
         }
-        if let Ok(Some(text)) = rename_layout_key(&self.root, "chapter", file, &to) {
-            self.layout_written = Some(text);
+        if let Ok(Some(text)) = rename_layout_key(self.buffers.root(), "chapter", file, &to) {
+            *self.buffers.layout_written_mut() = Some(text);
         }
         Ok(to)
     }
 
     /// 章を消す（ファイルを消し、閉じる）。開いている章だけ。
     pub fn delete_chapter(&mut self, file: &str) -> Result<(), ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         if self.file(file).is_none() {
             return Err(not_open(&path));
         }
@@ -6943,7 +6734,7 @@ impl Workspace {
             Err(source) => return Err(ProjectError::Write { path, source }),
         }
         self.remove_file(file);
-        self.removed.remove(file);
+        self.buffers.removed_set_mut().remove(file);
         Ok(())
     }
 
@@ -6957,12 +6748,12 @@ impl Workspace {
         file: &str,
         base: Option<&str>,
     ) -> Result<(String, String, String), ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let invalid = |message: &str| error(&path, io::ErrorKind::InvalidInput, message);
         let Some(mine) = self.text(file).map(str::to_owned) else {
             return Err(not_open(&path));
         };
-        let (theirs, known) = match self.pending.get(file) {
+        let (theirs, known) = match self.buffers.pending_map().get(file) {
             Some(None) => return Err(invalid("外部で消されたファイルは、マージできません")),
             Some(Some(theirs)) => (theirs.clone(), self.disk_text(file).map(str::to_owned)),
             None => match self.disk_text(file) {
@@ -7001,7 +6792,7 @@ impl Workspace {
         let merge = merge_scn(&base, &mine, &theirs);
         let refuse = |message: &str| {
             Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 message,
             ))
@@ -7025,7 +6816,7 @@ impl Workspace {
 
     /// 企画書（`concept.md`）を、ひな形（`scn new` と同じ）で作る。もうあれば作らない。書いた内容を返す。
     pub fn create_concept(&mut self) -> Result<String, ProjectError> {
-        let path = self.root.join(CONCEPT_FILE);
+        let path = self.buffers.root().join(CONCEPT_FILE);
         if path.exists() {
             return Err(error(
                 &path,
@@ -7067,7 +6858,7 @@ impl Workspace {
         status: &str,
         created: Option<&str>,
     ) -> Result<(String, String), ProjectError> {
-        let dir = self.root.join(IDEAS_DIR);
+        let dir = self.buffers.root().join(IDEAS_DIR);
         if body.trim().is_empty() {
             return Err(error(
                 &dir,
@@ -7101,7 +6892,7 @@ impl Workspace {
             source,
         })?;
         self.ensure_inside_root(&dir)?;
-        let initial = new_idea_file(&self.root);
+        let initial = new_idea_file(self.buffers.root());
         let start_num: usize = initial
             .strip_prefix("ideas/idea-")
             .and_then(|s| s.strip_suffix(".md"))
@@ -7110,7 +6901,7 @@ impl Workspace {
         let mut chosen: Option<String> = None;
         for offset in 0..10_000usize {
             let file = format!("{IDEAS_DIR}/idea-{:03}.md", start_num + offset);
-            let full = self.root.join(&file);
+            let full = self.buffers.root().join(&file);
             self.ensure_inside_root(&full)?;
             match OpenOptions::new().write(true).create_new(true).open(&full) {
                 Ok(mut f) => {
@@ -7136,7 +6927,9 @@ impl Workspace {
                 "アイデアメモの新しいファイル名を確保できませんでした",
             )
         })?;
-        self.settings_written.insert(file.clone(), text.clone());
+        self.buffers
+            .settings_written_mut()
+            .insert(file.clone(), text.clone());
         // 前に同じ名前のメモが AI のものだった記録が残っていれば打ち消す（T4-29）。
         self.reset_stale_fields(&file);
         Ok((file, text))
@@ -7146,7 +6939,7 @@ impl Workspace {
     /// 新しく足したタスクを使えるように）。もうあるときと、ひな形の無いタスクは拒否する。足したパス。
     pub fn add_task_template(&mut self, task: &str) -> Result<String, ProjectError> {
         let file = format!("ai/{task}.yaml");
-        let path = self.root.join(&file);
+        let path = self.buffers.root().join(&file);
         let Some(text) = crate::scaffold::task_template(task) else {
             return Err(error(
                 &path,
@@ -7161,9 +6954,11 @@ impl Workspace {
                 "タスクの定義はもうあります",
             ));
         }
-        fs::create_dir_all(self.root.join("ai")).map_err(|source| ProjectError::Write {
-            path: self.root.join("ai"),
-            source,
+        fs::create_dir_all(self.buffers.root().join("ai")).map_err(|source| {
+            ProjectError::Write {
+                path: self.buffers.root().join("ai"),
+                source,
+            }
         })?;
         self.write_settings_file(&file, text)?;
         Ok(file)
@@ -7175,7 +6970,7 @@ impl Workspace {
     /// [`Self::take_field_provenance_problem`] で受け取れる。
     pub fn add_ai_ideas(
         &mut self,
-        candidates: &[crate::ai::IdeaCandidate],
+        candidates: &[crate::draft_edit::IdeaCandidate],
         task: &str,
         model: &str,
         adopted: bool,
@@ -7225,7 +7020,7 @@ impl Workspace {
         seen: &str,
         promotion: &Promotion,
     ) -> Result<Promoted, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         if !is_idea_path(file) {
             return Err(error(
                 &path,
@@ -7263,9 +7058,15 @@ impl Workspace {
                 // 伏線の型の定義が無ければ標準の定義を作る。ファイルはあるのに読めなければ（YAML の誤りなど）、
                 // 人の書いた定義を上書きしないように拒否する。
                 let type_file = self
-                    .root
+                    .root()
                     .join(format!("bible/types/{FORESHADOW_TYPE}.yaml"));
-                let defined = self.project.bible.types.iter().any(|t| t.id == *type_id);
+                let defined = self
+                    .buffers
+                    .project()
+                    .bible
+                    .types
+                    .iter()
+                    .any(|t| t.id == *type_id);
                 if type_id == FORESHADOW_TYPE && !defined && type_file.exists() {
                     return Err(error(
                         &type_file,
@@ -7276,7 +7077,7 @@ impl Workspace {
                 let type_missing = type_id == FORESHADOW_TYPE && !defined;
                 self.check_new_entry(type_id, id, name, type_missing)?;
                 if type_missing {
-                    let types = self.root.join("bible/types");
+                    let types = self.buffers.root().join("bible/types");
                     fs::create_dir_all(&types).map_err(|source| ProjectError::Write {
                         path: types,
                         source,
@@ -7329,13 +7130,13 @@ impl Workspace {
     /// スタブのシーンを足せるかを確認し、題名（前後の空白を除いたもの）を返す。章は開いている本文のファイルで、
     /// 保存していない変更も、まだ取り込んでいない外部の変更も無いこと。シーンIDは形が正しく、使われていないこと。
     fn check_new_scene(&self, file: &str, id: &str, title: &str) -> Result<String, ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         let invalid = |message: &str| error(&path, io::ErrorKind::InvalidInput, message);
         self.check_clean_chapter(file)?;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(invalid("シーンIDは英数字と _ で書きます"));
         }
-        if crate::analyze(&self.project)
+        if crate::analyze(self.buffers.project())
             .scenes
             .iter()
             .any(|s| s.id == id)
@@ -7353,7 +7154,7 @@ impl Workspace {
 
     /// 作品のあらすじ（読み飛ばしたものの通知も）。
     pub fn synopses(&self) -> Synopses {
-        read_synopses(&self.root)
+        read_synopses(self.buffers.root())
     }
 
     /// あらすじの本文を書く（T4-36）。`file` があれば、そのファイルの本文だけを差し替える（フロントマターは
@@ -7392,15 +7193,15 @@ impl Workspace {
                     existing.file
                 )));
             }
-            let dir = self.root.join(PLOT_DIR);
+            let dir = self.buffers.root().join(PLOT_DIR);
             fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
                 path: dir.clone(),
                 source,
             })?;
-            let file = new_synopsis_file(&self.root, route.as_deref());
+            let file = new_synopsis_file(self.buffers.root(), route.as_deref());
             let text = new_synopsis_text(route.as_deref(), &body);
             if let Some((task, model)) = ai {
-                let prov_path = self.root.join(PROVENANCE_FILE);
+                let prov_path = self.buffers.root().join(PROVENANCE_FILE);
                 self.ensure_inside_root(&prov_path)?;
                 if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
                     return Err(error(
@@ -7409,7 +7210,7 @@ impl Workspace {
                         "出自の記録（ai/provenance.jsonl）が読み取り専用のため保存できません",
                     ));
                 }
-                let prov = read_provenance(&self.root)?;
+                let prov = read_provenance(self.buffers.root())?;
                 if !prov.problems.is_empty() {
                     return Err(error(
                         &prov_path,
@@ -7429,9 +7230,9 @@ impl Workspace {
                     at,
                     ..Record::default()
                 });
-                if let Err(e) = append_provenance(&self.root, &records) {
-                    let _ = fs::remove_file(self.root.join(&file));
-                    self.settings_written.remove(&file);
+                if let Err(e) = append_provenance(self.buffers.root(), &records) {
+                    let _ = fs::remove_file(self.buffers.root().join(&file));
+                    self.buffers.settings_written_mut().remove(&file);
                     return Err(e);
                 }
             } else {
@@ -7456,7 +7257,7 @@ impl Workspace {
                 "{file} はあらすじ（plot/*.md）のパスではありません"
             )));
         }
-        let current = match read_disk(&self.root.join(file)) {
+        let current = match read_disk(&self.buffers.root().join(file)) {
             Disk::Text(text) => Some(text),
             Disk::Missing => None,
             Disk::Unreadable => {
@@ -7466,7 +7267,7 @@ impl Workspace {
         let Some(current) = current.filter(|c| Some(c.as_str()) == seen) else {
             return Ok(SynopsisWritten::Conflict {
                 file: file.to_owned(),
-                text: match read_disk(&self.root.join(file)) {
+                text: match read_disk(&self.buffers.root().join(file)) {
                     Disk::Text(text) => Some(text),
                     _ => None,
                 },
@@ -7481,7 +7282,7 @@ impl Workspace {
             set_body(&current, &body)
         };
         let (prior_provenance, prov_for_ai) = if let Some((task, model)) = ai {
-            let prov_path = self.root.join(PROVENANCE_FILE);
+            let prov_path = self.buffers.root().join(PROVENANCE_FILE);
             self.ensure_inside_root(&prov_path)?;
             if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
                 return Err(error(
@@ -7490,7 +7291,7 @@ impl Workspace {
                     "出自の記録（ai/provenance.jsonl）が読み取り専用のため保存できません",
                 ));
             }
-            let prov = read_provenance(&self.root)?;
+            let prov = read_provenance(self.buffers.root())?;
             if !prov.problems.is_empty() {
                 return Err(error(
                     &prov_path,
@@ -7529,13 +7330,15 @@ impl Workspace {
                 at: provenance_now(),
                 ..Record::default()
             };
-            if let Err(e) = append_provenance(&self.root, &[record]) {
-                if let Err(rb_err) = write_source(&self.root, file, &current) {
+            if let Err(e) = append_provenance(self.buffers.root(), &[record]) {
+                if let Err(rb_err) = write_source(self.buffers.root(), file, &current) {
                     return Err(refused(format!(
                         "出自の記録に失敗しました（{e}）。さらにあらすじの巻き戻しにも失敗しました：{rb_err}"
                     )));
                 }
-                self.settings_written.insert(file.to_owned(), current);
+                self.buffers
+                    .settings_written_mut()
+                    .insert(file.to_owned(), current);
                 return Err(e);
             }
         } else {
@@ -7633,7 +7436,7 @@ impl Workspace {
                 )));
             }
         }
-        crate::ai::scene_range(&self.project, ir, id)
+        crate::draft_edit::scene_range(self.buffers.project(), ir, id)
             .ok_or_else(|| refused(format!("シーン {id} がありません")))
     }
 
@@ -7648,7 +7451,7 @@ impl Workspace {
         route: Option<Option<&str>>,
     ) -> Result<PlannedMove, ProjectError> {
         let refused = |message: String| ProjectError::Refused(message);
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let (source, start, end) = self.single_scene(&ir, id)?;
         self.check_clean_chapter(&source)?;
         self.check_clean_chapter(file)?;
@@ -7658,7 +7461,8 @@ impl Workspace {
                 if scene == id {
                     return Err(refused("動かすシーンの前後には置けません".to_owned()));
                 }
-                let Some((at_file, s, e)) = crate::ai::scene_range(&self.project, &ir, scene)
+                let Some((at_file, s, e)) =
+                    crate::draft_edit::scene_range(self.buffers.project(), &ir, scene)
                 else {
                     return Err(refused(format!("シーン {scene} がありません")));
                 };
@@ -7699,7 +7503,7 @@ impl Workspace {
                 .transpose()?;
             if to != current_route {
                 moved = match &to {
-                    Some(r) => crate::ai::set_meta_line(&moved, "route", r),
+                    Some(r) => crate::draft_edit::set_meta_line(&moved, "route", r),
                     None => remove_meta_line(&moved, "route"),
                 }
                 .map_err(refused)?;
@@ -7722,7 +7526,7 @@ impl Workspace {
             texts.push((source.clone(), removed_text));
         }
         // 読み直して確認する：辺が変わらない、シーンが行き先に1つ、ルート、章の誤りが増えない。
-        let mut trial = self.project.clone();
+        let mut trial = self.buffers.project().clone();
         for (path, text) in &texts {
             if let Some(f) = trial.files.iter_mut().find(|f| &f.path == path) {
                 f.text.clone_from(text);
@@ -7857,7 +7661,7 @@ impl Workspace {
     ) -> Result<(), ProjectError> {
         for file in files {
             self.check_clean_chapter(file)?;
-            let path = self.root.join(file);
+            let path = self.buffers.root().join(file);
             match read_disk(&path) {
                 Disk::Text(on_disk) if self.disk_text(file) == Some(on_disk.as_str()) => {}
                 _ => {
@@ -7874,9 +7678,9 @@ impl Workspace {
 
     /// フロー図の位置を除く（読めない・無ければ何もしない）。除いた位置。
     fn remove_layout_position(&mut self, level: &str, key: &str) -> Option<Point> {
-        match remove_layout_key(&self.root, level, key) {
+        match remove_layout_key(self.buffers.root(), level, key) {
             Ok(Some((point, text))) => {
-                self.layout_written = Some(text);
+                *self.buffers.layout_written_mut() = Some(text);
                 Some(point)
             }
             _ => None,
@@ -7886,7 +7690,7 @@ impl Workspace {
     /// スタブを消す内容：消した後の章、抜き出す行、入ってくるジャンプ、残すメモ（ファイルと内容）。
     fn planned_delete(&self, id: &str, keep_memo: bool) -> Result<PlannedDelete, ProjectError> {
         let refused = |message: String| ProjectError::Refused(message);
-        let ir = crate::analyze(&self.project);
+        let ir = crate::analyze(self.buffers.project());
         let (file, start, end) = self.single_scene(&ir, id)?;
         let scene = ir.scenes.iter().find(|s| s.id == id);
         if !scene.is_some_and(|s| s.is_stub) {
@@ -7905,7 +7709,12 @@ impl Workspace {
             .filter(|e| e.to == id && e.from != id)
             .filter_map(|e| {
                 let from = ir.scenes.iter().find(|s| s.id == e.from)?;
-                let source = self.project.files.iter().find(|f| f.path == from.file)?;
+                let source = self
+                    .buffers
+                    .project()
+                    .files
+                    .iter()
+                    .find(|f| f.path == from.file)?;
                 let line = source
                     .text
                     .get(..e.span.start)
@@ -7932,13 +7741,13 @@ impl Workspace {
                 "\n\nプロット表示から消したスタブ（{file} の {id}）の元の行：\n\n```\n{}```\n",
                 moved_block(block, "\n")
             ));
-            let dir = self.root.join(IDEAS_DIR);
+            let dir = self.buffers.root().join(IDEAS_DIR);
             let memo_text = new_idea_text(&body, &[])
                 .and_then(|t| {
                     set_field(&t, "status", &serde_json::Value::String("保留".to_owned()))
                 })
                 .map_err(|e| error(&dir, io::ErrorKind::InvalidInput, &e.to_string()))?;
-            Some((new_idea_file(&self.root), memo_text))
+            Some((new_idea_file(self.buffers.root()), memo_text))
         } else {
             None
         };
@@ -7979,7 +7788,7 @@ impl Workspace {
         self.check_chapters_on_disk(std::iter::once(file.as_str()))?;
         let mut changes = Vec::new();
         if let Some((memo_file, memo_text)) = &memo {
-            let dir = self.root.join(IDEAS_DIR);
+            let dir = self.buffers.root().join(IDEAS_DIR);
             fs::create_dir_all(&dir).map_err(|source| ProjectError::Write {
                 path: dir.clone(),
                 source,
@@ -7997,8 +7806,8 @@ impl Workspace {
             Err(e) => {
                 // 章を書けなかったら、作ったメモも消す。
                 if let Some((memo_file, _)) = &memo {
-                    let _ = fs::remove_file(self.root.join(memo_file));
-                    self.settings_written.remove(memo_file);
+                    let _ = fs::remove_file(self.buffers.root().join(memo_file));
+                    self.buffers.settings_written_mut().remove(memo_file);
                 }
                 return Err(e);
             }
@@ -8046,7 +7855,7 @@ impl Workspace {
                         "{path} は章なので、作ったり消したりして戻せません"
                     )));
                 };
-                let on_disk = match read_disk(&self.root.join(path)) {
+                let on_disk = match read_disk(&self.buffers.root().join(path)) {
                     Disk::Text(t) => Some(t),
                     _ => None,
                 };
@@ -8058,13 +7867,13 @@ impl Workspace {
                     )));
                 }
                 if let Some(before) = &change.before {
-                    restored_line_ids.extend(crate::ai::line_ids_in(before));
+                    restored_line_ids.extend(crate::draft_edit::line_ids_in(before));
                 }
-                restored_line_ids.extend(crate::ai::line_ids_in(after));
+                restored_line_ids.extend(crate::draft_edit::line_ids_in(after));
                 story_paths.insert(path.as_str());
             } else if is_idea_path(path) || is_plot_path(path) {
-                self.ensure_inside_root(&self.root.join(path))?;
-                let on_disk = match read_disk(&self.root.join(path)) {
+                self.ensure_inside_root(&self.buffers.root().join(path))?;
+                let on_disk = match read_disk(&self.buffers.root().join(path)) {
                     Disk::Text(t) => Some(t),
                     Disk::Missing => None,
                     Disk::Unreadable => {
@@ -8088,7 +7897,7 @@ impl Workspace {
         // 出自復元レコードを検証・構築する（ファイル書き換え前に不正を除外する）。
         let mut prov_records: Vec<Record> = Vec::new();
         if !prior_lines.is_empty() || !prior_fields.is_empty() {
-            let prov_path = self.root.join(PROVENANCE_FILE);
+            let prov_path = self.buffers.root().join(PROVENANCE_FILE);
             self.ensure_inside_root(&prov_path)?;
             if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
                 return Err(error(
@@ -8189,7 +7998,7 @@ impl Workspace {
                 let p = &change.path;
                 if ws.file(p).is_some() {
                     if let Some(after) = &change.after {
-                        if let Err(e) = write_source(&ws.root, p, after) {
+                        if let Err(e) = write_source(ws.root(), p, after) {
                             failed.push(format!("{p}: {e}"));
                         } else {
                             ws.set_buffer(p, after);
@@ -8198,7 +8007,7 @@ impl Workspace {
                     }
                 } else if p.starts_with("story/") && p.ends_with(".scn") {
                     if let Some(after) = &change.after {
-                        if let Err(e) = write_source(&ws.root, p, after) {
+                        if let Err(e) = write_source(ws.root(), p, after) {
                             failed.push(format!("{p}: {e}"));
                         } else {
                             ws.insert_file(p, after);
@@ -8207,14 +8016,16 @@ impl Workspace {
                 } else {
                     match &change.after {
                         Some(after) => {
-                            if let Err(e) = write_source(&ws.root, p, after) {
+                            if let Err(e) = write_source(ws.root(), p, after) {
                                 failed.push(format!("{p}: {e}"));
                             } else {
-                                ws.settings_written.insert(p.clone(), after.clone());
+                                ws.buffers
+                                    .settings_written_mut()
+                                    .insert(p.clone(), after.clone());
                             }
                         }
                         None => {
-                            let full = ws.root.join(p);
+                            let full = ws.root().join(p);
                             if let Err(e) = ws.ensure_inside_root(&full).and_then(|()| {
                                 fs::remove_file(&full).map_err(|source| ProjectError::Write {
                                     path: full.clone(),
@@ -8223,7 +8034,7 @@ impl Workspace {
                             }) {
                                 failed.push(format!("{p}: {e}"));
                             } else {
-                                ws.settings_written.remove(p);
+                                ws.buffers.settings_written_mut().remove(p);
                             }
                         }
                     }
@@ -8250,7 +8061,7 @@ impl Workspace {
                 match &change.before {
                     Some(before) => self.write_settings_file(path, before),
                     None => {
-                        let full = self.root.join(path);
+                        let full = self.buffers.root().join(path);
                         self.ensure_inside_root(&full)
                             .and_then(|()| {
                                 fs::remove_file(&full).map_err(|source| ProjectError::Write {
@@ -8259,7 +8070,7 @@ impl Workspace {
                                 })
                             })
                             .map(|()| {
-                                self.settings_written.remove(path);
+                                self.buffers.settings_written_mut().remove(path);
                             })
                     }
                 }
@@ -8277,7 +8088,7 @@ impl Workspace {
             committed.push(change);
         }
         if !prov_records.is_empty()
-            && let Err(err) = append_provenance(&self.root, &prov_records)
+            && let Err(err) = append_provenance(self.buffers.root(), &prov_records)
         {
             let rb_errs = rollback(self, &committed);
             if rb_errs.is_empty() {
@@ -8293,11 +8104,11 @@ impl Workspace {
 
     /// 章が開いている本文のファイルで、保存していない変更も、まだ取り込んでいない外部の変更も無いこと。
     fn check_clean_chapter(&self, file: &str) -> Result<(), ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         if self.file(file).is_none() {
             return Err(not_open(&path));
         }
-        if self.is_dirty(file) || self.pending.contains_key(file) {
+        if self.is_dirty(file) || self.buffers.pending_map().contains_key(file) {
             return Err(error(
                 &path,
                 io::ErrorKind::InvalidInput,
@@ -8310,11 +8121,11 @@ impl Workspace {
     /// 章の `at`（バイト位置）に `added` を入れて書く（前後の内容は1バイトも変えない）。書いた内容を返す。
     fn insert_scene(&mut self, file: &str, at: usize, added: &str) -> Result<String, ProjectError> {
         let Some(current) = self.text(file).map(str::to_owned) else {
-            return Err(not_open(&self.root.join(file)));
+            return Err(not_open(&self.buffers.root().join(file)));
         };
         let (Some(head), Some(tail)) = (current.get(..at), current.get(at..)) else {
             return Err(error(
-                &self.root.join(file),
+                &self.buffers.root().join(file),
                 io::ErrorKind::InvalidInput,
                 "書き込む位置が章の中にありません",
             ));
@@ -8327,7 +8138,7 @@ impl Workspace {
     /// 章をまるごと `text` にして書く。ディスクの内容が知っている内容と違えば（まだ取り込んでいない外部の変更）、
     /// 書かない。
     fn write_chapter(&mut self, file: &str, text: &str) -> Result<(), ProjectError> {
-        let path = self.root.join(file);
+        let path = self.buffers.root().join(file);
         match read_disk(&path) {
             Disk::Text(on_disk) if self.disk_text(file) == Some(on_disk.as_str()) => {}
             _ => {
@@ -8338,7 +8149,7 @@ impl Workspace {
                 ));
             }
         }
-        write_source(&self.root, file, text)?;
+        write_source(self.buffers.root(), file, text)?;
         self.set_buffer(file, text);
         self.synced(file, text);
         Ok(())

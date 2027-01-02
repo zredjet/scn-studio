@@ -347,11 +347,13 @@ fn run_concept_task() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_concept")
-        .unwrap();
+    let task = &ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_concept")
+            .unwrap(),
+    );
     assert_eq!(task.output, ai::TaskOutput::Concept);
     assert!(!ai::is_skeleton(task));
     let (url, received) = serve(DRAFT);

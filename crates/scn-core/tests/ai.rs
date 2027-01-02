@@ -1045,9 +1045,9 @@ fn task_connection_order() {
     .unwrap();
     let loaded = load_project(&project).unwrap();
     let decls = &loaded.settings.ai;
-    let task = |id: &str| loaded.ai_tasks.iter().find(|t| t.id == id).unwrap();
-    let questions = task("concept_questions");
-    let tone = task("tone_check");
+    let task = |id: &str| ai::AiTask::from(loaded.ai_tasks.iter().find(|t| t.id == id).unwrap());
+    let questions = &task("concept_questions");
+    let tone = &task("tone_check");
 
     let mut machine = MachineSettings::default();
     let conn = ai::task_connection(decls, &machine, questions).unwrap();

@@ -14,30 +14,7 @@ pub const MAX_IDEA_CANDIDATES: u32 = 10;
 /// 候補の数を書かなかったときの数。
 pub const DEFAULT_IDEA_CANDIDATES: u32 = 5;
 
-/// アイデアの候補。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdeaCandidate {
-    /// 一言の題（無ければ空）。
-    #[serde(default)]
-    pub title: String,
-    /// メモの本文。
-    pub body: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-impl IdeaCandidate {
-    /// メモの本文にする（題があれば1行目に置く）。
-    pub fn memo_body(&self) -> String {
-        let title = self.title.trim();
-        let body = self.body.trim();
-        if title.is_empty() || body.starts_with(title) {
-            body.to_owned()
-        } else {
-            format!("{title}\n\n{body}")
-        }
-    }
-}
+pub(super) use crate::draft_edit::IdeaCandidate;
 
 /// ネタ出しの依頼（アプリが実行のたびに渡す）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

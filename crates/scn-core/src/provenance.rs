@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 use crate::ParseOptions;
 use crate::ast::{LineIdSlot, Stmt};
 use crate::bible::{body_of, front_fields};
+use crate::csv::csv_table;
 use crate::diag::Span;
 use crate::ir::{Ir, Op};
 use crate::project::{Project, ProjectError, write_source};
-use crate::script::csv_table;
 use crate::syntax::parse;
 
 /// 出自の記録の置き場所。

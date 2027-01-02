@@ -19,15 +19,15 @@ use super::fielddraft::{
     ConceptDraft, EntriesDraft, EntryDraft, parse_concept_draft_report, parse_entries_draft_report,
     plan_concept_proposals,
 };
-use super::generate::{
-    draft_into_scene, generated_body, scene_range, stubs_in, with_line_ids, without_temp_ids,
-};
 use super::repair::{
     build_repair_request, is_repair_blocked_completion, is_truncated_stop_reason,
     refusal_or_filter_reason,
 };
 use super::run::{chat_request, parse_findings_report, resolve_findings};
 use super::task::{AiTask, ContextItem, TaskLevel, TaskOutput};
+use crate::draft_edit::{
+    draft_into_scene, generated_body, scene_range, stubs_in, with_line_ids, without_temp_ids,
+};
 use crate::index::build_index;
 use crate::ir::Ir;
 use crate::line_id::LineIdGenerator;

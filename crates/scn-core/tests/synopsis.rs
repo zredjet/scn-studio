@@ -259,12 +259,13 @@ fn plot_context_section() {
     let project = load_project(&root).unwrap();
     let ir = analyze(&project);
     let sources = ai::read_sources(&root);
-    let mut task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "route_skeleton")
-        .unwrap()
-        .clone();
+    let mut task = ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "route_skeleton")
+            .unwrap(),
+    );
     task.context = vec![ContextItem::Concept, ContextItem::Plot];
     let section = |task: &ai::AiTask, scene: Option<&str>| {
         let a = ai::assemble(&project, &ir, &sources, task, scene, 32_000);

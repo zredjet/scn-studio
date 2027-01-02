@@ -224,13 +224,14 @@ fn host(root: &Path, url: String, task: &str) -> TestHost {
 
 fn draft_chapter(root: &Path) -> (AiTask, Vec<AiTask>) {
     let project = load_project(root).unwrap();
-    let task = project
-        .ai_tasks
-        .iter()
-        .find(|t| t.id == "draft_chapter")
-        .unwrap()
-        .clone();
-    (task, project.ai_tasks.clone())
+    let task = ai::AiTask::from(
+        project
+            .ai_tasks
+            .iter()
+            .find(|t| t.id == "draft_chapter")
+            .unwrap(),
+    );
+    (task, ai::project_tasks(&project))
 }
 
 /// 展開メモ → 本文（未登録の話者で W202）→ 点検 → 直す → 点検 → 書き込む。

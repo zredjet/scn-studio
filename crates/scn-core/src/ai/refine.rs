@@ -45,16 +45,7 @@ pub fn max_previous_chars_for_budget(input_limit: usize) -> usize {
     (input_limit / 3).clamp(MIN_REFINE_PREVIOUS_CHARS, MAX_REFINE_PREVIOUS_CHARS)
 }
 
-/// 許可されない制御文字が含まれるか（複数行テキストでは `\n`・`\r`・`\t` を許可する）。
-pub fn has_disallowed_control(text: &str, allow_multiline: bool) -> bool {
-    text.chars().any(|c| {
-        if allow_multiline {
-            c.is_control() && !matches!(c, '\n' | '\r' | '\t')
-        } else {
-            c.is_control()
-        }
-    })
-}
+pub(super) use crate::draft_edit::has_disallowed_control;
 
 /// 信頼できない本文・指摘文・前回出力をプロンプトへ安全に埋め込む衝突回避フェンス（D103）。
 ///

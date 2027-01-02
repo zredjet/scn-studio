@@ -22,6 +22,10 @@ const GUIDE: &str = include_str!("../../../docs/guide/scn.md");
 /// ツールが書く説明のファイル（`scn new` が置き、`scn format-doc` が今のバージョンで書き直す。手で直さない）。
 pub const GENERATED_DOCS: [&str; 2] = ["FORMAT.md", "SCN.md"];
 
+/// 伏線の型（`bible/types/foreshadow.yaml`）が無いとき、伏線への昇格で作る標準の定義（project-files 5 節）。
+/// 型のテンプレートの伏線と同じ（T4-9）。
+pub const FORESHADOW_TYPE_TEXT: &str = include_str!("../templates/types/foreshadow.yaml");
+
 /// 作品フォルダの中に置くファイル（パスと内容）。`{{title}}` は作品名にする。
 const TEMPLATES: [(&str, &str); 40] = [
     ("project.toml", include_str!("../templates/project.toml")),

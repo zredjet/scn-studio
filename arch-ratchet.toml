@@ -6,8 +6,8 @@
 # app/src/core/api.ts 以外での生 Tauri invoke() 呼び出し（常に 0 を維持）
 raw_invoke_outside_api = 0
 
-# workspace から ai 実行層への参照数（Wave 4 完了時に 0 へ引き下げ）
-workspace_to_ai_refs = 51
+# workspace から ai 実行層への参照数（T8-12 で 0 へ引き下げ達成）
+workspace_to_ai_refs = 0
 
 # impl Workspace 全体（全ファイル横断）の pub / pub(crate) メソッド総数（分割回避不可）
 workspace_pub_methods = 98
