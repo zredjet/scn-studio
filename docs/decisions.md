@@ -1231,3 +1231,20 @@
     - 採用時は既定 `SkipIfExists`、明示選択時は **冪等な `Append`（同一内容の重複追記防止・既存 `kind` 維持・人間／`ai-edited` メモへの追記は `origin: "ai-edited"` と記録）** または `Replace` を選べる。メモ整形は `script.rs` の `[収録]` との二重角括弧を避け **`（感情・テンポ）本文`** とし、地の文メモを含める場合は台本 CSV/XLSX 出力が台詞行のみである旨を UI に明示する。
 - 理由：人の承認（2026-12-30、Wave 3 の 6 点すべて推奨案で合意）および計画 `/tri-review`（Gemini・Codex・Claude 3 者）の全指摘反映。テキスト正本・人間訳／人間演出メモ保護・`plaintext.rs`/`script.rs`/MCP 境界の完全互換・トランザクション安全性を守りながら、翻訳と収録工程の AI 共作を実現するため。
 - 影響：`docs/plan/phase6.md`、`docs/spec/project-files.md`、`docs/guide/{scn,app}.md`、`crates/scn-core/`（`templates/ai/{translate_scene,acting_notes}.yaml`・`scaffold.rs`・`src/{i18n,comments,provenance,workspace}.rs`・`src/ai/{task,context,schema,run,repair,history,batch,production,translate_batch,connection/routing,mod}.rs`）、`crates/scn-cli/src/main.rs`、`app/src-tauri/src/`（`state.rs`・`production.rs`・`export.rs`・`ai_batch.rs`・`ai_production.rs`・`ai/{tasks,compare,history}.rs`・`lib.rs`）、`app/src/`（`core/{types,api}.ts`・`ai/{model,history,compare,refineFormat,aiWindowSync,workbench,production,TranslationWorkbench,ActingNotesWorkbench,useAiTranslateBatch,useAiBatch,BatchInspectPanel,AiScreen,AiWindow,ComparePanel,HistoryView}.ts*`・`editor/{LineNotesPanel,ContextPanel}.tsx`・`app/{EditorWorkspace,useAiWorkflow,useAiAdapters,useAiConnections}.ts*`・`export/ExportScreen.tsx`・`App.tsx`・`styles/app.css`）。
+
+## D106 フェーズ7（UI・ビジュアル共通改善 ＆ AI 主導「解像度 3 段階・全編仮稿ワークスペース」）（2027-01-02）
+
+- 決定：
+  - **Wave 1（UI・ビジュアル設計の共通改善）**：
+    - 右パネル上部の `PanelWidthBar` を 1 行固定（`幅・配置 ▾` ポップオーバー＋`AI フォーカス` トグル）へ統合し、標準 300px 幅での 2 段折り返しと「ボタンの壁」を解消する。
+    - 左端レール（`LeftBar`）の 9 画面は既存ショートカット（`⌘1〜⌘9`・`⌘,`）を壊さずに 3 群（`物語`：企画・本文・フロー／`構造・設定`：設定・素材・変数／`品質・AI・出力`：検証・AI・出力）へ区切り線で視覚整理する。
+    - `tokens.css` の最小文字サイズを `12px` に引き上げて階層の視認性を整え、`tabular-nums`・意図ある 160ms ease-out トランジション（`prefers-reduced-motion` 対応）・出自（`ai` / `ai-edited` / `human`）と既読/未読状態（`--reviewed-*` / `--unread-ai-*`）の視覚トークン分離を全 3 テーマ（ライト／セピア／ダーク）へ WCAG 基準付きで導入する。
+    - AI ワークベンチの 31 タスク一覧における反復 `🔒 未設定` 表示と入れ子カード枠を整理し、未接続時は先頭の単一セットアップバナーから直接接続設定へ案内する。
+  - **Wave 2（Rust コア ＆ Tauri 基盤）**：
+    - `scn-core::review` にテキスト正本準拠の既読記録 `ai/review.jsonl`（ロック・シンボリックリンク検証付き追記 JSONL、行 ID＋行内容ハッシュで本文変更時に自動未読化）と `ReviewSummary`・未読生成ゲート判定・シーン要約変更時の下流波及コスト算出（`summary_change_impact`）・構造変化のない「変化の薄いシーン」決定論的検出（`detect_static_scenes`）を新設する。
+    - 組み込みタスク `story_skeletons`（`TaskOutput::StorySkeletons`、全 5 系統構造化出力＋自動修復対応、サンプル 19 テンプレートは無変更）と非破壊採用（`adopt_story_skeleton`、`FileChange` 返却で 1 手 Undo 対応）を追加する。
+  - **Wave 3（解像度 3 段階・全編仮稿ワークスペース ＆ 原因別レビュー）**：
+    - 本文画面（物語ワークスペース）上部に離散 3 段階の解像度切替（`全編`［L1］／`章`［L2］／`シーン`［L3］、`⌥⌘1`〜`⌥⌘3`・`⌘K` 対応）を導入する。L1 では 1 ルート縦一覧＋分岐点での他ルート折りたたみ＋文字密度進捗＋「3 骨格の仮稿を作る」比較ドロワー、L2 では選択ルートの章レーン＋余白分岐帯＋`summary` 編集時の下流書き直し字数プレビュー＋範囲選択スタブの一括下書き委任（未読ゲート連動）、L3 では既存 CodeMirror 6 原稿エディタ＋未読 AI 行ガターマーク（IME 安全）＋明示「このシーンを既読にする」操作＋既読字数ベースの執筆進捗表示を提供する。
+    - AI ワークスペース先頭に「原因別レビュー（`CauseReviewPanel`）」を追加し、AI 指摘と無変化シーンをキャラ／設定／ルール原因ごとにクラスタリング、`bible/` 条項と登場シーン影響件数を並記したうえで「本文を修正 / 設定を更新 / 原文を維持 / 本文で直接書く」の 4 択即決と章ごと 1 シーンの「指摘なし抜き取り確認」を提供する。
+- 理由：`/tri-idea`（3 者壁打ち）と `/gemini-frontend-design` に基づく人の選択（2027-01-02）。テキスト正本・行 ID・IME 安全・`samples/` 不変・トークン規約を守りながら、9 画面並列と 31 単発タスク一覧による操作分断・UI クローム過密・未読 AI 原稿の増殖（ゴム印化）を構造的に解消するため。
+- 影響：`docs/plan/phase7.md`、`docs/guide/app.md`、`docs/progress.md`、`crates/scn-core/`（`templates/ai/story_skeletons.yaml`・`src/{review,scaffold,workspace,lib}.rs`・`src/ai/{skeletons,task,schema,run,context,mod}.rs`）、`app/src-tauri/src/`（`story.rs`・`ai/adopt.rs`・`lib.rs`）、`app/src/`（`styles/{tokens,components,app}.css`・`shell/{LeftBar,PanelLayoutContext,ContextPanel,palette}.ts*`・`story/*`・`ai/{causeReview,CauseReviewPanel,AiScreen,AutoPanel}.ts*`・`editor/{provenance,Editor,ModeBar}.ts*`・`scenes/WritingProgressBar.tsx`・`app/{EditorWorkspace,commands,useGlobalShortcuts}.ts*`・`App.tsx`）。
