@@ -79,6 +79,7 @@ mod reading;
 mod relations;
 mod rename;
 mod renpy;
+mod review_and_skeletons;
 mod robustness;
 mod route;
 mod script;

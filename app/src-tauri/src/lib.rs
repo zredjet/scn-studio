@@ -14,6 +14,7 @@ mod analyze;
 mod export;
 mod prefs;
 mod production;
+mod review;
 mod settings;
 mod state;
 mod story;
@@ -183,6 +184,14 @@ pub fn run() {
             ai::adopt::set_scene_summary,
             ai::adopt::restore_scene_summary_cache,
             ai::adopt::ai_summarize,
+            review::read_review_summary,
+            review::mark_scene_reviewed,
+            review::scene_summary_impact,
+            review::static_scenes_report,
+            review::prepare_story_skeletons,
+            review::ai_story_skeletons,
+            review::preview_story_skeleton_adoption,
+            review::adopt_story_skeleton,
             ai_auto::ai_auto,
             ai_auto::ai_branches,
             ai_auto::ai_branch_diff,

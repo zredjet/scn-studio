@@ -67,6 +67,7 @@ pub mod provenance;
 pub mod relations;
 pub mod rename;
 pub mod renpy;
+pub mod review;
 pub mod route;
 pub mod scaffold;
 pub mod script;

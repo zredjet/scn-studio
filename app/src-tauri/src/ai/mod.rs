@@ -48,7 +48,7 @@ pub(super) fn ai_decls(
     Ok(ai::effective_decls_for(&project_ai_settings(state)?))
 }
 
-pub(super) fn ensure_known_connection(
+pub(crate) fn ensure_known_connection(
     settings: &scn_core::project::Settings,
     name: &str,
 ) -> Result<(), String> {

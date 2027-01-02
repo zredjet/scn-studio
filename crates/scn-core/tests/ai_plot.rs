@@ -1118,7 +1118,10 @@ fn draft_plot_fills_empty_synopsis_file() {
     let written = ws
         .write_plot_draft(Some("湊"), "湊の筋。\n", false, "draft_plot", "m")
         .unwrap();
-    let PlotDraft::Written { file, before, text } = written else {
+    let PlotDraft::Written {
+        file, before, text, ..
+    } = written
+    else {
         panic!("書くはず");
     };
     assert_eq!(file, "plot/minato.md");

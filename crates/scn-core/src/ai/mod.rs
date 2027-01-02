@@ -38,6 +38,7 @@ mod refine;
 mod repair;
 mod run;
 mod schema;
+mod skeletons;
 mod task;
 mod translate_batch;
 
@@ -75,6 +76,7 @@ pub use refine::*;
 pub use repair::*;
 pub use run::*;
 pub use schema::*;
+pub use skeletons::*;
 pub use task::*;
 pub use translate_batch::*;
 

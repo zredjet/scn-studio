@@ -398,9 +398,11 @@ pub(crate) fn set_entry_field(
     key: String,
     value: Value,
     seen: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
     let edit = workspace
@@ -415,9 +417,11 @@ pub(crate) fn set_entry_body(
     path: String,
     body: String,
     seen: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_settings_during_auto(&state, workspace.root(), Some(&path))?;
     let edit = workspace

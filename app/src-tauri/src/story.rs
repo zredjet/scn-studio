@@ -647,9 +647,11 @@ pub(crate) fn edit_scene_card(
     scene: String,
     title: Option<String>,
     summary: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     let mut guard = locked(&state.workspace)?;
+    crate::verify_workspace_session(&state, expected_session_id)?;
     let workspace = open_workspace(&mut guard)?;
     refuse_during_auto(&state, workspace.root(), Some(&file))?;
     let before = workspace.text(&file).map(str::to_owned);

@@ -522,6 +522,8 @@ pub enum PlotDraft {
         file: String,
         before: Option<String>,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prior_provenance: Option<PriorFieldProvenance>,
     },
     Proposed {
         /// 今のあらすじ（無ければ `None`。採用すると作る）。
@@ -1775,6 +1777,99 @@ impl Workspace {
         }
     }
 
+    /// 既に追記範囲へ行IDを割り当て済みの AI 本文を、既存の先頭領域を 1 バイトも変えずに保存して出自を記録する。
+    #[allow(clippy::too_many_arguments)]
+    fn save_ai_text_preserving_prefix(
+        &mut self,
+        file: &str,
+        current: &str,
+        text: &str,
+        ids: Vec<String>,
+        task: &str,
+        model: &str,
+        seen: Option<&str>,
+    ) -> Result<DraftWritten, ProjectError> {
+        if !ids.is_empty() {
+            let prov_path = self.root.join(PROVENANCE_FILE);
+            self.ensure_inside_root(&prov_path)?;
+            if fs::metadata(&prov_path).is_ok_and(|m| m.permissions().readonly()) {
+                return Err(error(
+                    &prov_path,
+                    io::ErrorKind::PermissionDenied,
+                    "出自の記録（ai/provenance.jsonl）が読み取り専用のため保存できません",
+                ));
+            }
+            let prov = read_provenance(&self.root)?;
+            if !prov.problems.is_empty() {
+                return Err(error(
+                    &prov_path,
+                    io::ErrorKind::InvalidData,
+                    "出自の記録（ai/provenance.jsonl）に壊れた行があるため、安全に保存できません",
+                ));
+            }
+        }
+        let disk_before = self.disk_text(file).map(str::to_owned);
+        let full = self.root.join(file);
+        match read_disk(&full) {
+            Disk::Text(on_disk) if seen == Some(on_disk.as_str()) => {}
+            Disk::Missing => {
+                return Ok(DraftWritten {
+                    saved: None,
+                    conflict: Some(true),
+                    refused: None,
+                    ids: Vec::new(),
+                });
+            }
+            _ => {
+                return Ok(DraftWritten {
+                    saved: None,
+                    conflict: Some(false),
+                    refused: None,
+                    ids: Vec::new(),
+                });
+            }
+        }
+        write_source(&self.root, file, text)?;
+        self.set_buffer(file, text);
+        self.synced(file, text);
+        let at = provenance_now();
+        let records: Vec<Record> = ids
+            .iter()
+            .map(|line| Record {
+                line: line.clone(),
+                origin: AI.to_owned(),
+                task: task.to_owned(),
+                model: model.to_owned(),
+                at: at.clone(),
+                ..Record::default()
+            })
+            .collect();
+        if !records.is_empty()
+            && let Err(e) = append_provenance(&self.root, &records)
+        {
+            let rollback_disk = disk_before.as_deref().unwrap_or(current);
+            if let Err(rb_err) = safe_rollback_write(&self.root, file, text, rollback_disk) {
+                return Err(ProjectError::Refused(format!(
+                    "出自の記録に失敗しました（{e}）。さらに本文の巻き戻しにも失敗しました：{rb_err}"
+                )));
+            }
+            self.synced(file, rollback_disk);
+            self.set_buffer(file, current);
+            return Err(e);
+        }
+        Ok(DraftWritten {
+            saved: Some(Saved {
+                text: text.to_owned(),
+                assigned: Vec::new(),
+                provenance: Vec::new(),
+                provenance_problem: None,
+            }),
+            conflict: None,
+            refused: None,
+            ids,
+        })
+    }
+
     /// AI がシーンを書き足す章を確認する（T3-10）：開いている、保存していない変更もまだ取り込んでいない外部の
     /// 変更も無い。今の本文を返す。だめならその理由。
     fn plot_target(&self, file: &str) -> Result<String, String> {
@@ -1969,9 +2064,20 @@ impl Workspace {
             } else if !ids.insert(scene.id.as_str()) {
                 problems.push(format!("シーンID {} が2つあります", scene.id));
             }
-            if scene.title.trim().is_empty() || scene.title.contains(['\n', '\r']) {
+            if scene.title.trim().is_empty()
+                || scene.title.contains(['\n', '\r'])
+                || scene.title.chars().any(char::is_control)
+            {
                 problems.push(format!(
-                    "シーン {} の題名が空か、改行を含んでいます",
+                    "シーン {} の題名が空か、改行・制御文字を含んでいます",
+                    scene.id
+                ));
+            }
+            if let Some(r) = scene.route.as_deref().or(route)
+                && crate::flowedit::meta_value(r).is_err()
+            {
+                problems.push(format!(
+                    "シーン {} のルート名に改行や記号形式の誤りがあります",
                     scene.id
                 ));
             }
@@ -2016,7 +2122,8 @@ impl Workspace {
         let (text, line_ids) =
             crate::ai::with_line_ids(&trial, file, &text, (start, text.len()), generator);
         let seen = self.disk_text(file).map(str::to_owned);
-        let written = self.save_ai_text(
+        // 既存の人が書いた範囲（0..start）へ未採番行IDを書き足して変更しないよう、プレフィックス保持で保存する。
+        let written = self.save_ai_text_preserving_prefix(
             file,
             &current,
             &text,
@@ -2024,7 +2131,6 @@ impl Workspace {
             task,
             model,
             seen.as_deref(),
-            generator,
         )?;
         let (checks, before_text, prior_provenance) = if written.saved.is_some() {
             let ir = crate::analyze(&self.project);
@@ -2129,7 +2235,7 @@ impl Workspace {
                     Change::Layout
                 }
             }
-            _ if rel == PROVENANCE_FILE => Change::Provenance,
+            _ if rel == PROVENANCE_FILE || rel == crate::review::REVIEW_FILE => Change::Provenance,
             ["ai", "proposals", name] if name.ends_with(".md") => Change::Proposals,
             _ if rel == crate::comments::COMMENTS_FILE
                 || matches!(parts.as_slice(), [dir, name] if *dir == crate::i18n::I18N_DIR && name.ends_with(".yaml")) =>
@@ -6317,15 +6423,40 @@ impl Workspace {
                 "同じ名前の章があります",
             ));
         }
+        crate::comments::ensure_no_symlink_parents(&self.root, &file)?;
         if let Some(dir) = path.parent() {
+            self.ensure_inside_root(dir)?;
             fs::create_dir_all(dir).map_err(|source| ProjectError::Write {
                 path: dir.to_owned(),
                 source,
             })?;
         }
-        write_source(&self.root, &file, "")?;
+        crate::comments::ensure_no_symlink_components(&self.root, &file)?;
+        if !create_new_file_atomic(&path, "")? {
+            return Err(error(
+                &path,
+                io::ErrorKind::AlreadyExists,
+                "同じ名前の章があります",
+            ));
+        }
         self.insert_file(&file, "");
         Ok(file)
+    }
+
+    /// 新規作成した空の章が直前の内容のままであるときだけ安全に削除する（外部書込を誤削除しない）。
+    pub fn delete_chapter_if_unchanged(
+        &mut self,
+        file: &str,
+        expected_disk: &str,
+    ) -> Result<(), ProjectError> {
+        let path = self.root.join(file);
+        if self.file(file).is_none() {
+            return Err(not_open(&path));
+        }
+        safe_rollback_remove(&self.root, file, expected_disk).map_err(ProjectError::Refused)?;
+        self.remove_file(file);
+        self.removed.remove(file);
+        Ok(())
     }
 
     // ---- フロー図からの編集（T2-9、D060） ----
@@ -7454,8 +7585,16 @@ impl Workspace {
         };
         match written {
             SynopsisWritten::Saved {
-                file, before, text, ..
-            } => Ok(PlotDraft::Written { file, before, text }),
+                file,
+                before,
+                text,
+                prior_provenance,
+            } => Ok(PlotDraft::Written {
+                file,
+                before,
+                text,
+                prior_provenance,
+            }),
             SynopsisWritten::Conflict { file, .. } => Err(ProjectError::Refused(format!(
                 "{file} が外部で変わったので、書きませんでした。もう一度実行してください"
             ))),
@@ -7902,7 +8041,7 @@ impl Workspace {
             let path = &change.path;
             if self.file(path).is_some() {
                 self.check_clean_chapter(path)?;
-                let (Some(after), Some(before)) = (&change.after, &change.before) else {
+                let Some(after) = &change.after else {
                     return Err(refused(format!(
                         "{path} は章なので、作ったり消したりして戻せません"
                     )));
@@ -7918,7 +8057,9 @@ impl Workspace {
                         "{path} が書いた後に変わっているので、戻せません"
                     )));
                 }
-                restored_line_ids.extend(crate::ai::line_ids_in(before));
+                if let Some(before) = &change.before {
+                    restored_line_ids.extend(crate::ai::line_ids_in(before));
+                }
                 restored_line_ids.extend(crate::ai::line_ids_in(after));
                 story_paths.insert(path.as_str());
             } else if is_idea_path(path) || is_plot_path(path) {
@@ -8055,6 +8196,14 @@ impl Workspace {
                             ws.synced(p, after);
                         }
                     }
+                } else if p.starts_with("story/") && p.ends_with(".scn") {
+                    if let Some(after) = &change.after {
+                        if let Err(e) = write_source(&ws.root, p, after) {
+                            failed.push(format!("{p}: {e}"));
+                        } else {
+                            ws.insert_file(p, after);
+                        }
+                    }
                 } else {
                     match &change.after {
                         Some(after) => {
@@ -8087,15 +8236,15 @@ impl Workspace {
         for change in changes.iter().rev() {
             let path = &change.path;
             let step_res = if self.file(path).is_some() {
-                if let Some(before) = &change.before {
-                    self.write_chapter(path, before).map(|()| {
+                match (&change.before, &change.after) {
+                    (Some(before), _) => self.write_chapter(path, before).map(|()| {
                         written.push(StoryWritten {
                             file: path.clone(),
                             text: before.clone(),
                         });
-                    })
-                } else {
-                    Ok(())
+                    }),
+                    (None, Some(after)) => self.delete_chapter_if_unchanged(path, after),
+                    (None, None) => Ok(()),
                 }
             } else {
                 match &change.before {
