@@ -1,7 +1,5 @@
 //! 実制作支援（行コメント・多言語翻訳・収録ボイス解決）と AI 別ウィンドウ連携の Tauri コマンド（T5-15・T5-17、D101）。
 
-use std::sync::atomic::Ordering;
-
 use scn_core::assist::completion_data;
 use scn_core::workspace::{CommentAdoptItem, TranslationAdoptItem};
 use scn_core::{comments, i18n, voice};
@@ -9,22 +7,24 @@ use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::state::{compute_project_fingerprint, register_production_undo};
+use crate::state::{
+    EditOutcome, EditRequest, EditScope, LongReadRequest, RevisionGuard,
+    compute_project_fingerprint,
+};
 use crate::{
-    AI_WINDOW, Analyzed, AppState, analyze_summary, brackets, json_response, locked,
-    open_workspace, refuse_notes_during_branch_auto, title_of, to_json, verify_workspace_session,
-    verify_workspace_session_required, with_ir,
+    AI_WINDOW, Analyzed, AppState, analyze_summary, brackets, json_response, title_of, to_json,
+    with_ir,
 };
 
 // ---- 行コメント（notes/comments.yaml） ----
 
 /// 作品の行コメント（`notes/comments.yaml`）を読む。
 #[tauri::command]
-pub(crate) fn read_comments(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let data = comments::read_comments(workspace.root());
-    json_response(&to_json(&data, "行コメント")?)
+pub(crate) fn read_comments(state: State<'_, AppState>) -> Result<comments::CommentsData, String> {
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    Ok(comments::read_comments(&root))
 }
 
 /// 行コメントを追加・更新・削除する（`text` が空白のみなら削除。楽観的競合検知・セッション確認対応。T6-12、D105）。
@@ -39,24 +39,29 @@ pub(crate) fn set_comment(
     expected_current_text: Option<String>,
     expected_current_kind: Option<String>,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    verify_workspace_session(&state, expected_session_id)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_notes_during_branch_auto(&state, workspace.root())?;
-    let expected = if check_expected == Some(true) {
-        Some(
-            expected_current_text
-                .as_deref()
-                .map(|t| (t, expected_current_kind.as_deref())),
-        )
-    } else {
-        None
-    };
-    let data = workspace
-        .set_comment_checked(&line_id, &text, kind.as_deref(), expected)
-        .map_err(|e| e.to_string())?;
-    json_response(&to_json(&data, "行コメント")?)
+) -> Result<comments::CommentsData, String> {
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::Notes),
+        |workspace, _| {
+            let expected = if check_expected == Some(true) {
+                Some(
+                    expected_current_text
+                        .as_deref()
+                        .map(|t| (t, expected_current_kind.as_deref())),
+                )
+            } else {
+                None
+            };
+            let data = workspace
+                .set_comment_checked(&line_id, &text, kind.as_deref(), expected)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::disk(
+                data,
+                vec![comments::COMMENTS_FILE.to_owned()],
+            ))
+        },
+    )?;
+    Ok(receipt.payload)
 }
 
 /// AI 収録演技メモ案を `notes/comments.yaml` へ一括採用し、バックエンド発行の Undo トークンを返す（T6-12、D105）。
@@ -68,59 +73,66 @@ pub(crate) fn adopt_comments(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, project_fp) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        let p = ws.project().clone();
-        let fp = compute_project_fingerprint(&p);
-        (p, fp)
-    };
-    let report = with_ir(&project, |ir| {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let session_id = state.workspace_session.load(Ordering::Acquire);
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        if compute_project_fingerprint(ws.project()) != project_fp {
-            return Err(
-                "演技メモの採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
-                    .to_owned(),
-            );
-        }
-        let root = ws.root().to_owned();
-        let rep = ws
-            .adopt_comments(ir, &items, &task, &model)
-            .map_err(|e| e.to_string())?;
-        let undo_token = match &rep.change {
-            Some(change) => Some(register_production_undo(
-                &state,
-                session_id,
-                root,
-                change.clone(),
-                rep.prior_provenance.clone(),
-            )?),
-            None => None,
-        };
-        let mut val = to_json(&rep, "演技メモの採用結果")?;
-        if let Value::Object(map) = &mut val {
-            map.insert("undo_token".to_owned(), json!(undo_token));
-        }
-        Ok(val)
+    let (ticket, (project, project_fp)) = state.core.begin_long_read(
+        LongReadRequest::required(expected_session_id).with_scope(EditScope::Notes),
+        |ws, _| {
+            let p = ws.project().clone();
+            let fp = compute_project_fingerprint(&p);
+            Ok((p, fp))
+        },
+    )?;
+    let core = &state.core;
+    let (rep, undo_token) = with_ir(&project, |ir| {
+        let receipt = core.commit_with_ticket(
+            &ticket,
+            EditScope::Notes,
+            RevisionGuard::None,
+            |ws, _| {
+                if compute_project_fingerprint(ws.project()) != project_fp {
+                    return Err(
+                        "演技メモの採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                            .to_owned(),
+                    );
+                }
+                let root = ws.root().to_owned();
+                let rep = ws
+                    .adopt_comments(ir, &items, &task, &model)
+                    .map_err(|e| e.to_string())?;
+                let undo_token = match &rep.change {
+                    Some(change) => Some(core.register_production_undo(
+                        ticket.session_id,
+                        root,
+                        change.clone(),
+                        rep.prior_provenance.clone(),
+                    )?),
+                    None => None,
+                };
+                if rep.change.is_some() {
+                    let file = rep.file.clone();
+                    Ok(EditOutcome::disk((rep, undo_token), vec![file]))
+                } else {
+                    Ok(EditOutcome::unchanged((rep, undo_token)))
+                }
+            },
+        )?;
+        Ok(receipt.payload)
     })?;
-    json_response(&report)
+    let mut val = to_json(&rep, "演技メモの採用結果")?;
+    if let Value::Object(map) = &mut val {
+        map.insert("undo_token".to_owned(), json!(undo_token));
+    }
+    json_response(&val)
 }
 
 // ---- 多言語翻訳（i18n/<lang>.yaml） ----
 
 /// 作品フォルダの `i18n/*.yaml` に定義された言語コード一覧を返す。
 #[tauri::command]
-pub(crate) fn list_i18n_languages(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let langs = i18n::list_languages(workspace.root()).map_err(|e| e.to_string())?;
-    json_response(&json!(langs))
+pub(crate) fn list_i18n_languages(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    i18n::list_languages(&root).map_err(|e| e.to_string())
 }
 
 /// 指定言語の翻訳ファイル（`i18n/<lang>.yaml`）を読む。
@@ -128,11 +140,11 @@ pub(crate) fn list_i18n_languages(state: State<'_, AppState>) -> Result<Response
 pub(crate) fn read_translations(
     lang: String,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let data = i18n::read_translations(workspace.root(), &lang).map_err(|e| e.to_string())?;
-    json_response(&to_json(&data, "翻訳データ")?)
+) -> Result<i18n::TranslationFile, String> {
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    i18n::read_translations(&root, &lang).map_err(|e| e.to_string())
 }
 
 /// 新しい言語の空ファイル（`i18n/<lang>.yaml`）を作成する。
@@ -141,15 +153,18 @@ pub(crate) fn create_language(
     lang: String,
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    verify_workspace_session(&state, expected_session_id)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_notes_during_branch_auto(&state, workspace.root())?;
-    let data = workspace
-        .create_language(&lang)
-        .map_err(|e| e.to_string())?;
-    json_response(&to_json(&data, "翻訳データ")?)
+) -> Result<i18n::TranslationFile, String> {
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::Notes),
+        |workspace, _| {
+            let data = workspace
+                .create_language(&lang)
+                .map_err(|e| e.to_string())?;
+            let path = format!("{}/{}.yaml", i18n::I18N_DIR, data.lang);
+            Ok(EditOutcome::disk(data, vec![path]))
+        },
+    )?;
+    Ok(receipt.payload)
 }
 
 /// 指定言語の行訳を追加・更新・削除する（`text` が空白のみなら削除。クリーン章では `source_hash` を記録、
@@ -165,46 +180,51 @@ pub(crate) fn set_translation(
     expected_current_text: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, project_fp) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        let p = ws.project().clone();
-        let fp = compute_project_fingerprint(&p);
-        (p, fp)
-    };
-    let payload = with_ir(&project, |ir| {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        if compute_project_fingerprint(ws.project()) != project_fp {
-            return Err(
-                "訳文の保存中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
-                    .to_owned(),
-            );
-        }
-        let expected = if check_expected == Some(true) {
-            Some(expected_current_text.as_deref())
-        } else {
-            None
-        };
-        let outcome = ws
-            .set_translation_checked(&lang, &line_id, &text, Some(ir), expected)
-            .map_err(|e| e.to_string())?;
-        Ok(json!({
-            "lang": outcome.file.lang,
-            "entries": outcome.file.entries,
-            "source_hashes": outcome.file.source_hashes,
-            "invalid_hash_ids": outcome.file.invalid_hash_ids,
-            "has_comments": outcome.file.has_comments,
-            "problem": outcome.file.problem,
-            "measured": outcome.measured,
-            "dirty_chapter": outcome.dirty_chapter,
-        }))
+    let (ticket, (project, project_fp)) = state.core.begin_long_read(
+        LongReadRequest::optional(expected_session_id).with_scope(EditScope::Notes),
+        |ws, _| {
+            let p = ws.project().clone();
+            let fp = compute_project_fingerprint(&p);
+            Ok((p, fp))
+        },
+    )?;
+    let core = &state.core;
+    let outcome = with_ir(&project, |ir| {
+        let receipt = core.commit_with_ticket(
+            &ticket,
+            EditScope::Notes,
+            RevisionGuard::None,
+            |ws, _| {
+                if compute_project_fingerprint(ws.project()) != project_fp {
+                    return Err(
+                        "訳文の保存中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                            .to_owned(),
+                    );
+                }
+                let expected = if check_expected == Some(true) {
+                    Some(expected_current_text.as_deref())
+                } else {
+                    None
+                };
+                let outcome = ws
+                    .set_translation_checked(&lang, &line_id, &text, Some(ir), expected)
+                    .map_err(|e| e.to_string())?;
+                let path = format!("{}/{}.yaml", i18n::I18N_DIR, outcome.file.lang);
+                Ok(EditOutcome::disk(outcome, vec![path]))
+            },
+        )?;
+        Ok(receipt.payload)
     })?;
-    json_response(&payload)
+    json_response(&json!({
+        "lang": outcome.file.lang,
+        "entries": outcome.file.entries,
+        "source_hashes": outcome.file.source_hashes,
+        "invalid_hash_ids": outcome.file.invalid_hash_ids,
+        "has_comments": outcome.file.has_comments,
+        "problem": outcome.file.problem,
+        "measured": outcome.measured,
+        "dirty_chapter": outcome.dirty_chapter,
+    }))
 }
 
 /// AI 翻訳案を人間訳保護・楽観的競合検知付きで `i18n/<lang>.yaml` へ一括採用し、Undo トークンを返す（T6-11、D105）。
@@ -217,48 +237,55 @@ pub(crate) fn adopt_translations(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, project_fp) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        let p = ws.project().clone();
-        let fp = compute_project_fingerprint(&p);
-        (p, fp)
-    };
-    let report = with_ir(&project, |ir| {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let session_id = state.workspace_session.load(Ordering::Acquire);
-        let ws = open_workspace(&mut guard)?;
-        refuse_notes_during_branch_auto(&state, ws.root())?;
-        if compute_project_fingerprint(ws.project()) != project_fp {
-            return Err(
-                "翻訳の採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
-                    .to_owned(),
-            );
-        }
-        let root = ws.root().to_owned();
-        let rep = ws
-            .adopt_translations(ir, &lang, &items, &task, &model)
-            .map_err(|e| e.to_string())?;
-        let undo_token = match &rep.change {
-            Some(change) => Some(register_production_undo(
-                &state,
-                session_id,
-                root,
-                change.clone(),
-                rep.prior_provenance.clone(),
-            )?),
-            None => None,
-        };
-        let mut val = to_json(&rep, "翻訳の採用結果")?;
-        if let Value::Object(map) = &mut val {
-            map.insert("undo_token".to_owned(), json!(undo_token));
-        }
-        Ok(val)
+    let (ticket, (project, project_fp)) = state.core.begin_long_read(
+        LongReadRequest::required(expected_session_id).with_scope(EditScope::Notes),
+        |ws, _| {
+            let p = ws.project().clone();
+            let fp = compute_project_fingerprint(&p);
+            Ok((p, fp))
+        },
+    )?;
+    let core = &state.core;
+    let (rep, undo_token) = with_ir(&project, |ir| {
+        let receipt = core.commit_with_ticket(
+            &ticket,
+            EditScope::Notes,
+            RevisionGuard::None,
+            |ws, _| {
+                if compute_project_fingerprint(ws.project()) != project_fp {
+                    return Err(
+                        "翻訳の採用中に本文が更新されたため中止しました（最新の状態になってからやり直してください）"
+                            .to_owned(),
+                    );
+                }
+                let root = ws.root().to_owned();
+                let rep = ws
+                    .adopt_translations(ir, &lang, &items, &task, &model)
+                    .map_err(|e| e.to_string())?;
+                let undo_token = match &rep.change {
+                    Some(change) => Some(core.register_production_undo(
+                        ticket.session_id,
+                        root,
+                        change.clone(),
+                        rep.prior_provenance.clone(),
+                    )?),
+                    None => None,
+                };
+                if rep.change.is_some() {
+                    let file = rep.file.clone();
+                    Ok(EditOutcome::disk((rep, undo_token), vec![file]))
+                } else {
+                    Ok(EditOutcome::unchanged((rep, undo_token)))
+                }
+            },
+        )?;
+        Ok(receipt.payload)
     })?;
-    json_response(&report)
+    let mut val = to_json(&rep, "翻訳の採用結果")?;
+    if let Value::Object(map) = &mut val {
+        map.insert("undo_token".to_owned(), json!(undo_token));
+    }
+    json_response(&val)
 }
 
 /// 実制作ファイル（`i18n/<lang>.yaml`・`notes/comments.yaml`）の AI 採用を、サーバー発行の単回 Undo トークンで 1 手戻す（T6-11・T6-12、D105）。
@@ -268,27 +295,13 @@ pub(crate) fn restore_production_file(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut guard = locked(&state.workspace)?;
-    verify_workspace_session_required(&state, expected_session_id)?;
-    let current_session = state.workspace_session.load(Ordering::Acquire);
-    let ws = open_workspace(&mut guard)?;
-    refuse_notes_during_branch_auto(&state, ws.root())?;
-    let stored = {
-        let store = locked(&state.production_undo_tokens)?;
-        let Some(entry) = store.get(&undo_token) else {
-            return Err("元に戻す履歴が見つからないか、すでに取り消し済みです".to_owned());
-        };
-        if entry.session_id != current_session || entry.root != ws.root() {
-            return Err("別の作品フォルダの取り消し履歴のため実行できません".to_owned());
-        }
-        entry.clone()
-    };
-    ws.restore_production_file(&stored.change, &stored.prior_provenance)
-        .map_err(|e| e.to_string())?;
-    if let Ok(mut store) = state.production_undo_tokens.lock() {
-        store.remove(&undo_token);
-    }
-    Ok(())
+    state
+        .core
+        .run_production_undo(expected_session_id, &undo_token, |ws, stored| {
+            ws.restore_production_file(&stored.change, &stored.prior_provenance)
+                .map_err(|e| e.to_string())
+        })
+        .map(|_| ())
 }
 
 /// 指定言語の翻訳進捗（全体・シーン別の翻訳済み件数、孤立 ID）を返す。
@@ -296,17 +309,13 @@ pub(crate) fn restore_production_file(
 pub(crate) fn translation_status(
     lang: String,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
-    let status = with_ir(&project, |ir| {
-        let report = i18n::translation_status(ir, &root, &lang).map_err(|e| e.to_string())?;
-        to_json(&report, "翻訳の進捗")
+) -> Result<i18n::TranslationStatus, String> {
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
     })?;
-    json_response(&status)
+    with_ir(&project, |ir| {
+        i18n::translation_status(ir, &root, &lang).map_err(|e| e.to_string())
+    })
 }
 
 // ---- 収録済みボイス解決 ----
@@ -317,11 +326,11 @@ pub(crate) fn resolve_voice(
     speaker_id: String,
     line_id: String,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let found = voice::resolve_voice_file(workspace.root(), &speaker_id, &line_id);
-    json_response(&json!(found))
+) -> Result<Option<String>, String> {
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    Ok(voice::resolve_voice_file(&root, &speaker_id, &line_id))
 }
 
 // ---- AI ワークスペース別ウィンドウ（T5-17、D101） ----
@@ -332,12 +341,10 @@ pub(crate) fn resolve_voice(
 pub(crate) async fn current_project_snapshot(
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let captured = {
-        let mut guard = locked(&state.workspace)?;
-        let Some(workspace) = guard.as_mut() else {
-            return json_response(&Value::Null);
+    let captured = state.core.read_session_opt(|slot| {
+        let Some((workspace, meta)) = slot else {
+            return Ok(None);
         };
-        let session_id = state.workspace_session.load(Ordering::Acquire);
         let root = workspace.root().display().to_string();
         let title = title_of(workspace);
         let project = workspace.project().clone();
@@ -353,15 +360,26 @@ pub(crate) async fn current_project_snapshot(
                 })
             })
             .collect();
-        (session_id, root, title, project, files)
+        Ok(Some((
+            meta.session_id,
+            meta.disk_revision,
+            root,
+            title,
+            project,
+            files,
+        )))
+    })?;
+    let Some(captured) = captured else {
+        return json_response(&Value::Null);
     };
     let snapshot = tauri::async_runtime::spawn_blocking(move || {
-        let (session_id, root, title, project, files) = captured;
+        let (session_id, disk_revision, root, title, project, files) = captured;
         let Analyzed {
             summary, checks, ..
         } = analyze_summary(&project, true, None)?;
         Ok::<_, String>(json!({
             "session_id": session_id,
+            "disk_revision": disk_revision,
             "root": root,
             "title": title,
             "files": files,
@@ -379,14 +397,15 @@ pub(crate) async fn current_project_snapshot(
 
 /// 同期されてきた AI コンテキストが現在開いている作品のものか確認する。
 fn context_matches_workspace(state: &AppState, context: &Value) -> Result<bool, String> {
-    let guard = locked(&state.workspace)?;
-    let Some(workspace) = guard.as_ref() else {
-        return Ok(context.get("projectRoot").is_none_or(Value::is_null));
-    };
-    match context.get("projectRoot").and_then(Value::as_str) {
-        Some(ctx_root) => Ok(ctx_root == workspace.root().display().to_string()),
-        None => Ok(true),
-    }
+    state.core.read_session_opt(|slot| {
+        let Some((workspace, _)) = slot else {
+            return Ok(context.get("projectRoot").is_none_or(Value::is_null));
+        };
+        match context.get("projectRoot").and_then(Value::as_str) {
+            Some(ctx_root) => Ok(ctx_root == workspace.root().display().to_string()),
+            None => Ok(true),
+        }
+    })
 }
 
 /// AI ワークスペースを別ウィンドウで開く（すでに開いていればコンテキストを同期して前に出す）。
@@ -402,7 +421,7 @@ pub(crate) async fn open_ai_window(
         _ => None,
     };
     if valid_context.is_some() {
-        locked(&state.ai_context)?.clone_from(&valid_context);
+        state.core.set_ai_context(valid_context.clone())?;
     }
     if let Some(window) = app.get_webview_window(AI_WINDOW) {
         if let Some(context) = valid_context {
@@ -426,7 +445,7 @@ pub(crate) async fn open_ai_window(
 /// 最後に同期された AI ウィンドウのコンテキストを返す（未設定なら null）。
 #[tauri::command]
 pub(crate) fn read_ai_context(state: State<'_, AppState>) -> Result<Response, String> {
-    let context = locked(&state.ai_context)?.clone();
+    let context = state.core.read_ai_context()?;
     json_response(&context.unwrap_or(Value::Null))
 }
 
@@ -440,7 +459,7 @@ pub(crate) fn sync_ai_context(
     if !context_matches_workspace(&state, &context)? {
         return Ok(());
     }
-    *locked(&state.ai_context)? = Some(context.clone());
+    state.core.set_ai_context(Some(context.clone()))?;
     if app.get_webview_window(AI_WINDOW).is_some() {
         app.emit_to(AI_WINDOW, "ai-context-sync", context)
             .map_err(|e| format!("AI ウィンドウへ同期できません：{e}"))?;

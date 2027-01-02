@@ -112,15 +112,20 @@ impl Default for CallOptions {
 
 /// トークン数（全 5 系統で `input_tokens` はキャッシュ読取・書込を含む総入力トークン数に統一。T6-02、D102）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct Usage {
     /// 総入力トークン数（キャッシュ読取・書込を含む）。
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub input_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub output_tokens: u64,
     /// キャッシュから読まれた入力トークン数（`input_tokens` の内数）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub cached_input_tokens: u64,
     /// キャッシュへ新規書き込みされた入力トークン数（`input_tokens` の内数）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub cache_creation_input_tokens: u64,
     /// 応答に数が無く、文字数から見積もった。
     #[serde(default)]

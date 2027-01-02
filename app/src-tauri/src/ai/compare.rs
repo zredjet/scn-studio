@@ -14,14 +14,10 @@ use super::history::record_history_if_session_matches;
 use super::tasks::task_for_with_ir;
 use super::{key_for, read_machine_settings_strict, register_ai_run, should_record_run_error};
 use crate::state::{PreparedCompareSlot, PreparedCompareSnapshot, next_prepared_seq};
-use crate::{
-    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
-    verify_workspace_session_required,
-};
+use crate::{ANALYZE_STACK_SIZE, AppState, json_response, to_json};
 
 const MIN_COMPARE_SLOTS: usize = 2;
 const MAX_COMPARE_SLOTS: usize = 3;
-const MAX_PREPARED_SNAPSHOTS: usize = 8;
 
 /// 単一の作品スナップショット・文脈ソース・端末設定を凍結し、2〜3 スロットすべてを一括プリフライトする。
 #[tauri::command(async)]
@@ -44,17 +40,17 @@ pub(crate) fn ai_compare_prepare(
         ));
     }
     let owner = window.label().to_owned();
-    let (session_id, project, root, dirty_chapters) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.project().clone(),
-            ws.root().to_owned(),
-            super::tasks::collect_dirty_or_conflicted_chapters(ws),
-        )
-    };
+    let (session_id, project, root, dirty_chapters) =
+        state
+            .core
+            .read_session_required(expected_session_id, |ws, meta| {
+                Ok((
+                    meta.session_id,
+                    ws.project().clone(),
+                    ws.root().to_owned(),
+                    super::tasks::collect_dirty_or_conflicted_chapters(ws),
+                ))
+            })?;
     let machine = read_machine_settings_strict(&app)?;
     let mut sources = ai::read_sources(&root);
     super::tasks::attach_production_snapshot(
@@ -330,19 +326,7 @@ pub(crate) fn ai_compare_prepare(
         .all(|s| s.connection.is_ok() && s.digest.is_some());
     let compare_id = if all_ready {
         let id = ai::new_batch_id("cmp");
-        let mut snaps = locked(&state.compare_snapshots)?;
-        while snaps.len() >= MAX_PREPARED_SNAPSHOTS {
-            if let Some(oldest) = snaps
-                .iter()
-                .min_by_key(|(_, s)| s.created_seq)
-                .map(|(k, _)| k.clone())
-            {
-                snaps.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-        snaps.insert(
+        state.core.insert_compare_snapshot(
             id.clone(),
             PreparedCompareSnapshot {
                 created_seq: next_prepared_seq(),
@@ -355,7 +339,7 @@ pub(crate) fn ai_compare_prepare(
                 sources,
                 slots: prepared_slots,
             },
-        );
+        )?;
         Some(id)
     } else {
         None
@@ -388,105 +372,115 @@ pub(crate) async fn ai_compare_run_slot(
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    verify_workspace_session_required(&state, expected_session_id)?;
+    state.core.verify_session_required(expected_session_id)?;
 
     // 最新の端末設定・作品設定を再読込し、準備後のクラウド無効化・設定変更・確認有効化を fail-closed 検知する（D104）。
     let live_machine = read_machine_settings_strict(&app)?;
-    let (live_session, live_root, live_settings) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.root().to_owned(),
-            ws.project().settings.clone(),
-        )
-    };
+    let (live_session, live_root, live_settings) =
+        state
+            .core
+            .read_session_required(expected_session_id, |ws, meta| {
+                Ok((
+                    meta.session_id,
+                    ws.root().to_owned(),
+                    ws.project().settings.clone(),
+                ))
+            })?;
 
-    let (
-        started_session,
-        root,
-        scene,
-        project,
-        sources,
-        slot_task,
-        prepared_conn,
-        live_conn,
-        live_role,
-        expected_digest,
-        effective_group_id,
-    ) = {
-        let mut snaps = locked(&state.compare_snapshots)?;
-        let snap = snaps.get_mut(&compare_id).ok_or_else(|| {
-            "比較の準備情報が見つからないか期限切れです（もう一度実行してください）".to_owned()
+    // 1. まずロック保持下でスロット条件を検査し、OS キーチェーン参照に必要な対象と準備済み接続だけ取り出す（I/O でロックを塞がない）。
+    let (slot_target, prepared_conn, expected_digest) =
+        state.core.peek_compare_snapshot(&compare_id, |snap| {
+            if snap.owner != owner {
+                return Err("別ウィンドウで作成した比較スナップショットは実行できません".to_owned());
+            }
+            if snap.session_id != live_session || snap.root != live_root {
+                return Err("作品が切り替わったため比較実行を中止しました".to_owned());
+            }
+            let slot = snap
+                .slots
+                .get(slot_index)
+                .ok_or_else(|| format!("比較スロット番号 {slot_index} が範囲外です"))?;
+            if slot.consumed {
+                return Err("この比較スロットはすでに実行済みです（やり直してください）".to_owned());
+            }
+            let (prepared_conn, _) = slot.connection.clone()?;
+            let expected_digest = slot
+                .digest
+                .clone()
+                .ok_or_else(|| "このスロットの準備が完了していません".to_owned())?;
+            if expected_digest != digest {
+                return Err(
+                    "比較スナップショットのダイジェストが一致しません（やり直してください）"
+                        .to_owned(),
+                );
+            }
+            Ok((slot.target.clone(), prepared_conn, expected_digest))
         })?;
-        if snap.owner != owner {
-            return Err("別ウィンドウで作成した比較スナップショットは実行できません".to_owned());
-        }
-        if snap.session_id != live_session || snap.root != live_root {
-            return Err("作品が切り替わったため比較実行を中止しました".to_owned());
-        }
-        let slot = snap
-            .slots
-            .get_mut(slot_index)
-            .ok_or_else(|| format!("比較スロット番号 {slot_index} が範囲外です"))?;
-        if slot.consumed {
-            return Err("この比較スロットはすでに実行済みです（やり直してください）".to_owned());
-        }
-        let (prepared_conn, _) = slot.connection.clone()?;
-        let expected_digest = slot
-            .digest
-            .clone()
-            .ok_or_else(|| "このスロットの準備が完了していません".to_owned())?;
-        if expected_digest != digest {
-            return Err(
-                "比較スナップショットのダイジェストが一致しません（やり直してください）".to_owned(),
-            );
-        }
-        // スロットのターゲットを最新の端末設定＋作品設定で再解決し、実行条件・クラウド許可・送信前確認の逸脱を拒否する。
-        let (live_conn, live_role) = ai::resolve_target_override(
+
+    // 2. ロック外（ブロッキングスレッド）で OS キーチェーンを含む接続再解決を行い、条件逸脱を fail-closed 拒否する。
+    let (live_conn, live_role) = tauri::async_runtime::spawn_blocking(move || {
+        ai::resolve_target_override(
             &live_settings,
             &live_machine,
             Some(&SystemKeys),
-            &slot.target,
-        )?;
-        if live_conn.cloud && !live_conn.allowed {
-            return Err(ai::AiError::CloudNotAllowed(live_conn.name).to_string());
-        }
-        if live_conn.execution_signature() != prepared_conn.execution_signature() {
-            return Err(
-                "比較準備のあとに接続先またはモデル設定が変わりました（もう一度比較を実行してください）"
-                    .to_owned(),
-            );
-        }
-        if live_conn.confirm_before_send && !prepared_conn.confirm_before_send {
-            return Err(
-                "比較準備のあとにクラウドの送信前確認が有効になりました（もう一度比較を実行してください）"
-                    .to_owned(),
-            );
-        }
-        slot.consumed = true;
-        let slot_task_cloned = slot.task.clone();
-        let all_consumed = snap.slots.iter().all(|s| s.consumed);
-        let out = (
-            snap.session_id,
-            snap.root.clone(),
-            snap.scene.clone(),
-            snap.project.clone(),
-            snap.sources.clone(),
-            slot_task_cloned,
-            prepared_conn,
-            live_conn,
-            live_role,
-            expected_digest,
-            group_id.unwrap_or_else(|| snap.group_id.clone()),
+            &slot_target,
+        )
+    })
+    .await
+    .map_err(|e| format!("比較接続先の再確認に失敗しました：{e}"))??;
+    if live_conn.cloud && !live_conn.allowed {
+        return Err(ai::AiError::CloudNotAllowed(live_conn.name).to_string());
+    }
+    if live_conn.execution_signature() != prepared_conn.execution_signature() {
+        return Err(
+            "比較準備のあとに接続先またはモデル設定が変わりました（もう一度比較を実行してください）"
+                .to_owned(),
         );
-        if all_consumed {
-            snaps.remove(&compare_id);
-        }
-        out
-    };
-    let _ = prepared_conn;
+    }
+    if live_conn.confirm_before_send && !prepared_conn.confirm_before_send {
+        return Err(
+            "比較準備のあとにクラウドの送信前確認が有効になりました（もう一度比較を実行してください）"
+                .to_owned(),
+        );
+    }
+
+    // 3. 最後に短時間ロックでセッション・未消費・ダイジェストを再検証してスロットを 1 回消費する。
+    let (started_session, root, scene, project, sources, slot_task, effective_group_id) =
+        state.core.with_compare_snapshot_mut(&compare_id, |snap| {
+            if state.core.current_session_id() != live_session {
+                return Err("作品が切り替わったため比較実行を中止しました".to_owned());
+            }
+            if snap.owner != owner {
+                return Err("別ウィンドウで作成した比較スナップショットは実行できません".to_owned());
+            }
+            if snap.session_id != live_session || snap.root != live_root {
+                return Err("作品が切り替わったため比較実行を中止しました".to_owned());
+            }
+            let slot = snap
+                .slots
+                .get_mut(slot_index)
+                .ok_or_else(|| format!("比較スロット番号 {slot_index} が範囲外です"))?;
+            if slot.consumed {
+                return Err("この比較スロットはすでに実行済みです（やり直してください）".to_owned());
+            }
+            if slot.digest.as_deref() != Some(expected_digest.as_str()) {
+                return Err(
+                    "比較スナップショットのダイジェストが一致しません（やり直してください）"
+                        .to_owned(),
+                );
+            }
+            slot.consumed = true;
+            let slot_task_cloned = slot.task.clone();
+            Ok((
+                snap.session_id,
+                snap.root.clone(),
+                snap.scene.clone(),
+                snap.project.clone(),
+                snap.sources.clone(),
+                slot_task_cloned,
+                group_id.unwrap_or_else(|| snap.group_id.clone()),
+            ))
+        })?;
 
     let emitter = app.clone();
     let owner_for_thread = owner.clone();

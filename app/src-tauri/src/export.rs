@@ -15,25 +15,24 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
-    ANALYZE_STACK_SIZE, AppState, PREVIEW_WINDOW, export_ir, json_response, locked, open_workspace,
-    to_json, with_export_ir, with_ir,
+    ANALYZE_STACK_SIZE, AppState, PREVIEW_WINDOW, export_ir, json_response, to_json,
+    with_export_ir, with_ir,
 };
 
 /// 簡易ADVプレビューのデータ（T1-11、D050）：IR全体と、画面・ウィンドウ・括弧・キャラクター・変数・素材。
 /// プレビューの画面を開いているときにだけ呼ぶ（入力のたびの解析には入れない。D042）。
 #[tauri::command]
 pub(crate) fn preview_data(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let project = workspace.project();
-    let root = workspace.root().to_owned();
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
     let data = thread::scope(|scope| {
         thread::Builder::new()
             .name("preview".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
-                let ir = analyze(project);
-                serde_json::to_string(&preview::preview_data(project, &root, &ir))
+                let ir = analyze(&project);
+                serde_json::to_string(&preview::preview_data(&project, &root, &ir))
                     .map_err(|e| format!("プレビューのデータをJSONにできません：{e}"))
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
@@ -78,11 +77,9 @@ fn with_retakes(root: &Path, sheet: &mut script::ScriptSheet) -> Option<String> 
 /// エディタのマークと、出力の画面の「AIの出自」に使う。保存していない本文も含む。
 #[tauri::command(async)]
 pub(crate) fn ai_lines(state: State<'_, AppState>) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |workspace, _| {
+        Ok((workspace.project().clone(), workspace.root().to_owned()))
+    })?;
     let payload = with_ir(&project, |ir| {
         let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
         let (rows, counts) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
@@ -115,11 +112,9 @@ pub(crate) fn ai_lines(state: State<'_, AppState>) -> Result<Response, String> {
 /// AI が書いた行の一覧を、作品フォルダの `export/provenance.csv` に書き出す（`scn provenance -o` と同じ）。
 #[tauri::command(async)]
 pub(crate) fn export_provenance(state: State<'_, AppState>) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |workspace, _| {
+        Ok((workspace.project().clone(), workspace.root().to_owned()))
+    })?;
     let payload = with_ir(&project, |ir| {
         let provenance = scn_core::provenance::read_provenance(&root).map_err(|e| e.to_string())?;
         let (mut rows, _) = scn_core::provenance::provenance_rows(&project, ir, &provenance);
@@ -145,10 +140,9 @@ pub(crate) fn export_provenance(state: State<'_, AppState>) -> Result<Response, 
 /// ほかのコマンドが動くように）。
 #[tauri::command]
 pub(crate) fn playthrough(state: State<'_, AppState>) -> Result<Response, String> {
-    let project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let report = thread::scope(|scope| {
         thread::Builder::new()
             .name("playthrough".into())
@@ -172,11 +166,9 @@ pub(crate) async fn script_sheet(
     with_comments: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |workspace, _| {
+        Ok((workspace.project().clone(), workspace.root().to_owned()))
+    })?;
     let ai_drafts = ai_drafts.unwrap_or(true);
     let with_comments = with_comments.unwrap_or(false);
     let value = tauri::async_runtime::spawn_blocking(move || {
@@ -222,11 +214,9 @@ pub(crate) async fn export_script(
                 .to_owned(),
         );
     }
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |workspace, _| {
+        Ok((workspace.project().clone(), workspace.root().to_owned()))
+    })?;
     let split = split_by_character.unwrap_or(false);
     let payload = tauri::async_runtime::spawn_blocking(move || {
         let mut sheet = script_of(&project, ai_drafts)?;
@@ -295,12 +285,13 @@ pub(crate) fn route_at(
     persistent: Option<route::Variables>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let persistent = persistent.unwrap_or_default();
-    let route = with_ir(project, |ir| {
+    let route = with_ir(&project, |ir| {
         to_json(
-            &route::route_at(project, ir, &file, offset, &persistent),
+            &route::route_at(&project, ir, &file, offset, &persistent),
             "最短経路",
         )
     })?;
@@ -314,12 +305,13 @@ pub(crate) fn route_to_scene(
     persistent: Option<route::Variables>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let persistent = persistent.unwrap_or_default();
-    let route = with_ir(project, |ir| {
+    let route = with_ir(&project, |ir| {
         let found =
-            route::scene_target(ir, &scene).map(|t| route::route_to(project, ir, &t, &persistent));
+            route::scene_target(ir, &scene).map(|t| route::route_to(&project, ir, &t, &persistent));
         to_json(&found, "最短経路")
     })?;
     json_response(&route)
@@ -328,9 +320,12 @@ pub(crate) fn route_to_scene(
 /// エディタ連動ミニライブステージ用の素材カタログ・キャラ一覧（IR 解析なしで即座に返す。T5-10、D099）。
 #[tauri::command]
 pub(crate) fn mini_stage_assets(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let data = preview::mini_stage_assets(workspace.project(), workspace.root());
+    let data = state.core.read_session(None, |workspace, _| {
+        Ok(preview::mini_stage_assets(
+            workspace.project(),
+            workspace.root(),
+        ))
+    })?;
     json_response(&to_json(&data, "ミニステージ素材")?)
 }
 
@@ -341,10 +336,9 @@ pub(crate) fn scene_entry_stage(
     scene: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let stage = with_ir(&project, |ir| {
         to_json(
             &route::scene_entry_stage(&project, ir, &scene),
@@ -365,7 +359,7 @@ pub(crate) async fn open_preview_window(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if request.is_some() {
-        locked(&state.preview_request)?.clone_from(&request);
+        state.core.set_preview_request(request.clone())?;
     }
     if let Some(window) = app.get_webview_window(PREVIEW_WINDOW) {
         if let Some(request) = request {
@@ -388,7 +382,7 @@ pub(crate) async fn open_preview_window(
 /// 開いたときの再生の依頼を受け取る（一度だけ）。
 #[tauri::command]
 pub(crate) fn take_preview_request(state: State<'_, AppState>) -> Result<Response, String> {
-    let request = locked(&state.preview_request)?.take();
+    let request = state.core.take_preview_request()?;
     json_response(&request.unwrap_or(Value::Null))
 }
 
@@ -397,9 +391,10 @@ pub(crate) fn take_preview_request(state: State<'_, AppState>) -> Result<Respons
 /// 通読の経路の候補（共通、ルート、エンディング）。
 #[tauri::command]
 pub(crate) fn reading_choices(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
-    let choices = with_ir(project, |ir| {
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
+    let choices = with_ir(&project, |ir| {
         to_json(&route::reading_choices(ir), "通読の経路の候補")
     })?;
     json_response(&choices)
@@ -413,11 +408,12 @@ pub(crate) fn read_route(
     ai_drafts: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let persistent = persistent.unwrap_or_default();
-    let reading = with_export_ir(project, ai_drafts.unwrap_or(true), |ir| {
-        let reading = route::read(project, ir, &target, &persistent);
+    let reading = with_export_ir(&project, ai_drafts.unwrap_or(true), |ir| {
+        let reading = route::read(&project, ir, &target, &persistent);
         let label = route::target_label(ir, &target);
         Ok(json!({
             "label": label,
@@ -437,11 +433,9 @@ pub(crate) async fn export_text(
     lang: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        (workspace.project().clone(), workspace.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |workspace, _| {
+        Ok((workspace.project().clone(), workspace.root().to_owned()))
+    })?;
     let ai_drafts = ai_drafts.unwrap_or(true);
     let path = tauri::async_runtime::spawn_blocking(move || {
         let lang = lang.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
@@ -482,9 +476,10 @@ pub(crate) async fn export_text(
 /// 組むコマンド（`pdf_command`。見せるための1行。T3-14）。
 #[tauri::command]
 pub(crate) fn book_settings(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let (profile, _) = scn_core::book::read_profile(workspace.root());
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    let (profile, _) = scn_core::book::read_profile(&root);
     json_response(&json!({
         "vertical": profile.vertical,
         "notes": profile.notes,
@@ -513,62 +508,54 @@ pub(crate) async fn export_book(
     app: AppHandle,
 ) -> Result<Response, String> {
     use scn_core::book;
-    let (root, path, problems, command, timeout) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        let (project, root) = (workspace.project(), workspace.root());
-        let (mut profile, problems) = book::read_profile(root);
-        let command = match (typeset.unwrap_or(false) && print, &profile.pdf_command) {
-            (false, _) => None,
-            (true, None) => {
-                return Err(format!(
-                    "{} に pdf_command（PDF を組むコマンド）がありません",
-                    book::BOOK_PROFILE
-                ));
-            }
-            (true, Some(argv)) => {
-                if !command_approved(&app, root, book::BOOK_PROFILE, argv, approved.as_deref())? {
-                    return json_response(&json!({
-                        "needs_approval": plugin::command_line(argv),
-                        "profile": book::BOOK_PROFILE,
-                    }));
-                }
-                Some(argv.clone())
-            }
-        };
-        if horizontal {
-            profile.vertical = false;
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
+    let (mut profile, problems) = book::read_profile(&root);
+    let command = match (typeset.unwrap_or(false) && print, &profile.pdf_command) {
+        (false, _) => None,
+        (true, None) => {
+            return Err(format!(
+                "{} に pdf_command（PDF を組むコマンド）がありません",
+                book::BOOK_PROFILE
+            ));
         }
-        profile.notes = notes;
-        let modified = scn_core::provenance::now();
-        let (label, bytes, message) = with_export_ir(project, ai_drafts.unwrap_or(true), |ir| {
-            let reading = route::read(project, ir, &target, &route::Variables::new());
-            let label = route::target_label(ir, &target);
-            let bytes = if print {
-                book::print_html(project, &reading, &label, &profile).into_bytes()
-            } else {
-                book::epub(project, &reading, &label, &profile, &modified)
-                    .map_err(|e| e.to_string())?
-            };
-            Ok((label, bytes, reading.message))
-        })?;
-        if let Some(message) = message {
-            return Err(format!("{label}：{message}"));
+        (true, Some(argv)) => {
+            if !command_approved(&app, &root, book::BOOK_PROFILE, argv, approved.as_deref())? {
+                return json_response(&json!({
+                    "needs_approval": plugin::command_line(argv),
+                    "profile": book::BOOK_PROFILE,
+                }));
+            }
+            Some(argv.clone())
         }
-        let path = if print {
-            book::book_path(root, book::PRINT_DIR, &label, "html")
-        } else {
-            book::book_path(root, book::EPUB_DIR, &label, "epub")
-        };
-        book::write_book(&path, &bytes).map_err(|e| e.to_string())?;
-        (
-            root.to_owned(),
-            path,
-            problems,
-            command,
-            profile.pdf_timeout,
-        )
     };
+    if horizontal {
+        profile.vertical = false;
+    }
+    profile.notes = notes;
+    let modified = scn_core::provenance::now();
+    let (label, bytes, message) = with_export_ir(&project, ai_drafts.unwrap_or(true), |ir| {
+        let reading = route::read(&project, ir, &target, &route::Variables::new());
+        let label = route::target_label(ir, &target);
+        let bytes = if print {
+            book::print_html(&project, &reading, &label, &profile).into_bytes()
+        } else {
+            book::epub(&project, &reading, &label, &profile, &modified)
+                .map_err(|e| e.to_string())?
+        };
+        Ok((label, bytes, reading.message))
+    })?;
+    if let Some(message) = message {
+        return Err(format!("{label}：{message}"));
+    }
+    let path = if print {
+        book::book_path(&root, book::PRINT_DIR, &label, "html")
+    } else {
+        book::book_path(&root, book::EPUB_DIR, &label, "epub")
+    };
+    book::write_book(&path, &bytes).map_err(|e| e.to_string())?;
+    let timeout = profile.pdf_timeout;
     let Some(argv) = command else {
         return json_response(&json!({ "path": path.display().to_string(), "problems": problems }));
     };
@@ -659,9 +646,10 @@ fn run_outcome(
 /// 作品フォルダのプラグインのプロファイル（`export/*.yaml` のうち `template` か `command` のあるもの）の一覧。
 #[tauri::command]
 pub(crate) fn export_plugins(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let items: Vec<Value> = plugin::list_plugins(workspace.root())
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
+    let items: Vec<Value> = plugin::list_plugins(&root)
         .into_iter()
         .map(|(name, result)| match result {
             Ok(p) => {
@@ -705,43 +693,42 @@ pub(crate) async fn export_plugin(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (root, found, ir) = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
-        let (project, root) = (workspace.project(), workspace.root());
-        let found = plugin::read_plugin(root, &name).map_err(|e| e.to_string())?;
-        match &found.kind {
-            PluginKind::Template { .. } => {
-                let text = with_export_ir(project, ai_drafts.unwrap_or(true), |ir| {
-                    plugin::render_template(root, &found, project, ir).map_err(|e| e.to_string())
-                })?;
-                let path = root.join(&found.output);
-                plugin::write_output(&path, &text).map_err(|e| e.to_string())?;
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
+    let found = plugin::read_plugin(&root, &name).map_err(|e| e.to_string())?;
+    match &found.kind {
+        PluginKind::Template { .. } => {
+            let text = with_export_ir(&project, ai_drafts.unwrap_or(true), |ir| {
+                plugin::render_template(&root, &found, &project, ir).map_err(|e| e.to_string())
+            })?;
+            let path = root.join(&found.output);
+            plugin::write_output(&path, &text).map_err(|e| e.to_string())?;
+            return json_response(&json!({
+                "path": path.display().to_string(),
+                "problems": found.problems,
+            }));
+        }
+        PluginKind::Command { argv } => {
+            if !command_approved(&app, &root, &found.profile, argv, approved.as_deref())? {
                 return json_response(&json!({
-                    "path": path.display().to_string(),
-                    "problems": found.problems,
+                    "needs_approval": plugin::command_line(argv),
+                    "profile": found.profile,
                 }));
             }
-            PluginKind::Command { argv } => {
-                if !command_approved(&app, root, &found.profile, argv, approved.as_deref())? {
-                    return json_response(&json!({
-                        "needs_approval": plugin::command_line(argv),
-                        "profile": found.profile,
-                    }));
-                }
-            }
         }
-        let ir = with_export_ir(project, ai_drafts.unwrap_or(true), |ir| Ok(ir.clone()))?;
-        (root.to_owned(), found, ir)
-    };
+    }
+    let ai_drafts = ai_drafts.unwrap_or(true);
     let output = root.join(&found.output);
     let path = output.display().to_string();
     let problems = found.problems.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        plugin::export_command(&root, &found, &ir, &output, true)
+        with_export_ir(&project, ai_drafts, |ir| {
+            Ok(plugin::export_command(&root, &found, ir, &output, true))
+        })
     })
     .await
-    .map_err(|e| format!("書き出せません：{e}"))?;
+    .map_err(|e| format!("書き出せません：{e}"))??;
     let (ok, error, output) = run_outcome(result);
     json_response(&json!({
         "path": ok.then_some(path),
@@ -759,19 +746,19 @@ pub(crate) fn export_renpy(
     ai_drafts: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let (project, root) = (workspace.project(), workspace.root());
-    let (profile, problems) = renpy::read_profile(root);
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
+    let (profile, problems) = renpy::read_profile(&root);
     let export = thread::scope(|scope| {
         thread::Builder::new()
             .name("renpy".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
                 renpy::export_renpy(
-                    project,
-                    root,
-                    &export_ir(project, ai_drafts.unwrap_or(true)),
+                    &project,
+                    &root,
+                    &export_ir(&project, ai_drafts.unwrap_or(true)),
                     &profile,
                 )
             })
@@ -779,7 +766,7 @@ pub(crate) fn export_renpy(
             .join()
             .map_err(|_| "解析が途中で止まりました".to_owned())
     })?;
-    let path = renpy::write_renpy(root, &profile, &export, None).map_err(|e| e.to_string())?;
+    let path = renpy::write_renpy(&root, &profile, &export, None).map_err(|e| e.to_string())?;
     json_response(&json!({
         "path": path.display().to_string(),
         "files": export.files.len(),
@@ -795,19 +782,19 @@ pub(crate) fn export_tyrano(
     ai_drafts: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let (project, root) = (workspace.project(), workspace.root());
-    let (profile, problems) = scn_core::tyrano::read_profile(root);
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
+    let (profile, problems) = scn_core::tyrano::read_profile(&root);
     let export = thread::scope(|scope| {
         thread::Builder::new()
             .name("tyrano".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
                 scn_core::tyrano::export_tyrano(
-                    project,
-                    root,
-                    &export_ir(project, ai_drafts.unwrap_or(true)),
+                    &project,
+                    &root,
+                    &export_ir(&project, ai_drafts.unwrap_or(true)),
                     &profile,
                 )
             })
@@ -815,8 +802,8 @@ pub(crate) fn export_tyrano(
             .join()
             .map_err(|_| "解析が途中で止まりました".to_owned())
     })?;
-    let path =
-        scn_core::tyrano::write_tyrano(root, &profile, &export, None).map_err(|e| e.to_string())?;
+    let path = scn_core::tyrano::write_tyrano(&root, &profile, &export, None)
+        .map_err(|e| e.to_string())?;
     json_response(&json!({
         "path": path.display().to_string(),
         "files": export.files.len(),
@@ -832,19 +819,19 @@ pub(crate) fn export_utage(
     ai_drafts: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let (project, root) = (workspace.project(), workspace.root());
-    let (profile, problems) = scn_core::utage::read_profile(root);
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
+    let (profile, problems) = scn_core::utage::read_profile(&root);
     let export = thread::scope(|scope| {
         thread::Builder::new()
             .name("utage".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
                 scn_core::utage::export_utage(
-                    project,
-                    root,
-                    &export_ir(project, ai_drafts.unwrap_or(true)),
+                    &project,
+                    &root,
+                    &export_ir(&project, ai_drafts.unwrap_or(true)),
                     &profile,
                 )
             })
@@ -853,7 +840,7 @@ pub(crate) fn export_utage(
             .map_err(|_| "解析が途中で止まりました".to_owned())
     })?;
     let path =
-        scn_core::utage::write_utage(root, &profile, &export, None).map_err(|e| e.to_string())?;
+        scn_core::utage::write_utage(&root, &profile, &export, None).map_err(|e| e.to_string())?;
     json_response(&json!({
         "path": path.display().to_string(),
         "files": export.files.len(),

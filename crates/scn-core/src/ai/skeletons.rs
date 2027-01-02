@@ -35,22 +35,27 @@ const MAX_CHAR_FIELD_CHARS: usize = 160;
 
 /// 3 骨格生成のリクエスト。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct StorySkeletonsRequest {
     /// 「どんな話か」の前提メモ（数行）。
     pub premise: String,
     /// 希望ルート数（未指定時は 2〜3）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub route_count: Option<u8>,
     /// 想定文字数の目安（任意）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable, type = "number | null"))]
     pub target_chars: Option<u64>,
     /// 追加の方向性・制約（任意）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub notes: Option<String>,
 }
 
 /// 1 シーン分の仮稿計画（1 文要約＋遷移先）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SkeletonScenePlan {
     pub id: String,
     pub title: String,
@@ -61,6 +66,7 @@ pub struct SkeletonScenePlan {
 
 /// 1 ルート分の仮稿計画。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SkeletonRoutePlan {
     pub name: String,
     pub synopsis: String,
@@ -69,6 +75,7 @@ pub struct SkeletonRoutePlan {
 
 /// 3 骨格のうち 1 案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct StorySkeletonOption {
     pub title: String,
     pub angle: String,
@@ -79,6 +86,7 @@ pub struct StorySkeletonOption {
 
 /// 3 骨格生成の事前確認情報（クラウド送信確認ダイジェスト・送信先・予算見積り）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PreparedStorySkeletons {
     pub system: String,
     pub user: String,
@@ -88,14 +96,18 @@ pub struct PreparedStorySkeletons {
     pub cloud: bool,
     pub confirm_before_send: bool,
     pub digest: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub estimated_input_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub input_limit_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub output_limit_tokens: u64,
     pub problem: Option<String>,
 }
 
 /// 3 骨格生成の実行結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct StorySkeletonsResult {
     pub skeletons: Vec<StorySkeletonOption>,
     pub usage: Usage,
@@ -106,6 +118,7 @@ pub struct StorySkeletonsResult {
 
 /// 採用プレビュー（書き込むシーン列とあらすじ一覧）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SkeletonAdoptionPlan {
     pub scenes: Vec<SkeletonScene>,
     pub synopses: Vec<(String, String)>,

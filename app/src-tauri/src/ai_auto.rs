@@ -2,14 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, MutexGuard};
 
 use scn_core::Project;
 use scn_core::ai;
 use scn_core::assist::completion_data;
-use scn_core::line_id::LineIdGenerator;
-use scn_core::workspace::Workspace;
 use serde_json::{Value, json};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -20,18 +18,15 @@ use crate::ai::{
     task_connection_with_role,
 };
 use crate::settings::ai_field_list;
-use crate::state::refuse_during_batch;
-use crate::{
-    Analyzed, AppState, AutoGuard, AutoTarget, analyze_summary, json_response, locked,
-    open_workspace, refuse_during_auto, to_json, verify_workspace_session,
-    verify_workspace_session_required,
-};
+use crate::state::{AutoLease, EditOutcome, EditRequest, EditScope};
+use crate::{Analyzed, AppState, AutoTarget, analyze_summary, json_response, to_json};
 
 /// 自律の実行を、アプリの作品フォルダにつなぐ（T3-9）。LLM を呼ぶ間はワークスペースをロックせず、書き込むときだけ
 /// ロックする。書き込んだ本文と進み具合はフロントへ通知する。
 struct AppAutoHost<'a> {
     app: &'a AppHandle,
     state: &'a AppState,
+    lease: Arc<AutoLease>,
     root: PathBuf,
     settings_path: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -49,24 +44,11 @@ struct AppAutoHost<'a> {
     confirmed_cloud: Vec<String>,
 }
 
-impl AppAutoHost<'_> {
-    /// 今の作品フォルダ（実行の途中で別の作品フォルダを開いたら止める）。
-    fn workspace<'g>(
-        &self,
-        guard: &'g mut MutexGuard<'_, Option<Workspace>>,
-    ) -> Result<&'g mut Workspace, String> {
-        let workspace = open_workspace(guard)?;
-        if workspace.root() != self.root {
-            return Err("実行の途中で、別の作品フォルダを開きました".to_owned());
-        }
-        Ok(workspace)
-    }
-}
-
 impl ai::AutoHost for AppAutoHost<'_> {
     fn project(&mut self) -> Result<Project, String> {
-        let mut guard = locked(&self.state.workspace)?;
-        Ok(self.workspace(&mut guard)?.project().clone())
+        self.state
+            .core
+            .read_under_auto_lease(&self.lease, |ws, _| Ok(ws.project().clone()))
     }
 
     fn sources(&mut self) -> ai::ContextSources {
@@ -141,48 +123,57 @@ impl ai::AutoHost for AppAutoHost<'_> {
     }
 
     fn write(&mut self, file: &str, scene: &str, body: &[String]) -> Result<Vec<String>, String> {
-        let mut guard = locked(&self.state.workspace)?;
         if self.cancelled() {
             return Err("取り消したので書き込みませんでした".to_owned());
         }
-        let workspace = self.workspace(&mut guard)?;
-        if self.branch && workspace.is_dirty(file) {
-            return Err(format!(
-                "{file} に保存していない変更があるので、ブランチに書き込みませんでした"
-            ));
-        }
-        let seen = workspace.disk_text(file).map(str::to_owned);
-        // 書く前の本文（フロントは、これと同じ本文なら置き換える）。
-        let before = workspace.text(file).map(str::to_owned);
-        let written = {
-            let mut generator = locked(&self.state.generator)?;
-            let generator = generator.get_or_insert_with(LineIdGenerator::new);
-            workspace
-                .write_draft(
-                    file,
-                    scene,
-                    body,
-                    &self.task,
-                    &self.model,
-                    seen.as_deref(),
-                    generator,
-                )
-                .map_err(|e| e.to_string())?
-        };
-        if let Some(reason) = written.refused {
-            return Err(reason);
-        }
-        if written.conflict.is_some() {
-            return Err(format!(
-                "{file} が外部で変更されていたので、書き込みませんでした"
-            ));
-        }
-        if let Some(saved) = &written.saved {
+        let branch = self.branch;
+        let task = self.task.clone();
+        let model = self.model.clone();
+        let cancel = Arc::clone(&self.cancel);
+        let receipt =
+            self.state
+                .core
+                .edit_under_auto_lease(&self.lease, |workspace, generator| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("取り消したので書き込みませんでした".to_owned());
+                    }
+                    if branch && workspace.is_dirty(file) {
+                        return Err(format!(
+                            "{file} に保存していない変更があるので、ブランチに書き込みませんでした"
+                        ));
+                    }
+                    let seen = workspace.disk_text(file).map(str::to_owned);
+                    // 書く前の本文（フロントは、これと同じ本文なら置き換える）。
+                    let before = workspace.text(file).map(str::to_owned);
+                    let written = workspace
+                        .write_draft(file, scene, body, &task, &model, seen.as_deref(), generator)
+                        .map_err(|e| e.to_string())?;
+                    if let Some(reason) = written.refused {
+                        return Err(reason);
+                    }
+                    if written.conflict.is_some() {
+                        return Err(format!(
+                            "{file} が外部で変更されていたので、書き込みませんでした"
+                        ));
+                    }
+                    let updated_project =
+                        written.saved.as_ref().map(|_| workspace.project().clone());
+                    if written.saved.is_some() {
+                        Ok(EditOutcome::both(
+                            (written, before, updated_project),
+                            vec![file.to_owned(), "ai/provenance.jsonl".to_owned()],
+                        ))
+                    } else {
+                        Ok(EditOutcome::unchanged((written, before, None)))
+                    }
+                })?;
+        let (written, before, updated_project) = receipt.payload;
+        if let (Some(saved), Some(project)) = (&written.saved, &updated_project) {
             self.written.insert(file.to_owned());
             self.written.insert("ai/provenance.jsonl".to_owned());
             let Analyzed {
                 summary, checks, ..
-            } = analyze_summary(workspace.project(), true, None)?;
+            } = analyze_summary(project, true, None)?;
             let _ = self.app.emit_to(
                 &self.owner,
                 "ai-draft-written",
@@ -213,16 +204,29 @@ impl ai::AutoHost for AppAutoHost<'_> {
         task: &str,
         model: &str,
     ) -> Result<scn_core::workspace::FieldsWritten, String> {
-        let mut guard = locked(&self.state.workspace)?;
         if self.cancelled() {
             return Err("取り消したので書き込みませんでした".to_owned());
         }
-        let workspace = self.workspace(&mut guard)?;
-        let written = workspace
-            .write_concept_draft(draft, task, model)
-            .map_err(|e| e.to_string())?;
-        self.written.extend(written.written_paths());
-        Ok(written)
+        let cancel = Arc::clone(&self.cancel);
+        let receipt = self
+            .state
+            .core
+            .edit_under_auto_lease(&self.lease, |workspace, _| {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("取り消したので書き込みませんでした".to_owned());
+                }
+                let written = workspace
+                    .write_concept_draft(draft, task, model)
+                    .map_err(|e| e.to_string())?;
+                let paths = written.written_paths();
+                if paths.is_empty() {
+                    Ok(EditOutcome::unchanged(written))
+                } else {
+                    Ok(EditOutcome::disk(written, paths))
+                }
+            })?;
+        self.written.extend(receipt.payload.written_paths());
+        Ok(receipt.payload)
     }
 
     fn write_entries(
@@ -231,38 +235,55 @@ impl ai::AutoHost for AppAutoHost<'_> {
         task: &str,
         model: &str,
     ) -> Result<scn_core::workspace::EntriesWritten, String> {
-        let mut guard = locked(&self.state.workspace)?;
         if self.cancelled() {
             return Err("取り消したので書き込みませんでした".to_owned());
         }
-        let workspace = self.workspace(&mut guard)?;
-        let written = workspace
-            .write_entries_draft(draft, task, model, None)
-            .map_err(|e| e.to_string())?;
-        self.written.extend(written.written_paths());
-        Ok(written)
+        let cancel = Arc::clone(&self.cancel);
+        let receipt = self
+            .state
+            .core
+            .edit_under_auto_lease(&self.lease, |workspace, _| {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("取り消したので書き込みませんでした".to_owned());
+                }
+                let written = workspace
+                    .write_entries_draft(draft, task, model, None)
+                    .map_err(|e| e.to_string())?;
+                let paths = written.written_paths();
+                if paths.is_empty() {
+                    Ok(EditOutcome::unchanged(written))
+                } else {
+                    Ok(EditOutcome::disk(written, paths))
+                }
+            })?;
+        self.written.extend(receipt.payload.written_paths());
+        Ok(receipt.payload)
     }
 
     fn preview_concept(
         &mut self,
         draft: &ai::ConceptDraft,
     ) -> Result<scn_core::workspace::FieldsWritten, String> {
-        let mut guard = locked(&self.state.workspace)?;
-        let workspace = self.workspace(&mut guard)?;
-        workspace
-            .preview_concept_draft(draft)
-            .map_err(|e| e.to_string())
+        self.state
+            .core
+            .read_under_auto_lease(&self.lease, |workspace, _| {
+                workspace
+                    .preview_concept_draft(draft)
+                    .map_err(|e| e.to_string())
+            })
     }
 
     fn preview_entries(
         &mut self,
         draft: &ai::EntriesDraft,
     ) -> Result<(scn_core::workspace::EntriesWritten, Vec<ai::EntryDraft>), String> {
-        let mut guard = locked(&self.state.workspace)?;
-        let workspace = self.workspace(&mut guard)?;
-        workspace
-            .preview_entries_draft(draft, None)
-            .map_err(|e| e.to_string())
+        self.state
+            .core
+            .read_under_auto_lease(&self.lease, |workspace, _| {
+                workspace
+                    .preview_entries_draft(draft, None)
+                    .map_err(|e| e.to_string())
+            })
     }
 
     fn event(&mut self, event: ai::AutoEvent) {
@@ -297,27 +318,27 @@ pub(crate) async fn ai_auto(
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    if locked(&state.auto)?.is_some() {
+    if state.core.active_auto()?.is_some() {
         return Err("ほかの自律の実行が進行中です。終わってから実行します".to_owned());
     }
-    let (started_session, project, root, unsaved) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let workspace = open_workspace(&mut guard)?;
-        let unsaved: Vec<String> = workspace
-            .project()
-            .files
-            .iter()
-            .filter(|f| workspace.is_dirty(&f.path))
-            .map(|f| f.path.clone())
-            .collect();
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            workspace.project().clone(),
-            workspace.root().to_owned(),
-            unsaved,
-        )
-    };
+    let (started_session, project, root, unsaved) =
+        state
+            .core
+            .read_session_required(expected_session_id, |workspace, meta| {
+                let unsaved: Vec<String> = workspace
+                    .project()
+                    .files
+                    .iter()
+                    .filter(|f| workspace.is_dirty(&f.path))
+                    .map(|f| f.path.clone())
+                    .collect();
+                Ok((
+                    meta.session_id,
+                    workspace.project().clone(),
+                    workspace.root().to_owned(),
+                    unsaved,
+                ))
+            })?;
     if !unsaved.is_empty() {
         return Err(format!(
             "保存していない変更があります（{}）。保存してから自律で実行します",
@@ -455,27 +476,30 @@ pub(crate) async fn ai_auto(
         );
         branch_info = Some((base, name));
     }
-    // 走っている間は、書く章（ブランチなら、どの章も）を人の保存から守る。固定ロック順（auto → batch）で一括点検とも相互排他（D104）。
-    {
-        let mut auto = locked(&state.auto)?;
-        if auto.is_some() {
-            return Err("ほかの自律の実行が進行中です。終わってから実行します".to_owned());
-        }
-        refuse_during_batch(&state, &root)?;
-        *auto = Some(AutoTarget {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("取り消しました".to_owned());
+    }
+    // 走っている間は、書く章（ブランチなら、どの章も）を人の保存から守る。単一 `ExecutionGate` で一括点検とも相互排他（D104）。
+    // セッション検証・進行中保存との直列化付きでリースを取得する。
+    let auto_lease = Arc::new(state.core.acquire_auto_lease(
+        Some(started_session),
+        AutoTarget {
             root: root.clone(),
             file: file.clone(),
             branch: branch_info.is_some(),
             settings: !stage_tasks.is_empty(),
-        });
+        },
+    )?);
+    if cancel.load(Ordering::Relaxed) {
+        return Err("取り消しました".to_owned());
     }
-    let _auto = AutoGuard { state: &state };
     if let Some((_, name)) = &branch_info {
         scn_core::gitops::start_branch(&root, name)?;
     }
     let host_app = app.clone();
     let task_id = definition.id.clone();
     let root_for_host = root.clone();
+    let lease_for_host = Arc::clone(&auto_lease);
     let in_branch = branch_info.is_some();
     let started_auto = std::time::Instant::now();
     let task_name_for_history = definition.name.clone();
@@ -486,6 +510,7 @@ pub(crate) async fn ai_auto(
         let mut host = AppAutoHost {
             app: &host_app,
             state: &state,
+            lease: lease_for_host,
             root: root_for_host,
             settings_path,
             cancel,
@@ -512,24 +537,33 @@ pub(crate) async fn ai_auto(
     let mut settings_json = Value::Null;
     if outcome.stages.iter().any(|s| s.status == "written") {
         let refreshed = (|| -> Result<Value, String> {
-            let mut guard = locked(&state.workspace)?;
-            let workspace = open_workspace(&mut guard)?;
-            if workspace.root() != root {
-                return Err("別の作品フォルダが開かれています".to_owned());
-            }
-            let _ = workspace.reload_settings();
+            let receipt = state.core.edit_session(
+                EditRequest::optional(Some(started_session), EditScope::System),
+                |workspace, _| {
+                    if workspace.root() != root {
+                        return Err("別の作品フォルダが開かれています".to_owned());
+                    }
+                    let _ = workspace.reload_settings();
+                    Ok(EditOutcome::disk(
+                        (workspace.project().clone(), ai_field_list(workspace)),
+                        vec![],
+                    ))
+                },
+            )?;
+            let (proj, fields) = receipt.payload;
             let Analyzed {
                 summary, checks, ..
-            } = analyze_summary(workspace.project(), true, None)?;
+            } = analyze_summary(&proj, true, None)?;
             Ok(json!({
-                "assist": completion_data(workspace.project()),
+                "assist": completion_data(&proj),
                 "summary": summary,
                 "checks": checks,
-                "ai_fields": ai_field_list(workspace),
+                "ai_fields": fields,
             }))
         })();
         settings_json = refreshed.unwrap_or(Value::Null);
     }
+    drop(auto_lease);
     let elapsed_ms = started_auto.elapsed().as_millis() as u64;
     let written_scenes = outcome
         .scenes
@@ -615,10 +649,9 @@ fn finish_branch(
 /// AI のブランチ（`ai/` で始まるもの）と、今のブランチ。Git でなければ `repo: false`。
 #[tauri::command]
 pub(crate) fn ai_branches(state: State<'_, AppState>) -> Result<Response, String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.root().to_owned()
-    };
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
     if !scn_core::gitops::is_repo(&root) {
         return json_response(&json!({ "repo": false, "current": null, "branches": [] }));
     }
@@ -632,10 +665,9 @@ pub(crate) fn ai_branches(state: State<'_, AppState>) -> Result<Response, String
 /// AI のブランチと今のブランチの差分（あらましと本文）。
 #[tauri::command]
 pub(crate) fn ai_branch_diff(name: String, state: State<'_, AppState>) -> Result<Response, String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.root().to_owned()
-    };
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
     let base = scn_core::gitops::current_branch(&root)?;
     let (stat, patch) = scn_core::gitops::diff(&root, &base, &name)?;
     json_response(&json!({ "base": base, "stat": stat, "patch": patch }))
@@ -648,11 +680,8 @@ pub(crate) fn ai_branch_merge(
     expected_session: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session)?;
-        let workspace = open_workspace(&mut guard)?;
-        refuse_during_auto(&state, workspace.root(), None)?;
+    let root = state.core.read_session(expected_session, |workspace, _| {
+        state.core.refuse_during_auto(workspace.root(), None)?;
         if workspace
             .project()
             .files
@@ -661,8 +690,8 @@ pub(crate) fn ai_branch_merge(
         {
             return Err("保存していない変更があります。保存してから取り込みます".to_owned());
         }
-        workspace.root().to_owned()
-    };
+        Ok(workspace.root().to_owned())
+    })?;
     scn_core::gitops::merge(&root, &name)
 }
 
@@ -673,12 +702,9 @@ pub(crate) fn ai_branch_delete(
     expected_session: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session)?;
-        let workspace = open_workspace(&mut guard)?;
-        refuse_during_auto(&state, workspace.root(), None)?;
-        workspace.root().to_owned()
-    };
+    let root = state.core.read_session(expected_session, |workspace, _| {
+        state.core.refuse_during_auto(workspace.root(), None)?;
+        Ok(workspace.root().to_owned())
+    })?;
     scn_core::gitops::delete_branch(&root, &name)
 }

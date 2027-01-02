@@ -68,6 +68,7 @@ export interface MergeSession {
   readonly sent: string | null;
   readonly base: string | null;
   readonly view: MergeView;
+  readonly sessionId: number | null;
 }
 
 export interface SaveFailure {
@@ -259,17 +260,7 @@ export function useWorkspaceSession({
       const first = files[0] ?? null;
       requestSeq.current += 1;
       afterComposition.current = [];
-      setOpenSeq((n) => n + 1);
-      setFocus(null);
-      setReplace(null);
-      setDirty(new Set());
-      setSaveFailed(null);
-      setConflicts(new Map());
-      setMerge(null);
-      mergeBases.current.clear();
-      skipBases.current.clear();
-      onResetProjectViewsRef.current();
-      setProject({
+      const nextProject: ProjectView = {
         sessionId: opened.session_id,
         root: opened.root,
         title: opened.title,
@@ -277,7 +268,25 @@ export function useWorkspaceSession({
         summary: opened.summary,
         checks: opened.checks,
         files,
-      });
+      };
+      const emptyDirty = new Set<string>();
+      const emptyConflicts = new Map<string, Conflict>();
+      // React 再描画を待たず同期的に latest を更新し、切替直後の非同期応答が旧 sessionId を参照する競合を防ぐ。
+      latest.current.project = nextProject;
+      latest.current.currentFile = first;
+      latest.current.dirty = emptyDirty;
+      latest.current.conflicts = emptyConflicts;
+      setOpenSeq((n) => n + 1);
+      setFocus(null);
+      setReplace(null);
+      setDirty(emptyDirty);
+      setSaveFailed(null);
+      setConflicts(emptyConflicts);
+      setMerge(null);
+      mergeBases.current.clear();
+      skipBases.current.clear();
+      onResetProjectViewsRef.current();
+      setProject(nextProject);
       setCurrentFile(first);
       setAnalysis(
         first === null
@@ -306,6 +315,7 @@ export function useWorkspaceSession({
     [
       afterComposition,
       buffers,
+      latest,
       mergeBases,
       onResetProjectViewsRef,
       requestSeq,
@@ -393,6 +403,14 @@ export function useWorkspaceSession({
   // 外部の変更の通知。
   useEffect(() => {
     const onChanged = (event: WorkspaceChanged) => {
+      const currentSessionId = latest.current.project?.sessionId;
+      if (
+        event.session_id !== undefined &&
+        currentSessionId !== undefined &&
+        event.session_id !== currentSessionId
+      ) {
+        return;
+      }
       const prevCurrent = latest.current.currentFile;
       const next = applyWorkspaceChanges(
         {
@@ -409,7 +427,9 @@ export function useWorkspaceSession({
         },
       );
       for (const r of next.reparse) {
-        void parseBuffer(r.file, r.text).catch(() => {});
+        void parseBuffer(r.file, r.text, null, currentSessionId ?? null).catch(
+          () => {},
+        );
       }
       for (const r of next.replacements) {
         replaceText(r.file, r.text, r.before);
@@ -503,12 +523,25 @@ export function useWorkspaceSession({
       if (latest.current.conflicts.get(file)?.deleted === true) return;
       const seq = ++requestSeq.current;
       const sceneId = latest.current.currentScene;
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
-        const result = await parseBuffer(file, text, sceneId);
+        const result = await parseBuffer(file, text, sceneId, sessionId);
         if (seq !== requestSeq.current) return;
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         showSummary(result.summary);
         whenIdle(() => {
           if (seq !== requestSeq.current) return;
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
           setTextVersion((n) => n + 1);
           if (result.scene !== null && result.scene.scene === sceneId) {
             setScene(result.scene);
@@ -519,6 +552,12 @@ export function useWorkspaceSession({
         });
       } catch (e) {
         if (seq !== requestSeq.current) return;
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         whenIdle(() => {
           if (seq !== requestSeq.current) return;
           parseError.current = String(e);
@@ -568,15 +607,26 @@ export function useWorkspaceSession({
       file: string,
       text: string,
       base: string | null = mergeBases.current.get(file) ?? null,
+      expectedSessionId?: number | null,
     ) => {
-      const kept = await keepMine(file, text, base);
+      const sessionId =
+        expectedSessionId !== undefined
+          ? expectedSessionId
+          : (latest.current.project?.sessionId ?? null);
+      const kept = await keepMine(file, text, base, sessionId);
+      if (
+        sessionId !== null &&
+        latest.current.project?.sessionId !== sessionId
+      ) {
+        return;
+      }
       if (kept.disk === null) saved.current.delete(file);
       else saved.current.set(file, kept.disk);
       setConflicts((map) => withoutConflict(map, file));
       setSavedVersion((n) => n + 1);
       showSummary(kept.summary, kept.checks);
     },
-    [mergeBases, saved, setConflicts, setSavedVersion, showSummary],
+    [latest, mergeBases, saved, setConflicts, setSavedVersion, showSummary],
   );
 
   const onSave = useCallback(
@@ -584,23 +634,44 @@ export function useWorkspaceSession({
       buffers.current.set(file, text);
       setSaving((n) => n + 1);
       const waiter = saveWaiters.current.get(file);
+      const sessionId = latest.current.project?.sessionId ?? null;
       let ok = false;
       try {
-        if (latest.current.conflicts.has(file)) await keep(file, text);
+        if (latest.current.conflicts.has(file))
+          await keep(file, text, undefined, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return null;
+        }
         const result = await saveFile(
           file,
           text,
           saved.current.get(file) ?? null,
+          sessionId,
         );
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return null;
+        }
         if (result.kind === "conflict") {
           setConflicts((map) =>
             new Map(map).set(file, { deleted: result.deleted }),
           );
-          whenIdle(() =>
+          whenIdle(() => {
+            if (
+              sessionId !== null &&
+              latest.current.project?.sessionId !== sessionId
+            ) {
+              return;
+            }
             setNotice(
               `${file} は外部で${result.deleted ? "削除" : "変更"}されていたので、保存していません`,
-            ),
-          );
+            );
+          });
           return null;
         }
         saved.current.set(file, result.text);
@@ -611,6 +682,12 @@ export function useWorkspaceSession({
         setSavedVersion((n) => n + 1);
         showSummary(result.summary, result.checks);
         whenIdle(() => {
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
           setNotice(
             result.assigned > 0
               ? `${file} を保存しました（行IDを ${result.assigned} 行に付けました）`
@@ -625,11 +702,25 @@ export function useWorkspaceSession({
         ok = true;
         return result.text;
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return null;
+        }
         setSaveFailed({
           file,
           message: `${file} を保存できません：${String(e)}`,
         });
-        whenIdle(() => setError(String(e)));
+        whenIdle(() => {
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
+          setError(String(e));
+        });
         return null;
       } finally {
         setSaving((n) => n - 1);
@@ -703,39 +794,72 @@ export function useWorkspaceSession({
       const base = skipBases.current.get(file);
       rememberBase(mergeBases.current, file, base);
       buffers.current.set(file, text);
-      void parseBuffer(file, text).catch(() => {});
+      const sessionId = latest.current.project?.sessionId ?? null;
+      void parseBuffer(file, text, null, sessionId).catch(() => {});
       setConflicts((map) => new Map(map).set(file, { deleted: false }));
     },
-    [buffers, mergeBases, setConflicts, skipBases],
+    [buffers, latest, mergeBases, setConflicts, skipBases],
   );
 
   const startMerge = useCallback(
     async (file: string) => {
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
         const mine = buffers.current.get(file) ?? "";
-        await parseBuffer(file, mine);
+        await parseBuffer(file, mine, null, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         const sent = mergeBases.current.get(file) ?? null;
-        const view = await mergeView(file, sent);
+        const view = await mergeView(file, sent, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setMerge({
           file,
           mine,
           sent,
           base: sent ?? saved.current.get(file) ?? null,
           view,
+          sessionId,
         });
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setError(String(e));
       }
     },
-    [buffers, mergeBases, saved, setError],
+    [buffers, latest, mergeBases, saved, setError],
   );
 
   const finishMerge = useCallback(
     async (choices: readonly MergeChoice[]) => {
       if (merge === null) return;
-      const { file, mine, sent, base, view } = merge;
+      const { file, mine, sent, base, view, sessionId } = merge;
       try {
-        const result = await applyMerge(file, sent, choices, view.token);
+        const result = await applyMerge(
+          file,
+          sent,
+          choices,
+          view.token,
+          sessionId,
+        );
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         mergeBases.current.delete(file);
         buffers.current.set(file, result.text);
         if (result.disk === null) saved.current.delete(file);
@@ -746,10 +870,22 @@ export function useWorkspaceSession({
         setSavedVersion((n) => n + 1);
         showSummary(result.summary, result.checks);
         setMerge(null);
-        whenIdle(() =>
-          setNotice(`${file} をマージしました。保存すると書きます`),
-        );
+        whenIdle(() => {
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
+          setNotice(`${file} をマージしました。保存すると書きます`);
+        });
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setMerge(null);
         setError(String(e));
       }
@@ -775,9 +911,16 @@ export function useWorkspaceSession({
       setMerge((m) => (m?.file === file ? null : m));
       const base = mergeBases.current.get(file) ?? null;
       mergeBases.current.delete(file);
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
         if (reload) {
-          const result = await reloadFile(file);
+          const result = await reloadFile(file, sessionId);
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
           if (result.text === null) {
             closeFile(file);
           } else {
@@ -790,9 +933,15 @@ export function useWorkspaceSession({
           setSavedVersion((n) => n + 1);
           showSummary(result.summary, result.checks);
         } else {
-          await keep(file, buffers.current.get(file) ?? "", base);
+          await keep(file, buffers.current.get(file) ?? "", base, sessionId);
         }
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setError(String(e));
       }
     },
@@ -819,7 +968,13 @@ export function useWorkspaceSession({
         rememberBase(mergeBases.current, file, before);
         setConflicts((m) => new Map(m).set(file, { deleted: false }));
         const mine = buffers.current.get(file);
-        if (mine !== undefined) void parseBuffer(file, mine).catch(() => {});
+        if (mine !== undefined)
+          void parseBuffer(
+            file,
+            mine,
+            null,
+            latest.current.project?.sessionId ?? null,
+          ).catch(() => {});
       } else {
         buffers.current.set(file, text);
         if (file === latest.current.currentFile && before !== undefined)

@@ -307,7 +307,12 @@ export async function measureIpc(opened: OpenedProject): Promise<void> {
     let size = 0;
     for (let i = 0; i < 10; i++) {
       const start = performance.now();
-      const result = await parseBuffer(first.path, first.text, target);
+      const result = await parseBuffer(
+        first.path,
+        first.text,
+        target,
+        opened.session_id ?? null,
+      );
       times.push(performance.now() - start);
       if (i === 0) size = JSON.stringify(result).length;
     }

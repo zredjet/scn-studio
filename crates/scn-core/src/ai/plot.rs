@@ -290,6 +290,7 @@ fn read_proposal(name: String, lines: &[&str], ir: &Ir, from: &str) -> Option<Br
 
 /// ルートの骨格の1つのシーン（スタブ）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SkeletonScene {
     pub id: String,
     pub title: String,

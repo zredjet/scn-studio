@@ -194,11 +194,13 @@ export function parseBuffer(
   file: string,
   text: string,
   scene: string | null = null,
+  expectedSessionId?: number | null,
 ): Promise<{ summary: Summary; scene: SceneInfo | null }> {
   return invoke<{ summary: Summary; scene: SceneInfo | null }>("parse_buffer", {
     file,
     text,
     scene,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -346,6 +348,7 @@ export function moveScene(
   place: StubPlace,
   setRoute: boolean,
   route: string | null,
+  expectedSessionId?: number | null,
 ): Promise<PlotEditedResult> {
   return invoke<PlotEditedResult>("move_scene", {
     scene,
@@ -353,6 +356,7 @@ export function moveScene(
     place,
     setRoute,
     route,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -368,8 +372,13 @@ export function deleteStubPreview(
 export function deleteStub(
   scene: string,
   keepMemo: boolean,
+  expectedSessionId?: number | null,
 ): Promise<PlotEditedResult> {
-  return invoke<PlotEditedResult>("delete_stub", { scene, keepMemo });
+  return invoke<PlotEditedResult>("delete_stub", {
+    scene,
+    keepMemo,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** プロット表示や影響修正の操作を取り消す（書いた後のままなら前の内容と出自に戻す。T4-35・T5-05・T6-06）。 */
@@ -449,28 +458,35 @@ export function renamePreview(
 export function applyRename(
   target: RenameTarget,
   next: string,
+  expectedSessionId?: number | null,
 ): Promise<RenameWritten> {
-  return invoke<RenameWritten>("apply_rename", { target, new: next });
+  return invoke<RenameWritten>("apply_rename", {
+    target,
+    new: next,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** 章のファイル名を変える。 */
 export function renameChapter(
   file: string,
   name: string,
+  expectedSessionId?: number | null,
 ): Promise<{ file: string; summary: Summary; checks: IrDiagnostic[] }> {
   return invoke<{ file: string; summary: Summary; checks: IrDiagnostic[] }>(
     "rename_chapter",
-    { file, name },
+    { file, name, expectedSessionId: expectedSessionId ?? null },
   );
 }
 
 /** 章を消す。 */
 export function deleteChapter(
   file: string,
+  expectedSessionId?: number | null,
 ): Promise<{ summary: Summary; checks: IrDiagnostic[] }> {
   return invoke<{ summary: Summary; checks: IrDiagnostic[] }>(
     "delete_chapter",
-    { file },
+    { file, expectedSessionId: expectedSessionId ?? null },
   );
 }
 
@@ -486,8 +502,13 @@ export function routeStats(): Promise<RouteStat[]> {
 export function mergeView(
   file: string,
   base: string | null,
+  expectedSessionId?: number | null,
 ): Promise<MergeView> {
-  return invoke<MergeView>("merge_view", { file, base });
+  return invoke<MergeView>("merge_view", {
+    file,
+    base,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /**
@@ -499,8 +520,15 @@ export function applyMerge(
   base: string | null,
   choices: readonly MergeChoice[],
   token: string,
+  expectedSessionId?: number | null,
 ): Promise<MergeApplied> {
-  return invoke<MergeApplied>("apply_merge", { file, base, choices, token });
+  return invoke<MergeApplied>("apply_merge", {
+    file,
+    base,
+    choices,
+    token,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** 設定ファイルのソース表示の3方向のマージ。競合は `<<<<<<<` のマーカーで囲む。 */
@@ -651,13 +679,25 @@ export function saveFile(
   file: string,
   text: string,
   disk: string | null,
+  expectedSessionId?: number | null,
 ): Promise<SavedFile> {
-  return invoke<SavedFile>("save_file", { file, text, disk });
+  return invoke<SavedFile>("save_file", {
+    file,
+    text,
+    disk,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** 外部の変更と衝突したファイルを、外部の内容で読み込み直す。 */
-export function reloadFile(file: string): Promise<ReloadedFile> {
-  return invoke<ReloadedFile>("reload_file", { file });
+export function reloadFile(
+  file: string,
+  expectedSessionId?: number | null,
+): Promise<ReloadedFile> {
+  return invoke<ReloadedFile>("reload_file", {
+    file,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /**
@@ -668,8 +708,14 @@ export function keepMine(
   file: string,
   text: string,
   base: string | null = null,
+  expectedSessionId?: number | null,
 ): Promise<KeptFile> {
-  return invoke<KeptFile>("keep_mine", { file, text, base });
+  return invoke<KeptFile>("keep_mine", {
+    file,
+    text,
+    base,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** `story/` に章を足す（`part1/ch01` のようにフォルダも書ける。無いフォルダは作る）。 */

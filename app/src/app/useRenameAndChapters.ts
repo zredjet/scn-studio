@@ -120,27 +120,52 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
   /** F2：カーソル位置の名前を変える画面を開く。先に今の本文をコアへ送る（T2-8）。 */
   const onRename = useCallback(
     async (file: string, offset: number, text: string) => {
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
         buffers.current.set(file, text);
-        await parseBuffer(file, text);
+        await parseBuffer(file, text, null, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         const symbol = await symbolAt(
           file,
           new PositionMap(text).utf16ToByte(offset),
         );
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         if (symbol === null) {
-          whenIdle(() =>
+          whenIdle(() => {
+            if (
+              sessionId !== null &&
+              latest.current.project?.sessionId !== sessionId
+            ) {
+              return;
+            }
             setNotice(
               "ここには名前を変えられるものがありません（シーンID、話者、立ち絵のキャラクター、変数の上で F2）",
-            ),
-          );
+            );
+          });
           return;
         }
         setRenaming(symbol);
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setError(String(e));
       }
     },
-    [buffers, setError, setNotice, whenIdle],
+    [buffers, latest, setError, setNotice, whenIdle],
   );
 
   /** 名前を変える。変わった本文はエディタに入れ、設定の画面は読み直す。できなければ誤りの文。 */
@@ -148,6 +173,7 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
     async (next: string): Promise<string | null> => {
       const symbol = renaming;
       if (symbol === null) return null;
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
         // 外部の変更と競合している章（選ぶ前）を書き換えると、まだ選んでいない外部の変更が消えるので拒否する。
         const preview = await renamePreview(symbol.target, next);
@@ -156,7 +182,13 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
         );
         if (blocked.length > 0)
           return `${blocked.join("、")} は外部の変更と競合しています。選んでから名前を変えてください`;
-        const result = await applyRename(symbol.target, next);
+        const result = await applyRename(symbol.target, next, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return null;
+        }
         const written = new Set(result.edit.story.map((c) => c.file));
         setDirty((set) => withoutFiles(set, written));
         for (const change of result.edit.story) {
@@ -220,8 +252,15 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
   /** 章のファイル名を変える（T2-8）。保存していない変更と、エディタの状態は持ち越す。 */
   const onRenameChapter = useCallback(
     async (file: string, name: string): Promise<string | null> => {
+      const sessionId = latest.current.project?.sessionId ?? null;
       try {
-        const result = await renameChapter(file, name);
+        const result = await renameChapter(file, name, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return null;
+        }
         const to = result.file;
         for (const map of [
           buffers.current,
@@ -295,17 +334,44 @@ export function useRenameAndChapters(opts: UseRenameAndChaptersOptions) {
       const scenes =
         latest.current.project?.summary.scenes.filter((s) => s.file === file)
           .length ?? 0;
+      const sessionId = latest.current.project?.sessionId ?? null;
       const ok = await confirm(
         `${file} を削除しますか？（シーン ${scenes}個${latest.current.dirty.has(file) ? "、保存していない変更あり" : ""}）。元に戻すには Git などを使います。`,
         "章を削除",
       );
       if (!ok) return;
+      if (
+        sessionId !== null &&
+        latest.current.project?.sessionId !== sessionId
+      ) {
+        return;
+      }
       try {
-        const result = await deleteChapter(file);
+        const result = await deleteChapter(file, sessionId);
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         closeFile(file);
         showSummary(result.summary, result.checks);
-        whenIdle(() => setNotice(`${file} を削除しました`));
+        whenIdle(() => {
+          if (
+            sessionId !== null &&
+            latest.current.project?.sessionId !== sessionId
+          ) {
+            return;
+          }
+          setNotice(`${file} を削除しました`);
+        });
       } catch (e) {
+        if (
+          sessionId !== null &&
+          latest.current.project?.sessionId !== sessionId
+        ) {
+          return;
+        }
         setError(String(e));
       }
     },

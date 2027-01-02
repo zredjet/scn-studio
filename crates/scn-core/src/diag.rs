@@ -42,6 +42,35 @@ impl<'de> Deserialize<'de> for Span {
     }
 }
 
+#[cfg(feature = "ts-export")]
+impl ts_rs::TS for Span {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+
+    fn name(_cfg: &ts_rs::Config) -> String {
+        "Span".to_owned()
+    }
+
+    fn inline(_cfg: &ts_rs::Config) -> String {
+        "[number, number]".to_owned()
+    }
+
+    fn decl(_cfg: &ts_rs::Config) -> String {
+        "type Span = [number, number];".to_owned()
+    }
+
+    fn decl_concrete(_cfg: &ts_rs::Config) -> String {
+        "type Span = [number, number];".to_owned()
+    }
+
+    fn output_path() -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from("Span.ts"))
+    }
+
+    fn visit_dependencies(_: &mut impl ts_rs::TypeVisitor) {}
+    fn visit_generics(_: &mut impl ts_rs::TypeVisitor) {}
+}
+
 /// バイト位置から、行と列を求める。行と列は1から数え、列は文字（Unicodeのスカラー値）の数。
 /// 先頭のBOMは列に数えない。
 #[derive(Debug, Clone)]

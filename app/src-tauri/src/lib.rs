@@ -26,10 +26,8 @@ pub(crate) use analyze::{
 };
 pub(crate) use prefs::{measuring, remember_recent};
 pub(crate) use state::{
-    AI_WINDOW, ANALYZE_STACK_SIZE, AiRunGuard, AppState, AutoGuard, AutoTarget, PREVIEW_WINDOW,
-    brackets, cancel_runs_for_window, json_response, locked, open_workspace, refuse_during_auto,
-    refuse_notes_during_branch_auto, refuse_settings_during_auto, title_of,
-    verify_workspace_session, verify_workspace_session_required,
+    AI_WINDOW, ANALYZE_STACK_SIZE, AppState, AutoTarget, PREVIEW_WINDOW, brackets, json_response,
+    title_of, title_of_project,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -50,11 +48,7 @@ pub fn run() {
                 } else if window.label() == AI_WINDOW {
                     let app = window.app_handle();
                     let state = app.state::<AppState>();
-                    cancel_runs_for_window(&state, AI_WINDOW);
-                    state::clear_prepared_for_window(&state, AI_WINDOW);
-                    if let Ok(mut ctx) = state.ai_context.lock() {
-                        *ctx = None;
-                    }
+                    state.core.on_ai_window_closed();
                     let _ = app.emit_to("main", "ai-window-closed", ());
                 }
             }

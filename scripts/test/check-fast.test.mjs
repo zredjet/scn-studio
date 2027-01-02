@@ -73,25 +73,71 @@ test("app/src-tauri/tauri.conf.json 変更時は Biome と scn-app の双方を�
   assert.ok(plan.steps.some((s) => s.label.includes("Biome")));
 });
 
-test("crates/scn-core/tests/fixtures 変更時は scn-core・scn-cli・scn-app を検証する（回帰）", () => {
+test("crates/scn-core/tests/fixtures 変更時は scn-core・scn-app-core・scn-cli・scn-app を検証する（回帰）", () => {
   const plan = planChecks(
     ["crates/scn-core/tests/fixtures/check/overflow/story/a.scn"],
     CHECK_MAP,
   );
   assert.equal(plan.fullFallback, false);
-  assert.deepEqual(plan.rustCrates, ["scn-app", "scn-cli", "scn-core"]);
+  assert.deepEqual(plan.rustCrates, [
+    "scn-app",
+    "scn-app-core",
+    "scn-cli",
+    "scn-core",
+  ]);
 });
 
-test("route.rs 変更時は全 Rust クレート（scn-lsp 含む）と app テストを連動させる（回帰）", () => {
+test("route.rs 変更時は全 Rust クレート（scn-app-core・scn-lsp 含む）と app テストを連動させる（回帰）", () => {
   const plan = planChecks(["crates/scn-core/src/route.rs"], CHECK_MAP);
   assert.equal(plan.fullFallback, false);
   assert.deepEqual(plan.rustCrates, [
     "scn-app",
+    "scn-app-core",
     "scn-cli",
     "scn-core",
     "scn-lsp",
   ]);
   assert.deepEqual(plan.frontendPkgs, ["app"]);
+});
+
+test("crates/scn-app-core 変更時は scn-app-core・scn-app・ts-export clippy・gen-ipc-types --check・app テストを連動させる", () => {
+  const plan = planChecks(["crates/scn-app-core/src/dto.rs"], CHECK_MAP);
+  assert.equal(plan.fullFallback, false);
+  assert.deepEqual(plan.rustCrates, ["scn-app", "scn-app-core"]);
+  assert.deepEqual(plan.frontendPkgs, ["app"]);
+  assert.ok(
+    plan.steps.some((s) => s.cmd === "cargo" && s.args.includes("ts-export")),
+  );
+  assert.ok(
+    plan.steps.some((s) => s.args.includes("scripts/gen-ipc-types.mjs")),
+  );
+});
+
+test("--scope rust は scn-app-core・ts-export clippy・gen-ipc-types --check を含む（回帰）", () => {
+  const plan = planChecks([], CHECK_MAP, { scope: "rust" });
+  assert.equal(plan.fullFallback, false);
+  assert.ok(plan.rustCrates.includes("scn-app-core"));
+  assert.ok(
+    plan.steps.some((s) => s.cmd === "cargo" && s.args.includes("ts-export")),
+  );
+  assert.ok(
+    plan.steps.some((s) => s.args.includes("scripts/gen-ipc-types.mjs")),
+  );
+});
+
+test("app/src/core/generated や ipc-contract フィクスチャ編集時は gen-ipc-types --check を走らせる（回帰）", () => {
+  for (const file of [
+    "app/src/core/generated/Span.ts",
+    "app/test/fixtures/ipc-contract.json",
+    "app/test/fixtures/ipc-contract.ts",
+  ]) {
+    const plan = planChecks([file], CHECK_MAP);
+    assert.equal(plan.fullFallback, false);
+    assert.ok(
+      plan.steps.some((s) => s.args.includes("scripts/gen-ipc-types.mjs")),
+      `${file} で gen-ipc-types --check が選択されなかった`,
+    );
+  }
 });
 
 test("docs/spec/scn-format-v0.md 変更時は Rust と app テストの双方を連動させる", () => {

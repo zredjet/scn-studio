@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use scn_core::ai::{
@@ -24,27 +24,23 @@ use crate::ai::{
     register_ai_run, task_connection_with_role,
 };
 use crate::state::{
-    BatchKind, BatchRunning, PreparedTranslateBatchPlan, acquire_batch_guard,
-    clear_translate_batch_plans_for_root_lang, compute_file_fingerprint,
+    BatchKind, BatchLease, BatchRunning, PreparedTranslateBatchPlan, compute_file_fingerprint,
     compute_non_summary_sources_fingerprint, compute_project_fingerprint, next_prepared_seq,
-    refuse_during_batch,
 };
-use crate::{
-    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
-    verify_workspace_session_required,
-};
-
-const MAX_PREPARED_TRANSLATE_PLANS: usize = 8;
+use crate::{ANALYZE_STACK_SIZE, AppState, json_response, to_json};
 
 struct TranslateBatchBroadcastGuard {
     app: AppHandle,
     session_id: u64,
     batch_id: String,
     lang: String,
+    lease: Option<BatchLease>,
 }
 
 impl Drop for TranslateBatchBroadcastGuard {
     fn drop(&mut self) {
+        // 早期 `?` 終了時も含め、必ず排他リースを解放してから `active: false` を通知する。
+        let _ = self.lease.take();
         let _ = self.app.emit(
             "ai-batch-changed",
             json!({
@@ -98,14 +94,14 @@ pub(crate) fn ai_translate_batch_load(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (ws.project().clone(), ws.root().to_owned())
-    };
-    let active_run = locked(&state.batch)?
-        .as_ref()
+    let (project, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, _| {
+            Ok((ws.project().clone(), ws.root().to_owned()))
+        })?;
+    let active_run = state
+        .core
+        .active_batch()?
         .filter(|b| b.root == root)
         .map(|b| {
             json!({
@@ -178,25 +174,25 @@ pub(crate) fn ai_translate_batch_plan(
         return Err(format!("言語コードの形が正しくありません：{lang}"));
     }
     let owner = window.label().to_owned();
-    let (session_id, project, root, dirty_or_conflict_files) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        let dirty: Vec<String> = ws
-            .project()
-            .files
-            .iter()
-            .filter(|f| ws.has_unsaved_or_conflicted_chapter(&f.path))
-            .map(|f| f.path.clone())
-            .collect();
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.project().clone(),
-            ws.root().to_owned(),
-            dirty,
-        )
-    };
-    refuse_during_batch(&state, &root)?;
+    let (session_id, project, root, dirty_or_conflict_files) =
+        state
+            .core
+            .read_session_required(expected_session_id, |ws, meta| {
+                let dirty: Vec<String> = ws
+                    .project()
+                    .files
+                    .iter()
+                    .filter(|f| ws.has_unsaved_or_conflicted_chapter(&f.path))
+                    .map(|f| f.path.clone())
+                    .collect();
+                Ok((
+                    meta.session_id,
+                    ws.project().clone(),
+                    ws.root().to_owned(),
+                    dirty,
+                ))
+            })?;
+    state.core.refuse_during_batch(&root)?;
     let lang = i18n::ensure_canonical_lang(&root, &lang).map_err(|e| e.to_string())?;
 
     let machine = read_machine_settings_strict(&app)?;
@@ -312,41 +308,27 @@ pub(crate) fn ai_translate_batch_plan(
 
     let plan_id = ai::new_batch_id("trp");
     let effective_instructions = plan.effective_instructions.clone();
-    {
-        let mut plans = locked(&state.translate_batch_plans)?;
-        while plans.len() >= MAX_PREPARED_TRANSLATE_PLANS {
-            if let Some(oldest) = plans
-                .iter()
-                .min_by_key(|(_, p)| p.created_seq)
-                .map(|(k, _)| k.clone())
-            {
-                plans.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-        plans.insert(
-            plan_id.clone(),
-            PreparedTranslateBatchPlan {
-                created_seq: next_prepared_seq(),
-                session_id,
-                root,
-                owner,
-                lang,
-                instructions: effective_instructions,
-                project,
-                sources,
-                base_task,
-                conn,
-                role,
-                workspace_fingerprint: workspace_fp,
-                non_summary_sources_fingerprint: non_summary_fp,
-                i18n_fingerprint,
-                plan: plan.clone(),
-                existing_checkpoint: existing_cp,
-            },
-        );
-    }
+    state.core.insert_translate_batch_plan(
+        plan_id.clone(),
+        PreparedTranslateBatchPlan {
+            created_seq: next_prepared_seq(),
+            session_id,
+            root,
+            owner,
+            lang,
+            instructions: effective_instructions,
+            project,
+            sources,
+            base_task,
+            conn,
+            role,
+            workspace_fingerprint: workspace_fp,
+            non_summary_sources_fingerprint: non_summary_fp,
+            i18n_fingerprint,
+            plan: plan.clone(),
+            existing_checkpoint: existing_cp,
+        },
+    )?;
 
     json_response(&json!({
         "plan_id": plan_id,
@@ -375,21 +357,23 @@ impl AppTranslateBatchHost<'_> {
         &self,
     ) -> Result<(ai::Connection, Option<String>), ai::RunError> {
         let state = self.app.state::<AppState>();
-        if state.workspace_session.load(Ordering::Acquire) != self.session_id {
+        if state.core.current_session_id() != self.session_id {
             return Err(ai::RunError::Unsupported(
                 "実行の途中で作品フォルダが切り替わったため一括翻訳を中断しました".to_owned(),
             ));
         }
-        let live_project = {
-            let mut guard = locked(&state.workspace).map_err(ai::RunError::Unsupported)?;
-            let ws = open_workspace(&mut guard).map_err(ai::RunError::Unsupported)?;
-            if ws.root() != self.root {
-                return Err(ai::RunError::Unsupported(
-                    "実行の途中で別の作品フォルダが開かれたため一括翻訳を中断しました".to_owned(),
-                ));
-            }
-            ws.project().clone()
-        };
+        let live_project = state
+            .core
+            .read_session(Some(self.session_id), |ws, _| {
+                if ws.root() != self.root {
+                    return Err(
+                        "実行の途中で別の作品フォルダが開かれたため一括翻訳を中断しました"
+                            .to_owned(),
+                    );
+                }
+                Ok(ws.project().clone())
+            })
+            .map_err(ai::RunError::Unsupported)?;
         let machine = read_machine_settings_strict_at(&self.settings_path)
             .map_err(ai::RunError::Unsupported)?;
         let (live_conn, _) = task_connection_with_role(&live_project, &machine, &self.base_task)
@@ -510,19 +494,12 @@ pub(crate) async fn ai_translate_batch_run(
         plan_confirm_token,
         plan_base_task,
         plan_job_files,
-    ) = {
-        let plans = locked(&state.translate_batch_plans)?;
-        let Some(p) = plans.get(&plan_id) else {
-            return Err(
-                "一括翻訳の計画が見つかりません（失効した可能性があります。もう一度計画してください）"
-                    .to_owned(),
-            );
-        };
+    ) = state.core.peek_translate_batch_plan(&plan_id, |p| {
         if p.owner != owner {
             return Err("別のウィンドウで作成された一括翻訳計画は実行できません".to_owned());
         }
         let job_files: BTreeSet<String> = p.plan.jobs.iter().map(|j| j.file.clone()).collect();
-        (
+        Ok((
             p.session_id,
             p.root.clone(),
             p.lang.clone(),
@@ -537,8 +514,8 @@ pub(crate) async fn ai_translate_batch_run(
             format!("{}\t{}", p.base_task.id, p.plan.execution_signature),
             p.base_task.clone(),
             job_files,
-        )
-    };
+        ))
+    })?;
 
     if !plan_resume && plan_has_existing_pending && discard_pending != Some(true) {
         return Err(format!(
@@ -546,36 +523,39 @@ pub(crate) async fn ai_translate_batch_run(
         ));
     }
 
-    let live_project = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let current_session = state.workspace_session.load(Ordering::Acquire);
-        if current_session != plan_session_id {
-            return Err("作品が切り替わったため一括翻訳計画は無効になりました".to_owned());
-        }
-        let ws = open_workspace(&mut guard)?;
-        if ws.root() != plan_root {
-            return Err("作品フォルダが切り替わったため一括翻訳計画は無効になりました".to_owned());
-        }
-        if compute_project_fingerprint(ws.project()) != plan_ws_fp {
-            return Err(
-                "計画後に本文・設定が変更されたため一括翻訳を開始しませんでした。もう一度計画し直してください"
-                    .to_owned(),
-            );
-        }
-        let dirty: Vec<String> = plan_job_files
-            .iter()
-            .filter(|f| ws.has_unsaved_or_conflicted_chapter(f))
-            .cloned()
-            .collect();
-        if !dirty.is_empty() {
-            return Err(format!(
-                "対象の章に未保存の変更または外部変更との競合があります（{}）。保存・解決してから一括翻訳を実行してください",
-                dirty.join("、")
-            ));
-        }
-        ws.project().clone()
-    };
+    let live_project =
+        state
+            .core
+            .read_session_required(expected_session_id, |ws, meta| {
+                if meta.session_id != plan_session_id {
+                    return Err(
+                        "作品が切り替わったため一括翻訳計画は無効になりました".to_owned()
+                    );
+                }
+                if ws.root() != plan_root {
+                    return Err(
+                        "作品フォルダが切り替わったため一括翻訳計画は無効になりました".to_owned(),
+                    );
+                }
+                if compute_project_fingerprint(ws.project()) != plan_ws_fp {
+                    return Err(
+                        "計画後に本文・設定が変更されたため一括翻訳を開始しませんでした。もう一度計画し直してください"
+                            .to_owned(),
+                    );
+                }
+                let dirty: Vec<String> = plan_job_files
+                    .iter()
+                    .filter(|f| ws.has_unsaved_or_conflicted_chapter(f))
+                    .cloned()
+                    .collect();
+                if !dirty.is_empty() {
+                    return Err(format!(
+                        "対象の章に未保存の変更または外部変更との競合があります（{}）。保存・解決してから一括翻訳を実行してください",
+                        dirty.join("、")
+                    ));
+                }
+                Ok(ws.project().clone())
+            })?;
 
     let current_sources = ai::read_sources(&plan_root);
     if compute_non_summary_sources_fingerprint(&current_sources) != plan_src_fp {
@@ -614,29 +594,22 @@ pub(crate) async fn ai_translate_batch_run(
         }
     }
 
-    let _batch_guard = acquire_batch_guard(
-        &state,
-        BatchRunning {
-            kind: BatchKind::Translate {
-                lang: plan_lang.clone(),
-            },
-            root: plan_root.clone(),
-            batch_id: plan_batch_id.clone(),
-            owner: owner.clone(),
-            run,
+    let batch_lease = state.core.acquire_batch_lease(BatchRunning {
+        kind: BatchKind::Translate {
+            lang: plan_lang.clone(),
         },
-    )?;
+        root: plan_root.clone(),
+        batch_id: plan_batch_id.clone(),
+        owner: owner.clone(),
+        run,
+    })?;
 
-    let prepared = {
-        let mut plans = locked(&state.translate_batch_plans)?;
-        let Some(entry) = plans.remove(&plan_id) else {
-            return Err("一括翻訳の計画が失効しました。もう一度計画してください".to_owned());
-        };
+    let prepared = state.core.take_translate_batch_plan_if(&plan_id, |entry| {
         if entry.owner != owner || entry.session_id != plan_session_id {
             return Err("一括翻訳の計画が無効になりました。もう一度計画してください".to_owned());
         }
-        entry
-    };
+        Ok(())
+    })?;
 
     let _ = app.emit(
         "ai-batch-changed",
@@ -647,11 +620,12 @@ pub(crate) async fn ai_translate_batch_run(
             "kind": { "kind": "translate", "lang": plan_lang },
         }),
     );
-    let _broadcast_guard = TranslateBatchBroadcastGuard {
+    let broadcast_guard = TranslateBatchBroadcastGuard {
         app: app.clone(),
         session_id: prepared.session_id,
         batch_id: plan_batch_id,
         lang: plan_lang,
+        lease: Some(batch_lease),
     };
 
     let allow_discard = discard_pending == Some(true);
@@ -703,25 +677,23 @@ pub(crate) async fn ai_translate_batch_run(
     .map_err(|e| format!("一括翻訳を実行できません：{e}"))??;
 
     // 実行中にユーザーが別ファイル等を編集した場合でも最新本文でライブ照合する（セッション一致時）。
-    let latest_project_for_verify = {
-        let guard = locked(&state.workspace)?;
-        if state.workspace_session.load(Ordering::Acquire) == expected_verify_session
-            && let Some(ws) = guard.as_ref()
-            && ws.root() == root_for_verify
-        {
-            ws.project().clone()
-        } else {
-            fallback_project_for_verify
-        }
-    };
+    let latest_project_for_verify = state
+        .core
+        .read_session_opt(|slot| {
+            Ok(slot
+                .filter(|(ws, meta)| {
+                    meta.session_id == expected_verify_session && ws.root() == root_for_verify
+                })
+                .map(|(ws, _)| ws.project().clone()))
+        })?
+        .unwrap_or(fallback_project_for_verify);
     let live_checks = live_checks_for_checkpoint(
         &latest_project_for_verify,
         &root_for_verify,
         &outcome.checkpoint,
     )?;
 
-    drop(_batch_guard);
-    drop(_broadcast_guard);
+    drop(broadcast_guard);
 
     json_response(&json!({
         "checkpoint": to_json(&outcome.checkpoint, "一括翻訳結果")?,
@@ -743,16 +715,12 @@ pub(crate) fn ai_translate_batch_clear(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let (session_id, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.root().to_owned(),
-        )
-    };
-    refuse_during_batch(&state, &root)?;
+    let (session_id, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, meta| {
+            Ok((meta.session_id, ws.root().to_owned()))
+        })?;
+    state.core.refuse_during_batch(&root)?;
     let lang = i18n::ensure_canonical_lang(&root, &lang).map_err(|e| e.to_string())?;
     ai::clear_translate_batch_checkpoint_checked(
         &root,
@@ -761,7 +729,9 @@ pub(crate) fn ai_translate_batch_clear(
         expected_revision,
         allow_discard_pending == Some(true),
     )?;
-    clear_translate_batch_plans_for_root_lang(&state, &root, &lang);
+    state
+        .core
+        .clear_translate_batch_plans_for_root_lang(&root, &lang);
     let _ = app.emit(
         "ai-batch-changed",
         json!({
@@ -787,16 +757,12 @@ pub(crate) fn ai_translate_batch_mark(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (session_id, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.root().to_owned(),
-        )
-    };
-    refuse_during_batch(&state, &root)?;
+    let (session_id, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, meta| {
+            Ok((meta.session_id, ws.root().to_owned()))
+        })?;
+    state.core.refuse_during_batch(&root)?;
     let lang = i18n::ensure_canonical_lang(&root, &lang).map_err(|e| e.to_string())?;
     let updated = ai::mark_translate_batch_proposals_checked(
         &root,
@@ -806,7 +772,9 @@ pub(crate) fn ai_translate_batch_mark(
         expected_batch_id.as_deref(),
         expected_revision,
     )?;
-    clear_translate_batch_plans_for_root_lang(&state, &root, &lang);
+    state
+        .core
+        .clear_translate_batch_plans_for_root_lang(&root, &lang);
     let _ = app.emit(
         "ai-batch-changed",
         json!({

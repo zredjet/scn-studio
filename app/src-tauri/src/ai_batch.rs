@@ -1,7 +1,6 @@
 //! 章・ルート・作品全体の一括バッチ AI 点検 Tauri コマンド（T6-10、D104）。
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::thread;
 
 use scn_core::ai::{
@@ -19,26 +18,23 @@ use crate::ai::{
     task_connection_with_role,
 };
 use crate::state::{
-    BatchRunning, PreparedBatchPlan, acquire_batch_guard, clear_batch_plans_for_root,
+    BatchKind, BatchLease, BatchRunning, PreparedBatchPlan,
     compute_non_summary_sources_fingerprint, compute_project_fingerprint, next_prepared_seq,
-    refuse_during_batch,
 };
-use crate::{
-    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
-    verify_workspace_session_required,
-};
+use crate::{ANALYZE_STACK_SIZE, AppState, json_response, to_json};
 
-const MAX_PREPARED_BATCH_PLANS: usize = 8;
-
-/// バッチ開始／終了を確実に全ウィンドウへ通知するガード（途中エラーでも他ウィンドウのロック表示を解除）。
+/// バッチ開始／終了を確実に全ウィンドウへ通知するガード（途中エラーでもリース解放後に他ウィンドウのロック表示を解除）。
 struct BatchBroadcastGuard {
     app: AppHandle,
     session_id: u64,
     batch_id: String,
+    lease: Option<BatchLease>,
 }
 
 impl Drop for BatchBroadcastGuard {
     fn drop(&mut self) {
+        // 早期 `?` 終了時も含め、必ず排他リースを解放してから `active: false` を通知する。
+        let _ = self.lease.take();
         let _ = self.app.emit(
             "ai-batch-changed",
             json!({
@@ -66,24 +62,24 @@ pub(crate) fn ai_batch_plan(
     app: AppHandle,
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
-    let (session_id, project, root, dirty_or_conflict_files) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        let dirty: Vec<String> = ws
-            .project()
-            .files
-            .iter()
-            .filter(|f| ws.is_dirty(&f.path) || ws.has_pending_conflict(&f.path))
-            .map(|f| f.path.clone())
-            .collect();
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            ws.project().clone(),
-            ws.root().to_owned(),
-            dirty,
-        )
-    };
+    let (session_id, project, root, dirty_or_conflict_files) =
+        state
+            .core
+            .read_session_required(expected_session_id, |ws, meta| {
+                let dirty: Vec<String> = ws
+                    .project()
+                    .files
+                    .iter()
+                    .filter(|f| ws.is_dirty(&f.path) || ws.has_pending_conflict(&f.path))
+                    .map(|f| f.path.clone())
+                    .collect();
+                Ok((
+                    meta.session_id,
+                    ws.project().clone(),
+                    ws.root().to_owned(),
+                    dirty,
+                ))
+            })?;
     let settings_path = ai_settings_file(&app)?;
     let machine = read_machine_settings_strict_at(&settings_path)?;
     let sources = ai::read_sources(&root);
@@ -138,35 +134,21 @@ pub(crate) fn ai_batch_plan(
     })?;
 
     let plan_id = plan.plan_id.clone();
-    {
-        let mut plans = locked(&state.batch_plans)?;
-        while plans.len() >= MAX_PREPARED_BATCH_PLANS {
-            if let Some(oldest) = plans
-                .iter()
-                .min_by_key(|(_, p)| p.created_seq)
-                .map(|(k, _)| k.clone())
-            {
-                plans.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-        plans.insert(
-            plan_id,
-            PreparedBatchPlan {
-                created_seq: next_prepared_seq(),
-                session_id,
-                root,
-                owner,
-                project,
-                sources,
-                workspace_fingerprint,
-                non_summary_sources_fingerprint,
-                plan: plan.clone(),
-                existing_checkpoint: existing_cp,
-            },
-        );
-    }
+    state.core.insert_batch_plan(
+        plan_id,
+        PreparedBatchPlan {
+            created_seq: next_prepared_seq(),
+            session_id,
+            root,
+            owner,
+            project,
+            sources,
+            workspace_fingerprint,
+            non_summary_sources_fingerprint,
+            plan: plan.clone(),
+            existing_checkpoint: existing_cp,
+        },
+    )?;
 
     json_response(&to_json(&plan, "一括点検の計画")?)
 }
@@ -192,21 +174,19 @@ impl BatchHost for AppBatchHost<'_> {
         expected_signature: &str,
     ) -> Result<(ai::Connection, Option<String>, Option<ai::ModelRole>), String> {
         let state = self.app.state::<AppState>();
-        if state.workspace_session.load(Ordering::Acquire) != self.session_id {
+        if state.core.current_session_id() != self.session_id {
             return Err(
                 "実行の途中で作品フォルダが切り替わったため一括点検を中断しました".to_owned(),
             );
         }
-        let live_project = {
-            let mut guard = locked(&state.workspace)?;
-            let ws = open_workspace(&mut guard)?;
+        let live_project = state.core.read_session(Some(self.session_id), |ws, _| {
             if ws.root() != self.root {
                 return Err(
                     "実行の途中で別の作品フォルダが開かれたため一括点検を中断しました".to_owned(),
                 );
             }
-            ws.project().clone()
-        };
+            Ok(ws.project().clone())
+        })?;
         let machine = read_machine_settings_strict_at(&self.settings_path)?;
         let (conn, role) = task_connection_with_role(&live_project, &machine, task)?;
         if conn.cloud && !conn.allowed {
@@ -298,69 +278,65 @@ pub(crate) async fn ai_batch_run(
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    verify_workspace_session_required(&state, expected_session_id)?;
+    state.core.verify_session_required(expected_session_id)?;
 
     // 1. まずプランを消費せずに検証（所有者・セッション・クラウド確認トークン）する。
-    let (plan_session_id, plan_root, plan_batch_id, plan_ws_fp, plan_src_fp, plan_resume_check) = {
-        let plans = locked(&state.batch_plans)?;
-        let Some(entry) = plans.get(&plan_id) else {
-            return Err(
-                "一括点検の計画が見つからないか実行済みです（もう一度開始してください）".to_owned(),
-            );
-        };
-        if entry.owner != owner {
-            return Err("別ウィンドウで作成した一括点検計画は実行できません".to_owned());
-        }
-        if state.workspace_session.load(Ordering::Acquire) != entry.session_id {
-            return Err("作品が切り替わったため一括点検を中止しました".to_owned());
-        }
-        for token in &entry.plan.cloud_confirm_tokens {
-            if !confirmed_cloud.contains(token) {
-                return Err(
-                    "クラウド送信の確認が済んでいません。内容を確認してから実行します".to_owned(),
-                );
+    let (plan_session_id, plan_root, plan_batch_id, plan_ws_fp, plan_src_fp, plan_resume_check) =
+        state.core.peek_batch_plan(&plan_id, |entry| {
+            if entry.owner != owner {
+                return Err("別ウィンドウで作成した一括点検計画は実行できません".to_owned());
             }
-        }
-        (
-            entry.session_id,
-            entry.root.clone(),
-            entry.plan.batch_id.clone(),
-            entry.workspace_fingerprint.clone(),
-            entry.non_summary_sources_fingerprint.clone(),
-            entry
-                .plan
-                .resuming_batch_id
-                .clone()
-                .map(|id| (id, entry.plan.expected_checkpoint_revision)),
-        )
-    };
+            if state.core.current_session_id() != entry.session_id {
+                return Err("作品が切り替わったため一括点検を中止しました".to_owned());
+            }
+            for token in &entry.plan.cloud_confirm_tokens {
+                if !confirmed_cloud.contains(token) {
+                    return Err(
+                        "クラウド送信の確認が済んでいません。内容を確認してから実行します"
+                            .to_owned(),
+                    );
+                }
+            }
+            Ok((
+                entry.session_id,
+                entry.root.clone(),
+                entry.plan.batch_id.clone(),
+                entry.workspace_fingerprint.clone(),
+                entry.non_summary_sources_fingerprint.clone(),
+                entry
+                    .plan
+                    .resuming_batch_id
+                    .clone()
+                    .map(|id| (id, entry.plan.expected_checkpoint_revision)),
+            ))
+        })?;
 
     // 2. 計画作成から実行開始までの間に作品本文・設定・企画書／文体／あらすじが変更されていないか検証する。
-    {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        if ws.root() != plan_root {
-            return Err("作品が切り替わったため一括点検を中止しました".to_owned());
-        }
-        if compute_project_fingerprint(ws.project()) != plan_ws_fp {
-            return Err(
-                "計画の作成後に本文や設定が変更されました。内容を確認するためもう一度計画してください"
-                    .to_owned(),
-            );
-        }
-        if ws
-            .project()
-            .files
-            .iter()
-            .any(|f| ws.is_dirty(&f.path) || ws.has_pending_conflict(&f.path))
-        {
-            return Err(
-                "未保存の変更または未解決の外部変更があるため一括点検を開始できません（保存・解決してからやり直してください）"
-                    .to_owned(),
-            );
-        }
-    }
+    state
+        .core
+        .read_session_required(expected_session_id, |ws, _| {
+            if ws.root() != plan_root {
+                return Err("作品が切り替わったため一括点検を中止しました".to_owned());
+            }
+            if compute_project_fingerprint(ws.project()) != plan_ws_fp {
+                return Err(
+                    "計画の作成後に本文や設定が変更されました。内容を確認するためもう一度計画してください"
+                        .to_owned(),
+                );
+            }
+            if ws
+                .project()
+                .files
+                .iter()
+                .any(|f| ws.is_dirty(&f.path) || ws.has_pending_conflict(&f.path))
+            {
+                return Err(
+                    "未保存の変更または未解決の外部変更があるため一括点検を開始できません（保存・解決してからやり直してください）"
+                        .to_owned(),
+                );
+            }
+            Ok(())
+        })?;
     let live_sources = ai::read_sources(&plan_root);
     if compute_non_summary_sources_fingerprint(&live_sources) != plan_src_fp {
         return Err(
@@ -383,32 +359,22 @@ pub(crate) async fn ai_batch_run(
     }
 
     // 4. バッチ排他ロックを取得してからプランを 1 回消費する（別バッチ実行中で失敗してもプランを誤消去しない）。
-    let _batch_guard = acquire_batch_guard(
-        &state,
-        BatchRunning {
-            kind: crate::state::BatchKind::Inspect,
-            root: plan_root.clone(),
-            batch_id: plan_batch_id.clone(),
-            owner: owner.clone(),
-            run,
-        },
-    )?;
+    let batch_lease = state.core.acquire_batch_lease(BatchRunning {
+        kind: BatchKind::Inspect,
+        root: plan_root.clone(),
+        batch_id: plan_batch_id.clone(),
+        owner: owner.clone(),
+        run,
+    })?;
 
-    let prepared = {
-        let mut plans = locked(&state.batch_plans)?;
-        let Some(entry) = plans.remove(&plan_id) else {
-            return Err(
-                "一括点検の計画が失効しました（設定変更または再読込が行われました。もう一度開始してください）"
-                    .to_owned(),
-            );
-        };
+    let prepared = state.core.take_batch_plan_if(&plan_id, |entry| {
         if entry.owner != owner || entry.session_id != plan_session_id {
             return Err("一括点検の計画が無効になりました（もう一度開始してください）".to_owned());
         }
-        entry
-    };
+        Ok(())
+    })?;
 
-    // 他ウィンドウへ実行開始を通知し、終了時（エラー含む）は Drop ガードで確実に解除通知を送る。
+    // 他ウィンドウへ実行開始を通知し、終了時（エラー含む）は Drop ガードでリース解放→解除通知の順を保証する。
     let _ = app.emit(
         "ai-batch-changed",
         json!({
@@ -418,10 +384,11 @@ pub(crate) async fn ai_batch_run(
             "kind": { "kind": "inspect" },
         }),
     );
-    let _broadcast_guard = BatchBroadcastGuard {
+    let broadcast_guard = BatchBroadcastGuard {
         app: app.clone(),
         session_id: prepared.session_id,
         batch_id: plan_batch_id,
+        lease: Some(batch_lease),
     };
 
     let settings_path = ai_settings_file(&app)?;
@@ -470,14 +437,11 @@ pub(crate) async fn ai_batch_run(
     .map_err(|e| format!("一括点検を実行できません：{e}"))??;
 
     // 完了時の指摘解決は最新のワークスペース状態（セッション一致時）で行う。
-    let latest_project = {
-        let guard = locked(&state.workspace)?;
-        if state.workspace_session.load(Ordering::Acquire) == started_session {
-            guard.as_ref().map(|ws| ws.project().clone())
-        } else {
-            None
-        }
-    };
+    let latest_project = state.core.read_session_opt(|slot| {
+        Ok(slot
+            .filter(|(_, meta)| meta.session_id == started_session)
+            .map(|(ws, _)| ws.project().clone()))
+    })?;
     let resolved_findings = if let Some(proj) = latest_project {
         let cp_for_resolve = outcome.checkpoint.clone();
         thread::scope(|scope| {
@@ -552,9 +516,8 @@ pub(crate) async fn ai_batch_run(
         }
     }
 
-    // Drop 順を明示：`_batch_guard` を先に解放してから `_broadcast_guard` が `active: false` を通知する。
-    drop(_batch_guard);
-    drop(_broadcast_guard);
+    // レスポンス返却前にガードを明示 Drop し、リース解放→`active: false` 通知を完了する。
+    drop(broadcast_guard);
 
     json_response(&json!({
         "checkpoint": to_json(&outcome.checkpoint, "バッチ結果")?,
@@ -570,14 +533,14 @@ pub(crate) fn ai_batch_load(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (ws.project().clone(), ws.root().to_owned())
-    };
-    let active_run = locked(&state.batch)?
-        .as_ref()
+    let (project, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, _| {
+            Ok((ws.project().clone(), ws.root().to_owned()))
+        })?;
+    let active_run = state
+        .core
+        .active_batch()?
         .filter(|b| b.root == root)
         .map(|b| {
             json!({
@@ -638,14 +601,13 @@ pub(crate) fn ai_batch_clear(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let (session_id, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let root = open_workspace(&mut guard)?.root().to_owned();
-        (state.workspace_session.load(Ordering::Acquire), root)
-    };
-    refuse_during_batch(&state, &root)?;
-    clear_batch_plans_for_root(&state, &root);
+    let (session_id, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, meta| {
+            Ok((meta.session_id, ws.root().to_owned()))
+        })?;
+    state.core.refuse_during_batch(&root)?;
+    state.core.clear_batch_plans_for_root(&root);
     ai::clear_batch_checkpoint(&root)?;
     let _ = app.emit(
         "ai-batch-changed",

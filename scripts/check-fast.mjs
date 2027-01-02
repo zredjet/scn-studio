@@ -79,6 +79,7 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
   const frontendPkgs = new Set();
   let needGrammar = false;
   let runBiome = false;
+  let checkIpcTypes = false;
   let fullFallback = false;
   const reasons = [];
 
@@ -86,7 +87,13 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
     fullFallback = true;
     reasons.push("明示スコープ --scope all");
   } else if (opts.scope === "rust") {
-    for (const c of ["scn-core", "scn-cli", "scn-lsp", "scn-app"])
+    for (const c of [
+      "scn-core",
+      "scn-app-core",
+      "scn-cli",
+      "scn-lsp",
+      "scn-app",
+    ])
       rustCrates.add(c);
     reasons.push("明示スコープ --scope rust");
   } else if (opts.scope === "fe") {
@@ -114,6 +121,7 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       for (const p of matched.frontend_pkgs || []) frontendPkgs.add(p);
       if (matched.need_grammar) needGrammar = true;
       if (matched.run_biome) runBiome = true;
+      if (matched.check_ipc_types) checkIpcTypes = true;
     }
   }
 
@@ -151,6 +159,21 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
         ],
       },
       {
+        label: "Rust 静的検査（ts-export フィーチャ）",
+        cmd: "cargo",
+        args: [
+          "clippy",
+          "-p",
+          "scn-app-core",
+          "--features",
+          "ts-export",
+          "--all-targets",
+          "--",
+          "-D",
+          "warnings",
+        ],
+      },
+      {
         label: "Rust テスト（全ワークスペース）",
         cmd: "cargo",
         args: [
@@ -166,6 +189,11 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
         label: "pnpm 依存整合確認（lockfile 不変）",
         cmd: "pnpm",
         args: ["install", "--frozen-lockfile"],
+      },
+      {
+        label: "IPC 生成型＆契約フィクスチャ整合",
+        cmd: process.execPath,
+        args: ["scripts/gen-ipc-types.mjs", "--check"],
       },
       { label: "フロント Biome 検査", cmd: "pnpm", args: ["run", "lint"] },
       { label: "フロント型検査", cmd: "pnpm", args: ["run", "typecheck"] },
@@ -204,6 +232,32 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       label: `Rust テスト（${sortedRust.join(", ")}）`,
       cmd: "cargo",
       args: ["test", ...pkgArgs, ...targetFlags, "--no-fail-fast"],
+    });
+    if (sortedRust.includes("scn-app-core")) {
+      steps.push({
+        label: "Rust 静的検査（ts-export フィーチャ）",
+        cmd: "cargo",
+        args: [
+          "clippy",
+          "-p",
+          "scn-app-core",
+          "--features",
+          "ts-export",
+          "--all-targets",
+          "--",
+          "-D",
+          "warnings",
+        ],
+      });
+      checkIpcTypes = true;
+    }
+  }
+
+  if (checkIpcTypes) {
+    steps.push({
+      label: "IPC 生成型＆契約フィクスチャ整合",
+      cmd: process.execPath,
+      args: ["scripts/gen-ipc-types.mjs", "--check"],
     });
   }
 

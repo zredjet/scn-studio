@@ -2,19 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use scn_app_core::dto::WorkspaceChangedEventDto;
 use scn_core::assist::completion_data;
 use scn_core::complete::{self, CompleteOptions, utf8_to_utf16};
 use scn_core::flowedit::{FlowEdge, StubMeta, StubPlace};
 use scn_core::graph::{Level, build_graph};
 use scn_core::index::build_index;
 use scn_core::layout::{Point, read_layout as read_layout_file};
-use scn_core::line_id::LineIdGenerator;
 use scn_core::merge::{Choice, merge_text};
 use scn_core::navigate;
 use scn_core::overview::build_overview;
@@ -24,18 +25,18 @@ use scn_core::rename::{self, RenameTarget};
 use scn_core::route;
 use scn_core::scaffold::create_project as scaffold_project;
 use scn_core::workspace::{
-    Change, FileChange, PriorFieldProvenance, PriorLineProvenance, SaveOutcome, Workspace,
+    FileChange, PriorFieldProvenance, PriorLineProvenance, SaveOutcome, Workspace,
 };
 use scn_core::{analyze, analyze_with_chapters};
 use serde_json::json;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::settings::after_settings_write;
+use crate::settings::{capture_settings_write, finish_settings_write};
+use crate::state::{EditOutcome, EditRequest, EditScope};
 use crate::{
-    AI_WINDOW, ANALYZE_STACK_SIZE, Analyzed, AppState, analyze_summary, brackets,
-    cancel_runs_for_window, json_response, locked, measuring, open_workspace, refuse_during_auto,
-    remember_recent, title_of, to_json, with_ir,
+    AI_WINDOW, ANALYZE_STACK_SIZE, Analyzed, AppState, analyze_summary, brackets, json_response,
+    measuring, remember_recent, title_of, title_of_project, to_json, with_ir,
 };
 
 /// ファイルの監視の通知を、まとめて取り込むまで待つ時間。
@@ -64,23 +65,14 @@ pub(crate) fn open_project(
     let brackets_json = brackets(workspace.project());
     let editor_settings = workspace.project().settings.editor;
     let assist_data = completion_data(workspace.project());
-    let watcher = watch(&app, &root)?;
-    // workspace と session_id を同一ロック内で原子的に差し替え、旧作品セッションの実行を全ウィンドウキャンセルする（D104）。
-    let session_id = {
-        let mut ws_guard = locked(&state.workspace)?;
-        let next_session = state.workspace_session.fetch_add(1, Ordering::AcqRel) + 1;
-        *ws_guard = Some(workspace);
-        next_session
-    };
-    *locked(&state.watcher)? = Some(watcher);
-    *locked(&state.ai_context)? = None;
-    *locked(&state.preview_request)? = None;
-    cancel_runs_for_window(&state, "main");
-    cancel_runs_for_window(&state, AI_WINDOW);
-    crate::state::clear_all_prepared(&state);
-    crate::state::clear_production_undo_tokens(&state);
+    // 新監視を先に構築してから `watcher` ロック下で旧監視停止・作品切替・セッション公開・新監視登録を原子的に行う（T8-05 / D107）。
+    let session_cell = Arc::new(AtomicU64::new(0));
+    let watcher = watch(&app, &root, Arc::clone(&session_cell))?;
+    let switched = state.swap_workspace_and_watcher(workspace, watcher, &session_cell)?;
+    let session_id = switched.session_id;
     let opened = json!({
         "session_id": session_id,
+        "disk_revision": switched.disk_revision,
         "root": root.display().to_string(),
         "title": title,
         "files": files_json,
@@ -136,17 +128,28 @@ pub(crate) fn parse_buffer(
     file: String,
     text: String,
     scene: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    // 本文として読むのは `story/` の下（下のフォルダも）の *.scn だけ（仕様書17節）。知らないファイルは受け付けない。
-    if !workspace.set_buffer(&file, &text) {
-        return Err(format!("作品フォルダに無いファイルです：{file}"));
-    }
     let started = std::time::Instant::now();
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::BufferOnly),
+        |workspace, _| {
+            let changed = workspace.text(&file) != Some(text.as_str());
+            // 本文として読むのは `story/` の下（下のフォルダも）の *.scn だけ（仕様書17節）。知らないファイルは受け付けない。
+            if !workspace.set_buffer(&file, &text) {
+                return Err(format!("作品フォルダに無いファイルです：{file}"));
+            }
+            let project = workspace.project().clone();
+            if changed {
+                Ok(EditOutcome::buffer(project, vec![file.clone()]))
+            } else {
+                Ok(EditOutcome::unchanged(project))
+            }
+        },
+    )?;
     let Analyzed { summary, scene, .. } =
-        analyze_summary(workspace.project(), false, scene.as_deref())?;
+        analyze_summary(&receipt.payload, false, scene.as_deref())?;
     let response = json_response(&json!({ "summary": summary, "scene": scene }));
     if measuring() {
         eprintln!(
@@ -166,26 +169,58 @@ pub(crate) fn save_file(
     file: String,
     text: String,
     disk: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    if !workspace.set_buffer(&file, &text) {
-        return Err(format!("作品フォルダに無いファイルです：{file}"));
-    }
-    let outcome = {
-        let mut generator = locked(&state.generator)?;
-        let generator = generator.get_or_insert_with(LineIdGenerator::new);
-        workspace
-            .save(&file, disk.as_deref(), generator)
-            .map_err(|e| e.to_string())?
-    };
-    match outcome {
-        SaveOutcome::Saved(saved) => {
+    // 永続化が成功した瞬間に `disk_revision` を確定し、後続の `analyze_summary` 失敗と分離する（T8-05 / D107）。
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            expected_session_id,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, generator| {
+            let prior_buffer = workspace.text(&file).map(str::to_owned);
+            let changed = prior_buffer.as_deref() != Some(text.as_str());
+            if !workspace.set_buffer(&file, &text) {
+                return Err(format!("作品フォルダに無いファイルです：{file}"));
+            }
+            let outcome = match workspace.save(&file, disk.as_deref(), generator) {
+                Ok(out) => out,
+                Err(e) => {
+                    if let Some(prev) = prior_buffer {
+                        let _ = workspace.set_buffer(&file, &prev);
+                    }
+                    return Err(e.to_string());
+                }
+            };
+            match outcome {
+                SaveOutcome::Saved(saved) => {
+                    let buffer_changed = changed || saved.text != text;
+                    let payload = (SaveOutcome::Saved(saved), Some(workspace.project().clone()));
+                    if buffer_changed {
+                        Ok(EditOutcome::both(payload, vec![file.clone()]))
+                    } else {
+                        Ok(EditOutcome::disk(payload, vec![file.clone()]))
+                    }
+                }
+                SaveOutcome::Conflict { deleted } => {
+                    let payload = (SaveOutcome::Conflict { deleted }, None);
+                    if changed {
+                        Ok(EditOutcome::buffer(payload, vec![file.clone()]))
+                    } else {
+                        Ok(EditOutcome::unchanged(payload))
+                    }
+                }
+            }
+        },
+    )?;
+    match receipt.payload {
+        (SaveOutcome::Saved(saved), Some(project)) => {
             let Analyzed {
                 summary, checks, ..
-            } = analyze_summary(workspace.project(), true, None)?;
+            } = analyze_summary(&project, true, None)?;
             json_response(&json!({
                 "kind": "saved",
                 "text": saved.text,
@@ -196,23 +231,36 @@ pub(crate) fn save_file(
                 "checks": checks,
             }))
         }
-        SaveOutcome::Conflict { deleted } => {
+        (SaveOutcome::Conflict { deleted }, _) => {
             json_response(&json!({ "kind": "conflict", "deleted": deleted }))
         }
+        _ => Err("保存の結果を確定できませんでした".to_owned()),
     }
 }
 
 /// 外部の変更と衝突したファイルを「読み込み直す」。外部で消されていれば `text` は null。
 #[tauri::command]
-pub(crate) fn reload_file(file: String, state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let text = workspace
-        .reload_from_disk(&file)
-        .map_err(|e| e.to_string())?;
+pub(crate) fn reload_file(
+    file: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::System),
+        |workspace, _| {
+            let text = workspace
+                .reload_from_disk(&file)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::both(
+                (text, workspace.project().clone()),
+                vec![file.clone()],
+            ))
+        },
+    )?;
+    let (text, project) = receipt.payload;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&project, true, None)?;
     json_response(&json!({ "text": text, "summary": summary, "checks": checks }))
 }
 
@@ -223,21 +271,34 @@ pub(crate) fn keep_mine(
     file: String,
     text: String,
     base: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    // アプリが覚えていた元（通知の途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
-    if let Some(base) = &base {
-        workspace.remember_base(&file, base);
-    }
-    let disk = workspace
-        .keep_mine(&file, &text)
-        .map_err(|e| e.to_string())?;
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            expected_session_id,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, _| {
+            // アプリが覚えていた元（通知の途中の競合）は、人が直し始めた元でもある（出自の記録。T3-4）。
+            if let Some(base) = &base {
+                workspace.remember_base(&file, base);
+            }
+            let disk = workspace
+                .keep_mine(&file, &text)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::buffer(
+                (disk, workspace.project().clone()),
+                vec![file.clone()],
+            ))
+        },
+    )?;
+    let (disk, project) = receipt.payload;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&project, true, None)?;
     json_response(&json!({ "disk": disk, "summary": summary, "checks": checks }))
 }
 
@@ -247,13 +308,16 @@ pub(crate) fn keep_mine(
 pub(crate) fn merge_view(
     file: String,
     base: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let merge = workspace
-        .merge_view(&file, base.as_deref())
-        .map_err(|e| e.to_string())?;
+    let merge = state
+        .core
+        .read_session(expected_session_id, |workspace, _| {
+            workspace
+                .merge_view(&file, base.as_deref())
+                .map_err(|e| e.to_string())
+        })?;
     json_response(&to_json(&merge, "マージの結果")?)
 }
 
@@ -265,17 +329,30 @@ pub(crate) fn apply_merge(
     base: Option<String>,
     choices: Vec<Choice>,
     token: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    let applied = workspace
-        .apply_merge(&file, base.as_deref(), &choices, &token)
-        .map_err(|e| e.to_string())?;
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            expected_session_id,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, _| {
+            let applied = workspace
+                .apply_merge(&file, base.as_deref(), &choices, &token)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::buffer(
+                (applied, workspace.project().clone()),
+                vec![file.clone()],
+            ))
+        },
+    )?;
+    let (applied, project) = receipt.payload;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&project, true, None)?;
     json_response(&json!({
         "text": applied.text,
         "disk": applied.disk,
@@ -294,9 +371,10 @@ pub(crate) fn merge_source(base: String, mine: String, theirs: String) -> Result
 /// シーンの情報（文脈パネル。カーソルが別のシーンへ移ったとき）。
 #[tauri::command]
 pub(crate) fn scene_info(scene: String, state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let Analyzed { scene, .. } = analyze_summary(workspace.project(), false, Some(&scene))?;
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
+    let Analyzed { scene, .. } = analyze_summary(&project, false, Some(&scene))?;
     json_response(&json!({ "scene": scene }))
 }
 
@@ -310,15 +388,16 @@ pub(crate) fn scene_graph(level: String, state: State<'_, AppState>) -> Result<R
         "route" => Level::Route,
         _ => return Err(format!("知らない粒度です：{level}")),
     };
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let graph = thread::scope(|scope| {
         thread::Builder::new()
             .name("graph".into())
             .stack_size(ANALYZE_STACK_SIZE)
             .spawn_scoped(scope, || {
-                let ir = analyze(project);
-                let index = build_index(project, &ir);
+                let ir = analyze(&project);
+                let index = build_index(&project, &ir);
                 to_json(&build_graph(&ir, &index, level), "構造グラフ")
             })
             .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
@@ -332,11 +411,9 @@ pub(crate) fn scene_graph(level: String, state: State<'_, AppState>) -> Result<R
 /// ロックを解放してから `spawn_blocking` ＋ 64 MiB スタックスレッドで計算し、非同期ワーカーを塞がない。
 #[tauri::command]
 pub(crate) async fn project_overview(state: State<'_, AppState>) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let ws = open_workspace(&mut guard)?;
-        (ws.project().clone(), ws.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
     let overview = tauri::async_runtime::spawn_blocking(move || {
         thread::Builder::new()
             .name("overview".into())
@@ -361,11 +438,9 @@ pub(crate) async fn project_overview(state: State<'_, AppState>) -> Result<Respo
 /// ロックを解放してから `spawn_blocking` ＋ 64 MiB スタックスレッドで計算し、非同期ワーカーを塞がない。
 #[tauri::command]
 pub(crate) async fn relation_graph(state: State<'_, AppState>) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        let ws = open_workspace(&mut guard)?;
-        (ws.project().clone(), ws.root().to_owned())
-    };
+    let (project, root) = state.core.read_session(None, |ws, _| {
+        Ok((ws.project().clone(), ws.root().to_owned()))
+    })?;
     let graph = tauri::async_runtime::spawn_blocking(move || {
         thread::Builder::new()
             .name("relations".into())
@@ -390,8 +465,9 @@ pub(crate) async fn relation_graph(state: State<'_, AppState>) -> Result<Respons
 /// フロー図の配置（`layout.json`）を読む。壊れていても止めず、読み取れた部分と、読み飛ばしたことを返す。
 #[tauri::command]
 pub(crate) fn read_layout(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let root = open_workspace(&mut guard)?.root().to_owned();
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
     json_response(&to_json(&read_layout_file(&root), "配置")?)
 }
 
@@ -406,44 +482,57 @@ pub(crate) fn write_layout(
     expected_root: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    if let Some(root) = expected_root
-        && workspace.root() != Path::new(&root)
-    {
-        return Ok(());
-    }
-    let positions = positions
+    let positions: BTreeMap<String, Point> = positions
         .into_iter()
         .map(|(id, (x, y))| (id, Point { x, y }))
         .collect();
-    workspace
-        .update_layout(&level, &positions, replace)
-        .map_err(|e| e.to_string())
+    state.core.edit_session(
+        EditRequest::optional(None, EditScope::System),
+        |workspace, _| {
+            if let Some(root) = &expected_root
+                && workspace.root() != Path::new(root)
+            {
+                return Ok(EditOutcome::unchanged(()));
+            }
+            workspace
+                .update_layout(&level, &positions, replace)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::disk((), vec!["layout.json".to_owned()]))
+        },
+    )?;
+    Ok(())
 }
 
 /// `story/` に章（空の `.scn`）を足す。
 #[tauri::command]
 pub(crate) fn add_chapter(name: String, state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let file = workspace.add_chapter(&name).map_err(|e| e.to_string())?;
+    let receipt = state.core.edit_session(
+        EditRequest::optional(None, EditScope::System),
+        |workspace, _| {
+            let file = workspace.add_chapter(&name).map_err(|e| e.to_string())?;
+            Ok(EditOutcome::disk(
+                (file.clone(), workspace.project().clone()),
+                vec![file],
+            ))
+        },
+    )?;
+    let (file, project) = receipt.payload;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&project, true, None)?;
     json_response(&json!({ "file": file, "summary": summary, "checks": checks }))
 }
 
 // ---- フロー図からの編集（T2-9、D060） ----
 
 /// 書き足した章と、表示に必要なデータと、検証の段階1の診断。
-fn story_written(
-    workspace: &Workspace,
+fn story_written_from(
+    project: &scn_core::Project,
     written: &scn_core::workspace::StoryWritten,
 ) -> Result<Response, String> {
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(project, true, None)?;
     json_response(&json!({
         "file": written.file,
         "text": written.text,
@@ -466,30 +555,42 @@ pub(crate) fn add_stub(
     ai_draft: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    let before = workspace.text(&file).map(str::to_owned);
-    let meta = StubMeta {
-        summary: summary.as_deref(),
-        route: route.as_deref(),
-        ai_draft: ai_draft.unwrap_or(false),
-    };
-    let written = workspace
-        .add_stub_with(&file, &id, &title, &meta, &place.unwrap_or_default())
-        .map_err(|e| e.to_string())?;
-    story_changed(workspace, &written, before)
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            None,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, _| {
+            let before = workspace.text(&file).map(str::to_owned);
+            let meta = StubMeta {
+                summary: summary.as_deref(),
+                route: route.as_deref(),
+                ai_draft: ai_draft.unwrap_or(false),
+            };
+            let written = workspace
+                .add_stub_with(&file, &id, &title, &meta, &place.unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::both(
+                (written, before, workspace.project().clone()),
+                vec![file.clone()],
+            ))
+        },
+    )?;
+    let (written, before, project) = receipt.payload;
+    story_changed_from(&project, &written, before)
 }
 
 /// 書き足した章と、取り消しに使う前と後（プロット表示。T4-35）。
-fn story_changed(
-    workspace: &Workspace,
+fn story_changed_from(
+    project: &scn_core::Project,
     written: &scn_core::workspace::StoryWritten,
     before: Option<String>,
 ) -> Result<Response, String> {
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(project, true, None)?;
     let changes = [FileChange {
         path: written.file.clone(),
         before,
@@ -505,8 +606,8 @@ fn story_changed(
 }
 
 /// プロット表示で動かした・消した・戻した章と、表示に必要なデータ（T4-35）。
-fn plot_edited(
-    workspace: &Workspace,
+fn plot_edited_from(
+    project: &scn_core::Project,
     written: &[scn_core::workspace::StoryWritten],
     changes: &[FileChange],
     layout_removed: Option<scn_core::layout::Point>,
@@ -514,7 +615,7 @@ fn plot_edited(
 ) -> Result<Response, String> {
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(project, true, None)?;
     json_response(&json!({
         "written": written,
         "summary": summary,
@@ -535,38 +636,61 @@ pub(crate) fn move_scene_preview(
     route: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let route = set_route.then_some(route.as_deref());
-    let preview = workspace
-        .move_scene_preview(&scene, &file, &place, route)
-        .map_err(|e| e.to_string())?;
+    let preview = state.core.read_session(None, |workspace, _| {
+        let route = set_route.then_some(route.as_deref());
+        workspace
+            .move_scene_preview(&scene, &file, &place, route)
+            .map_err(|e| e.to_string())
+    })?;
     json_response(&to_json(&preview, "動かす行")?)
 }
 
 /// シーンのブロックを動かす（プロット表示。章をまたいでもよい。T4-35）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_scene(
     scene: String,
     file: String,
     place: StubPlace,
     set_route: bool,
     route: Option<String>,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let route = set_route.then_some(route.as_deref());
-    let preview = workspace
-        .move_scene_preview(&scene, &file, &place, route)
-        .map_err(|e| e.to_string())?;
-    refuse_during_auto(&state, workspace.root(), Some(&preview.removed.file))?;
-    refuse_during_auto(&state, workspace.root(), Some(&preview.inserted.file))?;
-    let done = workspace
-        .move_scene(&scene, &file, &place, route)
-        .map_err(|e| e.to_string())?;
-    plot_edited(
-        workspace,
+    let route_opt = set_route.then_some(route.as_deref());
+    let core = &state.core;
+    let receipt = thread::scope(|scope| {
+        thread::Builder::new()
+            .name("move-scene".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                core.edit_session(
+                    EditRequest::optional(expected_session_id, EditScope::System),
+                    |workspace, _| {
+                        let preview = workspace
+                            .move_scene_preview(&scene, &file, &place, route_opt)
+                            .map_err(|e| e.to_string())?;
+                        core.refuse_during_auto(workspace.root(), Some(&preview.removed.file))?;
+                        core.refuse_during_auto(workspace.root(), Some(&preview.inserted.file))?;
+                        let done = workspace
+                            .move_scene(&scene, &file, &place, route_opt)
+                            .map_err(|e| e.to_string())?;
+                        let changed: Vec<String> =
+                            done.written.iter().map(|w| w.file.clone()).collect();
+                        Ok(EditOutcome::both(
+                            (done, workspace.project().clone()),
+                            changed,
+                        ))
+                    },
+                )
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "シーン移動が途中で止まりました".to_owned())?
+    })?;
+    let (done, project) = receipt.payload;
+    plot_edited_from(
+        &project,
         &done.written,
         &done.changes,
         done.layout_removed,
@@ -581,11 +705,11 @@ pub(crate) fn delete_stub_preview(
     keep_memo: bool,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let preview = workspace
-        .delete_stub_preview(&scene, keep_memo)
-        .map_err(|e| e.to_string())?;
+    let preview = state.core.read_session(None, |workspace, _| {
+        workspace
+            .delete_stub_preview(&scene, keep_memo)
+            .map_err(|e| e.to_string())
+    })?;
     json_response(&to_json(&preview, "消す行")?)
 }
 
@@ -594,19 +718,41 @@ pub(crate) fn delete_stub_preview(
 pub(crate) fn delete_stub(
     scene: String,
     keep_memo: bool,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let preview = workspace
-        .delete_stub_preview(&scene, keep_memo)
-        .map_err(|e| e.to_string())?;
-    refuse_during_auto(&state, workspace.root(), Some(&preview.removed.file))?;
-    let done = workspace
-        .delete_stub(&scene, keep_memo)
-        .map_err(|e| e.to_string())?;
-    plot_edited(
-        workspace,
+    let core = &state.core;
+    let receipt = thread::scope(|scope| {
+        thread::Builder::new()
+            .name("delete-stub".into())
+            .stack_size(ANALYZE_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                core.edit_session(
+                    EditRequest::optional(expected_session_id, EditScope::System),
+                    |workspace, _| {
+                        let preview = workspace
+                            .delete_stub_preview(&scene, keep_memo)
+                            .map_err(|e| e.to_string())?;
+                        core.refuse_during_auto(workspace.root(), Some(&preview.removed.file))?;
+                        let done = workspace
+                            .delete_stub(&scene, keep_memo)
+                            .map_err(|e| e.to_string())?;
+                        let changed: Vec<String> =
+                            done.written.iter().map(|w| w.file.clone()).collect();
+                        Ok(EditOutcome::both(
+                            (done, workspace.project().clone()),
+                            changed,
+                        ))
+                    },
+                )
+            })
+            .map_err(|e| format!("解析のスレッドを作れません：{e}"))?
+            .join()
+            .map_err(|_| "スタブ削除が途中で止まりました".to_owned())?
+    })?;
+    let (done, project) = receipt.payload;
+    plot_edited_from(
+        &project,
         &done.written,
         &done.changes,
         done.layout_removed,
@@ -624,20 +770,35 @@ pub(crate) fn restore_files(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    crate::verify_workspace_session(&state, expected_session_id)?;
-    let workspace = open_workspace(&mut guard)?;
-    for change in &changes {
-        if workspace.text(&change.path).is_some() {
-            refuse_during_auto(&state, workspace.root(), Some(&change.path))?;
-        }
-    }
     let prior_lines = prior_line_provenance.unwrap_or_default();
     let prior_fields = prior_field_provenance.unwrap_or_default();
-    let written = workspace
-        .restore_files_with_provenance(&changes, &prior_lines, &prior_fields)
-        .map_err(|e| e.to_string())?;
-    plot_edited(workspace, &written, &[], None, None)
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::System),
+        |workspace, _| {
+            for change in &changes {
+                if workspace.text(&change.path).is_some() {
+                    state
+                        .core
+                        .refuse_during_auto(workspace.root(), Some(&change.path))?;
+                }
+            }
+            let written = workspace
+                .restore_files_with_provenance(&changes, &prior_lines, &prior_fields)
+                .map_err(|e| e.to_string())?;
+            let paths: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
+            let touched_story = !written.is_empty();
+            let payload = (written, workspace.project().clone());
+            if touched_story {
+                Ok(EditOutcome::both(payload, paths))
+            } else if paths.is_empty() {
+                Ok(EditOutcome::unchanged(payload))
+            } else {
+                Ok(EditOutcome::disk(payload, paths))
+            }
+        },
+    )?;
+    let (written, project) = receipt.payload;
+    plot_edited_from(&project, &written, &[], None, None)
 }
 
 /// シーンのカードの題名と要約を直す（プロット表示。見出しの題名と summary の行だけ。T4-34）。
@@ -650,26 +811,35 @@ pub(crate) fn edit_scene_card(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    crate::verify_workspace_session(&state, expected_session_id)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    let before = workspace.text(&file).map(str::to_owned);
-    let written = workspace
-        .edit_scene_card(&file, &scene, title.as_deref(), summary.as_deref())
-        .map_err(|e| e.to_string())?;
-    story_changed(workspace, &written, before)
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            expected_session_id,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, _| {
+            let before = workspace.text(&file).map(str::to_owned);
+            let written = workspace
+                .edit_scene_card(&file, &scene, title.as_deref(), summary.as_deref())
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::both(
+                (written, before, workspace.project().clone()),
+                vec![file.clone()],
+            ))
+        },
+    )?;
+    let (written, before, project) = receipt.payload;
+    story_changed_from(&project, &written, before)
 }
 
 /// 章ごとの検索の範囲（本文と行ID。作品全体の検索の「本文だけ」と執筆表示。保存していない本文も。バイト位置。T4-22）。
 #[tauri::command]
 pub(crate) fn story_search_ranges(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    json_response(&to_json(
-        &scn_core::search::story_search_ranges(workspace.project()),
-        "検索の範囲",
-    )?)
+    let ranges = state.core.read_session(None, |workspace, _| {
+        Ok(scn_core::search::story_search_ranges(workspace.project()))
+    })?;
+    json_response(&to_json(&ranges, "検索の範囲")?)
 }
 
 /// スタブを足すときに書き込む行（書かない。足せなければ誤りの文。T4-20）。
@@ -685,16 +855,16 @@ pub(crate) fn stub_preview(
     ai_draft: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let meta = StubMeta {
-        summary: summary.as_deref(),
-        route: route.as_deref(),
-        ai_draft: ai_draft.unwrap_or(false),
-    };
-    let preview = workspace
-        .stub_preview_with(&file, &id, &title, &meta, &place.unwrap_or_default())
-        .map_err(|e| e.to_string())?;
+    let preview = state.core.read_session(None, |workspace, _| {
+        let meta = StubMeta {
+            summary: summary.as_deref(),
+            route: route.as_deref(),
+            ai_draft: ai_draft.unwrap_or(false),
+        };
+        workspace
+            .stub_preview_with(&file, &id, &title, &meta, &place.unwrap_or_default())
+            .map_err(|e| e.to_string())
+    })?;
     json_response(&to_json(&preview, "書き込む行")?)
 }
 
@@ -704,9 +874,9 @@ pub(crate) fn flow_edge_preview(
     edge: FlowEdge,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let preview = workspace.edge_preview(&edge).map_err(|e| e.to_string())?;
+    let preview = state.core.read_session(None, |workspace, _| {
+        workspace.edge_preview(&edge).map_err(|e| e.to_string())
+    })?;
     json_response(&to_json(&preview, "書き込む行")?)
 }
 
@@ -716,11 +886,19 @@ pub(crate) fn add_flow_edge(
     edge: FlowEdge,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), None)?;
-    let written = workspace.add_edge(&edge).map_err(|e| e.to_string())?;
-    story_written(workspace, &written)
+    let receipt = state.core.edit_session(
+        EditRequest::optional(None, EditScope::AllStory),
+        |workspace, _| {
+            let written = workspace.add_edge(&edge).map_err(|e| e.to_string())?;
+            let path = written.file.clone();
+            Ok(EditOutcome::both(
+                (written, workspace.project().clone()),
+                vec![path],
+            ))
+        },
+    )?;
+    let (written, project) = receipt.payload;
+    story_written_from(&project, &written)
 }
 
 // ---- 名前の変更と章（T2-8、D059） ----
@@ -732,12 +910,10 @@ pub(crate) fn symbol_at(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
-    json_response(&to_json(
-        &rename::symbol_at(project, &file, offset),
-        "名前",
-    )?)
+    let sym = state.core.read_session(None, |workspace, _| {
+        Ok(rename::symbol_at(workspace.project(), &file, offset))
+    })?;
+    json_response(&to_json(&sym, "名前")?)
 }
 
 /// エディタの現在行に対する補完候補（`scn-core::complete::complete_line` へ一本化。T5-02、X11）。
@@ -749,22 +925,23 @@ pub(crate) fn editor_complete(
     scenes: Vec<(String, String)>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
-    let scene_refs: Vec<(&str, &str)> = scenes
-        .iter()
-        .map(|(id, title)| (id.as_str(), title.as_str()))
-        .collect();
-    let items = complete::complete_line(
-        project,
-        &scene_refs,
-        &before,
-        &after,
-        0,
-        CompleteOptions {
-            allow_create_stub: true,
-        },
-    );
+    let items = state.core.read_session(None, |workspace, _| {
+        let project = workspace.project();
+        let scene_refs: Vec<(&str, &str)> = scenes
+            .iter()
+            .map(|(id, title)| (id.as_str(), title.as_str()))
+            .collect();
+        Ok(complete::complete_line(
+            project,
+            &scene_refs,
+            &before,
+            &after,
+            0,
+            CompleteOptions {
+                allow_create_stub: true,
+            },
+        ))
+    })?;
     let payload: Vec<_> = items
         .into_iter()
         .map(|item| {
@@ -793,10 +970,9 @@ pub(crate) fn editor_definition(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let mut project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let Some(slot) = project.files.iter_mut().find(|f| f.path == file) else {
         return json_response(&serde_json::Value::Null);
     };
@@ -820,10 +996,9 @@ pub(crate) fn editor_hover(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let mut project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let Some(slot) = project.files.iter_mut().find(|f| f.path == file) else {
         return json_response(&serde_json::Value::Null);
     };
@@ -851,9 +1026,9 @@ pub(crate) fn rename_preview(
     new: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    let plan = rename::plan_rename(workspace.project(), workspace.root(), &target, &new)?;
+    let plan = state.core.read_session(None, |workspace, _| {
+        rename::plan_rename(workspace.project(), workspace.root(), &target, &new)
+    })?;
     let story: Vec<&str> = plan.story.iter().map(|c| c.file.as_str()).collect();
     // 変わる場所（ファイルごとの行と数。T4-20）。
     let places: Vec<_> = plan
@@ -877,13 +1052,19 @@ pub(crate) fn rename_preview(
 pub(crate) fn apply_rename(
     target: RenameTarget,
     new: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), None)?;
-    let renamed = workspace.rename(&target, &new).map_err(|e| e.to_string())?;
-    after_settings_write(workspace, to_json(&renamed, "名前の変更")?)
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::AllStory),
+        |workspace, _| {
+            let renamed = workspace.rename(&target, &new).map_err(|e| e.to_string())?;
+            let changed: Vec<String> = renamed.story.iter().map(|s| s.file.clone()).collect();
+            let payload = capture_settings_write(workspace, to_json(&renamed, "名前の変更")?);
+            Ok(EditOutcome::both(payload, changed))
+        },
+    )?;
+    finish_settings_write(receipt.payload)
 }
 
 /// 章のファイル名を変える。
@@ -891,40 +1072,64 @@ pub(crate) fn apply_rename(
 pub(crate) fn rename_chapter(
     file: String,
     name: String,
+    expected_session_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), None)?;
-    let to = workspace
-        .rename_chapter(&file, &name)
-        .map_err(|e| e.to_string())?;
+    let receipt = state.core.edit_session(
+        EditRequest::optional(expected_session_id, EditScope::AllStory),
+        |workspace, _| {
+            let to = workspace
+                .rename_chapter(&file, &name)
+                .map_err(|e| e.to_string())?;
+            Ok(EditOutcome::both(
+                (to.clone(), workspace.project().clone()),
+                vec![file.clone(), to],
+            ))
+        },
+    )?;
+    let (to, project) = receipt.payload;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&project, true, None)?;
     json_response(&json!({ "file": to, "summary": summary, "checks": checks }))
 }
 
 /// 章を消す。
 #[tauri::command]
-pub(crate) fn delete_chapter(file: String, state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let workspace = open_workspace(&mut guard)?;
-    refuse_during_auto(&state, workspace.root(), Some(&file))?;
-    workspace.delete_chapter(&file).map_err(|e| e.to_string())?;
+pub(crate) fn delete_chapter(
+    file: String,
+    expected_session_id: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let receipt = state.core.edit_session(
+        EditRequest::optional(
+            expected_session_id,
+            EditScope::Story {
+                file: Some(file.clone()),
+            },
+        ),
+        |workspace, _| {
+            workspace.delete_chapter(&file).map_err(|e| e.to_string())?;
+            Ok(EditOutcome::both(
+                workspace.project().clone(),
+                vec![file.clone()],
+            ))
+        },
+    )?;
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
+    } = analyze_summary(&receipt.payload, true, None)?;
     json_response(&json!({ "summary": summary, "checks": checks }))
 }
 
 /// 共通とルートごとの文字数と、読み終えるまでの目安（ステータスバー）。
 #[tauri::command]
 pub(crate) fn route_stats(state: State<'_, AppState>) -> Result<Response, String> {
-    let mut guard = locked(&state.workspace)?;
-    let project = open_workspace(&mut guard)?.project();
-    let stats = with_ir(project, |ir| {
-        to_json(&route::route_stats(project, ir), "ルートの文字数")
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
+    let stats = with_ir(&project, |ir| {
+        to_json(&route::route_stats(&project, ir), "ルートの文字数")
     })?;
     json_response(&stats)
 }
@@ -936,10 +1141,9 @@ pub(crate) fn file_history(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.root().to_owned()
-    };
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
     let history = scn_core::history::list_file_history(&root, &path, limit.unwrap_or(40))?;
     json_response(&to_json(&history, "ファイル履歴")?)
 }
@@ -952,10 +1156,9 @@ pub(crate) fn history_story_diff(
     current_text: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.root().to_owned()
-    };
+    let root = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.root().to_owned()))?;
     let source = scn_core::history::HistorySourceRef::Git { hash: rev };
     let old_text = scn_core::history::read_history_source(&root, &path, &source)?;
     let hunks = scn_core::history::diff_line_hunks(&old_text, &current_text, 2);
@@ -965,9 +1168,13 @@ pub(crate) fn history_story_diff(
     }))
 }
 
-/// ファイルの監視を始める。通知は少し待ってまとめ、コアの `Workspace` で取り込み、
-/// 変わったものがあれば `workspace-changed` をフロントへ送る。
-fn watch(app: &AppHandle, root: &Path) -> Result<RecommendedWatcher, String> {
+/// ファイルの監視を始める。通知は少し待ってまとめ、監視対象 `session_cell` のセッション ID 付きでコアへ取り込み、
+/// 変わったものがあれば `workspace-changed` をフロントへ送る（古いセッション・未公開 `0` の通知は副作用ゼロで破棄する）。
+fn watch(
+    app: &AppHandle,
+    root: &Path,
+    session_cell: Arc<AtomicU64>,
+) -> Result<RecommendedWatcher, String> {
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = tx.send(event);
@@ -996,8 +1203,15 @@ fn watch(app: &AppHandle, root: &Path) -> Result<RecommendedWatcher, String> {
                         Err(RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                if let Err(e) = take_changes(&app, &paths) {
-                    let _ = app.emit("workspace-error", e);
+                let watched_session_id = session_cell.load(Ordering::Acquire);
+                if watched_session_id == 0 {
+                    continue;
+                }
+                if let Err(e) = take_changes(&app, watched_session_id, &paths) {
+                    let state = app.state::<AppState>();
+                    if state.core.current_session_id() == watched_session_id {
+                        let _ = app.emit("workspace-error", e);
+                    }
                 }
             }
         })
@@ -1005,32 +1219,38 @@ fn watch(app: &AppHandle, root: &Path) -> Result<RecommendedWatcher, String> {
     Ok(watcher)
 }
 
-/// 外部の変更を取り込み、変わったものがあればフロントへ通知する。
-fn take_changes(app: &AppHandle, paths: &BTreeSet<PathBuf>) -> Result<(), String> {
+/// 外部の変更を取り込み、変わったものがあればフロントへ通知する（セッション ID・単調 `disk_revision` 付き）。
+fn take_changes(
+    app: &AppHandle,
+    watched_session_id: u64,
+    paths: &BTreeSet<PathBuf>,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let mut guard = locked(&state.workspace)?;
-    let Some(workspace) = guard.as_mut() else {
+    let path_list: Vec<PathBuf> = paths.iter().cloned().collect();
+    let Some(batch) = state
+        .core
+        .apply_external_changes(watched_session_id, &path_list)?
+    else {
         return Ok(());
     };
-    let changes: Vec<Change> = paths
-        .iter()
-        .flat_map(|path| workspace.external_changes(path))
-        .collect();
-    if changes.is_empty() {
-        return Ok(());
-    }
     let Analyzed {
         summary, checks, ..
-    } = analyze_summary(workspace.project(), true, None)?;
-    let payload = json!({
-        "changes": changes,
-        "brackets": brackets(workspace.project()),
-        "title": title_of(workspace),
-        "editor": workspace.project().settings.editor,
-        "assist": completion_data(workspace.project()),
-        "summary": summary,
-        "checks": checks,
-    });
+    } = analyze_summary(&batch.project, true, None)?;
+    // 解析中に別作品へ切り替わっていれば古いセッションのイベント送出を止める。
+    if state.core.current_session_id() != batch.session_id {
+        return Ok(());
+    }
+    let payload = WorkspaceChangedEventDto {
+        session_id: batch.session_id,
+        disk_revision: batch.disk_revision,
+        changes: to_json(&batch.changes, "外部変更")?,
+        brackets: brackets(&batch.project),
+        title: title_of_project(&batch.project, &batch.root),
+        editor: to_json(&batch.project.settings.editor, "エディタ設定")?,
+        assist: to_json(&completion_data(&batch.project), "補完データ")?,
+        summary,
+        checks: checks.unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+    };
     app.emit("workspace-changed", payload)
         .map_err(|e| format!("画面に通知できません：{e}"))
 }

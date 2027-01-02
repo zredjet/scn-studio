@@ -62,7 +62,13 @@
         "crates/scn-core/tests/snapshots/preview__*.snap",
         "crates/scn-core/tests/snapshots/route__*.snap"
       ],
-      "rust_crates": ["scn-core", "scn-cli", "scn-lsp", "scn-app"],
+      "rust_crates": [
+        "scn-core",
+        "scn-app-core",
+        "scn-cli",
+        "scn-lsp",
+        "scn-app"
+      ],
       "frontend_pkgs": ["app"],
       "need_grammar": false,
       "run_biome": false
@@ -71,7 +77,7 @@
       "id": "core-fixtures",
       "reason": "scn-core の fixture は scn-core・scn-cli・scn-app（overflow テスト）のすべてが直接参照する",
       "match": ["crates/scn-core/tests/fixtures/**"],
-      "rust_crates": ["scn-core", "scn-cli", "scn-app"],
+      "rust_crates": ["scn-core", "scn-app-core", "scn-cli", "scn-app"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false
@@ -80,8 +86,23 @@
       "id": "core-rust",
       "reason": "scn-core 変更時はワークスペース全 Rust クレートを検証する",
       "match": ["crates/scn-core/**"],
-      "rust_crates": ["scn-core", "scn-cli", "scn-lsp", "scn-app"],
+      "rust_crates": [
+        "scn-core",
+        "scn-app-core",
+        "scn-cli",
+        "scn-lsp",
+        "scn-app"
+      ],
       "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "app-core-rust",
+      "reason": "scn-app-core の変更は scn-app と生成 IPC 型（app）へ連動する",
+      "match": ["crates/scn-app-core/**"],
+      "rust_crates": ["scn-app-core", "scn-app"],
+      "frontend_pkgs": ["app"],
       "need_grammar": false,
       "run_biome": false
     },
@@ -143,6 +164,20 @@
       "frontend_pkgs": ["vscode-scn"],
       "need_grammar": false,
       "run_biome": true
+    },
+    {
+      "id": "ipc-generated",
+      "reason": "生成 IPC 型や契約フィクスチャの編集時は gen-ipc-types --check で Rust 側との乖離を即検知する",
+      "match": [
+        "app/src/core/generated/**",
+        "app/test/fixtures/ipc-contract.json",
+        "app/test/fixtures/ipc-contract.ts"
+      ],
+      "rust_crates": [],
+      "frontend_pkgs": ["app"],
+      "need_grammar": false,
+      "run_biome": true,
+      "check_ipc_types": true
     },
     {
       "id": "app-frontend",

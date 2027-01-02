@@ -1,19 +1,15 @@
 //! AI 実行履歴（`.cache/ai-history.json`）の参照・削除・消去・記録の Tauri コマンド（T6-08、D104）。
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::thread;
 
-use scn_core::ai::{self, AiHistoryRecord, HistoryPayload};
+use scn_app_core::dto::{AiHistoryDetailDto, HistoryDeleteDto};
+use scn_core::ai::{self, AiHistoryList, AiHistoryRecord, HistoryPayload};
 use scn_core::analyze;
 use serde_json::json;
-use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::{
-    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
-    verify_workspace_session_required,
-};
+use crate::{ANALYZE_STACK_SIZE, AppState, to_json};
 
 /// 開始時の作品セッション ID が現在も一致しているときだけ `.cache/ai-history.json` へ追記し、
 /// 全ウィンドウへ `ai-history-changed` を通知する。失敗は非致命の文字列として返す（AI 実行自体は失敗させない）。
@@ -24,7 +20,7 @@ pub(crate) fn record_history_if_session_matches(
     root: &Path,
     record: AiHistoryRecord,
 ) -> Option<String> {
-    if state.workspace_session.load(Ordering::Acquire) != started_session {
+    if state.core.current_session_id() != started_session {
         return None;
     }
     match ai::append_history_record(root, record) {
@@ -44,14 +40,11 @@ pub(crate) fn record_history_if_session_matches(
 pub(crate) fn ai_history_list(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let root = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        open_workspace(&mut guard)?.root().to_owned()
-    };
-    let list = ai::read_history_list(&root);
-    json_response(&to_json(&list, "実行履歴")?)
+) -> Result<AiHistoryList, String> {
+    let root = state
+        .core
+        .read_session_required(expected_session_id, |ws, _| Ok(ws.root().to_owned()))?;
+    Ok(ai::read_history_list(&root))
 }
 
 /// 指定 ID の実行履歴 1 件（構造化ペイロード含む）をオンデマンドで読み込み、指摘・影響指摘なら現行本文へ位置再解決する。
@@ -60,13 +53,12 @@ pub(crate) fn ai_history_get(
     id: String,
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
-) -> Result<Response, String> {
-    let (project, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let ws = open_workspace(&mut guard)?;
-        (ws.project().clone(), ws.root().to_owned())
-    };
+) -> Result<AiHistoryDetailDto, String> {
+    let (project, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, _| {
+            Ok((ws.project().clone(), ws.root().to_owned()))
+        })?;
     let mut record = ai::read_history_entry(&root, &id)?;
     let mut live_translations: Option<Vec<ai::LiveTranslationCheck>> = None;
     let mut live_acting_notes: Option<Vec<ai::LiveActingNoteCheck>> = None;
@@ -155,12 +147,18 @@ pub(crate) fn ai_history_get(
         }
         _ => None,
     };
-    json_response(&json!({
-        "record": to_json(&record, "履歴詳細")?,
-        "resolved_findings": to_json(&resolved_findings, "解決済み指摘")?,
-        "live_translations": to_json(&live_translations, "翻訳ライブ照合")?,
-        "live_acting_notes": to_json(&live_acting_notes, "演技メモライブ照合")?,
-    }))
+    Ok(AiHistoryDetailDto {
+        record: to_json(&record, "履歴詳細")?,
+        resolved_findings: resolved_findings
+            .map(|f| to_json(&f, "解決済み指摘"))
+            .transpose()?,
+        live_translations: live_translations
+            .map(|t| to_json(&t, "翻訳ライブ照合"))
+            .transpose()?,
+        live_acting_notes: live_acting_notes
+            .map(|a| to_json(&a, "演技メモライブ照合"))
+            .transpose()?,
+    })
 }
 
 /// 指定 ID の実行履歴を 1 件削除し、全ウィンドウへ通知する。
@@ -170,18 +168,17 @@ pub(crate) fn ai_history_delete(
     expected_session_id: Option<u64>,
     state: State<'_, AppState>,
     app: AppHandle,
-) -> Result<Response, String> {
-    let (session_id, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let root = open_workspace(&mut guard)?.root().to_owned();
-        (state.workspace_session.load(Ordering::Acquire), root)
-    };
+) -> Result<HistoryDeleteDto, String> {
+    let (session_id, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, meta| {
+            Ok((meta.session_id, ws.root().to_owned()))
+        })?;
     let removed = ai::delete_history_entry(&root, &id)?;
     if removed {
         let _ = app.emit("ai-history-changed", json!({ "session_id": session_id }));
     }
-    json_response(&json!({ "removed": removed }))
+    Ok(HistoryDeleteDto { removed })
 }
 
 /// 実行履歴ファイル（破損ファイル含む）を安全に消去し、全ウィンドウへ通知する。
@@ -191,12 +188,11 @@ pub(crate) fn ai_history_clear(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let (session_id, root) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session_required(&state, expected_session_id)?;
-        let root = open_workspace(&mut guard)?.root().to_owned();
-        (state.workspace_session.load(Ordering::Acquire), root)
-    };
+    let (session_id, root) = state
+        .core
+        .read_session_required(expected_session_id, |ws, meta| {
+            Ok((meta.session_id, ws.root().to_owned()))
+        })?;
     ai::clear_history(&root)?;
     let _ = app.emit("ai-history-changed", json!({ "session_id": session_id }));
     Ok(())

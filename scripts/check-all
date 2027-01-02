@@ -28,12 +28,18 @@ run_step "Rust：書式（cargo fmt --check）" \
 run_step "Rust：静的検査（clippy）" \
   cargo clippy --workspace --all-targets -- -D warnings
 
+run_step "Rust：静的検査（ts-export フィーチャ）" \
+  cargo clippy -p scn-app-core --features ts-export --all-targets -- -D warnings
+
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
 run_step "Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）" \
   cargo test --workspace --lib --bins --tests --no-fail-fast
 
 run_step "pnpm：依存の導入（lockfileは変えない）" \
   pnpm install --frozen-lockfile
+
+run_step "IPC 生成型＆契約フィクスチャ整合（gen-ipc-types --check）" \
+  node scripts/gen-ipc-types.mjs --check
 
 run_step "フロント：書式と静的検査（Biome）" \
   pnpm run lint

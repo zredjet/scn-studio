@@ -117,5 +117,21 @@ jobs:
       - name: Rust：静的検査（clippy）
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Rust：静的検査（ts-export フィーチャ）
+        run: cargo clippy -p scn-app-core --features ts-export --all-targets -- -D warnings
+
       - name: Rust：テスト（全ワークスペース）
         run: cargo test --workspace --lib --bins --tests --no-fail-fast
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: pnpm：Biome 用依存の導入（lockfileは変えない）
+        run: pnpm install --frozen-lockfile
+
+      - name: IPC 生成型＆契約フィクスチャ整合（gen-ipc-types --check）
+        run: node scripts/gen-ipc-types.mjs --check

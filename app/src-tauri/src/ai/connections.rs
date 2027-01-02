@@ -20,10 +20,9 @@ pub(crate) fn ai_connections(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let project = {
-        let mut guard = crate::locked(&state.workspace)?;
-        crate::open_workspace(&mut guard)?.project().clone()
-    };
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let (machine, settings_problem) = ai::read_machine_settings(&ai_settings_file(&app)?);
     let (connections, key_problem_conn) =
         ai::connection_statuses_for(&project.settings, &machine, &SystemKeys);
@@ -265,7 +264,7 @@ pub(crate) fn set_ai_key(
     }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.set(&endpoint, &key).map_err(|e| e.to_string())?;
-    crate::state::clear_all_prepared(&state);
+    state.core.clear_all_prepared();
     let _ = app.emit("ai-connections-changed", ());
     Ok(())
 }
@@ -281,7 +280,7 @@ pub(crate) fn delete_ai_key(
     }
     known_endpoint(&state, &app, &endpoint)?;
     SystemKeys.delete(&endpoint).map_err(|e| e.to_string())?;
-    crate::state::clear_all_prepared(&state);
+    state.core.clear_all_prepared();
     let _ = app.emit("ai-connections-changed", ());
     Ok(())
 }

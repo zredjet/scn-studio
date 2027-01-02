@@ -17,19 +17,15 @@ use super::{
     ai_settings_file, ensure_known_connection, key_for, read_machine_settings_strict,
     register_ai_run, should_record_run_error, task_connection_with_role, update_ai_settings,
 };
-use crate::{
-    ANALYZE_STACK_SIZE, AppState, json_response, locked, open_workspace, to_json,
-    verify_workspace_session,
-};
+use crate::{ANALYZE_STACK_SIZE, AppState, json_response, to_json};
 
 /// AI実行の画面のタスクの一覧（T3-7、D093）：組み込みタスクを自動補完し、接続先の様子と実行できるかを返す。
 /// キーチェーンの参照を含むため、メインスレッドでは動かさない。
 #[tauri::command(async)]
 pub(crate) fn ai_tasks(state: State<'_, AppState>, app: AppHandle) -> Result<Response, String> {
-    let project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     let (machine, settings_problem) = ai::read_machine_settings(&ai_settings_file(&app)?);
     let eff_decls = ai::effective_decls_for(&project.settings);
     let ready = if settings_problem.is_some() {
@@ -145,10 +141,9 @@ pub(crate) fn set_ai_task_connection(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let project = {
-        let mut guard = locked(&state.workspace)?;
-        open_workspace(&mut guard)?.project().clone()
-    };
+    let project = state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().clone()))?;
     if project.broken_ai_tasks.iter().any(|id| id == &task) {
         return Err(format!(
             "ai/{task}.yaml の定義に誤りがあるため変更できません（検証の画面で確認します）"
@@ -617,16 +612,16 @@ pub(crate) fn ai_prepare(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<Response, String> {
-    let (project, root, dirty_chapters) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session_id)?;
-        let workspace = open_workspace(&mut guard)?;
-        (
-            workspace.project().clone(),
-            workspace.root().to_owned(),
-            collect_dirty_or_conflicted_chapters(workspace),
-        )
-    };
+    let (project, root, dirty_chapters) =
+        state
+            .core
+            .read_session(expected_session_id, |workspace, _| {
+                Ok((
+                    workspace.project().clone(),
+                    workspace.root().to_owned(),
+                    collect_dirty_or_conflicted_chapters(workspace),
+                ))
+            })?;
     let machine = read_machine_settings_strict(&app)?;
     let mut sources = ai::read_sources(&root);
     attach_production_snapshot(&root, &project, &task, route.as_deref(), &mut sources)?;
@@ -741,17 +736,17 @@ pub(crate) async fn ai_run(
 ) -> Result<Response, String> {
     let owner = window.label().to_owned();
     let (cancel, _registered) = register_ai_run(&state, &owner, run)?;
-    let (started_session, project, root, dirty_chapters) = {
-        let mut guard = locked(&state.workspace)?;
-        verify_workspace_session(&state, expected_session_id)?;
-        let workspace = open_workspace(&mut guard)?;
-        (
-            state.workspace_session.load(Ordering::Acquire),
-            workspace.project().clone(),
-            workspace.root().to_owned(),
-            collect_dirty_or_conflicted_chapters(workspace),
-        )
-    };
+    let (started_session, project, root, dirty_chapters) =
+        state
+            .core
+            .read_session(expected_session_id, |workspace, meta| {
+                Ok((
+                    meta.session_id,
+                    workspace.project().clone(),
+                    workspace.root().to_owned(),
+                    collect_dirty_or_conflicted_chapters(workspace),
+                ))
+            })?;
     let machine = read_machine_settings_strict(&app)?;
     let emitter = app.clone();
     let suppress_side_effects = no_side_effects == Some(true) || target_override.is_some();
@@ -1100,20 +1095,5 @@ pub(crate) fn cancel_ai(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    /// 覚えておく、始まる前の取り消しの数。
-    const EARLY_LIMIT: usize = 16;
-    let owner = window.label();
-    let mut slot = locked(&state.ai_cancel)?;
-    if let Some((_, _, cancel)) = slot
-        .running
-        .iter()
-        .find(|(o, r, _)| o == owner && *r == run)
-    {
-        cancel.store(true, Ordering::Relaxed);
-    } else {
-        slot.early.push((owner.to_owned(), run));
-        let over = slot.early.len().saturating_sub(EARLY_LIMIT);
-        slot.early.drain(..over);
-    }
-    Ok(())
+    state.core.cancel_ai_run(window.label(), run)
 }

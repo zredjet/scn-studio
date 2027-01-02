@@ -210,6 +210,7 @@ pub fn append_review_records(root: &Path, records: &[ReviewRecord]) -> Result<()
 
 /// シーン単位の既読種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SceneReviewKind {
     Stub,
@@ -220,15 +221,21 @@ pub enum SceneReviewKind {
 
 /// 1 シーンの既読集計。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SceneReviewStatus {
     pub scene_id: String,
     pub title: String,
     pub file: String,
     pub route: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub total_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub reviewed_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_lines: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub reviewed_ai_lines: usize,
     pub has_unassigned_ai_lines: bool,
     pub ai_line_ids: Vec<String>,
@@ -238,11 +245,16 @@ pub struct SceneReviewStatus {
 
 /// 未読 AI 生成ゲートの状態。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct UnreadGateStatus {
     pub blocked: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_scenes: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub scene_limit: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub char_limit: usize,
     pub first_unread_scene: Option<String>,
     pub message: Option<String>,
@@ -250,11 +262,17 @@ pub struct UnreadGateStatus {
 
 /// 作品全体の既読サマリー。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ReviewSummary {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub total_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub reviewed_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_lines: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_scenes: usize,
     pub unread_line_ids: Vec<String>,
     pub reviewed_line_ids: Vec<String>,
@@ -620,29 +638,42 @@ pub fn collect_scene_review_records(
 
 /// 波及先シーンの 1 件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ImpactSceneEntry {
     pub scene_id: String,
     pub title: String,
     pub file: String,
     pub route: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub chars: usize,
     pub is_stub: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub depth: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub reviewed_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_chars: usize,
 }
 
 /// シーン要約（意図）を変更した際の下流波及コストと上流未確定情報。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SummaryChangeImpact {
     pub scene_id: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub self_chars: usize,
     pub self_is_stub: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub self_unread_ai_lines: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub downstream_total: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub downstream_written_scenes: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub downstream_stub_scenes: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub downstream_written_chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub downstream_human_reviewed_scenes: usize,
     pub upstream_unconfirmed_scenes: Vec<String>,
     pub downstream_scenes: Vec<ImpactSceneEntry>,
@@ -781,11 +812,13 @@ pub fn summary_change_impact(
 
 /// 選択肢・変数書込・分岐・伏線・エンディングのいずれも無いシーンの検出結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct StaticSceneFinding {
     pub scene_id: String,
     pub title: String,
     pub file: String,
     pub route: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub chars: usize,
     pub span: Span,
     pub message: String,
@@ -793,12 +826,15 @@ pub struct StaticSceneFinding {
 
 /// 指摘ゼロの AI 下書きシーンから章ごとに 1 件選ぶ抜き取り確認候補。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SpotCheckCandidate {
     pub chapter_file: String,
     pub scene_id: String,
     pub title: String,
     pub route: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub chars: usize,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub unread_ai_lines: usize,
 }
 

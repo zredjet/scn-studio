@@ -36,9 +36,11 @@ Invoke-Step '構造ラチェットゲート（arch-check）' 'node' @('scripts/a
 Invoke-Step 'スクリプト自己テスト（scripts/test）' 'node' @('--test', 'scripts/test/*.test.mjs')
 Invoke-Step 'Rust：書式（cargo fmt --check）' 'cargo' @('fmt', '--all', '--', '--check')
 Invoke-Step 'Rust：静的検査（clippy）' 'cargo' @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings')
+Invoke-Step 'Rust：静的検査（ts-export フィーチャ）' 'cargo' @('clippy', '-p', 'scn-app-core', '--features', 'ts-export', '--all-targets', '--', '-D', 'warnings')
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
 Invoke-Step 'Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）' 'cargo' @('test', '--workspace', '--lib', '--bins', '--tests', '--no-fail-fast')
 Invoke-Step 'pnpm：依存の導入（lockfileは変えない）' 'pnpm' @('install', '--frozen-lockfile')
+Invoke-Step 'IPC 生成型＆契約フィクスチャ整合（gen-ipc-types --check）' 'node' @('scripts/gen-ipc-types.mjs', '--check')
 Invoke-Step 'フロント：書式と静的検査（Biome）' 'pnpm' @('run', 'lint')
 Invoke-Step 'フロント：型検査（typecheck のあるパッケージ）' 'pnpm' @('run', 'typecheck')
 Invoke-Step 'フロント：テスト（test のあるパッケージ）' 'pnpm' @('run', 'test')

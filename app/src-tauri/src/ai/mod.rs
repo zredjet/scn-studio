@@ -8,13 +8,14 @@ pub(crate) mod tasks;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use scn_core::Project;
 use scn_core::ai::{self, KeyStore, MachineSettings, SystemKeys};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{AiRunGuard, AppState, locked, open_workspace};
+use crate::AppState;
+use crate::state::AiRunLease;
 
 /// 端末の AI の設定（アプリの設定のフォルダの `ai.toml`）。作品フォルダには書かない。
 pub(crate) fn ai_settings_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -38,8 +39,9 @@ pub(crate) fn read_machine_settings_strict(app: &AppHandle) -> Result<MachineSet
 }
 
 pub(super) fn project_ai_settings(state: &AppState) -> Result<scn_core::project::Settings, String> {
-    let mut guard = locked(&state.workspace)?;
-    Ok(open_workspace(&mut guard)?.project().settings.clone())
+    state
+        .core
+        .read_session(None, |ws, _| Ok(ws.project().settings.clone()))
 }
 
 pub(super) fn ai_decls(
@@ -92,22 +94,23 @@ pub(super) fn try_update_ai_settings(
     app: &AppHandle,
     change: impl FnOnce(&mut MachineSettings) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _guard = locked(&state.ai_settings_lock)?;
-    let path = ai_settings_file(app)?;
-    let (mut machine, problem) = ai::read_machine_settings(&path);
-    if let Some(problem) = problem {
-        // 読めないファイルを、既定の値で通知なしに上書きしない。
-        return Err(format!(
-            "{problem}。書き換えません（直すか消してから、もう一度行います）"
-        ));
-    }
-    change(&mut machine)?;
-    ai::write_machine_settings(&path, &machine)
-        .map_err(|e| format!("AIの端末の設定を書けません：{e}"))?;
-    // 設定変更前の凍結比較スナップショット・バッチ計画を即時無効化する（D104）。
-    crate::state::clear_all_prepared(state);
-    let _ = app.emit("ai-connections-changed", ());
-    Ok(())
+    state.core.with_ai_settings_lock(|| {
+        let path = ai_settings_file(app)?;
+        let (mut machine, problem) = ai::read_machine_settings(&path);
+        if let Some(problem) = problem {
+            // 読めないファイルを、既定の値で通知なしに上書きしない。
+            return Err(format!(
+                "{problem}。書き換えません（直すか消してから、もう一度行います）"
+            ));
+        }
+        change(&mut machine)?;
+        ai::write_machine_settings(&path, &machine)
+            .map_err(|e| format!("AIの端末の設定を書けません：{e}"))?;
+        // 設定変更前の凍結比較スナップショット・バッチ計画を即時無効化する（D104）。
+        state.core.clear_all_prepared();
+        let _ = app.emit("ai-connections-changed", ());
+        Ok(())
+    })
 }
 
 pub(super) fn update_ai_settings(
@@ -139,32 +142,12 @@ pub(crate) fn should_record_run_error(err: &ai::RunError) -> bool {
 
 /// 走る回の取り消しの旗を登録する（外れるときに消す）。始まる前に届いた取り消しも検出する。
 /// 同一ウィンドウ内での重複 `run` ID 登録は拒否し、キャンセル取り違えを防ぐ（T6-09、D104）。
-pub(crate) fn register_ai_run<'a>(
-    state: &'a AppState,
+pub(crate) fn register_ai_run(
+    state: &AppState,
     owner: &str,
     run: u64,
-) -> Result<(Arc<AtomicBool>, AiRunGuard<'a>), String> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut slot = locked(&state.ai_cancel)?;
-    if slot.running.iter().any(|(o, r, _)| o == owner && *r == run) {
-        return Err(format!(
-            "同じ実行番号（{run}）がすでに実行中です（やり直してください）"
-        ));
-    }
-    if let Some(at) = slot.early.iter().position(|(o, r)| o == owner && *r == run) {
-        slot.early.remove(at);
-        cancel.store(true, Ordering::Relaxed);
-    }
-    slot.running
-        .push((owner.to_owned(), run, Arc::clone(&cancel)));
-    Ok((
-        cancel,
-        AiRunGuard {
-            state,
-            owner: owner.to_owned(),
-            run,
-        },
-    ))
+) -> Result<(Arc<AtomicBool>, AiRunLease), String> {
+    state.core.register_ai_run(owner, run)
 }
 
 /// 接続先のキー。クラウドの送信が無効ならキーチェーンには触れずエラーにする。

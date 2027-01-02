@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use scn_app_core::dto::DevSettingsDto;
 use scn_core::workspace::Workspace;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, State};
 
-use crate::state::{AppState, locked, open_workspace};
+use crate::state::AppState;
 
 /// 最近開いた作品フォルダを覚える数。
 const RECENT_LIMIT: usize = 10;
@@ -104,8 +104,7 @@ pub(crate) fn view_modes(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let mut guard = locked(&state.workspace)?;
-    let key = project_key(open_workspace(&mut guard)?);
+    let key = state.core.read_session(None, |ws, _| Ok(project_key(ws)))?;
     Ok(read_view_modes(&app).remove(&key).unwrap_or_default())
 }
 
@@ -120,14 +119,12 @@ pub(crate) fn set_view_mode(
     if !VIEW_MODES.contains(&mode.as_str()) {
         return Err(format!("知らない表示です：{mode}"));
     }
-    let key = {
-        let mut guard = locked(&state.workspace)?;
-        let workspace = open_workspace(&mut guard)?;
+    let key = state.core.read_session(None, |workspace, _| {
         if workspace.text(&file).is_none() {
             return Err(format!("作品フォルダに無いファイルです：{file}"));
         }
-        project_key(workspace)
-    };
+        Ok(project_key(workspace))
+    })?;
     let Some(path) = view_modes_file(&app) else {
         return Err("アプリの設定のフォルダが分かりません".to_owned());
     };
@@ -153,7 +150,7 @@ pub(crate) fn measuring() -> bool {
 /// - `measure_ipc`：環境変数 `SCN_MEASURE_IPC` があれば、開いた後に受け渡しの時間を測る（D045）。
 ///   解析の速さはビルドで大きく違うので、リリースビルド（`tauri dev --release`）でも測れるようにする
 #[tauri::command]
-pub(crate) fn dev_settings() -> Value {
+pub(crate) fn dev_settings() -> DevSettingsDto {
     let project = std::env::var("SCN_DEV_PROJECT").ok().or_else(|| {
         cfg!(debug_assertions)
             .then(|| {
@@ -165,7 +162,10 @@ pub(crate) fn dev_settings() -> Value {
             })
             .flatten()
     });
-    json!({ "project": project, "measure_ipc": measuring() })
+    DevSettingsDto {
+        project,
+        measure_ipc: measuring(),
+    }
 }
 
 /// 開発用：フロントで測った値を、ターミナルに書く（受け渡しの時間を測っているときだけ）。
