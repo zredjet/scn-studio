@@ -1,17 +1,16 @@
 //! 言語サーバーの結合テスト（T3-15）：テストの中で JSON-RPC の要求をサービスに渡し、応答とサーバーからの通知
 //! （診断）を受け取る。入力は houkago のコピー。位置は UTF-16（サロゲートペアと全角文字を含む行で確認する）。
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use tower::{Service, ServiceExt};
-use tower_lsp_server::LspService;
 use tower_lsp_server::jsonrpc::Request;
 use tower_lsp_server::ls_types::Uri;
+use tower_lsp_server::{ClientSocket, LspService};
 
 use scn_lsp::Backend;
 
@@ -43,30 +42,29 @@ fn uri(path: &Path) -> String {
 }
 
 /// テストの中の言語サーバーとのやり取り。
+/// `ClientSocket` を別タスクへ逃がさず、`service.call` 実行中に `tokio::select!` で直接ポンプすることで、
+/// ランタイムの種類（`current_thread` / `multi_thread`）に依存せず 100% 決定論的に通知を回収する。
 struct Session {
     service: LspService<Backend>,
-    messages: mpsc::UnboundedReceiver<Request>,
+    socket: ClientSocket,
+    inbox: VecDeque<Request>,
     next: i64,
 }
 
 impl Session {
+    fn from_parts(service: LspService<Backend>, socket: ClientSocket) -> Self {
+        Self {
+            service,
+            socket,
+            inbox: VecDeque::new(),
+            next: 1,
+        }
+    }
+
     /// 作品フォルダを開いて初期化する。
     async fn start(root: &Path) -> Self {
-        let (service, mut socket) = scn_lsp::service();
-        let (sender, messages) = mpsc::unbounded_channel();
-        // サーバーからの通知（診断）を受け取り続ける。
-        tokio::spawn(async move {
-            while let Some(message) = socket.next().await {
-                if sender.send(message).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut session = Self {
-            service,
-            messages,
-            next: 1,
-        };
+        let (service, socket) = scn_lsp::service();
+        let mut session = Self::from_parts(service, socket);
         let result = session
             .request(
                 "initialize",
@@ -81,46 +79,59 @@ impl Session {
         session
     }
 
+    /// `service.call(request)` を進めながら、`ClientSocket` からの通知を背圧で詰まらせずにすべて吸い出す。
+    async fn drive_call(
+        &mut self,
+        request: Request,
+    ) -> Option<tower_lsp_server::jsonrpc::Response> {
+        let fut = self.service.ready().await.unwrap().call(request);
+        tokio::pin!(fut);
+        let out = loop {
+            tokio::select! {
+                biased;
+                maybe_msg = self.socket.next() => {
+                    if let Some(msg) = maybe_msg {
+                        self.inbox.push_back(msg);
+                    }
+                }
+                res = &mut fut => {
+                    break res.unwrap();
+                }
+            }
+        };
+        // `publish_diagnostics().await` が完了して戻った直後にバッファへ残っている通知も同期回収する。
+        while let Some(Some(msg)) = self.socket.next().now_or_never() {
+            self.inbox.push_back(msg);
+        }
+        out
+    }
+
     async fn request(&mut self, method: &'static str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
         let request = Request::build(method).params(params).id(id).finish();
-        let response = self
-            .service
-            .ready()
-            .await
-            .unwrap()
-            .call(request)
-            .await
-            .unwrap()
-            .unwrap();
+        let response = self.drive_call(request).await.unwrap();
         let (_, result) = response.into_parts();
         result.unwrap_or_else(|e| json!({ "error": e.message }))
     }
 
     async fn notify(&mut self, method: &'static str, params: Value) {
+        // 直前までの通知で消費されなかった診断をクリアしてから今回の通知を実行する。
+        self.inbox.clear();
         let request = Request::build(method).params(params).finish();
-        let response = self
-            .service
-            .ready()
-            .await
-            .unwrap()
-            .call(request)
-            .await
-            .unwrap();
+        let response = self.drive_call(request).await;
         assert!(response.is_none());
     }
 
-    /// そのファイルの、いちばん新しい診断（届くまで待つ）。
+    /// 直前の通知で届いた、そのファイルの診断を返す。
+    /// 同一 URI へ重複して 2 通以上届いた場合も黙殺せず検出する。
     async fn diagnostics(&mut self, file: &str) -> Vec<Value> {
-        let mut found = None;
-        loop {
-            let next = tokio::time::timeout(Duration::from_millis(500), self.messages.recv()).await;
-            let Ok(Some(message)) = next else { break };
-            let (method, _, params) = message.into_parts();
+        let mut matched = Vec::new();
+        for msg in &self.inbox {
+            let (method, _, params) = msg.clone().into_parts();
             let params = params.unwrap_or_default();
             if method == "textDocument/publishDiagnostics" && params["uri"] == file {
-                found = Some(
+                matched.push(
                     params["diagnostics"]
                         .as_array()
                         .cloned()
@@ -128,7 +139,14 @@ impl Session {
                 );
             }
         }
-        found.unwrap_or_else(|| panic!("{file} の診断が届かない"))
+        assert!(
+            matched.len() <= 1,
+            "{file} への publishDiagnostics が 1 回の通知で {} 通重複しました",
+            matched.len()
+        );
+        matched
+            .pop()
+            .unwrap_or_else(|| panic!("{file} の診断が届かない"))
     }
 }
 
@@ -427,20 +445,8 @@ async fn completion_filter_and_snippets() {
     let chapter = root.join("story/chapter01.scn");
     let file = uri(&chapter);
     // スニペットを受け付けるクライアント。
-    let (service, mut socket) = scn_lsp::service();
-    let (sender, messages) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Some(message) = socket.next().await {
-            if sender.send(message).is_err() {
-                break;
-            }
-        }
-    });
-    let mut session = Session {
-        service,
-        messages,
-        next: 1,
-    };
+    let (service, socket) = scn_lsp::service();
+    let mut session = Session::from_parts(service, socket);
     session
         .request(
             "initialize",

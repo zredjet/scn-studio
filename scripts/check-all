@@ -5,30 +5,43 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-step() {
-  printf '\n==> %s\n' "$1"
+TOTAL_START=$SECONDS
+
+run_step() {
+  local label="$1"
+  shift
+  local start=$SECONDS
+  printf '\n==> %s\n' "$label"
+  "$@"
+  printf '    完了（%ds）\n' "$((SECONDS - start))"
 }
 
-step "Rust：書式（cargo fmt --check）"
-cargo fmt --all -- --check
+run_step "構造ラチェットゲート（arch-check）" \
+  node scripts/arch-check.mjs
 
-step "Rust：静的検査（clippy）"
-cargo clippy --workspace --all-targets -- -D warnings
+run_step "スクリプト自己テスト（scripts/test）" \
+  node --test "scripts/test/*.test.mjs"
 
-step "Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）"
+run_step "Rust：書式（cargo fmt --check）" \
+  cargo fmt --all -- --check
+
+run_step "Rust：静的検査（clippy）" \
+  cargo clippy --workspace --all-targets -- -D warnings
+
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
-cargo test --workspace --lib --bins --tests --no-fail-fast
+run_step "Rust：テスト（失敗しても残りのテストを走らせ、まとめて通知する）" \
+  cargo test --workspace --lib --bins --tests --no-fail-fast
 
-step "pnpm：依存の導入（lockfileは変えない）"
-pnpm install --frozen-lockfile
+run_step "pnpm：依存の導入（lockfileは変えない）" \
+  pnpm install --frozen-lockfile
 
-step "フロント：書式と静的検査（Biome）"
-pnpm run lint
+run_step "フロント：書式と静的検査（Biome）" \
+  pnpm run lint
 
-step "フロント：型検査（typecheck のあるパッケージ）"
-pnpm run typecheck
+run_step "フロント：型検査（typecheck のあるパッケージ）" \
+  pnpm run typecheck
 
-step "フロント：テスト（test のあるパッケージ）"
-pnpm run test
+run_step "フロント：テスト（test のあるパッケージ）" \
+  pnpm run test
 
-printf '\nすべての検査に成功しました。\n'
+printf '\nすべての検査に成功しました（合計 %ds）。\n' "$((SECONDS - TOTAL_START))"

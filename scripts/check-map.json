@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "description": "変更パスから最小の検査集合を選ぶための機械可読ルーティング表（T8-01 / D107）。判定不能なパスやルート設定は自動で全量検査へフォールバックする。",
+  "binary_only_crates": ["scn-cli"],
+  "full_fallback_patterns": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "biome.json",
+    "mise.toml",
+    "arch-ratchet.toml",
+    ".gitattributes",
+    "**/tsconfig.json",
+    "scripts/**",
+    ".github/**",
+    "samples/**"
+  ],
+  "rules": [
+    {
+      "id": "scn-format-spec",
+      "reason": "仕様書は scaffold.rs が埋め込み、app/test/checkscreen.test.ts も診断表を直接検証する",
+      "match": ["docs/spec/scn-format-v0.md"],
+      "rust_crates": ["scn-core", "scn-cli"],
+      "frontend_pkgs": ["app"],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "scn-docs-embedded",
+      "reason": "project-files.md と docs/guide/scn.md は scaffold.rs / scn-cli が include_str! で埋め込み検証する",
+      "match": ["docs/spec/project-files.md", "docs/guide/scn.md"],
+      "rust_crates": ["scn-core", "scn-cli"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "docs-only",
+      "reason": "埋め込み対象外のドキュメント変更（arch-check のみで十分）",
+      "match": [
+        "docs/**",
+        "CLAUDE.md",
+        "README.md",
+        "CONTRIBUTING.md",
+        ".claude/**"
+      ],
+      "rust_crates": [],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "core-route-preview-sync",
+      "reason": "route.rs / preview.rs と preview/route スナップショットは app 側 TS プレビュー整合テストと全 Rust クレートへ連動する",
+      "match": [
+        "crates/scn-core/src/route.rs",
+        "crates/scn-core/src/preview.rs",
+        "crates/scn-core/tests/snapshots/preview__*.snap",
+        "crates/scn-core/tests/snapshots/route__*.snap"
+      ],
+      "rust_crates": ["scn-core", "scn-cli", "scn-lsp", "scn-app"],
+      "frontend_pkgs": ["app"],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "core-fixtures",
+      "reason": "scn-core の fixture は scn-core・scn-cli・scn-app（overflow テスト）のすべてが直接参照する",
+      "match": ["crates/scn-core/tests/fixtures/**"],
+      "rust_crates": ["scn-core", "scn-cli", "scn-app"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "core-rust",
+      "reason": "scn-core 変更時はワークスペース全 Rust クレートを検証する",
+      "match": ["crates/scn-core/**"],
+      "rust_crates": ["scn-core", "scn-cli", "scn-lsp", "scn-app"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "cli-rust",
+      "reason": "scn-cli のみの変更",
+      "match": ["crates/scn-cli/**"],
+      "rust_crates": ["scn-cli"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "lsp-rust",
+      "reason": "scn-lsp とそれを組み込む scn-cli の検証",
+      "match": ["crates/scn-lsp/**"],
+      "rust_crates": ["scn-lsp", "scn-cli"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "tauri-json",
+      "reason": "app/src-tauri 配下の JSON（icons 除く）は Biome 検査と scn-app ビルドの双方の対象",
+      "match": [
+        "app/src-tauri/tauri.conf.json",
+        "app/src-tauri/tauri.*.conf.json",
+        "app/src-tauri/capabilities/**/*.json",
+        "app/src-tauri/gen/**/*.json"
+      ],
+      "rust_crates": ["scn-app"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": true
+    },
+    {
+      "id": "tauri-rust",
+      "reason": "app/src-tauri のみの変更",
+      "match": ["app/src-tauri/**"],
+      "rust_crates": ["scn-app"],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "lezer-grammar",
+      "reason": "Lezer 文法は vscode-scn の文法整合テストと app のハイライト・テストに連動する",
+      "match": ["packages/lezer-scn/**"],
+      "rust_crates": [],
+      "frontend_pkgs": ["lezer-scn", "vscode-scn", "app"],
+      "need_grammar": false,
+      "run_biome": true
+    },
+    {
+      "id": "vscode-ext",
+      "reason": "VS Code 拡張のみの変更",
+      "match": ["packages/vscode-scn/**"],
+      "rust_crates": [],
+      "frontend_pkgs": ["vscode-scn"],
+      "need_grammar": false,
+      "run_biome": true
+    },
+    {
+      "id": "app-frontend",
+      "reason": "フロントエンド（React/TS/CSS/test）のみの変更",
+      "match": [
+        "app/src/**",
+        "app/test/**",
+        "app/index.html",
+        "app/vite.config.ts",
+        "app/package.json"
+      ],
+      "rust_crates": [],
+      "frontend_pkgs": ["app"],
+      "need_grammar": false,
+      "run_biome": true
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 変更領域に応じて最小限の検査だけを高速に走らせる（macOS用。Windowsでは check-fast.ps1 を使う）。
+# 例：scripts/check-fast / scripts/check-fast --dry-run / scripts/check-fast --scope fe / scripts/check-fast --base main
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+exec node scripts/check-fast.mjs "$@"

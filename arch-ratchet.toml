@@ -1,0 +1,31 @@
+# 逃げられない構造ラチェット上限（T8-02 / D107）。
+# 原則：ここに記載した上限は引き下げのみ許可し、増加させてはならない。
+# 観察警告（ファイル行数・useState 個数）は `node scripts/arch-check.mjs --report` で確認する。
+
+[limits]
+# app/src/core/api.ts 以外での生 Tauri invoke() 呼び出し（常に 0 を維持）
+raw_invoke_outside_api = 0
+
+# workspace から ai 実行層への参照数（Wave 4 完了時に 0 へ引き下げ）
+workspace_to_ai_refs = 51
+
+# impl Workspace 全体（全ファイル横断）の pub / pub(crate) メソッド総数（分割回避不可）
+workspace_pub_methods = 98
+
+# app/src-tauri/src 内の全ロック取得（locked(&state.*)・state.*.lock() 等、Wave 2 で 0 へ）
+tauri_direct_state_locks = 236
+
+# struct AppState 内の生 Mutex< フィールド数（現在 13：移管対象 12＋watcher 1。Wave 2 完了時に 1 へ）
+tauri_appstate_raw_mutexes = 13
+
+# app/src-tauri/src 内のアドホック serde_json::json!() 箇所数（Wave 2 の DTO 移行で引き下げ）
+tauri_raw_json_macros = 174
+
+# #[tauri::command] のうち Response を返すコマンド数（Wave 2 の型付き DTO 化で引き下げ）
+tauri_raw_response_commands = 154
+
+# include_str! および TS テストのクロスディレクトリ参照のうち check-map.json 未網羅件数（常に 0）
+check_map_uncovered_cross_refs = 0
+
+# docs/generated/arch-map.md の鮮度不一致（常に 0。更新は `node scripts/gen-arch-map.mjs`）
+arch_map_stale = 0

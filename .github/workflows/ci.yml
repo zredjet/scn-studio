@@ -1,4 +1,4 @@
-# まとめての検査（scripts/check-all）を macOS と Windows で走らせる（D090）。
+# 構造ゲート・フロントエンド・Rust を並列ジョブで検査する（D090・D107）。
 # Rust のバージョンは rust-toolchain.toml、pnpm のバージョンは package.json の packageManager に従う。
 name: CI
 
@@ -19,14 +19,60 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: check-all (${{ matrix.os }})
+  arch-gate:
+    name: arch-gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: 構造ラチェットゲート（レポート付き・PR時は上限引上げ禁止を検証）
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
+            node scripts/arch-check.mjs --report --base-ratchet "origin/${{ github.base_ref }}"
+          else
+            node scripts/arch-check.mjs --report
+          fi
+
+      - name: スクリプト自己テスト（scripts/test）
+        run: node --test "scripts/test/*.test.mjs"
+
+      - name: bash スクリプト構文と check-fast ドライラン検証（Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash -n scripts/check-all scripts/check-fast
+          scripts/check-fast --dry-run
+          scripts/check-fast --scope fe --dry-run
+          if scripts/check-fast --scope invalid_scope --dry-run >/dev/null 2>&1; then
+            echo "ERROR: invalid --scope should fail" >&2
+            exit 1
+          fi
+
+      - name: PowerShell 5.1 スクリプト検証（Windows）
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test\check-ps1.ps1
+
+  frontend:
+    name: frontend (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -37,16 +83,39 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: pnpm：依存の導入（lockfileは変えない）
+        run: pnpm install --frozen-lockfile
+
+      - name: フロント：書式と静的検査（Biome）
+        run: pnpm run lint
+
+      - name: フロント：型検査（typecheck のあるパッケージ）
+        run: pnpm run typecheck
+
+      - name: フロント：テスト（純粋 TS テスト）
+        run: pnpm run test
+
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Rust（rust-toolchain.toml のバージョンを入れる）
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: まとめての検査（macOS）
-        if: runner.os == 'macOS'
-        run: scripts/check-all
+      - name: Rust：書式（cargo fmt --all -- --check）
+        run: cargo fmt --all -- --check
 
-      - name: まとめての検査（Windows）
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-all.ps1
+      - name: Rust：静的検査（clippy）
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust：テスト（全ワークスペース）
+        run: cargo test --workspace --lib --bins --tests --no-fail-fast

@@ -8,6 +8,8 @@
 # 成否は各コマンドの終了コードで判定する。
 Set-Location (Join-Path $PSScriptRoot '..') -ErrorAction Stop
 
+$totalSw = [System.Diagnostics.Stopwatch]::StartNew()
+
 function Invoke-Step {
     param(
         [string]$Name,
@@ -20,13 +22,18 @@ function Invoke-Step {
         Write-Host "失敗しました：${Name}（${Command} が見つかりません）"
         exit 1
     }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & $Command @Arguments
+    $sw.Stop()
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "失敗しました：${Name}（終了コード ${LASTEXITCODE}）"
+        Write-Host "失敗しました：${Name}（終了コード ${LASTEXITCODE}・$([math]::Round($sw.Elapsed.TotalSeconds, 1))s）"
         exit $LASTEXITCODE
     }
+    Write-Host "    完了（$([math]::Round($sw.Elapsed.TotalSeconds, 1))s）"
 }
 
+Invoke-Step '構造ラチェットゲート（arch-check）' 'node' @('scripts/arch-check.mjs')
+Invoke-Step 'スクリプト自己テスト（scripts/test）' 'node' @('--test', 'scripts/test/*.test.mjs')
 Invoke-Step 'Rust：書式（cargo fmt --check）' 'cargo' @('fmt', '--all', '--', '--check')
 Invoke-Step 'Rust：静的検査（clippy）' 'cargo' @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings')
 # doctest はワークスペースに 0 件のため対象外にして実行時間を抑える。
@@ -36,5 +43,6 @@ Invoke-Step 'フロント：書式と静的検査（Biome）' 'pnpm' @('run', 'l
 Invoke-Step 'フロント：型検査（typecheck のあるパッケージ）' 'pnpm' @('run', 'typecheck')
 Invoke-Step 'フロント：テスト（test のあるパッケージ）' 'pnpm' @('run', 'test')
 
+$totalSw.Stop()
 Write-Host ''
-Write-Host 'すべての検査に成功しました。'
+Write-Host "すべての検査に成功しました（合計 $([math]::Round($totalSw.Elapsed.TotalSeconds, 1))s）。"
