@@ -17,6 +17,7 @@
   --app-bg: #eef0f3;
   --panel-bg: #f5f6f8;
   --panel-bg-2: #fafbfc;
+  --surface-subtle: #f7f8fa;
   --paper: #ffffff;
   --sunken: #e9ecf0;
   --hover: #eceef2;
@@ -47,6 +48,15 @@
   --ai-line: #2e9c90;
   --ai-tint: #e6f5f2;
   --ai-border: #a9dcd4;
+  /* 既読・未読AIの視覚分離（T7-01・D106） */
+  --reviewed-line: #3d7a5a;
+  --reviewed-tint: #ebf5ef;
+  --reviewed-border: #b4d8c3;
+  --reviewed-ink: #1e4d35;
+  --unread-ai-line: #0d7a72;
+  --unread-ai-tint: #dff3f0;
+  --unread-ai-border: #82cbc2;
+  --unread-ai-ink: #074742;
   --warn: #9a5b00;
   --warn-strong: #6b3d00;
   --warn-tint: #fff4e0;
@@ -65,14 +75,18 @@
   --font-mono:
     ui-monospace, Menlo, Consolas, "Hiragino Sans", "Yu Gothic UI", monospace;
 
-  /* 文字の大きさ（7段） */
-  --fs-caption: 11px;
+  /* 文字の大きさ（T7-01：最小 12px に底上げして視認性と階層を整理） */
+  --fs-caption: 12px;
   --fs-small: 12px;
   --fs-base: 13px;
   --fs-h2: 15px;
   --fs-prose: 16px;
   --fs-h1: 18px;
   --fs-display: 22px;
+
+  /* トランジション（T7-01：意図ある 160ms ease-out、transition: all は使わない） */
+  --motion-fast: 160ms;
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* 間隔（4の倍数） */
   --sp-1: 4px;
@@ -144,6 +158,7 @@
   --app-bg: #ebe3d3;
   --panel-bg: #f3ece0;
   --panel-bg-2: #f8f3e9;
+  --surface-subtle: #f5efe4;
   --paper: #fcf8ef;
   --sunken: #e5dcc9;
   --hover: #e9e0ce;
@@ -171,6 +186,14 @@
   --ai-line: #2f968b;
   --ai-tint: #e2f0eb;
   --ai-border: #a5d2c9;
+  --reviewed-line: #3f7356;
+  --reviewed-tint: #e8f0e4;
+  --reviewed-border: #b3ccb0;
+  --reviewed-ink: #224a33;
+  --unread-ai-line: #0e726a;
+  --unread-ai-tint: #dcebe5;
+  --unread-ai-border: #88c1b7;
+  --unread-ai-ink: #094540;
   --warn: #945600;
   --warn-strong: #663a00;
   --warn-tint: #faecd1;
@@ -210,6 +233,7 @@
   --app-bg: #151921;
   --panel-bg: #1b2029;
   --panel-bg-2: #202631;
+  --surface-subtle: #1d232d;
   --paper: #171b23;
   --sunken: #12161d;
   --hover: #272e3b;
@@ -237,6 +261,14 @@
   --ai-line: #34a89b;
   --ai-tint: #163331;
   --ai-border: #265c56;
+  --reviewed-line: #63c492;
+  --reviewed-tint: #172e24;
+  --reviewed-border: #2c5b46;
+  --reviewed-ink: #a6e3c2;
+  --unread-ai-line: #58d1c2;
+  --unread-ai-tint: #143633;
+  --unread-ai-border: #28665f;
+  --unread-ai-ink: #9ae8de;
   --warn: #f0b34f;
   --warn-strong: #ffd07a;
   --warn-tint: #352710;

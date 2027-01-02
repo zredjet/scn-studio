@@ -317,5 +317,21 @@ test("俯瞰・相関図のトークンが全テーマ（ライト／セピア�
         `${sel} ${fgKey} (${fg}) on --panel-bg-2 (${canvas}) は ${ratio.toFixed(2)}:1 (< 3.0)`,
       );
     }
+
+    // 既読・未読AI状態トークンと選択中原因行メタ文字（T7-01・D106）は各テーマで 4.5:1 以上の文字コントラストを満たす。
+    for (const [fgKey, bgKey] of [
+      ["--reviewed-ink", "--reviewed-tint"],
+      ["--unread-ai-ink", "--unread-ai-tint"],
+      ["--text-2", "--accent-weak"],
+    ] as const) {
+      const fg = map.get(fgKey) ?? "";
+      const bg = map.get(bgKey) ?? "";
+      assert.ok(fg.startsWith("#") && bg.startsWith("#"), `${sel} ${fgKey}`);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `${sel} ${fgKey} (${fg}) on ${bgKey} (${bg}) は ${ratio.toFixed(2)}:1 (< 4.5)`,
+      );
+    }
   }
 });

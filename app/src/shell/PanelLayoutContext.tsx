@@ -7,10 +7,13 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { isComposingKey } from "../bible/fields.ts";
+import { Icon } from "./icons.tsx";
 import { type PanelPreset, RESIZE_STEP_PX } from "./layout.ts";
 import { IS_MAC, keyLabel } from "./palette.ts";
+import { useOutsideClose, useOverlay } from "./useOverlay.ts";
 
 export interface PanelLayoutContextValue {
   readonly width: number;
@@ -170,33 +173,62 @@ const PRESETS: readonly (readonly [PanelPreset, string, string])[] = [
   ["wide", "ワイド", "右パネルを広くして複数案や比較を見やすくする"],
 ];
 
+const PRESET_LABEL: Record<PanelPreset, string> = {
+  standard: "標準",
+  half: "半々",
+  wide: "ワイド",
+};
+
 /**
- * 右パネル上部の幅プリセット（標準／半々／ワイド）と AI フォーカストグルバー。
- * 狭いウィンドウのドロワー時はプリセットを隠し、AI フォーカス対象画面なら AI フォーカスボタンだけを出す。
+ * 右パネル上部のコンパクト操作バー（T7-01・D106）。
+ * 幅プリセット・別ウィンドウを「幅・配置 ▾」メニューへ収納し、標準 300px 幅でも 1 行に収める。
  */
 export function PanelWidthBar() {
   const ctx = useContext(PanelLayoutContext);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const close = () => setMenuOpen(false);
+  const isDrawer = ctx?.isDrawer ?? false;
+  const canAiFocus = ctx?.canAiFocus ?? false;
+  const hasLayoutMenu =
+    ctx !== null &&
+    (!isDrawer || (canAiFocus && ctx.onOpenAiWindow !== undefined));
+
+  // 幅狭化やレイアウトメニュー非表示遷移時に開いたままのポップオーバーを閉じる。
+  useEffect(() => {
+    void isDrawer;
+    void hasLayoutMenu;
+    setMenuOpen(false);
+  }, [isDrawer, hasLayoutMenu]);
+
   if (ctx === null) return null;
   if (ctx.isDrawer && !ctx.canAiFocus) return null;
 
+  const currentLabel =
+    ctx.preset !== null ? PRESET_LABEL[ctx.preset] : "幅を調整";
   const shortcut = keyLabel("Alt-Mod-A", IS_MAC);
+
   return (
     <div className="panel-width-bar">
-      {!ctx.isDrawer && (
-        <fieldset className="panel-width-presets" aria-label="右パネルの幅">
-          {PRESETS.map(([id, label, tip]) => (
-            <button
-              key={id}
-              type="button"
-              className="panel-width-btn"
-              aria-pressed={ctx.preset === id}
-              title={tip}
-              onClick={() => ctx.onPreset(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </fieldset>
+      {hasLayoutMenu && (
+        <div className="panel-width-menu-anchor">
+          <button
+            ref={anchorRef}
+            type="button"
+            className="panel-width-btn panel-width-trigger"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="右パネルの幅と配置を切り替える"
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            <Icon name="panel" size={13} stroke={1.7} />
+            <span>{ctx.isDrawer ? "配置" : `幅：${currentLabel}`}</span>
+            <Icon name="chevron" size={11} stroke={2} />
+          </button>
+          {menuOpen && (
+            <PanelLayoutMenu ctx={ctx} anchor={anchorRef} onClose={close} />
+          )}
+        </div>
       )}
       {ctx.canAiFocus && (
         <button
@@ -217,21 +249,84 @@ export function PanelWidthBar() {
           {ctx.aiFocus ? "AI フォーカス中" : "AI フォーカス"}
         </button>
       )}
-      {ctx.canAiFocus && ctx.onOpenAiWindow !== undefined && (
-        <button
-          type="button"
-          className={
-            ctx.aiWindowOpen === true
-              ? "panel-width-btn is-active"
-              : "panel-width-btn"
-          }
-          aria-pressed={ctx.aiWindowOpen === true}
-          title="AI ワークスペースを別ウィンドウで開く"
-          onClick={ctx.onOpenAiWindow}
-        >
-          {ctx.aiWindowOpen === true ? "別ウィンドウ前面" : "別ウィンドウ"}
-        </button>
-      )}
+    </div>
+  );
+}
+
+function PanelLayoutMenu({
+  ctx,
+  anchor,
+  onClose,
+}: {
+  readonly ctx: PanelLayoutContextValue;
+  readonly anchor: React.RefObject<HTMLButtonElement | null>;
+  readonly onClose: () => void;
+}) {
+  const { ref, onKeyDown } = useOverlay<HTMLDivElement>(onClose);
+  useOutsideClose(ref, anchor, onClose);
+  const pick = (fn: () => void) => () => {
+    onClose();
+    fn();
+  };
+  return (
+    <div
+      ref={ref}
+      className="popover panel-width-popover"
+      role="menu"
+      aria-label="右パネルの幅と配置"
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
+      <div className="menu">
+        {!ctx.isDrawer && (
+          <>
+            <div className="menu-label">パネル幅</div>
+            {PRESETS.map(([id, label, tip]) => (
+              <button
+                key={id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={ctx.preset === id}
+                className={
+                  ctx.preset === id ? "menu-item is-active" : "menu-item"
+                }
+                title={tip}
+                onClick={pick(() => ctx.onPreset(id))}
+              >
+                <span>{label}</span>
+                {ctx.preset === id && (
+                  <span className="panel-width-check" aria-hidden="true">
+                    ✓
+                  </span>
+                )}
+              </button>
+            ))}
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={pick(ctx.onResetWidth)}
+            >
+              標準幅（300px）に戻す
+            </button>
+          </>
+        )}
+        {ctx.canAiFocus && ctx.onOpenAiWindow !== undefined && (
+          <>
+            {!ctx.isDrawer && <div className="menu-sep" />}
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={pick(ctx.onOpenAiWindow)}
+            >
+              {ctx.aiWindowOpen === true
+                ? "AI 別ウィンドウを前面へ"
+                : "AI ワークスペースを別ウィンドウで開く"}
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

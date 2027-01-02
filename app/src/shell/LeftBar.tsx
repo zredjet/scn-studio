@@ -24,16 +24,23 @@ export type Screen =
 
 type RailScreen = Exclude<Screen, "preview">;
 
-const ITEMS: readonly { screen: RailScreen; label: string }[] = [
-  { screen: "concept", label: "企画" },
-  { screen: "text", label: "本文" },
-  { screen: "flow", label: "フロー" },
-  { screen: "bible", label: "設定" },
-  { screen: "assets", label: "素材" },
-  { screen: "variables", label: "変数" },
-  { screen: "check", label: "検証" },
-  { screen: "ai", label: "AI" },
-  { screen: "export", label: "出力" },
+/** 左端のバーの 3 群（T7-01・D106：ショートカット ⌘1〜⌘9 は維持しつつ視覚的に 3 群へ整理）。 */
+const GROUPS: readonly (readonly { screen: RailScreen; label: string }[])[] = [
+  [
+    { screen: "concept", label: "企画" },
+    { screen: "text", label: "本文" },
+    { screen: "flow", label: "フロー" },
+  ],
+  [
+    { screen: "bible", label: "設定" },
+    { screen: "assets", label: "素材" },
+    { screen: "variables", label: "変数" },
+  ],
+  [
+    { screen: "check", label: "検証" },
+    { screen: "ai", label: "AI" },
+    { screen: "export", label: "出力" },
+  ],
 ];
 
 /** 画面に移るキーの書き方（⌘1 など。T4-14）。 */
@@ -87,7 +94,12 @@ export function LeftBar({ screen, counts, aiRunning, onSelect }: Props) {
   };
   return (
     <nav className="rail" aria-label="画面">
-      {ITEMS.map((i) => item(i.screen, i.label))}
+      {GROUPS.map((group, gi) => (
+        <div key={group[0]?.screen ?? gi} className="rail-group">
+          {gi > 0 && <span className="rail-group-sep" aria-hidden="true" />}
+          {group.map((i) => item(i.screen, i.label))}
+        </div>
+      ))}
       <span className="rail-spacer" />
       <span className="rail-sep" />
       {item("preferences", "環境設定")}
