@@ -1248,3 +1248,27 @@
     - AI ワークスペース先頭に「原因別レビュー（`CauseReviewPanel`）」を追加し、AI 指摘と無変化シーンをキャラ／設定／ルール原因ごとにクラスタリング、`bible/` 条項と登場シーン影響件数を並記したうえで「本文を修正 / 設定を更新 / 原文を維持 / 本文で直接書く」の 4 択即決と章ごと 1 シーンの「指摘なし抜き取り確認」を提供する。
 - 理由：`/tri-idea`（3 者壁打ち）と `/gemini-frontend-design` に基づく人の選択（2027-01-02）。テキスト正本・行 ID・IME 安全・`samples/` 不変・トークン規約を守りながら、9 画面並列と 31 単発タスク一覧による操作分断・UI クローム過密・未読 AI 原稿の増殖（ゴム印化）を構造的に解消するため。
 - 影響：`docs/plan/phase7.md`、`docs/guide/app.md`、`docs/progress.md`、`crates/scn-core/`（`templates/ai/story_skeletons.yaml`・`src/{review,scaffold,workspace,lib}.rs`・`src/ai/{skeletons,task,schema,run,context,mod}.rs`）、`app/src-tauri/src/`（`story.rs`・`ai/adopt.rs`・`lib.rs`）、`app/src/`（`styles/{tokens,components,app}.css`・`shell/{LeftBar,PanelLayoutContext,ContextPanel,palette}.ts*`・`story/*`・`ai/{causeReview,CauseReviewPanel,AiScreen,AutoPanel}.ts*`・`editor/{provenance,Editor,ModeBar}.ts*`・`scenes/WritingProgressBar.tsx`・`app/{EditorWorkspace,commands,useGlobalShortcuts}.ts*`・`App.tsx`）。
+
+## D107 フェーズ8（開発生産性・テスト速度・保守性の構造刷新：検査高速化・構造ゲート・`scn-app-core`・越境検証・4 クレート分割）（2027-01-02）
+
+- 決定：
+  - **全体方針（4 Wave 構成）**：`/tri-idea`（3者発散＋匿名壁打ち）の「おすすめ 1〜3」すべてを、実測データと計画段階 `/tri-review`（Gemini・Codex・Claude 3 者並列）の全指摘反映に基づいて Wave 1〜4（`docs/plan/phase8.md`、T8-01〜T8-16）で段階的に実施する。テキスト正本・行 ID 不変・IME 安全・`samples/` 不変・パニック禁止 lint・macOS/Windows 両対応・CLI 互換を 100% 維持する。
+  - **Wave 1（T8-01〜T8-03：検査高速化・CI 並列化・構造ゲート・ライブ地図）**：
+    - `scripts/check-map.json`＋`scripts/check-fast.mjs`（`scripts/check-fast` / `scripts/check-fast.ps1`）を導入し、変更領域に応じた高速ローカル検証を行う（`docs/spec/*.md`・`docs/guide/scn.md`・`route.rs`・`lezer-scn`・`fixtures/`・`samples/` 等の異言語依存を網羅し、判定不能時は全量フォールバック）。
+    - `.github/workflows/ci.yml` を `arch-gate (ubuntu/windows)`・`frontend (macos/windows)`・`rust (macos/windows)` の並列ジョブへ分離する（PowerShell 5.1 スクリプト検証と `scripts/test/*.test.mjs` を CI に組み込む）。
+    - `<1` 秒の純粋静的ラチェットゲート（`scripts/arch-check.mjs`＋`arch-ratchet.toml`）を `check-all`/`check-fast` 先頭に置き、ファイル行数ではなく分割で逃げられない構造指標（`api.ts` 外生 `invoke`、`workspace -> ai` 参照、`impl Workspace` 公開メソッド総数、`locked(&state.*)` 等全ロック箇所、`AppState` 生 `Mutex` 数、`json!()` 数、`Response` コマンド数、`check-map` 網羅、ライブ地図鮮度）を強制する。
+    - 構造変更時のみ変わる安定情報（クレート依存・Tauri コマンド＆ガード一覧・ラチェット規約）を `docs/generated/arch-map.md` へ自動生成し、30KB に肥大・陳腐化していた `CLAUDE.md` を最新・簡潔化する。
+  - **Wave 2（T8-04〜T8-07：`scn-app-core`・`Mutex` スライス単位移行・`ts-rs` IPC 型生成）**：
+    - Tauri 非依存クレート `crates/scn-app-core`（`AppState` が `Arc<AppCore>`＋`watcher` のみを保持）を新設し、二層単調リビジョン（`disk_revision`［保存・設定・外部変更・全 6 種 Undo で単調増加］／`buffer_revision`［本文変化時のみ増加］）、操作スコープ付き `edit_session`、非同期・64MB `with_ir` 両対応の 2 段階 `LongTicket` API（`begin_long_read`［`S: Send + 'static`］→ `commit_with_ticket`）、`AutoLease` 逐次書込、監視スレッド専用 `apply_external_changes`、`switch_workspace`（旧 `watcher` 先行停止）へ集約する。
+    - 移行はコマンド単位ではなく `Mutex` スライス単位（Slice D［workspace/session/generator］→ A［auto/batch］→ B［PreparedStore：プラン系上限 8・Undo トークン上限 16 保持］→ C［RuntimeControl］）で旧経路を物理削除しながら進め、新旧併存ゾンビを残さない。基本編集コマンド（`parse_buffer`/`save_file`/`reload_file`/`keep_mine`）へ操作開始時セッション ID を伝播する。
+    - `ts-rs` v12 を導入する（共有クレート側は既定 OFF の optional feature `ts-export` とし `scn-lsp`／本番ビルドへ混入させない）。`u64`/`usize` は `number` 契約統一、`scripts/gen-ipc-types.mjs` で `.ts` 拡張子・`import type`・Biome 整形を行い、Rust ジョブ／`check-all` で鮮度一致と実 JSON 契約テストを検証する。
+  - **Wave 3（T8-08〜T8-11：実コード越境インターリーブ検証基盤）**：
+    - ヘッドレス実コード検証バイナリ `scn_dst_harness`（stdin/stdout JSON-lines）と、Rust 側の幅優先小範囲全数探索（`clean`/`dirty`/`conflicted` 状態別不変条件＋2 段階 `begin_long`/`commit_long` 割り込み）を整備する。
+    - 過去バグ 10 件の欠陥注入ゲートはクレート内 `#[cfg(test)]` 単体モジュールに配置し、本番混入ゼロ・通常 `cargo test --workspace` で毎回自動実行して 8/10 以上の機械検出を証明する。
+    - `Editor.tsx`/`App.tsx`/`AiWindow.tsx`/`helpers.ts`/`useWorkspaceSession.ts`/`useAiCompare.ts` から本番 IME 保留・ドラフト保護・版飛び再同期遷移を純粋 `.ts` reducer へ抽出し、独立スクリプト `app/package.json` の `test:dst`（`app/test-dst/cross-runtime.test.ts`。独立 `frontend` CI ジョブから分離し、`rust` ジョブで `scn_dst_harness` ビルド後に両 OS 実行）で Rust↔TS 越境インターリーブを検証する。
+  - **Wave 4（T8-12〜T8-16：`scn-core` の 4 粗粒度クレート分割・`scn-lsp` 依存解放・ファサード撤廃）**：
+    - まず `scn-core` 内部で `AiTaskDef` 分離・`flowedit`/`ideas` 整理・純粋編集/影響計算と LLM 層の分離・`ProjectBuffers` 共通化・`#[doc(hidden)] pub mod internal` 境界整理を完了させて DAG 検証を行う。
+    - `crates/scn-lang`（重い依存ゼロ・`scaffold` は含めず）、`crates/scn-workspace`（`workspace/` 責務別解体＋`scaffold`/`templates/`＋純粋編集/影響）、`crates/scn-ai`（AI 3 万行隔離）、`crates/scn-ext`（エクスポータ＋MCP、`scn-ai` 非依存）の 4 クレートへ分割し、`scn-lsp` は `scn-lang` のみに依存させ `cargo metadata` 推移依存検査で重い依存ゼロを恒久強制する。
+    - 連鎖再ビルドを防ぐため `crates/scn-core` ファサードは同 Wave 内で完全撤廃し、`.gitattributes`（CRLF 例外）・テスト fixture・スナップショット参照パスを同時同期する。
+- 理由：人の指示（2027-01-02、`/tri-idea` おすすめ 1〜3 全対応＋計画段階からの `/tri-review` 実施）。約 25 万行・188 コマンド規模となったコードベースで、変更→検証ループの短縮・レビュー手戻りの構造的根絶・長期的な保守性維持を両立させるため。
+- 影響：`docs/plan/phase8.md`、`docs/decisions.md`、`docs/progress.md`、`docs/generated/arch-map.md`、`CLAUDE.md`、`arch-ratchet.toml`、`scripts/*`、`.github/workflows/ci.yml`、`.gitattributes`、`Cargo.toml`、`crates/{scn-lang,scn-workspace,scn-ai,scn-ext,scn-app-core,scn-cli,scn-lsp}/`、`app/src-tauri/`、`app/src/`、`app/test/`、`app/test-dst/`。
