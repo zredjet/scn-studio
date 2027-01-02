@@ -21,6 +21,7 @@ export function buildAiWindowContext(params: {
   readonly screen: string;
   readonly currentScene: string | null;
   readonly dirty: ReadonlySet<string>;
+  readonly dirtySettings?: ReadonlySet<string>;
   readonly openSeq: number;
   readonly savedVersion: number;
   readonly settingsVersion: number;
@@ -29,6 +30,7 @@ export function buildAiWindowContext(params: {
   readonly notesVersion?: number;
   readonly requestedTask?: string | null;
   readonly requestedScene?: string | null;
+  readonly requestedFile?: string | null;
   readonly requestedLang?: string | null;
   readonly requestedSeq?: number;
 }): AiWindowContext {
@@ -37,6 +39,9 @@ export function buildAiWindowContext(params: {
     screen: params.screen,
     currentScene: params.currentScene,
     dirtyChapters: [...params.dirty].sort(),
+    ...(params.dirtySettings !== undefined
+      ? { dirtySettings: [...params.dirtySettings].sort() }
+      : {}),
     openSeq: params.openSeq,
     savedVersion: params.savedVersion,
     settingsVersion: params.settingsVersion,
@@ -49,6 +54,7 @@ export function buildAiWindowContext(params: {
       ? {
           requestedTask: params.requestedTask ?? null,
           requestedScene: params.requestedScene ?? null,
+          requestedFile: params.requestedFile ?? null,
           requestedLang: params.requestedLang ?? null,
           requestedSeq: params.requestedSeq,
         }

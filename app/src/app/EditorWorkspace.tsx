@@ -11,7 +11,10 @@ import {
 import type { FindingFixAi } from "../ai/FindingFixDrawer.tsx";
 import type { FindingRecord, StubDraftSnapshot } from "../ai/model.ts";
 import type { FieldOrigin } from "../bible/origin.ts";
+import { markSceneReviewed } from "../core/api.ts";
 import type {
+  AdoptStorySkeletonResult,
+  AiConnectionChoice,
   AssistData,
   CommentsData,
   EditorSettings,
@@ -19,9 +22,12 @@ import type {
   IrDiagnostic,
   LineComment,
   MergeChoice,
+  PriorFieldProvenance,
   PriorLineProvenance,
+  ReviewSummary,
   SceneInfo,
   SceneSummary,
+  StoryWrittenResult,
   ViewMode,
 } from "../core/types.ts";
 import { ConflictBar } from "../editor/ConflictBar.tsx";
@@ -48,6 +54,9 @@ import { outlineRows, sceneDiagnostics } from "../scenes/list.ts";
 import { SceneList } from "../scenes/SceneList.tsx";
 import { ContextPanel } from "../shell/ContextPanel.tsx";
 import type { ViewPrefs } from "../shell/viewPrefs.ts";
+import { ChapterDraftView } from "../story/ChapterDraftView.tsx";
+import type { StoryResolution } from "../story/model.ts";
+import { WholeDraftView } from "../story/WholeDraftView.tsx";
 import type { Conflict, ProjectView } from "./helpers.ts";
 import type { MergeSession } from "./useWorkspaceSession.ts";
 
@@ -172,6 +181,30 @@ export interface EditorWorkspaceProps {
       readonly restoreStubSnapshot?: StubDraftSnapshot;
     },
   ) => Promise<string | null>;
+  /** Phase 7（T7-05・D106）：解像度 3 段階ワークスペース・既読ゲート・3 骨格スタート。 */
+  readonly storyResolution: StoryResolution;
+  readonly onStoryResolution: (next: StoryResolution) => void;
+  readonly activeStoryRoute: string | null;
+  readonly onActiveStoryRoute: (route: string | null) => void;
+  readonly reviewSummary: ReviewSummary | null;
+  readonly reviewError?: string | null;
+  readonly onReviewUpdated: (
+    summary: ReviewSummary,
+    originSessionId: number | null,
+  ) => void;
+  readonly onJumpFirstUnread: () => void;
+  readonly aiConnections: readonly AiConnectionChoice[];
+  readonly aiBusy: boolean;
+  readonly onStoryWritten: (result: StoryWrittenResult) => void;
+  readonly onSkeletonAdopted: (result: AdoptStorySkeletonResult) => void;
+  readonly onUndoSkeletonChanges: (
+    changes: readonly FileChange[],
+    priorLineProvenance?: readonly PriorLineProvenance[],
+    priorFieldProvenance?: readonly PriorFieldProvenance[],
+  ) => Promise<string | null>;
+  readonly onDraftStub: (sceneId: string) => void;
+  readonly onOpenChapterAuto: (chapterFile: string) => void;
+  readonly onOpenPreferences: () => void;
 }
 
 export function EditorWorkspace({
@@ -248,10 +281,43 @@ export function EditorWorkspace({
   stubSnapshots,
   onReplaceDraft,
   onUndoStoryChanges,
+  storyResolution,
+  onStoryResolution,
+  activeStoryRoute,
+  onActiveStoryRoute,
+  reviewSummary,
+  reviewError: reviewLoadError = null,
+  onReviewUpdated,
+  onJumpFirstUnread,
+  aiConnections,
+  aiBusy,
+  onStoryWritten,
+  onSkeletonAdopted,
+  onUndoSkeletonChanges,
+  onDraftStub,
+  onOpenChapterAuto,
+  onOpenPreferences,
 }: EditorWorkspaceProps) {
   const [selection, setSelection] = useState<EditorSelectionSnapshot | null>(
     null,
   );
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const sessionGuardRef = useRef({
+    openSeq,
+    sessionId: project.sessionId ?? null,
+  });
+  sessionGuardRef.current = {
+    openSeq,
+    sessionId: project.sessionId ?? null,
+  };
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [composing, setComposing] = useState(false);
   const [liveDoc, setLiveDoc] = useState<{
     readonly file: string;
@@ -307,6 +373,57 @@ export function EditorWorkspace({
     () => new Map(Object.entries(commentsData?.comments ?? {})),
     [commentsData],
   );
+  const unreadAiLineSet = useMemo<ReadonlySet<string> | null>(
+    () =>
+      reviewSummary === null ? null : new Set(reviewSummary.unread_line_ids),
+    [reviewSummary],
+  );
+  const currentSceneReview = useMemo(
+    () =>
+      currentScene === null || reviewSummary === null
+        ? null
+        : (reviewSummary.scenes.find((s) => s.scene_id === currentScene) ??
+          null),
+    [currentScene, reviewSummary],
+  );
+  const handleToggleSceneReviewed = useCallback(
+    async (sceneId: string, reviewed: boolean) => {
+      if (currentFile !== null && dirty.has(currentFile)) {
+        setReviewError(
+          "この章には未保存の変更があります。保存（⌘S）してから既読にしてください。",
+        );
+        return;
+      }
+      const captured = { ...sessionGuardRef.current };
+      setReviewBusy(true);
+      setReviewError(null);
+      try {
+        const res = await markSceneReviewed({
+          sceneId,
+          reviewed,
+          expectedSessionId: captured.sessionId,
+        });
+        if (
+          !mountedRef.current ||
+          sessionGuardRef.current.openSeq !== captured.openSeq ||
+          sessionGuardRef.current.sessionId !== captured.sessionId
+        ) {
+          return;
+        }
+        onReviewUpdated(res.summary, captured.sessionId);
+      } catch (e: unknown) {
+        if (
+          mountedRef.current &&
+          sessionGuardRef.current.openSeq === captured.openSeq
+        ) {
+          setReviewError(String(e));
+        }
+      } finally {
+        if (mountedRef.current) setReviewBusy(false);
+      }
+    },
+    [currentFile, dirty, onReviewUpdated],
+  );
 
   useEffect(() => {
     void openSeq;
@@ -315,6 +432,7 @@ export function EditorWorkspace({
     setLiveDoc(null);
     setHistoryModal(null);
     setInlineEdit(null);
+    setReviewError(null);
     selectionByReqRef.current = new Map();
     lastCursorByFileRef.current = new Map();
     commentDraftsRef.current = new Map();
@@ -368,14 +486,74 @@ export function EditorWorkspace({
     [],
   );
 
+  const isSceneMode = storyResolution === "scene";
+  const activeChapter = currentFile ?? project.files[0] ?? "";
+
   return (
     <section className="screen text-screen" hidden={!visible} aria-label="本文">
-      {!viewPrefs.focus && (
+      {storyResolution === "whole" && (
+        <WholeDraftView
+          summary={project.summary}
+          reviewSummary={reviewSummary}
+          openSeq={openSeq}
+          sessionId={project.sessionId ?? null}
+          savedVersion={savedVersion}
+          chapters={project.files}
+          dirtyChapters={dirty}
+          connections={aiConnections}
+          activeRoute={activeStoryRoute}
+          currentScene={currentScene}
+          onActiveRoute={onActiveStoryRoute}
+          onResolution={onStoryResolution}
+          onOpenChapter={(chapterFile) => {
+            onGoTo(chapterFile, null);
+            onStoryResolution("chapter");
+          }}
+          onOpenScene={(sc) => {
+            onStoryResolution("scene");
+            onSelectScene(sc);
+          }}
+          onStoryWritten={onStoryWritten}
+          onSkeletonAdopted={onSkeletonAdopted}
+          onUndoSkeletonChanges={onUndoSkeletonChanges}
+          onJumpFirstUnread={onJumpFirstUnread}
+          onOpenPreferences={onOpenPreferences}
+        />
+      )}
+      {storyResolution === "chapter" && (
+        <ChapterDraftView
+          summary={project.summary}
+          reviewSummary={reviewSummary}
+          reviewError={reviewLoadError}
+          openSeq={openSeq}
+          sessionId={project.sessionId ?? null}
+          chapters={project.files}
+          activeChapter={activeChapter}
+          activeRoute={activeStoryRoute}
+          currentScene={currentScene}
+          dirtyChapters={dirty}
+          onActiveChapter={(file) => onGoTo(file, null)}
+          onActiveRoute={onActiveStoryRoute}
+          onResolution={onStoryResolution}
+          onOpenScene={(sc) => {
+            onStoryResolution("scene");
+            onSelectScene(sc);
+          }}
+          onStoryWritten={onStoryWritten}
+          onReviewUpdated={onReviewUpdated}
+          onJumpFirstUnread={onJumpFirstUnread}
+          onDraftStub={onDraftStub}
+          onOpenChapterAuto={onOpenChapterAuto}
+          aiBusy={aiBusy}
+        />
+      )}
+      {isSceneMode && !viewPrefs.focus && (
         <SceneList
           files={project.files}
           scenes={project.summary.scenes}
           chapters={project.summary.chapters}
           targetChars={project.summary.target_chars ?? null}
+          reviewSummary={reviewSummary}
           currentFile={currentFile}
           currentScene={currentScene}
           outline={
@@ -396,6 +574,7 @@ export function EditorWorkspace({
       )}
       <section
         className={viewPrefs.gothic ? "editor-pane font-gothic" : "editor-pane"}
+        hidden={!isSceneMode}
         aria-label="エディタ"
       >
         {currentFile !== null && (
@@ -421,6 +600,16 @@ export function EditorWorkspace({
                   : currentText);
               setHistoryModal({ file: currentFile, text: latestText });
             }}
+            resolution={storyResolution}
+            onResolution={onStoryResolution}
+            reviewSummary={reviewSummary}
+            onJumpFirstUnread={onJumpFirstUnread}
+            sceneReview={currentSceneReview}
+            reviewBusy={reviewBusy}
+            chapterDirty={dirty.has(currentFile)}
+            onToggleSceneReviewed={(id, reviewed) =>
+              void handleToggleSceneReviewed(id, reviewed)
+            }
             view={{
               focus: viewPrefs.focus,
               typewriter: viewPrefs.typewriter,
@@ -433,6 +622,18 @@ export function EditorWorkspace({
                 onUpdateViewPrefs((p) => ({ ...p, gothic: !p.gothic })),
             }}
           />
+        )}
+        {reviewError !== null && (
+          <div className="notice notice-warn" role="alert">
+            <span>{reviewError}</span>
+            <button
+              type="button"
+              className="btn btn-sm act"
+              onClick={() => setReviewError(null)}
+            >
+              閉じる
+            </button>
+          </div>
         )}
         {currentFile !== null && conflict !== undefined && (
           <ConflictBar
@@ -459,7 +660,7 @@ export function EditorWorkspace({
           <Editor
             key={openSeq}
             openSeq={openSeq}
-            visible={visible}
+            visible={visible && isSceneMode}
             saveRequest={saveRequest}
             file={currentFile}
             text={currentText}
@@ -497,6 +698,7 @@ export function EditorWorkspace({
             onRename={(file, offset, text) => void onRename(file, offset, text)}
             typewriter={viewPrefs.typewriter}
             aiLines={aiLineMap}
+            unreadAiLines={unreadAiLineSet}
             aiFindings={findingMap}
             commentLines={commentLineMap}
             previewLine={previewMarker}
@@ -509,7 +711,7 @@ export function EditorWorkspace({
           </p>
         )}
       </section>
-      {!viewPrefs.focus && (
+      {isSceneMode && !viewPrefs.focus && (
         <ContextPanel
           found={found}
           onOpenFound={(m) => onGoTo(m.file, m.start)}
@@ -531,7 +733,7 @@ export function EditorWorkspace({
           findings={sceneFindings}
           onGoToFinding={onGoToFinding}
           onDismissFinding={onDismissFinding}
-          visible={visible}
+          visible={visible && isSceneMode}
           currentFile={currentFile}
           currentSceneSummary={
             currentSceneSummary?.file === currentFile

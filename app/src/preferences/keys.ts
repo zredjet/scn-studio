@@ -58,6 +58,9 @@ export function keyGroups(): readonly KeyGroup[] {
     {
       label: "本文",
       rows: [
+        { keys: "Alt-Mod-1", label: "解像度：全編表示（全体仮稿・3骨格）" },
+        { keys: "Alt-Mod-2", label: "解像度：章表示（プロット・波及）" },
+        { keys: "Alt-Mod-3", label: "解像度：シーン表示（本文エディタ）" },
         { keys: "Mod-S", label: "保存" },
         { keys: "Mod-/", label: "執筆表示とソース表示を切り替える" },
         { keys: "Mod-F", label: "検索と置換" },

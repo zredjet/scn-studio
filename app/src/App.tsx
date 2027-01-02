@@ -4,6 +4,7 @@
 
 import {
   type CSSProperties,
+  type SetStateAction,
   useCallback,
   useEffect,
   useMemo,
@@ -78,6 +79,7 @@ import {
   prepareAiTask,
   readComments,
   readingChoices,
+  readReviewSummary,
   revealProject,
   routeStats,
   sceneInfo,
@@ -92,13 +94,18 @@ import {
 } from "./core/api.ts";
 import { PositionMap } from "./core/position.ts";
 import type {
+  AdoptStorySkeletonResult,
   AssistData,
   BibleData,
   CommentsData,
   EditorSettings,
+  FileChange,
   GraphLevel,
   IrDiagnostic,
+  PriorFieldProvenance,
+  PriorLineProvenance,
   ProjectSettingsWritten,
+  ReviewSummary,
   RouteStat,
   SceneInfo,
   SceneSummary,
@@ -158,6 +165,7 @@ import {
   type ViewPrefs,
 } from "./shell/viewPrefs.ts";
 import { Welcome } from "./shell/Welcome.tsx";
+import type { StoryResolution } from "./story/model.ts";
 import { VariablesScreen } from "./variables/VariablesScreen.tsx";
 
 export function App() {
@@ -277,6 +285,14 @@ export function App() {
   const [flowLevel, setFlowLevel] = useState<GraphLevel>("scene");
   const [flowView, setFlowView] = useState<FlowView>("graph");
   const [bibleMode, setBibleMode] = useState<"list" | "relations">("list");
+  const [storyResolution, setStoryResolution] =
+    useState<StoryResolution>("scene");
+  const [activeStoryRoute, setActiveStoryRoute] = useState<string | null>(null);
+  const [reviewSummary, setReviewSummary] = useState<ReviewSummary | null>(
+    null,
+  );
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [openCauseSeq, setOpenCauseSeq] = useState(0);
   const [openSearch, setOpenSearch] = useState(0);
   const [flowScene, setFlowScene] = useState<string | null>(null);
   const [layoutVersion, setLayoutVersion] = useState(0);
@@ -303,7 +319,8 @@ export function App() {
   }, []);
   const canAiFocusView =
     !(screen === "flow" && flowView === "overview") &&
-    !(screen === "bible" && bibleMode === "relations");
+    !(screen === "bible" && bibleMode === "relations") &&
+    !(screen === "text" && storyResolution !== "scene");
   const hasLeftListView =
     screen === "bible" && bibleMode === "relations" ? false : undefined;
   const panelLayout = usePanelLayout({
@@ -512,6 +529,7 @@ export function App() {
   const [aiWindowRequest, setAiWindowRequest] = useState<{
     readonly task: string;
     readonly scene: string | null;
+    readonly file?: string | null;
     readonly lang: string | null;
     readonly seq: number;
   } | null>(null);
@@ -522,6 +540,7 @@ export function App() {
         screen,
         currentScene,
         dirty,
+        dirtySettings: settingsDrafts,
         openSeq,
         savedVersion,
         settingsVersion,
@@ -530,6 +549,7 @@ export function App() {
         notesVersion,
         requestedTask: aiWindowRequest?.task ?? null,
         requestedScene: aiWindowRequest?.scene ?? null,
+        requestedFile: aiWindowRequest?.file ?? null,
         requestedLang: aiWindowRequest?.lang ?? null,
         requestedSeq: aiWindowRequest?.seq,
       }),
@@ -538,6 +558,7 @@ export function App() {
       screen,
       currentScene,
       dirty,
+      settingsDrafts,
       openSeq,
       savedVersion,
       settingsVersion,
@@ -572,6 +593,114 @@ export function App() {
     latest,
     aiRun,
   });
+
+  // 作品切替時に 3 段階ワークスペースの表示状態と既読サマリーを即座に初期化する（T7-05）。
+  useEffect(() => {
+    void openSeq;
+    void projectRoot;
+    setStoryResolution("scene");
+    setActiveStoryRoute(null);
+    setReviewSummary(null);
+    setReviewError(null);
+  }, [openSeq, projectRoot]);
+
+  // 既読/未読AI の集計（ai/review.jsonl + 出自）を読み直す（保存・出自・編集解析の更新に追従し、IME 変換中は反映を遅延。T7-05・D106）。
+  const reviewRefreshSeq = useRef(0);
+  useEffect(() => {
+    void openSeq;
+    void savedVersion;
+    void session.textVersion;
+    void aiConn.provenanceVersion;
+    if (projectRoot === null) {
+      setReviewSummary(null);
+      setReviewError(null);
+      return;
+    }
+    const seq = ++reviewRefreshSeq.current;
+    const expectedSession = project?.sessionId ?? null;
+    let live = true;
+    const timer = setTimeout(
+      () => {
+        readReviewSummary({ expectedSessionId: expectedSession })
+          .then((s) => {
+            if (!live || seq !== reviewRefreshSeq.current) return;
+            whenIdle(() => {
+              if (
+                live &&
+                seq === reviewRefreshSeq.current &&
+                latest.current.project?.sessionId === expectedSession
+              ) {
+                setReviewSummary(s);
+                setReviewError(null);
+              }
+            });
+          })
+          .catch((e: unknown) => {
+            if (!live || seq !== reviewRefreshSeq.current) return;
+            whenIdle(() => {
+              if (
+                live &&
+                seq === reviewRefreshSeq.current &&
+                latest.current.project?.sessionId === expectedSession
+              ) {
+                setReviewSummary(null);
+                setReviewError(String(e));
+              }
+            });
+          });
+      },
+      session.textVersion > 0 ? 120 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [
+    projectRoot,
+    project?.sessionId,
+    openSeq,
+    savedVersion,
+    session.textVersion,
+    aiConn.provenanceVersion,
+    whenIdle,
+  ]);
+
+  const handleReviewUpdated = useCallback(
+    (next: ReviewSummary, originSessionId: number | null) => {
+      if (
+        originSessionId !== null &&
+        latest.current.project?.sessionId !== originSessionId
+      ) {
+        return;
+      }
+      reviewRefreshSeq.current += 1;
+      whenIdle(() => {
+        if (
+          originSessionId === null ||
+          latest.current.project?.sessionId === originSessionId
+        ) {
+          setReviewSummary(next);
+          setReviewError(null);
+        }
+      });
+    },
+    [whenIdle],
+  );
+
+  // 本文エディタの特定行へジャンプする操作（指摘・提案・プレビュー復帰）では必ずシーン表示（L3）へ戻す。
+  const setScreenEnsuringScene = useCallback(
+    (action: SetStateAction<Screen>) => {
+      if (action === "text") {
+        setStoryResolution("scene");
+      } else if (typeof action === "function") {
+        if (action(latest.current.screen) === "text") {
+          setStoryResolution("scene");
+        }
+      }
+      setScreen(action);
+    },
+    [],
+  );
 
   const onRegister = useCallback(
     (name: string) =>
@@ -634,7 +763,7 @@ export function App() {
     whenIdle,
     onSettingsWritten,
     setProject,
-    setScreen,
+    setScreen: setScreenEnsuringScene,
     setCurrentFile,
     setAnalysis,
     setFocus,
@@ -873,7 +1002,7 @@ export function App() {
     lastCursor,
     latest,
     leaveSettings: session.leaveSettings,
-    setScreen,
+    setScreen: setScreenEnsuringScene,
     setCurrentFile,
     setAnalysis,
     setFocus,
@@ -1222,7 +1351,10 @@ export function App() {
     (file: string, byteOffset: number | null, stay = false) => {
       const text = buffers.current.get(file);
       if (text === undefined || project === null) return;
-      if (!stay) setScreen("text");
+      if (!stay) {
+        setScreen("text");
+        if (byteOffset !== null) setStoryResolution("scene");
+      }
       setCurrentFile(file);
       if (file !== currentFile)
         setAnalysis(analysisFor(project.summary, file, text));
@@ -1380,6 +1512,143 @@ export function App() {
 
   const openPalette = useCallback(() => setPalette(true), []);
   const openQuickOpen = useCallback(() => setQuickOpen(true), []);
+  const selectStoryResolution = useCallback(
+    (next: StoryResolution) => {
+      session.leaveSettings(() => {
+        setStoryResolution(next);
+        setScreen("text");
+      });
+    },
+    [session.leaveSettings],
+  );
+  const openCauseReview = useCallback(() => {
+    session.leaveSettings(() => {
+      setOpenCauseSeq((n) => n + 1);
+      setScreen("ai");
+    });
+  }, [session.leaveSettings]);
+  const jumpFirstUnread = useCallback(() => {
+    const targetId =
+      reviewSummary?.gate.first_unread_scene ??
+      reviewSummary?.scenes.find((s) => s.unread_ai_lines > 0)?.scene_id ??
+      null;
+    if (targetId === null || project === null) return;
+    const sc = project.summary.scenes.find((s) => s.id === targetId);
+    if (sc === undefined) return;
+    setStoryResolution("scene");
+    session.leaveSettings(() => selectScene(sc));
+  }, [project, reviewSummary, selectScene, session.leaveSettings]);
+  const openAiTaskForStory = useCallback(
+    (
+      task: string,
+      targetScene: string | null,
+      targetFile: string | null = null,
+    ) => {
+      const nextSeq =
+        (aiWork.aiScreenRequest?.seq ?? 0) + (aiWindowRequest?.seq ?? 0) + 1;
+      if (aiWindowOpen) {
+        const nextReq = {
+          task,
+          scene: targetScene,
+          file: targetFile,
+          lang: null,
+          seq: nextSeq,
+        };
+        setAiWindowRequest(nextReq);
+        openAiWindow(
+          buildAiWindowContext({
+            projectRoot,
+            screen,
+            currentScene,
+            dirty,
+            dirtySettings: settingsDrafts,
+            openSeq,
+            savedVersion,
+            settingsVersion,
+            ideasVersion,
+            plotVersion,
+            notesVersion,
+            requestedTask: nextReq.task,
+            requestedScene: nextReq.scene,
+            requestedFile: nextReq.file,
+            requestedLang: null,
+            requestedSeq: nextReq.seq,
+          }),
+        ).catch((e: unknown) => setError(String(e)));
+      } else {
+        aiWork.setAiScreenRequest({
+          task,
+          scene: targetScene,
+          file: targetFile,
+          lang: null,
+          seq: nextSeq,
+        });
+        session.selectScreen("ai");
+      }
+    },
+    [
+      aiWindowOpen,
+      aiWindowRequest?.seq,
+      aiWork.aiScreenRequest?.seq,
+      aiWork.setAiScreenRequest,
+      currentScene,
+      dirty,
+      settingsDrafts,
+      ideasVersion,
+      notesVersion,
+      openSeq,
+      plotVersion,
+      projectRoot,
+      savedVersion,
+      screen,
+      session.selectScreen,
+      settingsVersion,
+    ],
+  );
+  const handleSkeletonAdopted = useCallback(
+    (res: AdoptStorySkeletonResult) => {
+      session.onStoryWritten(res.file, res.text);
+      setProject((p) => {
+        if (p === null) return null;
+        const files = p.files.includes(res.file)
+          ? p.files
+          : [...p.files, res.file].sort();
+        return { ...p, files };
+      });
+      if (latest.current.currentFile === null) {
+        setCurrentFile(res.file);
+      }
+      if (res.synopses_written.length > 0) {
+        setPlotVersion((v) => v + 1);
+      }
+      showSummary(res.summary, res.checks);
+      aiConn.bumpProvenance();
+    },
+    [aiConn.bumpProvenance, session.onStoryWritten, showSummary],
+  );
+  const handleUndoSkeletonChanges = useCallback(
+    async (
+      changes: readonly FileChange[],
+      priorLineProvenance?: readonly PriorLineProvenance[],
+      priorFieldProvenance?: readonly PriorFieldProvenance[],
+    ): Promise<string | null> => {
+      const problem = await aiWork.restoreStoryChanges(
+        changes,
+        priorLineProvenance,
+        priorFieldProvenance,
+      );
+      if (problem !== null) return problem;
+      for (const ch of changes) {
+        if (ch.before === null && ch.path.startsWith("story/")) {
+          closeFile(ch.path);
+        }
+      }
+      aiConn.bumpProvenance();
+      return null;
+    },
+    [aiConn.bumpProvenance, aiWork.restoreStoryChanges, closeFile],
+  );
+
   useGlobalShortcuts({
     hasProjectRef,
     overlayOpenRef,
@@ -1391,6 +1660,7 @@ export function App() {
     openQuickOpen,
     updateViewPrefs,
     selectScreen: session.selectScreen,
+    selectStoryResolution,
   });
 
   // 今のブランチ（タイトルバー）：作品を開いたときと、ウィンドウに戻ってきたときに読む。
@@ -1476,6 +1746,8 @@ export function App() {
         onOpenOverview: openOverview,
         onOpenRelations: openRelations,
         onOpenAiWindow,
+        onSelectStoryResolution: selectStoryResolution,
+        onOpenCauseReview: openCauseReview,
       }),
     [
       viewPrefs,
@@ -1493,6 +1765,8 @@ export function App() {
       openOverview,
       openRelations,
       onOpenAiWindow,
+      selectStoryResolution,
+      openCauseReview,
     ],
   );
 
@@ -1772,6 +2046,38 @@ export function App() {
                       stubSnapshots={aiWork.stubSnapshots}
                       onReplaceDraft={aiWork.replaceDraft}
                       onUndoStoryChanges={aiWork.restoreStoryChanges}
+                      storyResolution={storyResolution}
+                      onStoryResolution={setStoryResolution}
+                      activeStoryRoute={activeStoryRoute}
+                      onActiveStoryRoute={setActiveStoryRoute}
+                      reviewSummary={reviewSummary}
+                      reviewError={reviewError}
+                      onReviewUpdated={handleReviewUpdated}
+                      onJumpFirstUnread={jumpFirstUnread}
+                      aiConnections={aiConn.aiTaskConnections}
+                      aiBusy={aiAdapters.aiActive > 0}
+                      onStoryWritten={(result) => {
+                        session.onStoryWritten(result.file, result.text);
+                        showSummary(result.summary, result.checks);
+                      }}
+                      onSkeletonAdopted={handleSkeletonAdopted}
+                      onUndoSkeletonChanges={handleUndoSkeletonChanges}
+                      onDraftStub={(sceneId) => {
+                        const taskId =
+                          aiConn.aiTasks?.find(
+                            (t) => t.task.id === "draft_stub",
+                          )?.task.id ?? "draft_stub";
+                        openAiTaskForStory(taskId, sceneId, null);
+                      }}
+                      onOpenChapterAuto={(chapterFile) => {
+                        const autoId =
+                          aiConn.aiTasks?.find((t) => t.task.level === "auto")
+                            ?.task.id ?? "draft_chapter";
+                        openAiTaskForStory(autoId, null, chapterFile);
+                      }}
+                      onOpenPreferences={() =>
+                        session.selectScreen("preferences")
+                      }
                     />
                     {(screen === "flow" || visited.has("flow")) && (
                       <section
@@ -1784,6 +2090,7 @@ export function App() {
                             projectRoot={project.root}
                             sessionId={project.sessionId}
                             summary={project.summary}
+                            reviewSummary={reviewSummary}
                             checks={project.checks}
                             level={flowLevel}
                             onLevel={setFlowLevel}
@@ -2184,6 +2491,15 @@ export function App() {
                             currentScene={currentScene}
                             onOpenWindow={onOpenAiWindow}
                             detachedWindowOpen={aiWindowOpen}
+                            onOpenPreferences={() =>
+                              session.selectScreen("preferences")
+                            }
+                            reviewSummary={reviewSummary}
+                            reviewError={reviewError}
+                            dirtySettings={settingsDrafts}
+                            onJumpFirstUnread={jumpFirstUnread}
+                            openCauseSeq={openCauseSeq}
+                            onBibleWritten={onSettingsWritten}
                             running={aiWork.aiRunState}
                             results={aiWork.aiResults}
                             history={aiWork.aiHistory}

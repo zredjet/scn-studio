@@ -2,7 +2,7 @@
 // （展開メモ → 本文 → 点検 → 直す → 書き込む）。進み具合（シーンごとの段、トークン数）、生成したシーンと点検の結果、
 // Git のブランチ（差分を見る・取り込む・破棄）を見せる。実行と書き込みはコア（`ai_auto`）。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AiBranches,
   AiTaskInfo,
@@ -12,6 +12,7 @@ import type {
   FieldProposal,
   FieldsWritten,
   SceneSummary,
+  UnreadGateStatus,
 } from "../core/types.ts";
 import { AiMark } from "../shell/AiMark.tsx";
 import {
@@ -84,6 +85,13 @@ interface Props {
   readonly onMerge: (name: string) => Promise<void>;
   /** 捨てる（人が確認しなければ false）。 */
   readonly onDelete: (name: string) => Promise<boolean>;
+  /** 未読AI生成ゲート（T7-05・D106）。 */
+  readonly unreadGate?: UnreadGateStatus | null;
+  readonly reviewError?: string | null;
+  readonly onJumpFirstUnread?: () => void;
+  /** 章ビュー（L2）等から事前指定された対象の章。 */
+  readonly requestedFile?: string | null;
+  readonly requestedFileSeq?: number;
 }
 
 export function AutoPanel({
@@ -106,6 +114,11 @@ export function AutoPanel({
   onAdoptField,
   onRejectField,
   onCreatePendingEntry,
+  unreadGate = null,
+  reviewError = null,
+  onJumpFirstUnread,
+  requestedFile = null,
+  requestedFileSeq = 0,
 }: Props) {
   // スタブのある章（スタブの数）。
   const chapters = [...new Set(scenes.map((s) => s.file))].map((file) => ({
@@ -113,8 +126,22 @@ export function AutoPanel({
     stubs: scenes.filter((s) => s.file === file && s.is_stub).length,
   }));
   const [file, setFile] = useState<string>(
-    chapters.find((c) => c.stubs > 0)?.file ?? chapters[0]?.file ?? "",
+    (requestedFile !== null && chapters.some((c) => c.file === requestedFile)
+      ? requestedFile
+      : null) ??
+      chapters.find((c) => c.stubs > 0)?.file ??
+      chapters[0]?.file ??
+      "",
   );
+  useEffect(() => {
+    void requestedFileSeq;
+    if (
+      requestedFile !== null &&
+      scenes.some((s) => s.file === requestedFile)
+    ) {
+      setFile(requestedFile);
+    }
+  }, [requestedFile, requestedFileSeq, scenes]);
   const repo = branches?.repo === true;
   const [branch, setBranch] = useState(true);
   // 企画と設定の段階（T4-6。既定はどれも行わない）。
@@ -141,6 +168,14 @@ export function AutoPanel({
   ].join("\u0000");
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const confirmed = cloud && confirmedFor === signature;
+  const gateSignature =
+    reviewError !== null
+      ? `err:${file}:${reviewError}`
+      : unreadGate?.blocked === true
+        ? `${file}:${unreadGate.unread_scenes}:${unreadGate.unread_chars}`
+        : null;
+  const [bypassGateFor, setBypassGateFor] = useState<string | null>(null);
+  const gateBlocked = gateSignature !== null && bypassGateFor !== gateSignature;
   const stubs = chapters.find((c) => c.file === file)?.stubs ?? 0;
   const titles = new Map(scenes.map((s) => [s.id, s.title]));
   const running = run !== null && run.task === info.task.id;
@@ -236,6 +271,58 @@ export function AutoPanel({
             </span>
           </label>
         )}
+        {reviewError !== null && (
+          <div className="notice notice-warn story-gate-banner" role="status">
+            <div className="story-gate-text">
+              <strong>既読状態を確認できませんでした</strong>
+              <span>{reviewError}</span>
+            </div>
+            <div className="story-gate-actions">
+              <label className="check t-caption">
+                <input
+                  type="checkbox"
+                  checked={!gateBlocked}
+                  disabled={running}
+                  onChange={(e) =>
+                    setBypassGateFor(e.target.checked ? gateSignature : null)
+                  }
+                />
+                <span>既読確認をスキップして自律実行を続行する</span>
+              </label>
+            </div>
+          </div>
+        )}
+        {reviewError === null && unreadGate?.blocked === true && (
+          <div className="notice notice-warn story-gate-banner" role="status">
+            <div className="story-gate-text">
+              <strong>未読 AI 生成ゲート</strong>
+              <span>{unreadGate.message}</span>
+            </div>
+            <div className="story-gate-actions">
+              {onJumpFirstUnread !== undefined && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={running}
+                  onClick={onJumpFirstUnread}
+                >
+                  未読シーンを開く
+                </button>
+              )}
+              <label className="check t-caption">
+                <input
+                  type="checkbox"
+                  checked={!gateBlocked}
+                  disabled={running}
+                  onChange={(e) =>
+                    setBypassGateFor(e.target.checked ? gateSignature : null)
+                  }
+                />
+                <span>未読の AI 下書きがあるまま自律実行を続行する</span>
+              </label>
+            </div>
+          </div>
+        )}
         <p className="ai-scope-note">
           書き込む範囲：スタブのシーン（台詞も地の文も無いシーン）だけ。人が書いた行は変更しません。書き込んだシーンは
           status: ai-draft
@@ -253,10 +340,15 @@ export function AutoPanel({
               disabled={
                 busy ||
                 blocked !== null ||
+                gateBlocked ||
                 (stubs === 0 && !anyStage) ||
                 (cloud && !confirmed)
               }
-              title={blocked ?? undefined}
+              title={
+                gateBlocked
+                  ? (unreadGate?.message ?? undefined)
+                  : (blocked ?? undefined)
+              }
               onClick={() => {
                 onRun(
                   info,
@@ -267,6 +359,7 @@ export function AutoPanel({
                 );
                 // 確認したのはこの回だけ。
                 setConfirmedFor(null);
+                setBypassGateFor(null);
               }}
             >
               <AiMark locked={connectionBlocker(info) !== null} />

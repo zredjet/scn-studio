@@ -58,6 +58,7 @@ import type {
   PlotCandidate,
   PlotEditedResult,
   ProjectOverview,
+  ReviewSummary,
   SceneGraphData,
   SceneSummary,
   Span,
@@ -107,6 +108,7 @@ interface Props {
   readonly projectRoot: string;
   readonly sessionId?: number | null;
   readonly summary: Summary;
+  readonly reviewSummary?: ReviewSummary | null;
   readonly checks: readonly IrDiagnostic[];
   readonly level: GraphLevel;
   readonly onLevel: (level: GraphLevel) => void;
@@ -268,6 +270,7 @@ export function SceneGraph({
   projectRoot,
   sessionId = null,
   summary,
+  reviewSummary = null,
   checks,
   level,
   onLevel,
@@ -889,6 +892,7 @@ export function SceneGraph({
           scenes={summary.scenes}
           chapters={summary.chapters}
           targetChars={summary.target_chars ?? null}
+          reviewSummary={reviewSummary}
         />
       )}
       {view === "plot" && (
@@ -916,6 +920,7 @@ export function SceneGraph({
             scenes={summary.scenes}
             chapters={summary.chapters}
             targetChars={summary.target_chars ?? null}
+            reviewSummary={reviewSummary}
           />
         </>
       )}

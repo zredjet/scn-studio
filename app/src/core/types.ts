@@ -2847,6 +2847,7 @@ export interface AiWindowContext {
   readonly screen: string;
   readonly currentScene: string | null;
   readonly dirtyChapters: readonly string[];
+  readonly dirtySettings?: readonly string[];
   readonly openSeq: number;
   readonly savedVersion: number;
   readonly settingsVersion: number;
@@ -2855,14 +2856,16 @@ export interface AiWindowContext {
   readonly notesVersion?: number;
   readonly requestedTask?: string | null;
   readonly requestedScene?: string | null;
+  readonly requestedFile?: string | null;
   readonly requestedLang?: string | null;
   readonly requestedSeq?: number;
 }
 
-/** 画面から AI 実行画面・別ウィンドウへ渡すタスク選択要求（T3-10・T6-11・T6-12）。 */
+/** 画面から AI 実行画面・別ウィンドウへ渡すタスク選択要求（T3-10・T6-11・T6-12・T7-05）。 */
 export interface AiScreenRequest {
   readonly task: string;
   readonly scene?: string | null;
+  readonly file?: string | null;
   readonly lang?: string | null;
   readonly seq: number;
 }
@@ -3716,3 +3719,178 @@ export type AiWindowNavigate =
     }
   | { readonly kind: "concept" }
   | { readonly kind: "flow" };
+
+// ---- Phase 7（T7-02〜T7-06、D106）：既読ゲート・波及コスト・無変化シーン・3 骨格 ----
+
+export type SceneReviewKind =
+  | "stub"
+  | "reviewed"
+  | "partial_unread"
+  | "unread_ai";
+
+export interface SceneReviewStatus {
+  readonly scene_id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly total_chars: number;
+  readonly reviewed_chars: number;
+  readonly unread_ai_chars: number;
+  readonly unread_ai_lines: number;
+  readonly reviewed_ai_lines: number;
+  readonly has_unassigned_ai_lines: boolean;
+  readonly ai_line_ids: readonly string[];
+  readonly unread_line_ids: readonly string[];
+  readonly kind: SceneReviewKind;
+}
+
+export interface UnreadGateStatus {
+  readonly blocked: boolean;
+  readonly unread_scenes: number;
+  readonly unread_chars: number;
+  readonly scene_limit: number;
+  readonly char_limit: number;
+  readonly first_unread_scene: string | null;
+  readonly message: string | null;
+}
+
+export interface ReviewSummary {
+  readonly total_chars: number;
+  readonly reviewed_chars: number;
+  readonly unread_ai_chars: number;
+  readonly unread_ai_lines: number;
+  readonly unread_ai_scenes: number;
+  readonly unread_line_ids: readonly string[];
+  readonly reviewed_line_ids: readonly string[];
+  readonly scenes: readonly SceneReviewStatus[];
+  readonly gate: UnreadGateStatus;
+  readonly problems: readonly string[];
+}
+
+export interface MarkSceneReviewedResult {
+  readonly updated: number;
+  readonly summary: ReviewSummary;
+}
+
+export interface ImpactSceneEntry {
+  readonly scene_id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly chars: number;
+  readonly is_stub: boolean;
+  readonly depth: number;
+  readonly reviewed_chars: number;
+  readonly unread_ai_chars: number;
+}
+
+export interface SummaryChangeImpact {
+  readonly scene_id: string;
+  readonly self_chars: number;
+  readonly self_is_stub: boolean;
+  readonly self_unread_ai_lines: number;
+  readonly downstream_total: number;
+  readonly downstream_written_scenes: number;
+  readonly downstream_stub_scenes: number;
+  readonly downstream_written_chars: number;
+  readonly downstream_human_reviewed_scenes: number;
+  readonly upstream_unconfirmed_scenes: readonly string[];
+  readonly downstream_scenes: readonly ImpactSceneEntry[];
+}
+
+export interface StaticSceneFinding {
+  readonly scene_id: string;
+  readonly title: string;
+  readonly file: string;
+  readonly route: string | null;
+  readonly chars: number;
+  readonly span: Span;
+  readonly message: string;
+}
+
+export interface SpotCheckCandidate {
+  readonly chapter_file: string;
+  readonly scene_id: string;
+  readonly title: string;
+  readonly route: string | null;
+  readonly chars: number;
+  readonly unread_ai_lines: number;
+}
+
+export interface StaticScenesReport {
+  readonly static_scenes: readonly StaticSceneFinding[];
+  readonly spot_checks: readonly SpotCheckCandidate[];
+}
+
+export interface StorySkeletonsRequest {
+  readonly premise: string;
+  readonly route_count?: number | null;
+  readonly target_chars?: number | null;
+  readonly notes?: string | null;
+}
+
+export interface SkeletonScenePlan {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly next: readonly string[];
+}
+
+export interface SkeletonRoutePlan {
+  readonly name: string;
+  readonly synopsis: string;
+  readonly scenes: readonly SkeletonScenePlan[];
+}
+
+export interface StorySkeletonOption {
+  readonly title: string;
+  readonly angle: string;
+  readonly conflict: string;
+  readonly ending_vision: string;
+  readonly routes: readonly SkeletonRoutePlan[];
+}
+
+export interface PreparedStorySkeletons {
+  readonly system: string;
+  readonly user: string;
+  readonly destination: string;
+  readonly execution_signature: string;
+  readonly model: string;
+  readonly cloud: boolean;
+  readonly confirm_before_send: boolean;
+  readonly digest: string;
+  readonly estimated_input_tokens: number;
+  readonly input_limit_tokens: number;
+  readonly output_limit_tokens: number;
+  readonly problem: string | null;
+}
+
+export interface StorySkeletonsResult {
+  readonly skeletons: readonly StorySkeletonOption[];
+  readonly usage: AiUsage;
+  readonly model: string;
+  readonly repaired: boolean;
+  readonly unread: readonly string[];
+}
+
+export interface SkeletonAdoptionPlan {
+  readonly scenes: readonly SkeletonScene[];
+  readonly synopses: readonly (readonly [string, string])[];
+  readonly remapped_ids: readonly (readonly [string, string])[];
+  readonly skipped_existing_synopses: readonly string[];
+}
+
+export interface AdoptStorySkeletonResult {
+  readonly file: string;
+  readonly text: string;
+  readonly summary: Summary;
+  readonly checks: readonly IrDiagnostic[];
+  readonly added_scenes: number;
+  readonly remapped_ids: readonly (readonly [string, string])[];
+  readonly synopses_written: readonly string[];
+  readonly skipped_synopses: readonly string[];
+  readonly synopsis_errors: readonly string[];
+  readonly changes: readonly FileChange[];
+  readonly prior_line_provenance: readonly PriorLineProvenance[];
+  readonly prior_field_provenance: readonly PriorFieldProvenance[];
+}

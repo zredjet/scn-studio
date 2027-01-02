@@ -370,6 +370,7 @@ export function useAiConnections(opts: UseAiConnectionsOptions) {
     aiTaskOverrideCount,
     aiTasksSettingsProblem,
     aiTasksError,
+    provenanceVersion,
     refreshAi,
     bumpProvenance,
     runAiTest,

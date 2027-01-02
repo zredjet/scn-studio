@@ -278,6 +278,7 @@ export function useAiWorkflow(opts: UseAiWorkflowOptions) {
   const [aiScreenRequest, setAiScreenRequest] = useState<{
     readonly task: string;
     readonly scene?: string | null;
+    readonly file?: string | null;
     readonly lang?: string | null;
     readonly seq: number;
   } | null>(null);

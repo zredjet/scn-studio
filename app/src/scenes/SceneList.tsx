@@ -3,8 +3,12 @@
 // カーソルのあるシーンの下に、アウトライン（演出・選択・分岐・出口）を行番号付きで出し、押すとその行へ移る。
 // 章を足す・名前を変える・消す。保存していない章にはマークを付ける。
 
-import { type RefObject, useRef, useState } from "react";
-import type { ChapterTitle, SceneSummary } from "../core/types.ts";
+import { type RefObject, useMemo, useRef, useState } from "react";
+import type {
+  ChapterTitle,
+  ReviewSummary,
+  SceneSummary,
+} from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
 import { fileChars, formatChars } from "../shell/scene.ts";
 import { useOutsideClose, useOverlay } from "../shell/useOverlay.ts";
@@ -27,6 +31,8 @@ interface Props {
   readonly chapters: readonly ChapterTitle[];
   /** 企画書の想定文字数（執筆進捗バー用。T5-11）。 */
   readonly targetChars?: number | null;
+  /** 既読/未読AIの集計（T7-05・D106）。 */
+  readonly reviewSummary?: ReviewSummary | null;
   readonly currentFile: string | null;
   /** カーソルのあるシーン（一覧で示す。T4-13、U8）。 */
   readonly currentScene: string | null;
@@ -56,6 +62,7 @@ export function SceneList({
   scenes,
   chapters,
   targetChars = null,
+  reviewSummary = null,
   currentFile,
   currentScene,
   outline,
@@ -91,6 +98,16 @@ export function SceneList({
   };
   const shown = filterScenes(scenes, query);
   const filtering = query.trim() !== "";
+  const unreadByScene = useMemo(
+    () =>
+      new Map(
+        (reviewSummary?.scenes ?? []).map((s) => [
+          s.scene_id,
+          s.unread_ai_lines,
+        ]),
+      ),
+    [reviewSummary],
+  );
   const toggle = (file: string) =>
     setCollapsed((set) => {
       const next = new Set(set);
@@ -158,6 +175,7 @@ export function SceneList({
         scenes={scenes}
         chapters={chapters}
         targetChars={targetChars}
+        reviewSummary={reviewSummary}
       />
       <div className="scene-chapters">
         {files.map((file) => {
@@ -275,6 +293,7 @@ export function SceneList({
                     const current =
                       file === currentFile && scene.id === currentScene;
                     const mark = sceneMark(scene);
+                    const unreadLines = unreadByScene.get(scene.id) ?? 0;
                     return (
                       <li key={`${scene.id}-${scene.span[0]}`}>
                         <button
@@ -283,14 +302,25 @@ export function SceneList({
                             "scene",
                             mark === "stub" ? "stub" : "",
                             current ? "current" : "",
+                            unreadLines > 0 ? "has-unread-ai" : "",
                           ]
                             .filter((c) => c !== "")
                             .join(" ")}
                           aria-current={current ? "location" : undefined}
+                          title={
+                            unreadLines > 0
+                              ? `未読のAI生成行 ${unreadLines}行`
+                              : undefined
+                          }
                           onClick={() => onSelectScene(scene)}
                         >
                           <SceneMarkView mark={mark} />
                           <span className="scene-title">{scene.title}</span>
+                          {unreadLines > 0 && (
+                            <span className="scene-unread-badge">
+                              未読{unreadLines}
+                            </span>
+                          )}
                           {scene.meta.route !== null && (
                             <span className="scene-route hide-narrow">
                               {scene.meta.route}

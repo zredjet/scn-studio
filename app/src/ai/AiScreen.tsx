@@ -22,6 +22,7 @@ import type {
   AiTaskInfo,
   AutoResult,
   AutoStages,
+  BibleWritten,
   EntryDraft,
   FieldProposal,
   FieldsWritten,
@@ -30,6 +31,7 @@ import type {
   IrDiagnostic,
   PriorLineProvenance,
   RefineRequest,
+  ReviewSummary,
   SceneSummary,
   Summary,
 } from "../core/types.ts";
@@ -42,6 +44,7 @@ import { AutoPanel } from "./AutoPanel.tsx";
 import type { AiAdoptAdapter } from "./adoptTypes.ts";
 import { BatchInspectPanel } from "./BatchInspectPanel.tsx";
 import { BranchProposals } from "./BranchProposals.tsx";
+import { CauseReviewPanel } from "./CauseReviewPanel.tsx";
 import { CharacterWorkbench } from "./CharacterWorkbench.tsx";
 import { ComparePanel } from "./ComparePanel.tsx";
 import { type CompareRequest, isStandaloneCompareTask } from "./compare.ts";
@@ -135,7 +138,7 @@ export interface AiScreenWave2Props {
   } | null;
 }
 
-type AiViewMode = "task" | "compare" | "batch" | "history";
+type AiViewMode = "cause" | "task" | "compare" | "batch" | "history";
 
 interface Props {
   readonly tasks: readonly AiTaskInfo[] | null;
@@ -167,6 +170,18 @@ interface Props {
   readonly onOpenWindow?: (() => void) | null;
   /** AI 別ウィンドウがすでに開いているか（T5-17）。 */
   readonly detachedWindowOpen?: boolean;
+  /** 環境設定（AI の接続）を開く導線（T7-01：未設定時セットアップバナー用）。 */
+  readonly onOpenPreferences?: () => void;
+  /** 既読/未読AIゲート情報（T7-05・D106）。 */
+  readonly reviewSummary?: ReviewSummary | null;
+  readonly reviewError?: string | null;
+  readonly onJumpFirstUnread?: () => void;
+  /** 原因別レビューへ直接切り替える要求シーケンス（⌘K 等。T7-06）。 */
+  readonly openCauseSeq?: number;
+  /** 原因別レビューから設定DB条項を直接更新したときの通知（T7-06）。 */
+  readonly onBibleWritten?: (written: BibleWritten) => void;
+  /** 設定画面で未保存編集中のエントリパス集合（インライン改憲の競合防止）。 */
+  readonly dirtySettings?: ReadonlySet<string>;
   readonly running: RunState | null;
   /** タスクごとの最後の結果。 */
   readonly results: ReadonlyMap<string, RunResult>;
@@ -341,6 +356,13 @@ export function AiScreen({
   followCurrentScene = false,
   onOpenWindow = null,
   detachedWindowOpen = false,
+  onOpenPreferences,
+  reviewSummary = null,
+  reviewError = null,
+  onJumpFirstUnread,
+  openCauseSeq = 0,
+  onBibleWritten,
+  dirtySettings,
   running,
   results,
   history,
@@ -389,7 +411,10 @@ export function AiScreen({
   const [selected, setSelected] = useState<string | null>(null);
   /** 開いている提案ファイル（選んでいればタスクの代わりに出す）。 */
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [taskQuery, setTaskQuery] = useState("");
   const [scene, setScene] = useState<string | null>(currentScene);
+  const [requestedFile, setRequestedFile] = useState<string | null>(null);
+  const [requestedFileSeq, setRequestedFileSeq] = useState<number>(0);
   const [requestedLang, setRequestedLang] = useState<string | null>(null);
   const [requestedLangSeq, setRequestedLangSeq] = useState<number>(0);
   const [metaOpen, setMetaOpen] = useState(false);
@@ -423,7 +448,7 @@ export function AiScreen({
   const currentDestination = info?.connection?.destination ?? null;
   const currentExecSig = info?.connection?.execution_signature ?? null;
   const currentMustConfirm = info !== null && needsCloudConfirm(info);
-  // ほかの画面から依頼されたタスク（および対象シーン・言語）を選ぶ。
+  // ほかの画面から依頼されたタスク（および対象シーン・章・言語）を選ぶ。
   useEffect(() => {
     if (request === null) return;
     setMode("task");
@@ -432,11 +457,23 @@ export function AiScreen({
     if (request.scene !== undefined && request.scene !== null) {
       setScene(request.scene);
     }
+    if (request.file !== undefined && request.file !== null) {
+      setRequestedFile(request.file);
+      setRequestedFileSeq(request.seq);
+    }
     if (request.lang !== undefined && request.lang !== null) {
       setRequestedLang(request.lang);
       setRequestedLangSeq(request.seq);
     }
   }, [request]);
+  // コマンドパレット等から原因別レビューの起動要求を受けたら切り替える（初回マウント時も含め 0 から比較。T7-06）。
+  const lastCauseSeqRef = useRef(0);
+  useEffect(() => {
+    if (openCauseSeq === 0 || openCauseSeq === lastCauseSeqRef.current) return;
+    lastCauseSeqRef.current = openCauseSeq;
+    setMode("cause");
+    setSelectedFile(null);
+  }, [openCauseSeq]);
   // エディタ等からコンテキスト比較の起動要求を受けたら比較モードへ切り替える（T6-09）。
   const externalCompareReq = wave2?.externalCompareRequest;
   const adoptSessionId = wave2?.adopt.sessionId ?? null;
@@ -613,59 +650,133 @@ export function AiScreen({
     onCancel,
   };
 
+  const noReadyConnection = !connections.some((c) => c.ready);
+  const allCloudDisallowed =
+    !noReadyConnection &&
+    tasks.length > 0 &&
+    tasks.every((t) => t.connection?.cloud === true && !t.connection.allowed);
+  const hideRepeatedLocks = noReadyConnection || allCloudDisallowed;
+  const normalizedTaskQuery = taskQuery.trim().toLowerCase();
+  const visibleGroups = groupTasks(tasks)
+    .map((group) => ({
+      ...group,
+      tasks:
+        normalizedTaskQuery === ""
+          ? group.tasks
+          : group.tasks.filter(
+              (t) =>
+                t.task.name.toLowerCase().includes(normalizedTaskQuery) ||
+                t.task.id.toLowerCase().includes(normalizedTaskQuery),
+            ),
+    }))
+    .filter((group) => group.tasks.length > 0);
+  const setupBanner = noReadyConnection ? (
+    <div className="ai-setup-banner" role="status">
+      <div className="ai-setup-banner-text">
+        <strong className="t-small">AI の接続先がまだ設定されていません</strong>
+        <span className="t-caption t-2">
+          ローカル LLM・クラウド API・ログイン済み CLI（Claude Code / Codex /
+          AGY）のいずれかを設定すると、全タスクが有効になります。
+        </span>
+      </div>
+      {onOpenPreferences !== undefined && (
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={onOpenPreferences}
+        >
+          AI の接続を設定する
+        </button>
+      )}
+    </div>
+  ) : allCloudDisallowed ? (
+    <div className="ai-setup-banner" role="status">
+      <div className="ai-setup-banner-text">
+        <strong className="t-small">
+          クラウド AI への送信がオフになっています
+        </strong>
+        <span className="t-caption t-2">
+          環境設定でクラウド送信を許可するか、ローカル接続先へ切り替えるとタスクを実行できます。
+        </span>
+      </div>
+      {onOpenPreferences !== undefined && (
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={onOpenPreferences}
+        >
+          環境設定を開く
+        </button>
+      )}
+    </div>
+  ) : null;
+
   return (
     <div className="ai-screen-body">
       <aside className="ai-task-list list-column" aria-label="AIタスク">
         <div className="panel-head">
           <h2 className="h-label">AIワークスペース</h2>
         </div>
-        {wave2 !== undefined && (
-          <nav className="ai-mode-nav" aria-label="AI 機能切替">
-            <button
-              type="button"
-              className={mode === "task" ? "lrow is-selected" : "lrow"}
-              aria-current={mode === "task" ? "page" : undefined}
-              onClick={() => setMode("task")}
-            >
-              <span className="name">タスク実行</span>
-            </button>
-            <button
-              type="button"
-              className={mode === "compare" ? "lrow is-selected" : "lrow"}
-              aria-current={mode === "compare" ? "page" : undefined}
-              onClick={() => setMode("compare")}
-            >
-              <span className="name">モデル比較</span>
-              {wave2.compare.runningCount > 0 && (
-                <span className="meta">
-                  実行中 {wave2.compare.runningCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={mode === "batch" ? "lrow is-selected" : "lrow"}
-              aria-current={mode === "batch" ? "page" : undefined}
-              onClick={() => setMode("batch")}
-            >
-              <span className="name">一括点検</span>
-              {wave2.batch.running && <span className="meta">実行中</span>}
-            </button>
-            <button
-              type="button"
-              className={mode === "history" ? "lrow is-selected" : "lrow"}
-              aria-current={mode === "history" ? "page" : undefined}
-              onClick={() => setMode("history")}
-            >
-              <span className="name">実行履歴</span>
-              {(wave2.history.list?.entries.length ?? 0) > 0 && (
-                <span className="meta">
-                  {wave2.history.list?.entries.length}件
-                </span>
-              )}
-            </button>
-          </nav>
-        )}
+        <nav className="ai-mode-nav" aria-label="AI 機能切替">
+          <button
+            type="button"
+            className={mode === "cause" ? "lrow is-selected" : "lrow"}
+            aria-current={mode === "cause" ? "page" : undefined}
+            onClick={() => setMode("cause")}
+          >
+            <span className="name">原因別レビュー</span>
+            {findings.length > 0 && (
+              <span className="meta">{findings.length}件</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={mode === "task" ? "lrow is-selected" : "lrow"}
+            aria-current={mode === "task" ? "page" : undefined}
+            onClick={() => setMode("task")}
+          >
+            <span className="name">タスク実行</span>
+          </button>
+          {wave2 !== undefined && (
+            <>
+              <button
+                type="button"
+                className={mode === "compare" ? "lrow is-selected" : "lrow"}
+                aria-current={mode === "compare" ? "page" : undefined}
+                onClick={() => setMode("compare")}
+              >
+                <span className="name">モデル比較</span>
+                {wave2.compare.runningCount > 0 && (
+                  <span className="meta">
+                    実行中 {wave2.compare.runningCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={mode === "batch" ? "lrow is-selected" : "lrow"}
+                aria-current={mode === "batch" ? "page" : undefined}
+                onClick={() => setMode("batch")}
+              >
+                <span className="name">一括点検</span>
+                {wave2.batch.running && <span className="meta">実行中</span>}
+              </button>
+              <button
+                type="button"
+                className={mode === "history" ? "lrow is-selected" : "lrow"}
+                aria-current={mode === "history" ? "page" : undefined}
+                onClick={() => setMode("history")}
+              >
+                <span className="name">実行履歴</span>
+                {(wave2.history.list?.entries.length ?? 0) > 0 && (
+                  <span className="meta">
+                    {wave2.history.list?.entries.length}件
+                  </span>
+                )}
+              </button>
+            </>
+          )}
+        </nav>
         <div className="ai-global-sidebar">
           <label className="ai-global-sidebar-field">
             <span className="menu-label">すべてのタスクの接続先</span>
@@ -718,16 +829,39 @@ export function AiScreen({
             </button>
           )}
         </div>
-        {groupTasks(tasks).map((group) => (
-          <div key={group.level} className="ai-task-group">
+        <div className="ai-task-filter">
+          <label className="search is-sm" aria-label="AIタスクを絞り込む">
+            <Icon name="search" size={13} />
+            <input
+              type="search"
+              value={taskQuery}
+              placeholder="タスクを絞り込む…"
+              onChange={(e) => setTaskQuery(e.target.value)}
+            />
+          </label>
+        </div>
+        {visibleGroups.length === 0 && normalizedTaskQuery !== "" && (
+          <p className="empty">一致するタスクがありません。</p>
+        )}
+        {visibleGroups.map((group) => (
+          <div
+            key={group.level}
+            className={
+              hideRepeatedLocks
+                ? "ai-task-group ai-task-group-muted"
+                : "ai-task-group"
+            }
+          >
             <span className="menu-label">{group.label}</span>
             {group.tasks.map((t) => {
               const isSelected =
                 mode === "task" &&
                 selectedFile === null &&
                 t.task.id === task.id;
-              // まだ使えない接続先（クラウドを許可していない、キーが無い）は鍵のマークで示す（モック 07）。
+              // まだ使えない接続先（クラウドを許可していない、キーが無い）は鍵のマークで示す。
+              // ただし全タスク未設定・一括クラウドオフ時は上部の単一バナーで示し、31行に鍵を並べない（T7-01）。
               const locked = connectionBlocker(t);
+              const showRowLock = locked !== null && !hideRepeatedLocks;
               return (
                 <button
                   key={t.task.id}
@@ -735,7 +869,7 @@ export function AiScreen({
                   className={[
                     "lrow",
                     isSelected ? "is-selected" : null,
-                    locked !== null ? "is-locked" : null,
+                    showRowLock ? "is-locked" : null,
                   ]
                     .filter((c) => c !== null)
                     .join(" ")}
@@ -752,9 +886,9 @@ export function AiScreen({
                     {t.task.id === "translate_scene" &&
                     wave2?.translateBatch.running ? (
                       "実行中"
-                    ) : (
+                    ) : hideRepeatedLocks ? null : (
                       <>
-                        {locked !== null && (
+                        {showRowLock && (
                           <Icon name="lock" size={11} stroke={2} />
                         )}
                         {placeText(t)}
@@ -835,7 +969,50 @@ export function AiScreen({
           </ul>
         )}
       </aside>
-      {wave2 !== undefined && mode === "compare" ? (
+      {mode === "cause" ? (
+        <main className="ai-run-main" aria-label="原因別レビュー">
+          <header className="work-head ai-run-head">
+            <div className="ai-run-title">
+              <span className="ai-run-title-row">
+                <span className="tag tag-ai">原因別</span>
+                <h1 className="h1">原因別レビュー＆設定改憲</h1>
+              </span>
+              <span className="t-small t-2">
+                行ごとの指摘と変化の薄いシーンを原因別に束ね、本文修正・設定DB更新・原文維持をまとめて判断します
+              </span>
+            </div>
+            <span className="grow" />
+            {onOpenWindow !== null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenWindow}
+              >
+                {detachedWindowOpen
+                  ? "別ウィンドウを前面へ"
+                  : "別ウィンドウで開く"}
+              </button>
+            )}
+          </header>
+          {setupBanner}
+          <div className="ai-run-scroll">
+            <CauseReviewPanel
+              sessionId={workbench.sessionId ?? null}
+              settingsVersion={workbench.settingsVersion}
+              savedVersion={workbench.savedVersion ?? 0}
+              dirtySettings={dirtySettings}
+              scenes={scenes}
+              findings={findings}
+              findingFix={findingFix}
+              onGoToFinding={onGoToFinding}
+              onDismissFinding={onDismissFinding}
+              onOpenScene={workbench.onOpenScene}
+              onOpenEntry={workbench.onOpenEntry}
+              onBibleWritten={onBibleWritten}
+            />
+          </div>
+        </main>
+      ) : wave2 !== undefined && mode === "compare" ? (
         <main className="ai-run-main" aria-label="複数モデル並列比較">
           <header className="work-head ai-run-head">
             <div className="ai-run-title">
@@ -860,6 +1037,7 @@ export function AiScreen({
               </button>
             )}
           </header>
+          {setupBanner}
           <div className="ai-run-scroll">
             <ComparePanel
               tasks={tasks}
@@ -923,6 +1101,7 @@ export function AiScreen({
               </button>
             )}
           </header>
+          {setupBanner}
           <div className="ai-run-scroll">
             <BatchInspectPanel
               tasks={tasks}
@@ -1178,6 +1357,7 @@ export function AiScreen({
               )}
             </section>
           )}
+          {setupBanner}
           <div className="ai-run-scroll">
             {tasksSettingsProblem !== null && (
               <p className="notice notice-warn">
@@ -1338,6 +1518,11 @@ export function AiScreen({
                 onAdoptField={onAdoptField}
                 onRejectField={onRejectField}
                 onCreatePendingEntry={onCreatePendingEntry}
+                unreadGate={reviewSummary?.gate ?? null}
+                reviewError={reviewError}
+                onJumpFirstUnread={onJumpFirstUnread}
+                requestedFile={requestedFile}
+                requestedFileSeq={requestedFileSeq}
               />
             ) : (
               <>

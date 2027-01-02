@@ -7,6 +7,7 @@ import {
   THEME_LABEL,
   type ViewPrefs,
 } from "../shell/viewPrefs.ts";
+import type { StoryResolution } from "../story/model.ts";
 
 export interface BuildCommandsOptions {
   readonly viewPrefs: ViewPrefs;
@@ -34,6 +35,8 @@ export interface BuildCommandsOptions {
   readonly onOpenOverview?: () => void;
   readonly onOpenRelations?: () => void;
   readonly onOpenAiWindow?: () => void;
+  readonly onSelectStoryResolution?: (next: StoryResolution) => void;
+  readonly onOpenCauseReview?: () => void;
 }
 
 /** コマンドパレット（Mod-K / Mod-Shift-P）に並べる操作一覧を組み立てる。 */
@@ -57,6 +60,8 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
     onOpenOverview,
     onOpenRelations,
     onOpenAiWindow,
+    onSelectStoryResolution,
+    onOpenCauseReview,
   } = opts;
   const go = (target: Screen, label: string, keywords: string): Command => ({
     id: `screen-${target}`,
@@ -147,6 +152,42 @@ export function buildCommands(opts: BuildCommandsOptions): Command[] {
             label: "AI ワークスペースを別ウィンドウで開く",
             keywords: "ai window detach 別ウィンドウ ワークスペース ウィンドウ",
             run: onOpenAiWindow,
+          } satisfies Command,
+        ]
+      : []),
+    ...(onOpenCauseReview !== undefined
+      ? [
+          {
+            id: "ai-cause-review",
+            label: "AI：原因別レビューを開く",
+            keywords:
+              "ai cause review setting amendment 原因別 レビュー 設定改憲 抜き取り",
+            run: onOpenCauseReview,
+          } satisfies Command,
+        ]
+      : []),
+    ...(onSelectStoryResolution !== undefined
+      ? [
+          {
+            id: "story-resolution-whole",
+            label: "本文解像度：全編（全体仮稿・3骨格）",
+            keywords: "whole draft outline skeleton 全編 仮稿 骨格 解像度",
+            keys: "Alt-Mod-1",
+            run: () => onSelectStoryResolution("whole"),
+          } satisfies Command,
+          {
+            id: "story-resolution-chapter",
+            label: "本文解像度：章（プロット・波及・下書き委任）",
+            keywords: "chapter plot impact stub 章 波及 スタブ 解像度",
+            keys: "Alt-Mod-2",
+            run: () => onSelectStoryResolution("chapter"),
+          } satisfies Command,
+          {
+            id: "story-resolution-scene",
+            label: "本文解像度：シーン（本文エディタ）",
+            keywords: "scene editor prose シーン 本文 エディタ 解像度",
+            keys: "Alt-Mod-3",
+            run: () => onSelectStoryResolution("scene"),
           } satisfies Command,
         ]
       : []),

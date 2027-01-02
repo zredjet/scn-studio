@@ -44,6 +44,27 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2027-01-02 フェーズ7（Wave 1〜3）：UI/UX 共通基盤改善 ＆ 解像度 3 段階・全編仮稿ワークスペース・既読ゲート・原因別レビュー（T7-01〜T7-06、D106、人の依頼）
+
+- `/tri-idea` ＋ `/gemini-frontend-design` の 3 者ブレインストーミング・匿名スパーリングで合意した方針（`docs/plan/phase7.md`・`D106`）に基づき、共通 UI/ビジュアル改善（Wave 1）、Rust コア／Tauri 基盤（Wave 2）、解像度 3 段階ワークスペース・既読ゲート・原因別レビュー＆設定改憲 UI（Wave 3）を一貫実装した
+- 主な変更：
+  - **Wave 1（T7-01：UI・ビジュアル設計の共通基盤改善）**：
+    - `app/src/styles/{tokens.css,components.css,app.css}` の最小文字サイズを `--fs-caption: 12px` へ底上げし、`--surface-subtle`・`--motion-fast: 160ms`・`--motion-ease`（`prefers-reduced-motion` 対応）・全 3 テーマ（ライト／セピア／ダーク）WCAG AA（4.5:1 以上）検証済みの `--reviewed-*` / `--unread-ai-*` トークンを整備
+    - `PanelWidthBar`（`PanelLayoutContext.tsx`）を 1 行の「幅：… ▾」メニュー＋「AI フォーカス」へ圧縮、`LeftBar.tsx` の 9 画面を 3 群（執筆／資源／検証）へ視覚グループ化、`AiScreen.tsx` の全タスク未設定／クラウドオフ時の単一セットアップバナー化＋タスク検索フィルタを追加
+  - **Wave 2（T7-02〜T7-04：Rust コア ＆ Tauri IPC）**：
+    - `crates/scn-core/src/review.rs` を新設し、Git 管理可能な `ai/review.jsonl`（ロック・シンボリックリンク拒否・128-bit ハッシュ照合による本文変更時の自動未読化）、`compute_review_summary`（`total_chars == reviewed_chars + unread_ai_chars` 不変条件・既定 3 シーン／4,000 字の未読 AI 生成ゲート・スタブ除外・破損出自検知）、`collect_scene_review_records`（明示既読／未読・`up_to_byte` UTF-8 境界検証・未採番 `ai-draft` および重複 ID 拒否）、`summary_change_impact`（下流書き直し規模・上流未確定シーン BFS）、`detect_static_scenes`（決定論的無変化シーン検出）・`spot_check_scenes`（未読優先の章ごと抜き取り候補）を実装
+    - `crates/scn-core/src/ai/skeletons.rs` を新設し、3 骨格生成の事前確認・クラウド確認ダイジェスト・入力予算検証（`prepare_story_skeletons`）、全 5 系統対応の `effective_output_schema_for_raw`＋`temperature: None`＋1 回軽量 JSON 修復（`run_story_skeletons`）、ルート横断重複 ID の安全再割当て・メタ情報注入拒否・終端 `next: []` 保持の採用計画（`plan_skeleton_adoption`）を実装
+    - `crates/scn-core/src/workspace.rs` で `REVIEW_FILE` 監視、`write_skeleton` のルート名検証＆既存プレフィックス非破壊保存（`save_ai_text_preserving_prefix`）、`add_chapter` のシンボリックリンク／原子的作成保護＆`delete_chapter_if_unchanged`、`PlotDraft::Written` の `prior_provenance` 返却と `restore_files_with_provenance` の新規章 Undo 対応を実装
+    - `app/src-tauri/src/{review.rs,lib.rs,story.rs,settings.rs}` に 8 個のレビュー／3 骨格コマンド（`read_review_summary`・`mark_scene_reviewed`［`async`・未保存/競合拒否・ブランチ自律排他・再ロック検証］・`scene_summary_impact`・`static_scenes_report`・`prepare_story_skeletons`・`ai_story_skeletons`・`preview_story_skeleton_adoption`・`adopt_story_skeleton`［`with_ir` 大スタック・完全 Undo 差分返却］）を追加し、`edit_scene_card` / `set_entry_field` / `set_entry_body` へセッション検証を追加
+  - **Wave 3（T7-05〜T7-06：解像度 3 段階ワークスペース・既読マーク・原因別レビュー UI）**：
+    - `app/src/story/{model.ts,StoryResolutionBar.tsx,WholeDraftView.tsx,ChapterDraftView.tsx,SkeletonCompareDrawer.tsx}` を新設し、離散 3 段階解像度（全編 `⌥⌘1`・章 `⌥⌘2`・シーン `⌥⌘3`）、分岐折りたたみ＆余白分岐帯、要約変更の書き直し字数プレビュー、クラウド確認・1 手 Undo つき 3 骨格比較ドロワー、未読 AI ゲート（`ChapterDraftView`・`AutoPanel`）を統合
+    - `app/src/editor/{provenance.ts,Editor.tsx,ModeBar.tsx}`・`app/src/scenes/{WritingProgressBar.tsx,SceneList.tsx}`・`app/src/graph/SceneGraph.tsx` で未読 AI（透過ハイライト＋`未読` ガター）と既読確認済（`済` ガター）の分離、明示的既読ボタン、既読済文字数主体の進捗バー、1024px コンテナクエリ対応を実装
+    - `app/src/ai/{causeReview.ts,CauseReviewPanel.tsx,AiScreen.tsx,AiWindow.tsx}` で原因別レビュー＆設定改憲（最長一致クラスタリング・テキスト項目限定インライン更新・波及件数表示・抜き取り確認・別ウィンドウ同期）を実装
+  - 品質レビュー（`/tri-review`：Batch 1［Rust コア／Tauri］・Batch 2［フロントエンド］× Gemini 敵対的サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus` の計 6 本）：全 6 レビューが品質ゲートを通過。有効指摘を全件修正し回帰テストを追加：
+    - **Rust / Tauri**：`ai_story_skeletons` のクラウド送信前確認ゲート（`prepare_story_skeletons`＋ダイジェスト検証）・`temperature: None` 化（Anthropic 思考モード／OpenAI 推論モデルの HTTP 400 回避）・`route.name` フロントマター注入防御・ルート横断重複 ID 再割当てと明示終端 `next: []` 保持・新章／あらすじ／出自の完全 Undo と外部書込保護ロールバック・未採番 `ai-draft` 保存後の既読素通り防止・混在未採番／重複行 ID／`up_to_byte`／複数行台詞正規化・`mark_scene_reviewed` の `async` 化＋未保存拒否＋ブランチ自律排他＋セッション必須化・`with_ir` 適用・`is_repair_blocked_completion` 再利用と `Cancelled`/認証エラー伝播
+    - **フロントエンド**：`.editor-pane[hidden] { display: none; }` ＆ CodeMirror `requestMeasure()`・未読 AI 行背景の透過化（`drawSelection` 保護）・`CauseReviewPanel` の構造化フィールド破壊防止（`want` 修正・`list<text>` 保護）・編集中ドラフト／完了通知保持・最長一致マッチング・セッション検証・`ChapterDraftView` の章スナップバック修正と章指定の自律委任連携・全ジャンプ導線でのシーン表示復帰・`ModeBar` の 1024px 収容・`WritingProgressBar` 分母統一・`SkeletonCompareDrawer` の確認フロー／閉鎖キャンセル／再プレビュー・`whenIdle` による IME 保護・選択中原因行メタ文字コントラスト 4.5:1 以上
+  - 確認したこと：`./scripts/check-all` 成功（58 秒、Rust 648 件［`scn-app` 7 件含む］・app 408 件・lezer-scn 43 件・vscode-scn 26 件、警告 0、`samples/` は無変更）、`pnpm -C app build` 成功
+
 ### 2026-12-30 フェーズ6 Wave 3：キャラ設定・用語集つきの AI 多言語翻訳 ＆ 収録演技メモの AI 提案（T6-11〜T6-12、D105、人の依頼）
 
 - フェーズ6の Wave 3（T6-11〜T6-12：`docs/plan/phase6.md`）を完了し、フェーズ6（Wave 0〜3）の計画項目をすべて終えた

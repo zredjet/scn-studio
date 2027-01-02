@@ -2,10 +2,16 @@
 // 表示の切り替え（執筆表示｜ソース表示）、検索と置換、表示のメニュー（集中モード・タイプライタースクロール・本文の書体）。
 
 import { type RefObject, useRef, useState } from "react";
-import type { ViewMode } from "../core/types.ts";
+import type {
+  ReviewSummary,
+  SceneReviewStatus,
+  ViewMode,
+} from "../core/types.ts";
 import { Icon } from "../shell/icons.tsx";
 import { IS_MAC, keyLabel } from "../shell/palette.ts";
 import { useOutsideClose, useOverlay } from "../shell/useOverlay.ts";
+import type { StoryResolution } from "../story/model.ts";
+import { StoryResolutionBar } from "../story/StoryResolutionBar.tsx";
 
 interface Props {
   readonly file: string;
@@ -17,6 +23,16 @@ interface Props {
   readonly onSearch: () => void;
   /** この章の Git 履歴と比較を開く（T5-11）。 */
   readonly onOpenHistory?: () => void;
+  /** 3 段階解像度切替（T7-05・D106）。 */
+  readonly resolution?: StoryResolution;
+  readonly onResolution?: (next: StoryResolution) => void;
+  readonly reviewSummary?: ReviewSummary | null;
+  readonly onJumpFirstUnread?: () => void;
+  readonly sceneReview?: SceneReviewStatus | null;
+  readonly reviewBusy?: boolean;
+  /** 現在の章に未保存の変更があるか（未保存のまま既読ハッシュを保存しないため）。 */
+  readonly chapterDirty?: boolean;
+  readonly onToggleSceneReviewed?: (sceneId: string, reviewed: boolean) => void;
   /** 表示の切り替え（今の状態と、切り替える）。 */
   readonly view: {
     readonly focus: boolean;
@@ -40,12 +56,34 @@ export function ModeBar({
   onSelect,
   onSearch,
   onOpenHistory,
+  resolution,
+  onResolution,
+  reviewSummary = null,
+  onJumpFirstUnread,
+  sceneReview = null,
+  reviewBusy = false,
+  chapterDirty = false,
+  onToggleSceneReviewed,
   view,
 }: Props) {
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
+  const unreadCount = sceneReview?.unread_ai_lines ?? 0;
+  const reviewedCount = sceneReview?.reviewed_ai_lines ?? 0;
+  const showingSceneReviewBtn =
+    scene !== null &&
+    onToggleSceneReviewed !== undefined &&
+    (unreadCount > 0 || reviewedCount > 0);
   return (
     <div className="mode-bar work-head">
+      {resolution !== undefined && onResolution !== undefined && (
+        <StoryResolutionBar
+          resolution={resolution}
+          onChange={onResolution}
+          reviewSummary={showingSceneReviewBtn ? null : reviewSummary}
+          onJumpFirstUnread={onJumpFirstUnread}
+        />
+      )}
       <nav className="crumbs" aria-label="今の場所">
         <span className="crumb-file">{file.replace(/^story\//, "")}</span>
         {scene !== null && (
@@ -59,6 +97,41 @@ export function ModeBar({
           </>
         )}
       </nav>
+      {scene !== null &&
+        onToggleSceneReviewed !== undefined &&
+        unreadCount > 0 && (
+          <button
+            type="button"
+            className="btn btn-sm btn-review-scene"
+            disabled={reviewBusy || chapterDirty}
+            title={
+              chapterDirty
+                ? "未保存の変更があります。保存（⌘S）してから既読にしてください"
+                : `このシーンの未読AI行（${unreadCount}行）を通読・既読確認済みにします`
+            }
+            onClick={() => onToggleSceneReviewed(scene.id, true)}
+          >
+            ✓ 既読にする（{unreadCount}行）
+          </button>
+        )}
+      {scene !== null &&
+        onToggleSceneReviewed !== undefined &&
+        unreadCount === 0 &&
+        reviewedCount > 0 && (
+          <button
+            type="button"
+            className="btn btn-sm btn-reviewed-done"
+            disabled={reviewBusy || chapterDirty}
+            title={
+              chapterDirty
+                ? "未保存の変更があります。保存（⌘S）してから変更してください"
+                : `既読確認済の AI シーンです（${reviewedCount}行。クリックで未読に戻せます）`
+            }
+            onClick={() => onToggleSceneReviewed(scene.id, false)}
+          >
+            ✓ 既読済
+          </button>
+        )}
       <fieldset className="mode-switch" aria-label="表示">
         {MODES.map((m) => (
           <button

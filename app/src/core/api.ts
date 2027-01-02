@@ -231,8 +231,15 @@ export function setEntryField(
   key: string,
   value: JsonValue,
   seen: string,
+  expectedSessionId?: number | null,
 ): Promise<BibleWritten> {
-  return invoke<BibleWritten>("set_entry_field", { path, key, value, seen });
+  return invoke<BibleWritten>("set_entry_field", {
+    path,
+    key,
+    value,
+    seen,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** エントリの本文（フロントマターの後ろ）を直す。 */
@@ -240,8 +247,14 @@ export function setEntryBody(
   path: string,
   body: string,
   seen: string,
+  expectedSessionId?: number | null,
 ): Promise<BibleWritten> {
-  return invoke<BibleWritten>("set_entry_body", { path, body, seen });
+  return invoke<BibleWritten>("set_entry_body", {
+    path,
+    body,
+    seen,
+    expectedSessionId: expectedSessionId ?? null,
+  });
 }
 
 /** エントリのファイル全体を書く（ソース表示）。`seen` が null なら上書きする。 */
@@ -295,12 +308,14 @@ export function editSceneCard(
   scene: string,
   title: string | null,
   summary: string | null,
+  expectedSessionId?: number | null,
 ): Promise<StoryWrittenResult> {
   return invoke<StoryWrittenResult>("edit_scene_card", {
     file,
     scene,
     title,
     summary,
+    expectedSessionId: expectedSessionId ?? null,
   });
 }
 
@@ -2648,6 +2663,126 @@ export function onAiProjectChanged(
 ): Promise<UnlistenFn> {
   return listen<{ session_id: number; root: string }>(
     "ai-project-changed",
+    (event) => handler(event.payload),
+  );
+}
+
+// ---- Phase 7（T7-02〜T7-06、D106）：既読ゲート・波及コスト・無変化シーン・3 骨格 ----
+
+export function readReviewSummary(options?: {
+  readonly sceneLimit?: number;
+  readonly charLimit?: number;
+  readonly expectedSessionId?: number | null;
+}): Promise<import("./types.ts").ReviewSummary> {
+  return invoke("read_review_summary", {
+    sceneLimit: options?.sceneLimit ?? null,
+    charLimit: options?.charLimit ?? null,
+    expectedSessionId: options?.expectedSessionId ?? null,
+  });
+}
+
+export function markSceneReviewed(params: {
+  readonly sceneId: string;
+  readonly reviewed: boolean;
+  readonly upToByte?: number | null;
+  readonly sceneLimit?: number;
+  readonly charLimit?: number;
+  readonly expectedSessionId?: number | null;
+}): Promise<import("./types.ts").MarkSceneReviewedResult> {
+  return invoke("mark_scene_reviewed", {
+    sceneId: params.sceneId,
+    reviewed: params.reviewed,
+    upToByte: params.upToByte ?? null,
+    sceneLimit: params.sceneLimit ?? null,
+    charLimit: params.charLimit ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+export function sceneSummaryImpact(
+  sceneId: string,
+  expectedSessionId?: number | null,
+): Promise<import("./types.ts").SummaryChangeImpact | null> {
+  return invoke("scene_summary_impact", {
+    sceneId,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+export function staticScenesReport(
+  flaggedSceneIds: readonly string[],
+  expectedSessionId?: number | null,
+): Promise<import("./types.ts").StaticScenesReport> {
+  return invoke("static_scenes_report", {
+    flaggedSceneIds: [...flaggedSceneIds],
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+export function prepareStorySkeletons(params: {
+  readonly request: import("./types.ts").StorySkeletonsRequest;
+  readonly connection?: string | null;
+  readonly expectedSessionId?: number | null;
+}): Promise<import("./types.ts").PreparedStorySkeletons> {
+  return invoke("prepare_story_skeletons", {
+    request: params.request,
+    connection: params.connection ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+export function aiStorySkeletons(params: {
+  readonly run: number;
+  readonly request: import("./types.ts").StorySkeletonsRequest;
+  readonly connection?: string | null;
+  readonly confirmedDigest?: string | null;
+  readonly expectedSessionId?: number | null;
+}): Promise<import("./types.ts").StorySkeletonsResult> {
+  return invoke("ai_story_skeletons", {
+    run: params.run,
+    request: params.request,
+    connection: params.connection ?? null,
+    confirmedDigest: params.confirmedDigest ?? null,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+export function previewStorySkeletonAdoption(
+  option: import("./types.ts").StorySkeletonOption,
+  expectedSessionId?: number | null,
+): Promise<import("./types.ts").SkeletonAdoptionPlan> {
+  return invoke("preview_story_skeleton_adoption", {
+    option,
+    expectedSessionId: expectedSessionId ?? null,
+  });
+}
+
+export function adoptStorySkeleton(params: {
+  readonly option: import("./types.ts").StorySkeletonOption;
+  readonly file: string | null;
+  readonly newChapter: string | null;
+  readonly writeSynopses: boolean;
+  readonly model: string;
+  readonly expectedSessionId?: number | null;
+}): Promise<import("./types.ts").AdoptStorySkeletonResult> {
+  return invoke("adopt_story_skeleton", {
+    option: params.option,
+    file: params.file,
+    newChapter: params.newChapter,
+    writeSynopses: params.writeSynopses,
+    model: params.model,
+    expectedSessionId: params.expectedSessionId ?? null,
+  });
+}
+
+export function onAiSkeletonsProgress(
+  handler: (payload: {
+    readonly run: number;
+    readonly thinking: boolean;
+  }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ run: number; thinking: boolean }>(
+    "ai-skeletons-progress",
     (event) => handler(event.payload),
   );
 }

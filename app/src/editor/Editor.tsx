@@ -66,7 +66,7 @@ import { clampCursorOutsideLineId, historyRestore } from "./lineid.ts";
 import { previewLine, setPreviewLine } from "./marker.ts";
 import { type Definition, definitionAt } from "./navigate.ts";
 import type { FindSpec } from "./projectSearch.ts";
-import { aiLineMarks, aiLines } from "./provenance.ts";
+import { aiLineMarks, aiLines, unreadAiLines } from "./provenance.ts";
 import { replacement, savedChanges } from "./replace.ts";
 import {
   createState,
@@ -245,6 +245,8 @@ interface Props {
   readonly typewriter?: boolean;
   /** AIが書いた行（行IDから、今の出自 `ai`・`ai-edited`。T3-4）。マークを付ける。 */
   readonly aiLines?: ReadonlyMap<string, string>;
+  /** 未読のAI生成行IDの集合（T7-05・D106）。null なら既読・未読を区別しない。 */
+  readonly unreadAiLines?: ReadonlySet<string> | null;
   /** AIの指摘のある行（行IDから、指摘の文。T3-7）。マークを付ける。 */
   readonly aiFindings?: ReadonlyMap<string, string>;
   /** 行コメントのある行（行IDからコメント。T5-15）。マークを付ける。 */
@@ -319,6 +321,7 @@ export function Editor({
   onRename,
   typewriter = false,
   aiLines: aiLineMap = NO_AI_LINES,
+  unreadAiLines: unreadAiLineSet = null,
   aiFindings: aiFindingMap = NO_AI_LINES,
   commentLines: commentLineMap = NO_COMMENT_LINES,
   previewLine: preview = null,
@@ -401,6 +404,7 @@ export function Editor({
   const assistSet = useRef(new Compartment());
   const typewriterSet = useRef(new Compartment());
   const aiLineSet = useRef(new Compartment());
+  const unreadAiSet = useRef(new Compartment());
   const aiFindingSet = useRef(new Compartment());
   const commentLineSet = useRef(new Compartment());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -448,6 +452,7 @@ export function Editor({
     onRename,
     typewriter,
     aiLineMap,
+    unreadAiLineSet,
     aiFindingMap,
     commentLineMap,
     visible,
@@ -478,6 +483,7 @@ export function Editor({
     onRename,
     typewriter,
     aiLineMap,
+    unreadAiLineSet,
     aiFindingMap,
     commentLineMap,
     visible,
@@ -599,12 +605,30 @@ export function Editor({
   /** 定義へ移る（非同期 IPC の古い応答を捨てるための通し番号）。 */
   const defSeq = useRef(0);
   // 画面を離れたら進行中の定義移動リクエストを無効化し、ホバー辞書を閉じる。
+  // 全編／章ビューからシーン表示へ戻ったときは、display: none 中の計測ずれを直すため requestMeasure() を呼ぶ。
+  const prevVisibleRef = useRef(visible);
   useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
     if (!visible) {
       defSeq.current += 1;
       view.current?.dispatch({ effects: closeHoverTooltips });
+    } else if (!wasVisible) {
+      const v = view.current;
+      if (v !== null) {
+        v.requestMeasure();
+        if (focus !== null) {
+          const offset = Math.min(focus.offset, v.state.doc.length);
+          v.dispatch({
+            effects: EditorView.scrollIntoView(offset, {
+              y: "start",
+              yMargin: 24,
+            }),
+          });
+        }
+      }
     }
-  }, [visible]);
+  }, [visible, focus]);
 
   /** 定義へ移る（変換中は動かさない。T5-02 で scn-core::navigate へ一本化）。 */
   const goToDefinition = (v: EditorView, pos: number): boolean => {
@@ -638,6 +662,7 @@ export function Editor({
   const extras = (): Extension => [
     previewLine(),
     aiLineSet.current.of(aiLines.of(props.current.aiLineMap)),
+    unreadAiSet.current.of(unreadAiLines.of(props.current.unreadAiLineSet)),
     aiLineMarks(),
     aiFindingSet.current.of(aiFindingLines.of(props.current.aiFindingMap)),
     aiFindingMarks(),
@@ -1103,6 +1128,15 @@ export function Editor({
       effects: aiLineSet.current.reconfigure(aiLines.of(aiLineMap)),
     });
   }, [aiLineMap]);
+
+  // 未読AI行の集合を入れ替える（T7-05）。
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: unreadAiSet.current.reconfigure(
+        unreadAiLines.of(unreadAiLineSet),
+      ),
+    });
+  }, [unreadAiLineSet]);
 
   // AIの指摘の行のマークを入れ替える。
   useEffect(() => {

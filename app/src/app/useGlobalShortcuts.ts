@@ -4,6 +4,7 @@ import { type RefObject, useEffect } from "react";
 import type { Screen } from "../shell/LeftBar.tsx";
 import { IS_MAC, screenForKey } from "../shell/palette.ts";
 import type { ViewPrefs } from "../shell/viewPrefs.ts";
+import type { StoryResolution } from "../story/model.ts";
 import { hasVisibleOverlay } from "./usePanelLayout.ts";
 
 export interface UseGlobalShortcutsOptions {
@@ -17,6 +18,7 @@ export interface UseGlobalShortcutsOptions {
   readonly openQuickOpen: () => void;
   readonly updateViewPrefs: (change: (prefs: ViewPrefs) => ViewPrefs) => void;
   readonly selectScreen: (next: Screen) => void;
+  readonly selectStoryResolution?: (next: StoryResolution) => void;
 }
 
 export function useGlobalShortcuts({
@@ -30,6 +32,7 @@ export function useGlobalShortcuts({
   openQuickOpen,
   updateViewPrefs,
   selectScreen,
+  selectStoryResolution,
 }: UseGlobalShortcutsOptions) {
   // クイックオープン（Mod-P）、コマンドパレット（Mod-Shift-P と Mod-K）、集中モード（Mod-Shift-F）、右パネルの
   // 開け閉め（Alt-Mod-B）、AI フォーカス（Alt-Mod-A）、作品を開く・新しく作る（Mod-O・Mod-N。作品を開く前も）。
@@ -67,6 +70,24 @@ export function useGlobalShortcuts({
         if (hasVisibleOverlay(overlayOpenRef.current)) return;
         event.preventDefault();
         toggleAiFocus();
+      } else if (
+        mod &&
+        event.altKey &&
+        !event.shiftKey &&
+        selectStoryResolution !== undefined &&
+        (event.code === "Digit1" ||
+          event.code === "Digit2" ||
+          event.code === "Digit3")
+      ) {
+        if (hasVisibleOverlay(overlayOpenRef.current)) return;
+        event.preventDefault();
+        selectStoryResolution(
+          event.code === "Digit1"
+            ? "whole"
+            : event.code === "Digit2"
+              ? "chapter"
+              : "scene",
+        );
       } else if (mod && key === "k" && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         openPalette();
@@ -101,5 +122,6 @@ export function useGlobalShortcuts({
     openQuickOpen,
     updateViewPrefs,
     selectScreen,
+    selectStoryResolution,
   ]);
 }

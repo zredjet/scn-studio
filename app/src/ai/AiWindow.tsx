@@ -30,6 +30,7 @@ import {
   onWorkspaceChanged,
   prepareAiTask,
   readAiContext,
+  readReviewSummary,
   setUiZoom,
 } from "../core/api.ts";
 import type {
@@ -40,6 +41,7 @@ import type {
   BibleData,
   IrDiagnostic,
   OpenedProject,
+  ReviewSummary,
   SettingsWrittenExtra,
   Summary,
 } from "../core/types.ts";
@@ -94,6 +96,7 @@ export function AiWindow() {
     (req: {
       readonly task: string;
       readonly scene?: string | null;
+      readonly file?: string | null;
       readonly lang?: string | null;
       readonly seq: number;
     }) => void
@@ -236,6 +239,7 @@ export function AiWindow() {
         applyExternalTaskRequestRef.current({
           task: next.requestedTask,
           scene: next.requestedScene ?? null,
+          file: next.requestedFile ?? null,
           lang: next.requestedLang ?? null,
           seq: next.requestedSeq,
         });
@@ -385,6 +389,56 @@ export function AiWindow() {
     latest,
     aiRun,
   });
+
+  const [reviewSummary, setReviewSummary] = useState<ReviewSummary | null>(
+    null,
+  );
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const dirtySettingsSet = useMemo(
+    () => new Set(synced?.dirtySettings ?? []),
+    [synced?.dirtySettings],
+  );
+  useEffect(() => {
+    void openSeq;
+    void projectRoot;
+    setReviewSummary(null);
+    setReviewError(null);
+  }, [openSeq, projectRoot]);
+  useEffect(() => {
+    void openSeq;
+    void savedVersion;
+    void aiConn.provenanceVersion;
+    if (projectRoot === null) {
+      setReviewSummary(null);
+      setReviewError(null);
+      return;
+    }
+    let live = true;
+    readReviewSummary({
+      expectedSessionId: project?.sessionId ?? sessionIdRef.current ?? null,
+    })
+      .then((s) => {
+        if (live) {
+          setReviewSummary(s);
+          setReviewError(null);
+        }
+      })
+      .catch((e: unknown) => {
+        if (live) {
+          setReviewSummary(null);
+          setReviewError(String(e));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    projectRoot,
+    project?.sessionId,
+    openSeq,
+    savedVersion,
+    aiConn.provenanceVersion,
+  ]);
 
   const onSettingsWritten = useCallback(
     (
@@ -847,6 +901,20 @@ export function AiWindow() {
             scenes={project.summary.scenes}
             currentScene={currentScene}
             followCurrentScene={followMain}
+            reviewSummary={reviewSummary}
+            reviewError={reviewError}
+            dirtySettings={dirtySettingsSet}
+            onJumpFirstUnread={() => {
+              const targetId =
+                reviewSummary?.gate.first_unread_scene ??
+                reviewSummary?.scenes.find((s) => s.unread_ai_lines > 0)
+                  ?.scene_id ??
+                null;
+              if (targetId !== null) {
+                navigateMain({ kind: "scene", sceneId: targetId });
+              }
+            }}
+            onBibleWritten={onSettingsWritten}
             running={aiWork.aiRunState}
             results={aiWork.aiResults}
             history={aiWork.aiHistory}
