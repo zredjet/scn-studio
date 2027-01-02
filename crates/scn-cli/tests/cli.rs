@@ -17,7 +17,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn fixtures_dir() -> PathBuf {
-    repo_root().join("crates/scn-core/tests/fixtures")
+    repo_root().join("crates/scn-lang/tests/fixtures")
 }
 
 struct Output {
@@ -205,7 +205,7 @@ fn parse_syntax_fixtures() {
 /// エラーを含むfixtureの、文字での出力と、JSONの行と列。
 #[test]
 fn parse_reports_line_and_column() {
-    let file = "crates/scn-core/tests/fixtures/expr_syntax_error.scn";
+    let file = "crates/scn-lang/tests/fixtures/expr_syntax_error.scn";
     let out = scn(&["parse", file], &repo_root());
     assert_eq!(out.code, HAS_ERRORS);
     let first = out.stdout.lines().next().unwrap();
@@ -236,7 +236,7 @@ fn warnings_do_not_fail() {
     let out = scn(
         &[
             "parse",
-            "crates/scn-core/tests/fixtures/directive_unknown.scn",
+            "crates/scn-lang/tests/fixtures/directive_unknown.scn",
         ],
         &repo_root(),
     );

@@ -5,7 +5,7 @@
 
 use tower_lsp_server::ls_types::{Position, Range};
 
-use scn_core::Span;
+use scn_lang::Span;
 
 const BOM: char = '\u{feff}';
 

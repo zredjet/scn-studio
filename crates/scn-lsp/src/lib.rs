@@ -13,15 +13,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use scn_core::analyze;
-use scn_core::check::check;
-use scn_core::complete::{CompletionKind, complete_at};
-use scn_core::index::build_index;
-use scn_core::ir::Ir;
-use scn_core::layout::{LAYOUT_FILE, renamed_layout_text};
-use scn_core::navigate::{Place, definition, hover, references};
-use scn_core::project_buffers::ProjectBuffers;
-use scn_core::rename::{RenameTarget, plan_rename, symbol_at};
+use scn_lang::analyze;
+use scn_lang::check::check;
+use scn_lang::complete::{CompletionKind, complete_at};
+use scn_lang::index::build_index;
+use scn_lang::ir::Ir;
+use scn_lang::layout::{LAYOUT_FILE, renamed_layout_text};
+use scn_lang::navigate::{Place, definition, hover, references};
+use scn_lang::project_buffers::ProjectBuffers;
+use scn_lang::rename::{RenameTarget, plan_rename, symbol_at};
 use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionOptions, CompletionParams,

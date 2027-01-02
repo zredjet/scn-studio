@@ -1,5 +1,5 @@
 // カーソル位置から再生（preview/runtime.ts の replay・resumeAt、T2-4、D055）のテスト。コアのテスト
-// （crates/scn-core/tests/route.rs）が求めた、サンプルのすべての命令までの最短経路を、プレビューのランタイムで
+// （crates/scn-lang/tests/route.rs）が求めた、サンプルのすべての命令までの最短経路を、プレビューのランタイムで
 // 速送りし、目的の命令の手前で止まり、コアと同じ変数になることを確認する（完了条件）。
 
 import assert from "node:assert/strict";
@@ -24,7 +24,7 @@ import {
 function snapshot(name: string): string {
   const text = readFileSync(
     new URL(
-      `../../crates/scn-core/tests/snapshots/${name}.snap`,
+      `../../crates/scn-lang/tests/snapshots/${name}.snap`,
       import.meta.url,
     ),
     "utf8",

@@ -24,7 +24,7 @@
       "id": "scn-format-spec",
       "reason": "仕様書は scaffold.rs が埋め込み、app/test/checkscreen.test.ts も診断表を直接検証する",
       "match": ["docs/spec/scn-format-v0.md"],
-      "rust_crates": ["scn-core", "scn-cli"],
+      "rust_crates": ["scn-lang", "scn-core", "scn-cli"],
       "frontend_pkgs": ["app"],
       "need_grammar": false,
       "run_biome": false
@@ -33,7 +33,7 @@
       "id": "scn-docs-embedded",
       "reason": "project-files.md と docs/guide/scn.md は scaffold.rs / scn-cli が include_str! で埋め込み検証する",
       "match": ["docs/spec/project-files.md", "docs/guide/scn.md"],
-      "rust_crates": ["scn-core", "scn-cli"],
+      "rust_crates": ["scn-lang", "scn-core", "scn-cli"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false
@@ -54,15 +54,16 @@
       "run_biome": false
     },
     {
-      "id": "core-route-preview-sync",
+      "id": "lang-route-preview-sync",
       "reason": "route.rs / preview.rs と preview/route スナップショットは app 側 TS プレビュー整合テストと全 Rust クレートへ連動する",
       "match": [
-        "crates/scn-core/src/route.rs",
-        "crates/scn-core/src/preview.rs",
-        "crates/scn-core/tests/snapshots/preview__*.snap",
-        "crates/scn-core/tests/snapshots/route__*.snap"
+        "crates/scn-lang/src/route.rs",
+        "crates/scn-lang/src/preview.rs",
+        "crates/scn-lang/tests/snapshots/preview__*.snap",
+        "crates/scn-lang/tests/snapshots/route__*.snap"
       ],
       "rust_crates": [
+        "scn-lang",
         "scn-core",
         "scn-app-core",
         "scn-cli",
@@ -74,25 +75,41 @@
       "run_biome": false
     },
     {
-      "id": "core-fixtures",
-      "reason": "scn-core の fixture は scn-core・scn-cli・scn-app（overflow テスト）のすべてが直接参照する",
-      "match": ["crates/scn-core/tests/fixtures/**"],
-      "rust_crates": ["scn-core", "scn-app-core", "scn-cli", "scn-app"],
+      "id": "lang-fixtures",
+      "reason": "scn-lang の fixture は scn-lang・scn-core・scn-cli・scn-app（overflow テスト）が直接参照する",
+      "match": ["crates/scn-lang/tests/fixtures/**"],
+      "rust_crates": [
+        "scn-lang",
+        "scn-core",
+        "scn-app-core",
+        "scn-cli",
+        "scn-app"
+      ],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false
     },
     {
-      "id": "core-rust",
-      "reason": "scn-core 変更時はワークスペース全 Rust クレートを検証する",
-      "match": ["crates/scn-core/**"],
+      "id": "lang-rust",
+      "reason": "scn-lang 変更時はワークスペース全 Rust クレートを検証する",
+      "match": ["crates/scn-lang/**"],
       "rust_crates": [
+        "scn-lang",
         "scn-core",
         "scn-app-core",
         "scn-cli",
         "scn-lsp",
         "scn-app"
       ],
+      "frontend_pkgs": [],
+      "need_grammar": false,
+      "run_biome": false
+    },
+    {
+      "id": "core-rust",
+      "reason": "scn-core 変更時は依存する Rust クレートを検証する（scn-lsp は非依存）",
+      "match": ["crates/scn-core/**"],
+      "rust_crates": ["scn-core", "scn-app-core", "scn-cli", "scn-app"],
       "frontend_pkgs": [],
       "need_grammar": false,
       "run_biome": false

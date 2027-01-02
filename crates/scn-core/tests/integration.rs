@@ -4,6 +4,7 @@
 //! `autotests = false` にしてこの 1 本にまとめる（自前ハーネスを使う `claude_code` のみ独立）。
 //! 個別に回すときは `cargo test -p scn-core --test integration ai::` のようにモジュール名で絞る。
 
+#[path = "../../scn-lang/tests/support/mod.rs"]
 mod support;
 
 /// 各テストファイルが独立バイナリだったときと同じスナップショット名（`<mod>__<name>.snap`）を保つ。
@@ -50,28 +51,17 @@ mod ai_wave0;
 mod ai_wave1;
 mod ai_wave2;
 mod ai_wave3;
-mod analyze;
 mod assets;
-mod assist;
-mod bible;
 mod book;
-mod check;
 mod flowedit;
 mod forms;
 mod gitops;
 mod graph;
 mod ideas;
-mod index;
 mod layout;
-mod line_id;
 mod mcp;
 mod merge;
-mod navigate;
-mod overview;
-mod parse;
-mod playthrough;
 mod plugin;
-mod preview;
 mod production;
 mod projectedit;
 mod provenance;
@@ -81,13 +71,10 @@ mod rename;
 mod renpy;
 mod review_and_skeletons;
 mod robustness;
-mod route;
 mod script;
-mod search;
 mod synopsis;
 mod tyrano;
 mod utage;
-mod wording;
 mod workspace;
 
 /// `autotests = false` のため、`tests/*.rs` を足したのに `integration.rs` へ `mod` を書き忘れると

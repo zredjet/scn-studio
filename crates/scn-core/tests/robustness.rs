@@ -40,12 +40,14 @@ use scn_core::{DialogueBracket, ParseOptions, analyze, load_project, parse};
 
 /// 意味系のfixtureで使う共通のプロジェクト。本文だけを差し替えて、意味解析とIRも通す。
 static PROJECT: LazyLock<Project> = LazyLock::new(|| {
-    load_project(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project"))
-        .expect("共通のプロジェクトを読めない")
+    load_project(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scn-lang/tests/fixtures/project"),
+    )
+    .expect("共通のプロジェクトを読めない")
 });
 
 fn fixture_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scn-lang/tests/fixtures/project")
 }
 
 fn options() -> ParseOptions {

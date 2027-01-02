@@ -338,7 +338,7 @@ mod tests {
     fn overflow_in_summary_not_in_checks() {
         let project = scn_core::load_project(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../crates/scn-core/tests/fixtures/check/overflow"),
+                .join("../../crates/scn-lang/tests/fixtures/check/overflow"),
         )
         .unwrap();
         let Analyzed {

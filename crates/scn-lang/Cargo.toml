@@ -1,0 +1,36 @@
+[package]
+name = "scn-lang"
+description = ".scn の構文解析・意味解析・IR・診断・補完・プレビュー・ルート解析・バッファ管理"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+autotests = false
+
+[features]
+# TypeScript 境界型の自動生成時のみ有効化する（既定 OFF：scn-lsp や通常ビルドへ ts-rs を混入させない）。
+ts-export = ["dep:ts-rs"]
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+toml = "1.1.6"
+ts-rs = { version = "12.0.1", features = ["serde-json-impl"], optional = true }
+unicode-ident = "1.0.26"
+yaml_serde = "0.10.7"
+
+[dev-dependencies]
+criterion = "0.8.2"
+insta = "1.49.0"
+proptest = "1.11.0"
+
+[[bench]]
+name = "analyze"
+harness = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

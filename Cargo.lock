@@ -4027,12 +4027,12 @@ dependencies = [
 name = "scn-core"
 version = "0.1.0"
 dependencies = [
- "criterion",
  "insta",
  "keyring",
  "minijinja",
  "proptest",
  "reqwest",
+ "scn-lang",
  "serde",
  "serde_json",
  "similar 3.2.0",
@@ -4046,11 +4046,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "scn-lang"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "insta",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 1.1.6+spec-1.1.0",
+ "ts-rs",
+ "unicode-ident",
+ "yaml_serde",
+]
+
+[[package]]
 name = "scn-lsp"
 version = "0.1.0"
 dependencies = [
  "futures",
- "scn-core",
+ "scn-lang",
  "serde_json",
  "tokio",
  "tower",

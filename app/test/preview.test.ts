@@ -1,5 +1,5 @@
 // プレビューのランタイム（preview/runtime.ts、T1-11、D050）のテスト。サンプル「放課後の灯」の各エンディングまで、
-// 選択肢を決めて通す（完了条件）。データはコアのテスト（crates/scn-core/tests/preview.rs）のスナップショットを
+// 選択肢を決めて通す（完了条件）。データはコアのテスト（crates/scn-lang/tests/preview.rs）のスナップショットを
 // 読む（コアのプレビューのデータと同じ形）。
 
 import assert from "node:assert/strict";
@@ -26,7 +26,7 @@ import {
 function snapshot(name: string): string {
   const text = readFileSync(
     new URL(
-      `../../crates/scn-core/tests/snapshots/${name}.snap`,
+      `../../crates/scn-lang/tests/snapshots/${name}.snap`,
       import.meta.url,
     ),
     "utf8",

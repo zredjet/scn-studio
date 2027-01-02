@@ -7,10 +7,11 @@
 
 | クレート | パス | ワークスペース内依存 | 主要な外部依存 |
 | --- | --- | --- | --- |
-| `scn-core` | `crates/scn-core` | なし | `keyring`, `minijinja`, `reqwest`, `similar`, `toml_edit`, `ts-rs (optional)`, `url` |
+| `scn-lang` | `crates/scn-lang` | なし | `ts-rs (optional)` |
+| `scn-core` | `crates/scn-core` | `scn-lang` | `keyring`, `minijinja`, `reqwest`, `similar`, `toml_edit`, `ts-rs (optional)`, `url` |
 | `scn-app-core` | `crates/scn-app-core` | `scn-core` | `ts-rs (optional)` |
 | `scn-cli` | `crates/scn-cli` | `scn-core`, `scn-lsp` | `tokio` |
-| `scn-lsp` | `crates/scn-lsp` | `scn-core` | `tokio`, `tower-lsp-server` |
+| `scn-lsp` | `crates/scn-lsp` | `scn-lang` | `tokio`, `tower-lsp-server` |
 | `scn-app` | `app/src-tauri` | `scn-app-core`, `scn-core` | `tauri` |
 
 ## 2. Tauri コマンド一覧とガード状況
