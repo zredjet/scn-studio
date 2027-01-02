@@ -106,7 +106,7 @@ function fakeView(s: EditorState, composing: boolean) {
   return { view: view as unknown as EditorView, after: () => result };
 }
 
-// ---- 補完（コア一本化アダプタ。規則本体は crates/scn-core/tests/navigate.rs で検証） ----
+// ---- 補完（コア一本化アダプタ。規則本体は crates/scn-lang/tests/navigate.rs で検証） ----
 
 test("補完アダプタ：コアの応答を CodeMirror 候補に変換し、括弧内カーソルとスタブ作成を適用する", () => {
   const speakerItem: EditorCompletion = {
@@ -414,7 +414,7 @@ test("字下げ：設定で切ってあれば何もしない。変換中は何�
   assert.equal(composing.after().sliceDoc(), "坂道の途中で");
 });
 
-// ---- 定義へ移る（コア一本化アダプタ。規則本体は crates/scn-core/tests/navigate.rs で検証） ----
+// ---- 定義へ移る（コア一本化アダプタ。規則本体は crates/scn-lang/tests/navigate.rs で検証） ----
 
 test("定義へ移るアダプタ：PositionMap で UTF-8 バイト位置へ変換して渡し（CRLF・絵文字対応）、同一ファイルはライブ位置を添える", async () => {
   const sample: DefinitionTarget = {

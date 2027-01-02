@@ -3,7 +3,7 @@
 //! 形との受け渡しだけ（位置の変換は `position` の1か所）。
 //!
 //! - 作品フォルダは、初めに渡されたフォルダ（`project.toml` があれば）か、開いた文書から上へ探して見つけた
-//!   `project.toml` のあるフォルダ。開いた文書の内容は保存していない編集として持ち（`scn_lang::ProjectBuffers`）、
+//!   `project.toml` のあるフォルダ。開いた文書の内容は保存していない編集として持ち（`scn_lang::project_buffers::ProjectBuffers`）、
 //!   変わるたびに作品全体を解析して、診断（読み込み・構文・意味と、検証の段階1）を出す。
 //! - 文書の同期は丸ごと（`TextDocumentSyncKind::FULL`）。位置は UTF-16（LSP の既定）。
 

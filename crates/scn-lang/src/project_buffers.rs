@@ -1,6 +1,6 @@
 //! 開いている作品フォルダのメモリ内バッファ・ディスク基準値・外部変更取込（LSP・ワークスペース共通基盤、T8-12 / D107）。
 //!
-//! `scn-lsp` はこの軽量な [`ProjectBuffers`] のみを直接利用し、`scn-workspace` の [`Workspace`] は
+//! `scn-lsp` はこの軽量な [`ProjectBuffers`] のみを直接利用し、`scn-workspace` の `Workspace` は
 //! 内部フィールドとして [`ProjectBuffers`] を包含・委譲することで二重実装ゼロを保つ。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -466,11 +466,6 @@ impl ProjectBuffers {
     }
 
     #[doc(hidden)]
-    pub fn canonical_root(&self) -> &Path {
-        &self.canonical
-    }
-
-    #[doc(hidden)]
     pub fn disk_map(&self) -> &BTreeMap<String, Option<String>> {
         &self.disk
     }
@@ -488,11 +483,6 @@ impl ProjectBuffers {
     #[doc(hidden)]
     pub fn pending_map_mut(&mut self) -> &mut BTreeMap<String, Option<String>> {
         &mut self.pending
-    }
-
-    #[doc(hidden)]
-    pub fn removed_set(&self) -> &BTreeSet<String> {
-        &self.removed
     }
 
     #[doc(hidden)]

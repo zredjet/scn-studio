@@ -15,9 +15,6 @@ use scn_lang::provenance::{
 };
 
 impl Workspace {
-    /// エントリの1つの項目の値を書き換える（[`set_field`]）。`seen` は、フロントが知っているディスクの内容。
-    /// 外部で変わっていても、その項目が外部で変わっていなければ、今の内容に重ねて書く。その項目も外で
-    /// 変わっていれば書かずに [`EntryEdit::Conflict`] を返す。
     /// 行コメント（`notes/comments.yaml`）を保存し、ファイル監視の自己変更通知を抑止する（T5-15）。
     pub fn set_comment(
         &mut self,

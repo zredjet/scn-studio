@@ -232,6 +232,7 @@
       "reason": "越境テストまたは本番 IME/同期リデューサ・呼び出し元変更時は scn_dst_harness＋test:dst を実行する",
       "match": [
         "app/test-dst/**",
+        "app/package.json",
         "app/src/app/workspaceSyncReducer.ts",
         "app/src/app/helpers.ts",
         "app/src/editor/lineBreaks.ts",
@@ -255,8 +256,7 @@
         "app/src/**",
         "app/test/**",
         "app/index.html",
-        "app/vite.config.ts",
-        "app/package.json"
+        "app/vite.config.ts"
       ],
       "rust_crates": [],
       "frontend_pkgs": ["app"],

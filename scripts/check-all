@@ -29,7 +29,7 @@ run_step "Rust：静的検査（clippy）" \
   cargo clippy --workspace --all-targets -- -D warnings
 
 run_step "Rust：静的検査（ts-export フィーチャ）" \
-  cargo clippy -p scn-app-core --features ts-export --all-targets -- -D warnings
+  cargo clippy -p scn-lang -p scn-workspace -p scn-ai -p scn-app-core --features ts-export --all-targets -- -D warnings
 
 run_step "クレート推移依存検査（check-deps）" \
   node scripts/check-deps.mjs

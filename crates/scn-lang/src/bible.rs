@@ -415,8 +415,7 @@ pub fn front_fields(text: &str) -> Result<BTreeMap<String, Value>, String> {
 }
 
 /// ファイルの改行（最初の行の終わり）。
-#[doc(hidden)]
-pub fn newline_of(text: &str) -> &'static str {
+pub(crate) fn newline_of(text: &str) -> &'static str {
     match text.find('\n') {
         Some(at) if at > 0 && text.as_bytes().get(at - 1) == Some(&b'\r') => "\r\n",
         _ => "\n",

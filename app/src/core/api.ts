@@ -2301,7 +2301,7 @@ export function exportText(
   });
 }
 
-/** エディタの現在行に対する補完候補をコア（`scn-core::complete`）から取得する（T5-02、X11）。 */
+/** エディタの現在行に対する補完候補をコア（`scn-lang::complete`）から取得する（T5-02、X11）。 */
 export function editorComplete(
   before: string,
   after: string,
@@ -2314,7 +2314,7 @@ export function editorComplete(
   });
 }
 
-/** エディタの定義へ移動（F12・Mod-クリック）の解決先をコア（`scn-core::navigate`）から取得する（T5-02、X11）。 */
+/** エディタの定義へ移動（F12・Mod-クリック）の解決先をコア（`scn-lang::navigate`）から取得する（T5-02、X11）。 */
 export function editorDefinition(
   file: string,
   text: string,

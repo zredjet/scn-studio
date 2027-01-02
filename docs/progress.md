@@ -44,6 +44,34 @@ T3-17 で `docs/review-for-human.md` の3節（X1〜X16）に、推奨案を付�
 
 ## 記録
 
+### 2027-01-02 フェーズ8（Wave 1〜4）：開発生産性・テスト速度・保守性の構造刷新（T8-01〜T8-16、D107、人の依頼）
+
+- `/tri-idea`（おすすめ 1〜3 全対応）と計画段階 `/tri-review` を経て合意した 4 Wave 計画（`docs/plan/phase8.md`・`D107`）を、全 Wave で 3 モデル並列 `/tri-review`（Gemini 独立サブエージェント・Codex CLI `gpt-6.3-astra`・Claude CLI `opus`）と回帰テスト化を実施しながら完遂した
+- 主な変更：
+  - **Wave 1（T8-01〜T8-03：変更領域選択型の高速検証・CI 並列化・構造ゲート・ライブ地図）**：
+    - `scripts/check-map.json`＋`scripts/check-fast.mjs`（`scripts/check-fast` / `scripts/check-fast.ps1`）を新設し、変更パスに応じた最小検査へルーティング（判定不能時は全量フォールバック）
+    - `.github/workflows/ci.yml` を `arch-gate (ubuntu/windows)`・`frontend (macos/windows)`・`rust (macos/windows)` の並列ジョブへ分離し、PowerShell 5.1 構文・UTF-8 BOM 検査（`scripts/test/check-ps1.ps1`）とスクリプト自己テストを CI 化
+    - 1 秒未満の純粋静的構造ラチェットゲート（`scripts/arch-check.mjs`＋`arch-ratchet.toml`＋`scripts/lib/lex.mjs`）と自動生成ライブ地図（`scripts/gen-arch-map.mjs` → `docs/generated/arch-map.md`）を導入し、`CLAUDE.md` を最新・簡潔化
+  - **Wave 2（T8-04〜T8-07：Tauri 非依存 `scn-app-core`・スライス移行・`ts-rs` IPC 型生成）**：
+    - `crates/scn-app-core` を新設し、二層単調リビジョン（`disk_revision`/`buffer_revision`）・2 段階 `LongTicket`・`AutoLease`・`ExecutionGateState`・`PreparedStore`・`RuntimeControl` を集約。`app/src-tauri` の旧 13 ロックをスライス単位で完全移行し、`AppState` 生 `Mutex` を `watcher` 1 個のみへ削減（`tauri_direct_state_locks = 1`・`tauri_appstate_raw_mutexes = 1`）
+    - `ts-rs` v12（optional feature `ts-export` 既定 OFF）と `scripts/gen-ipc-types.mjs`（`--check` 付き）を導入し、28 個の境界 DTO（`app/src/core/generated/`）と契約フィクスチャ（`app/test/fixtures/ipc-contract.{json,ts}`）を自動生成・検証
+  - **Wave 3（T8-08〜T8-11：Rust↔TS 実コード越境決定論検証基盤）**：
+    - ヘッドレス実コード検証ハーネス `crates/scn-app-core/src/bin/scn_dst_harness.rs`、Rust 幅優先全数状態探索 `tests/dst_exhaustive.rs`、過去バグ 10 件の欠陥注入ゲート `src/dst_fault_gate.rs`（`#[cfg(test)]`・10/10 機械検出証明）を実装
+    - 本番 IME 保留・ドラフト保護・版飛び再同期遷移を純粋 TS リデューサ `app/src/app/workspaceSyncReducer.ts`＋ゼロ依存 `app/src/editor/lineBreaks.ts` へ抽出・本番接続し、`app/test-dst/cross-runtime.test.ts`（`pnpm -C app run test:dst`、8 テスト・25 シード×16 ステップ＝400 実越境遷移）を `check-all` と CI `rust` ジョブへ組み込んだ
+  - **Wave 4（T8-12〜T8-16：`scn-core` の 4 クレート分割・`scn-core` 完全撤廃・推移依存検査・`scn-cli` 分割）**：
+    - 事前疎結合（`csv`・`export_profile`・`ai_task`・`ProjectBuffers`・`cache`・`proposal`・`draft_edit`・`field_edit`・`impact_scope` 分離、`workspace_to_ai_refs = 0`）を経て、単方向 4 クレート DAG（`crates/scn-lang` → `crates/scn-lsp` & `crates/scn-workspace`［`workspace/` 6 子モジュール分割］ → 並列 `crates/scn-ai` & `crates/scn-ext`）へ分割し、`crates/scn-core/` を物理撤廃した（全 210 スナップショットは内容 0 バイト変更で移動、`samples/` 無変更、全 5 ライブラリクレートにパニック禁止 lint 維持）
+    - `crates/scn-cli/src/main.rs`（2,819 行）を 5 コマンドモジュール（`main`・`parse_cmd`・`export_cmd`・`ai_cmd`・`project_cmd`）へ分割
+    - `scripts/check-deps.mjs`（`cargo metadata` による全 6 クレート推移依存境界強制）を新設し、`check-all`・`check-all.ps1`・`check-fast`・CI `rust` ジョブへ統合
+  - **品質レビュー（全 5 マイルストーン：計画・Wave 1・Wave 2 Batch A/B・Wave 3・Wave 4 Batch A/B、計 21 レビュー）**：
+    - 全レビューの有効指摘を修正し回帰テストを追加。Wave 4 `/tri-review` では `check-deps.mjs` の `isDirectRun` 化・`scn-app-core` を含む全 6 クレート境界と欠損検出、全 4 `ts-export` クレート（`scn-lang`・`scn-workspace`・`scn-ai`・`scn-app-core`）での `clippy --features ts-export`、`arch-check.mjs` の `unauthorized_lang_internal_refs = 0`（全 10 指標化）・`#[path]` / `repo_root().join` / 型別名 / `--base-ratchet` 厳格化、未使用直接依存 3 件（`scn-lang/unicode-ident`・`scn-workspace/thiserror`・`scn-ai/similar`）削除、broken intra-doc links 修正、`scn-cli` の `BrokenPipe` 保護、`CLAUDE.md` コマンド修正を完了
+  - **実測ベンチマーク（Apple Silicon macOS、ウォームキャッシュ実測）**：
+    - 構造ラチェットゲート（`node scripts/arch-check.mjs`）：**0.56 秒**（全 10 指標合格）
+    - 推移依存境界検査（`node scripts/check-deps.mjs`）：**0.25 秒**（全 6 クレート・違反 0 件）
+    - FE のみ高速検証（`./scripts/check-fast --scope fe`）：**3.32 秒**（フェーズ 8 前の全量 `./scripts/check-all` 58 秒比で **約 17 倍高速化**）
+    - `scn-lang`＋`scn-lsp` テスト：**6.13 秒**／`scn-workspace` テスト：**5.49 秒**／`scn-ext` テスト：**4.92 秒**／`scn-ai` テスト：**13.72 秒**
+    - Rust 全数状態探索 `dst_exhaustive`：**2.48 秒**／過去バグ 10 件欠陥注入ゲート `dst_fault_gate`：**8.70 秒**（10/10 検出）／Rust↔TS 実コード越境テスト `test:dst`：**0.81 秒**（8/8 合格）
+  - 確認したこと：最終 `./scripts/check-all` 全項目合格（警告 0、`scripts/test` 34/34、app 422/422、test:dst 8/8、全 8 Rust クレートテスト全合格、`samples/` 変更 0 行、全 210 スナップショット内容同一、`RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --workspace --no-deps` 成功）
+
 ### 2027-01-02 フェーズ7（Wave 1〜3）：UI/UX 共通基盤改善 ＆ 解像度 3 段階・全編仮稿ワークスペース・既読ゲート・原因別レビュー（T7-01〜T7-06、D106、人の依頼）
 
 - `/tri-idea` ＋ `/gemini-frontend-design` の 3 者ブレインストーミング・匿名スパーリングで合意した方針（`docs/plan/phase7.md`・`D106`）に基づき、共通 UI/ビジュアル改善（Wave 1）、Rust コア／Tauri 基盤（Wave 2）、解像度 3 段階ワークスペース・既読ゲート・原因別レビュー＆設定改憲 UI（Wave 3）を一貫実装した

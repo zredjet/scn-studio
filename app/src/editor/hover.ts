@@ -1,4 +1,4 @@
-// エディタ内ホバー辞書（T5-09、D099）：`scn-core::navigate::hover_info_in_source`（`editor_hover` IPC）を
+// エディタ内ホバー辞書（T5-09、D099）：`scn-lang::navigate::hover_info_in_source`（`editor_hover` IPC）を
 // CodeMirror の `hoverTooltip` で表示する。日本語入力（IME）の変換中は一切発火・表示しない。
 
 import type { Extension } from "@codemirror/state";

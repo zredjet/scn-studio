@@ -634,7 +634,7 @@ export function Editor({
     }
   }, [visible, focus]);
 
-  /** 定義へ移る（変換中は動かさない。T5-02 で scn-core::navigate へ一本化）。 */
+  /** 定義へ移る（変換中は動かさない。T5-02 で scn-lang::navigate へ一本化）。 */
   const goToDefinition = (v: EditorView, pos: number): boolean => {
     const current = loaded.current;
     if (current === null || isComposing(v) || !props.current.visible)

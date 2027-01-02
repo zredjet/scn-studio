@@ -169,6 +169,12 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
         args: [
           "clippy",
           "-p",
+          "scn-lang",
+          "-p",
+          "scn-workspace",
+          "-p",
+          "scn-ai",
+          "-p",
           "scn-app-core",
           "--features",
           "ts-export",
@@ -258,14 +264,20 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       cmd: "cargo",
       args: ["test", ...pkgArgs, ...targetFlags, "--no-fail-fast"],
     });
-    if (sortedRust.includes("scn-app-core")) {
+    const tsExportCrates = [
+      "scn-lang",
+      "scn-workspace",
+      "scn-ai",
+      "scn-app-core",
+    ].filter((c) => sortedRust.includes(c));
+    if (tsExportCrates.length > 0) {
+      const tsExportArgs = tsExportCrates.flatMap((c) => ["-p", c]);
       steps.push({
-        label: "Rust 静的検査（ts-export フィーチャ）",
+        label: `Rust 静的検査（ts-export フィーチャ：${tsExportCrates.join(", ")}）`,
         cmd: "cargo",
         args: [
           "clippy",
-          "-p",
-          "scn-app-core",
+          ...tsExportArgs,
           "--features",
           "ts-export",
           "--all-targets",
@@ -274,6 +286,8 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
           "warnings",
         ],
       });
+    }
+    if (sortedRust.includes("scn-app-core")) {
       checkIpcTypes = true;
       runDst = true;
     }

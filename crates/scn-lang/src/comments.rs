@@ -147,8 +147,10 @@ pub fn acquire_production_file_lock(
 /// 超えたら `timeout_message` で拒否する）。異常終了などで30秒以上残っているものは消す。
 ///
 /// `create_new` は最後の要素のシンボリックリンクをたどらずに失敗するので、リンク先には書かない。
-#[doc(hidden)]
-pub fn create_lock_file(lock_path: &Path, timeout_message: &str) -> Result<(), ProjectError> {
+pub(crate) fn create_lock_file(
+    lock_path: &Path,
+    timeout_message: &str,
+) -> Result<(), ProjectError> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut denied_since: Option<Instant> = None;
     loop {

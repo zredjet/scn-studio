@@ -57,7 +57,7 @@ export function countBySeverity(
 /**
  * W202 のうち、話者が設定DBに無いもの（2人以上に当てはまるものは除く。登録しても解決しないため）の
  * 話者名。当てはまらなければ null。コアの診断の文で見分ける（文がそろっていることは、コアのテスト
- * `crates/scn-core/tests/assist.rs` の `unregistered_speaker_message` で確認する）。
+ * `crates/scn-lang/tests/assist.rs` の `unregistered_speaker_message` で確認する）。
  */
 export function unregisteredSpeaker(d: IrDiagnostic): string | null {
   if (d.code !== "W202") return null;

@@ -29,3 +29,6 @@ check_map_uncovered_cross_refs = 0
 
 # docs/generated/arch-map.md の鮮度不一致（常に 0。更新は `node scripts/gen-arch-map.mjs`）
 arch_map_stale = 0
+
+# 許可外クレート（scn-workspace・scn-ai・scn-ext 以外）からの scn_lang::internal / line / sema 直接参照（常に 0）
+unauthorized_lang_internal_refs = 0

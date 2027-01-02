@@ -1,4 +1,4 @@
-// 補完（T1-8、D047、T5-02 / X11）：候補の生成規則は `scn-core::complete` へ一本化し、ここは
+// 補完（T1-8、D047、T5-02 / X11）：候補の生成規則は `scn-lang::complete` へ一本化し、ここは
 // @codemirror/autocomplete への薄い非同期アダプタだけを担う。
 //
 // - 打つたびに自動では出さない（`activateOnTyping: false`）。変換を確定した後と、変換を使わずに打った後に、

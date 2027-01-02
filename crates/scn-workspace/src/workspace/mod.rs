@@ -518,18 +518,18 @@ pub struct PlotEdited {
 }
 
 /// 消す内容（書く前）：消した後の章、見せるもの、残すメモ（ファイルと内容）。
-pub(super) struct PlannedDelete {
-    pub(super) file: String,
-    pub(super) text: String,
-    pub(super) preview: DeletePreview,
-    pub(super) memo: Option<(String, String)>,
+struct PlannedDelete {
+    file: String,
+    text: String,
+    preview: DeletePreview,
+    memo: Option<(String, String)>,
 }
 
 /// 動かす内容（書く前）。
-pub(super) struct PlannedMove {
+struct PlannedMove {
     /// 書く章と、書いた後の内容（同じ章なら1つ）。
-    pub(super) texts: Vec<(String, String)>,
-    pub(super) preview: MovePreview,
+    texts: Vec<(String, String)>,
+    preview: MovePreview,
 }
 
 /// `text` の `start`（バイト位置）に `added` を入れたときの、書き込む行。前後の空行（区切り）は除く。
@@ -580,10 +580,10 @@ pub struct AssetKey {
 }
 
 /// 変数の宣言のファイル。
-pub(super) const VARIABLES_FILE: &str = "variables.yaml";
+const VARIABLES_FILE: &str = "variables.yaml";
 
 /// `text` の改行を、`current`（今のファイル）の改行にそろえる。画面の入力欄は `\n` で返すため。
-pub(super) fn same_newlines(current: &str, text: &str) -> String {
+fn same_newlines(current: &str, text: &str) -> String {
     let crlf = current
         .find('\n')
         .is_some_and(|at| at > 0 && current.as_bytes().get(at - 1) == Some(&b'\r'));
@@ -596,7 +596,7 @@ pub(super) fn same_newlines(current: &str, text: &str) -> String {
 
 /// 章のファイル名（`story/` から）：前後の空白を除き、`.scn` が無ければ補う。`/` で区切ったどの部分も空でなく、
 /// `.` で始まらず、`\` を含まない。合わなければ `None`。
-pub(super) fn chapter_name(name: &str) -> Option<String> {
+fn chapter_name(name: &str) -> Option<String> {
     let name = name.trim();
     let name = if name.ends_with(".scn") {
         name.to_owned()

@@ -2,7 +2,7 @@
 
 分岐する物語（ADV・ビジュアルノベル）のための執筆ツール。Tauri 2 + React 製のデスクトップアプリ（対象 OS：macOS / Windows、Linux 対象外）、CLI（`scn`）、言語サーバー（`scn lsp`）、VS Code 拡張、Lezer 文法を単一リポジトリで開発している。
 
-現在は **フェーズ 7（UI/UX 刷新・解像度 3 段階ワークスペース・既読ゲート・原因別レビュー）まで完了**し、**フェーズ 8（開発生産性・テスト速度・保守性の構造刷新、D107）**を進めている。
+現在は **フェーズ 8（開発生産性・テスト速度・保守性の構造刷新：高速検証・構造ゲート・`scn-app-core`・Rust↔TS 越境決定論検証・4 クレート分割、D107）まで完了**している。
 
 ## 作業を始めるとき
 
@@ -46,10 +46,10 @@
   - Rust：`cargo test -p scn-lang -p scn-lsp` / `cargo test -p scn-workspace` / `cargo test -p scn-ai --test integration` / `cargo test -p scn-ext` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo fmt --all`
   - 外部 CLI 模擬テスト：`cargo test -p scn-ai --test claude_code --test codex_cli --test agy_cli`
   - スナップショット更新：差分を目視確認し、`*.snap.new` を消してから `INSTA_UPDATE=always cargo test -p <対象クレート>`
-  - パニック耐性検査：`PROPTEST_CASES=20000 cargo test -p scn-lang --release --test integration robustness::`
+  - パニック耐性検査：`PROPTEST_CASES=20000 cargo test -p scn-ext --release --test integration robustness::`
   - 解析ベンチマーク：`cargo bench -p scn-lang --bench analyze`
   - 推移依存境界検査：`node scripts/check-deps.mjs`
-  - 越境決定論テスト：`cargo test -p scn-app-core --test dst_exhaustive --test dst_fault_gate` / `pnpm -C app run test:dst`
+  - 越境決定論テスト：`cargo test -p scn-app-core --test dst_exhaustive && cargo test -p scn-app-core --lib dst_fault_gate::` / `cargo build -p scn-app-core --bin scn_dst_harness && pnpm -C app run test:dst`
   - フロント：`pnpm lint` / `pnpm fmt` / `pnpm typecheck` / `pnpm test` / `pnpm -C app tauri dev` / `pnpm -C app build`
   - Lezer 文法再生成：`pnpm -C packages/lezer-scn build`（生成される `src/parser.ts`・`src/parser.terms.ts` はコミットしない）
   - Ren'Py 実機自動テスト（macOS）：`scripts/renpy-check [SDKのフォルダ]`

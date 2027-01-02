@@ -9,7 +9,7 @@
 | --- | --- | --- | --- |
 | `scn-lang` | `crates/scn-lang` | なし | `ts-rs (optional)` |
 | `scn-workspace` | `crates/scn-workspace` | `scn-lang` | `similar`, `toml_edit`, `ts-rs (optional)` |
-| `scn-ai` | `crates/scn-ai` | `scn-lang`, `scn-workspace` | `keyring`, `reqwest`, `similar`, `ts-rs (optional)`, `url` |
+| `scn-ai` | `crates/scn-ai` | `scn-lang`, `scn-workspace` | `keyring`, `reqwest`, `ts-rs (optional)`, `url` |
 | `scn-ext` | `crates/scn-ext` | `scn-lang`, `scn-workspace` | `minijinja` |
 | `scn-app-core` | `crates/scn-app-core` | `scn-ai`, `scn-lang`, `scn-workspace` | `ts-rs (optional)` |
 | `scn-cli` | `crates/scn-cli` | `scn-ai`, `scn-ext`, `scn-lang`, `scn-lsp`, `scn-workspace` | `tokio` |
@@ -244,4 +244,5 @@
 | `tauri_raw_response_commands` | #[tauri::command] のうち Response を返すコマンド数（Wave 2 の型付き DTO 化で引き下げ済み） |
 | `check_map_uncovered_cross_refs` | include_str! および TS テストのクロスディレクトリ参照のうち check-map.json 未網羅件数（常に 0） |
 | `arch_map_stale` | docs/generated/arch-map.md の鮮度不一致（常に 0。更新は `node scripts/gen-arch-map.mjs`） |
+| `unauthorized_lang_internal_refs` | 許可外クレート（scn-workspace・scn-ai・scn-ext 以外）からの scn_lang::internal / line / sema 直接参照（常に 0） |
 

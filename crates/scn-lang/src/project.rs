@@ -392,9 +392,6 @@ pub fn without_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
-/// 本文のファイルを書き換える（`scn fmt`、保存）。`file` はプロジェクトのフォルダからの相対パス
-/// （`SourceFile::path`）。内容は渡したバイトのまま書く。
-///
 /// 書き込み先パス（および未作成なら最も近い既存の親フォルダ）が、シンボリックリンク経由で
 /// 作品フォルダの外に出ていないか確認する（fail-closed。T4-39・T4-40）。
 #[doc(hidden)]
@@ -441,6 +438,8 @@ pub fn ensure_inside_root(root: &Path, path: &Path) -> Result<(), ProjectError> 
     }
 }
 
+/// 本文のファイルを書き換える（`scn fmt`、保存）。`file` はプロジェクトのフォルダからの相対パス
+/// （`SourceFile::path`）。内容は渡したバイトのまま書く。
 /// 同じフォルダに一時ファイルを書き、ディスクへ書き出してから置き換えるので、途中でプロセスが
 /// 止まっても、元のファイルは壊れない。読み取り専用のファイルは書き換えない（OSによらず）。
 /// シンボリックリンクは、リンクを残したまま、リンク先を書き換える。
@@ -1823,8 +1822,7 @@ impl Loader<'_> {
 
 /// `dir` の下（下のフォルダも）の `*.scn` のパスと、読めなかった下のフォルダ（T2-10、D061）。`.` で始まる
 /// フォルダとファイルは読まない。シンボリックリンクで同じフォルダに戻っても、一度だけ読む。
-#[doc(hidden)]
-pub fn scn_paths(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(crate) fn scn_paths(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut found = Vec::new();
     let mut unreadable = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

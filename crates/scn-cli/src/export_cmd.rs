@@ -30,10 +30,6 @@ impl From<ScriptFormatArg> for scn_ext::script::ScriptFormat {
     }
 }
 
-/// 台本を書き出す（T1-12、D051。Excel 形式と再収録候補は T2-10、D061）。既定の書き出し先は作品フォルダの
-/// `export/script.csv`（Excel 形式は `export/script.xlsx`。コアの `write_script`）。行IDの無い台詞、エラーの
-/// 診断、収録の基準と比べた数があれば、標準エラーに出す。`baseline` なら、書き出した後に収録の基準を書き直す。
-/// 終了コードは `ir` と同じ（エラーの診断があれば1）。
 /// 書き出しの IR。`no_ai_drafts` なら AI下書きのシーンの台詞と地の文を省く（T3-9）。
 fn analyze_for_export(project: &scn_lang::Project, no_ai_drafts: bool) -> scn_lang::Ir {
     let ir = analyze(project);
@@ -44,6 +40,10 @@ fn analyze_for_export(project: &scn_lang::Project, no_ai_drafts: bool) -> scn_la
     }
 }
 
+/// 台本を書き出す（T1-12、D051。Excel 形式と再収録候補は T2-10、D061）。既定の書き出し先は作品フォルダの
+/// `export/script.csv`（Excel 形式は `export/script.xlsx`。コアの `write_script`）。行IDの無い台詞、エラーの
+/// 診断、収録の基準と比べた数があれば、標準エラーに出す。`baseline` なら、書き出した後に収録の基準を書き直す。
+/// 終了コードは `ir` と同じ（エラーの診断があれば1）。
 pub(crate) fn run_export_script(
     dir: &Path,
     format: scn_ext::script::ScriptFormat,

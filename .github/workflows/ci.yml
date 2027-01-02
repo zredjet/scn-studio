@@ -118,7 +118,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust：静的検査（ts-export フィーチャ）
-        run: cargo clippy -p scn-app-core --features ts-export --all-targets -- -D warnings
+        run: cargo clippy -p scn-lang -p scn-workspace -p scn-ai -p scn-app-core --features ts-export --all-targets -- -D warnings
 
       - name: Rust：テスト（全ワークスペース）
         run: cargo test --workspace --lib --bins --tests --no-fail-fast

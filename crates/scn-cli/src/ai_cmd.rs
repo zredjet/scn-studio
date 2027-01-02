@@ -29,10 +29,7 @@ struct CliProvenance<'a> {
     text: &'a str,
 }
 
-/// `scn ai context`：タスクの文脈を組み立てて出す。あらまし（節、削った節、通知）は標準エラーに、指示と依頼は
-/// 標準出力に。実行できない（入りきらない、シーンが要る）ときは終了コード1。
-/// `tokens`・`output_tokens` は `--tokens`・`--output-tokens`（省くと接続先の値）。
-#[allow(clippy::too_many_arguments)]
+/// `scn ai context` へ渡す引数群。
 pub(crate) struct AiContextArgs<'a> {
     pub(crate) scene: Option<&'a str>,
     pub(crate) route: Option<&'a str>,
@@ -51,6 +48,9 @@ pub(crate) struct AiContextArgs<'a> {
     pub(crate) json: bool,
 }
 
+/// `scn ai context`：タスクの文脈を組み立てて出す。あらまし（節、削った節、通知）は標準エラーに、指示と依頼は
+/// 標準出力に。実行できない（入りきらない、シーンが要る）ときは終了コード1。
+/// `tokens`・`output_tokens` は `--tokens`・`--output-tokens`（省くと接続先の値）。
 pub(crate) fn run_ai_context(
     dir: &Path,
     task_id: &str,
@@ -173,13 +173,11 @@ pub(crate) fn run_ai_context(
         {
             ai::ProductionPlanOutcome::NoTargets { reason } => {
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "nothing_to_do": true,
-                            "reason": reason,
-                        })
-                    );
+                    let body = serde_json::json!({
+                        "nothing_to_do": true,
+                        "reason": reason,
+                    });
+                    return finish(writeln!(io::stdout().lock(), "{body}"), SUCCESS);
                 } else {
                     eprintln!("{reason}");
                 }
@@ -215,13 +213,11 @@ pub(crate) fn run_ai_context(
         {
             ai::ProductionPlanOutcome::NoTargets { reason } => {
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "nothing_to_do": true,
-                            "reason": reason,
-                        })
-                    );
+                    let body = serde_json::json!({
+                        "nothing_to_do": true,
+                        "reason": reason,
+                    });
+                    return finish(writeln!(io::stdout().lock(), "{body}"), SUCCESS);
                 } else {
                     eprintln!("{reason}");
                 }

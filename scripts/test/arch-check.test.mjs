@@ -50,7 +50,11 @@ function makeTempRepo() {
   );
   writeFileSync(
     path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
-    "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
+    "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\nmod story;\n",
+  );
+  writeFileSync(
+    path.join(dir, "crates/scn-workspace/src/workspace/story.rs"),
+    "impl super::Workspace {}\n",
   );
   writeFileSync(
     path.join(dir, "app/src-tauri/src/state.rs"),
@@ -95,6 +99,7 @@ tauri_raw_json_macros = 0
 tauri_raw_response_commands = 0
 check_map_uncovered_cross_refs = 0
 arch_map_stale = 0
+unauthorized_lang_internal_refs = 0
 `,
   );
   writeFileSync(
@@ -184,10 +189,11 @@ mod feature {
   assert.ok(cleaned.includes("fn production()"));
 });
 
-test("parseCargoDependencies が [dependencies.foo] と [target.*.dependencies] を検出する（回帰）", () => {
+test("parseCargoDependencies が [dependencies.foo]・[target.*.dependencies]・package 別名リネームを検出する（回帰）", () => {
   const toml = `
 [dependencies]
 serde = "1"
+rt = { package = "tokio", version = "1" }
 [dependencies.scn-lsp]
 path = "../../crates/scn-lsp"
 [target.'cfg(windows)'.dependencies]
@@ -197,7 +203,7 @@ minijinja = "2"
 `;
   const parsed = parseCargoDependencies(toml);
   assert.deepEqual(parsed.workspaceDeps, ["scn-lsp"]);
-  assert.deepEqual(parsed.heavyDeps, ["reqwest"]);
+  assert.deepEqual(parsed.heavyDeps, ["reqwest", "tokio"]);
 });
 
 test("extractTauriCommands が #[tauri::command(async)]・タプル引数・コメントアウトガードを正確に扱う（回帰）", () => {
@@ -289,10 +295,11 @@ test("構造ゲートの全バイパス形（use crate::ai;・修飾impl・別�
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
 
-    // 3b. workspace 子モジュールの pub(super) は非公開相当で除外しつつ、workspace/mod.rs の pub(super) は計上する（T8-14 バイパス防止回帰）。
+    // 3b. workspace 子モジュールの pub(super) は非公開相当で除外しつつ、workspace/mod.rs の pub(super) や
+    // 外部 #[path] マウント・型別名 impl Ws・where 句 impl によるバイパスはすべて計上する（T8-14・Wave 4 回帰）。
     writeFileSync(
       path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
-      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
+      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\nmod story;\n",
     );
     writeFileSync(
       path.join(dir, "crates/scn-workspace/src/workspace/story.rs"),
@@ -305,9 +312,10 @@ test("構造ゲートの全バイパス形（use crate::ai;・修飾impl・別�
       "子モジュールの pub(super) は mod 内部限定のため計上しない",
     );
 
+    // 3c. workspace/mod.rs の pub(super) は crate 公開のため計上する。
     writeFileSync(
       path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
-      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n    pub(super) fn leak_to_crate() {}\n}\n",
+      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n    pub(super) fn leak_to_crate() {}\n}\nmod story;\n",
     );
     res = runArchCheck(dir);
     assert.equal(
@@ -317,11 +325,58 @@ test("構造ゲートの全バイパス形（use crate::ai;・修飾impl・別�
     );
     assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
 
-    rmSync(path.join(dir, "crates/scn-workspace/src/workspace/story.rs"));
+    // 3d. lib.rs から `#[path = "workspace/probe.rs"]` でマウントした pub(super) は crate 公開のため計上する。
     writeFileSync(
       path.join(dir, "crates/scn-workspace/src/workspace/mod.rs"),
-      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\n",
+      "pub struct Workspace;\nimpl Workspace {\n    pub fn open() {}\n}\nmod story;\n",
     );
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/lib.rs"),
+      '#[path = "workspace/probe.rs"]\nmod probe;\n',
+    );
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/probe.rs"),
+      "impl crate::workspace::Workspace {\n    pub(super) fn leaked_via_path() {}\n}\n",
+    );
+    res = runArchCheck(dir);
+    assert.equal(
+      res.ok,
+      false,
+      "外部 #[path] マウントされた workspace/probe.rs の pub(super) を計上すること",
+    );
+    assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
+    rmSync(path.join(dir, "crates/scn-workspace/src/lib.rs"));
+    rmSync(path.join(dir, "crates/scn-workspace/src/workspace/probe.rs"));
+
+    // 3e. `use ... Workspace as Ws;` 別名と `where` 句付き impl も捕捉する。
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/story.rs"),
+      "use crate::workspace::Workspace as Ws;\nimpl Ws where (): Sized {\n    pub fn sneak_alias() {}\n}\n",
+    );
+    res = runArchCheck(dir);
+    assert.equal(
+      res.ok,
+      false,
+      "型別名＋where 句 impl の pub fn を計上すること",
+    );
+    assert.ok(res.errors.some((e) => e.includes("workspace_pub_methods")));
+    writeFileSync(
+      path.join(dir, "crates/scn-workspace/src/workspace/story.rs"),
+      "impl super::Workspace {}\n",
+    );
+
+    // 3f. 許可外クレート（scn-lsp / scn-app）からの scn_lang::internal 直接参照を拒否する（T8-12・Wave 4 回帰）。
+    mkdirSync(path.join(dir, "crates/scn-lsp/src"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "crates/scn-lsp/src/lib.rs"),
+      "use scn_lang::internal::without_bom;\n",
+    );
+    res = runArchCheck(dir);
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes("unauthorized_lang_internal_refs")),
+    );
+    rmSync(path.join(dir, "crates/scn-lsp/src/lib.rs"));
 
     // 4. 変数名別名 locked(&s.workspace)・改行 .lock()・json!{ }・std::sync::Mutex< を検出する。
     writeFileSync(
@@ -412,6 +467,63 @@ snap("route__houkago");
     const res = runArchCheck(dir);
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes("route__sample.snap")));
+
+    // バッククォートテンプレートリテラルのみの接頭辞も検出する（Wave 4 回帰）。
+    writeFileSync(
+      path.join(dir, "app/test/route.test.ts"),
+      `import { readFileSync } from "node:fs";
+function snap(name: string) {
+  return readFileSync(new URL(\`../../crates/scn-lang/tests/snapshots/\${name}.snap\`, import.meta.url), "utf8");
+}
+const kind = "houkago";
+snap(\`route__\${kind}\`);
+`,
+    );
+    const resTpl = runArchCheck(dir);
+    assert.equal(resTpl.ok, false);
+    assert.ok(resTpl.errors.some((e) => e.includes("route__sample.snap")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#[path = ...]・repo_root().join(...) の未網羅参照と不正 --base-ratchet を拒否する（Wave 4 回帰）", () => {
+  const dir = makeTempRepo();
+  try {
+    // 1. #[path = "../../scn-lang/tests/support/mod.rs"] の未網羅を検出する。
+    mkdirSync(path.join(dir, "crates/scn-ext/tests"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "crates/scn-ext/tests/integration.rs"),
+      '#[path = "../../scn-lang/tests/support/mod.rs"]\nmod support;\n',
+    );
+    let res = runArchCheck(dir);
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes("scn-lang/tests/support/mod.rs")),
+    );
+    rmSync(path.join(dir, "crates/scn-ext/tests/integration.rs"));
+
+    // 2. CARGO_MANIFEST_DIR -> join("../..") ヘルパ経由の .join("crates/scn-lang/tests/fixtures") 未網羅を検出する。
+    mkdirSync(path.join(dir, "crates/scn-cli/tests"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "crates/scn-cli/tests/cli.rs"),
+      `fn repo_root() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..") }
+fn fixtures() -> PathBuf { repo_root().join("crates/scn-lang/tests/fixtures") }
+`,
+    );
+    res = runArchCheck(dir);
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes("crates/scn-lang/tests/fixtures")),
+    );
+    rmSync(path.join(dir, "crates/scn-cli/tests/cli.rs"));
+
+    // 3. 存在しない --base-ratchet 参照は黙ってスキップせずエラーにする。
+    res = runArchCheck(DEFAULT_ROOT, {
+      baseRatchetRef: "refs/heads/nonexistent-base-ratchet-probe",
+    });
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => e.includes("--base-ratchet")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
 // 定義へ移る（T1-8、D047、T5-02 / X11）：F12 と Mod-クリック。
-// 定義先の解決は `scn-core::navigate`（`editor_definition` IPC）へ一本化し、シーン・キャラクター
+// 定義先の解決は `scn-lang::navigate`（`editor_definition` IPC）へ一本化し、シーン・キャラクター
 // （話者・`@立ち絵`・`@退場`・変数の名前空間）・設定DBエントリ・変数宣言のすべてを共通規則で解決する。
 // CodeMirror の位置（CRLF を 1 と数える）と UTF-8 バイト位置の変換は `PositionMap` に一本化する。
 

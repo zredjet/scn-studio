@@ -169,7 +169,7 @@ export function isRephraseSelectionRequest(
 }
 
 /**
- * 行の構文種別を判定する（Rust `scn_core::ai::proposal::line_kind` と 1 対 1 一致。T6-06、D103）。
+ * 行の構文種別を判定する（Rust `scn_workspace::proposal::line_kind` と 1 対 1 一致。T6-06、D103）。
  * 台詞と地の文は設定DBが無いと分けられないため同じ `"text"` として扱い、括弧で終わる地の文の誤拒否と
  * コメント・見出し・選択肢・区切り線へのすり替え防止を両立する。
  */

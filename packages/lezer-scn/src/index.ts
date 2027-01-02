@@ -1,7 +1,7 @@
 // .scn のハイライト用の言語サポート（CodeMirror 6）。
 //
 // Lezerは見た目のためだけに使う。台詞かどうか、参照が正しいかなどの意味の判断は、
-// コア（scn-core）の解析結果に任せる（.claude/rules/frontend.md）。
+// コア（scn-lang）の解析結果に任せる（.claude/rules/frontend.md）。
 
 import {
   HighlightStyle,

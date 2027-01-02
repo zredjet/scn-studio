@@ -1271,4 +1271,8 @@
     - `crates/scn-lang`（重い依存ゼロ・`scaffold` は含めず）、`crates/scn-workspace`（`workspace/` 責務別解体＋`scaffold`/`templates/`＋純粋編集/影響）、`crates/scn-ai`（AI 3 万行隔離）、`crates/scn-ext`（エクスポータ＋MCP、`scn-ai` 非依存）の 4 クレートへ分割し、`scn-lsp` は `scn-lang` のみに依存させ `cargo metadata` 推移依存検査で重い依存ゼロを恒久強制する。
     - 連鎖再ビルドを防ぐため `crates/scn-core` ファサードは同 Wave 内で完全撤廃し、`.gitattributes`（CRLF 例外）・テスト fixture・スナップショット参照パスを同時同期する。
 - 理由：人の指示（2027-01-02、`/tri-idea` おすすめ 1〜3 全対応＋計画段階からの `/tri-review` 実施）。約 25 万行・188 コマンド規模となったコードベースで、変更→検証ループの短縮・レビュー手戻りの構造的根絶・長期的な保守性維持を両立させるため。
+- 完了記録（2027-01-02、T8-01〜T8-16 全完遂）：
+  - 構造ラチェット最終値（10 指標すべて合格・0.56 秒）：`raw_invoke_outside_api = 0`、`workspace_to_ai_refs = 0`、`workspace_pub_methods = 98`（`workspace/` 6 子モジュール化＋`mod.rs` 宣言ベース厳格検査）、`tauri_direct_state_locks = 1`、`tauri_appstate_raw_mutexes = 1`、`tauri_raw_json_macros = 169`、`tauri_raw_response_commands = 137`、`check_map_uncovered_cross_refs = 0`、`arch_map_stale = 0`、`unauthorized_lang_internal_refs = 0`。
+  - 推移依存境界（`scripts/check-deps.mjs`、0.25 秒）：`scn-lang`・`scn-lsp`・`scn-workspace`・`scn-ext`・`scn-ai`・`scn-app-core` の全 6 クレートで禁止依存・欠損ノード 0 件。`crates/scn-core/` は物理撤廃済み、`samples/` 無変更、全 210 スナップショット内容同一。
+  - 実測速度（ウォームキャッシュ）：FE 高速検証 `./scripts/check-fast --scope fe` **3.32 秒**、`scn-lang`＋`scn-lsp` **6.13 秒**、`scn-workspace` **5.49 秒**、`scn-ext` **4.92 秒**、`scn-ai` **13.72 秒**、`dst_exhaustive` **2.48 秒**、`dst_fault_gate` **8.70 秒**（10/10 検出）、`test:dst` **0.81 秒**（8/8 合格）。
 - 影響：`docs/plan/phase8.md`、`docs/decisions.md`、`docs/progress.md`、`docs/generated/arch-map.md`、`CLAUDE.md`、`arch-ratchet.toml`、`scripts/*`、`.github/workflows/ci.yml`、`.gitattributes`、`Cargo.toml`、`crates/{scn-lang,scn-workspace,scn-ai,scn-ext,scn-app-core,scn-cli,scn-lsp}/`、`app/src-tauri/`、`app/src/`、`app/test/`、`app/test-dst/`。

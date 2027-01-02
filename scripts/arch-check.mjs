@@ -27,6 +27,7 @@ const IMMUTABLE_ZERO_KEYS = new Set([
   "raw_invoke_outside_api",
   "check_map_uncovered_cross_refs",
   "arch_map_stale",
+  "unauthorized_lang_internal_refs",
 ]);
 
 /** 簡易 TOML パース（`[limits]` 配下の `key = int` のみ読む。外部依存ゼロ）。 */
@@ -192,11 +193,54 @@ function measureWorkspaceToAiRefs(rootDir) {
 }
 
 /**
- * 3. `impl Workspace` 全体（全ファイル横断・修飾パス・ジェネリクス・`pub const/async/unsafe fn`・
- * 属性同行 `#[inline] pub fn` 対応）の公開メソッド総数。
+ * 3. `impl Workspace` 全体（全ファイル横断・修飾パス・ローカル別名 `use ... Workspace as Ws`・
+ * `where` 句・ジェネリクス・`pub const/async/unsafe fn`・属性同行 `#[inline] pub fn` 対応）の公開メソッド総数。
+ * `workspace/mod.rs` の正当な子モジュール（`mod <name>;` 宣言由来、外部 `#[path]` 除く）の `pub(super)` のみ
+ * モジュール内部限定として除外する。
  */
 function measureWorkspacePubMethods(rootDir) {
   const files = walkFiles(rootDir, "crates/scn-workspace/src", [".rs"]);
+
+  // `workspace/mod.rs` が宣言している正当な子モジュールファイル一覧を実コードから抽出する。
+  const workspaceModPath = "crates/scn-workspace/src/workspace/mod.rs";
+  const validWorkspaceChildren = new Set();
+  if (existsSync(path.join(rootDir, workspaceModPath))) {
+    const modSrc = stripCfgTestItems(
+      readFileSync(path.join(rootDir, workspaceModPath), "utf8"),
+      { maskStrings: false },
+    );
+    for (const mm of modSrc.matchAll(/\bmod\s+([A-Za-z_]\w*)\s*;/g)) {
+      const name = mm[1];
+      validWorkspaceChildren.add(
+        `crates/scn-workspace/src/workspace/${name}.rs`,
+      );
+      validWorkspaceChildren.add(
+        `crates/scn-workspace/src/workspace/${name}/mod.rs`,
+      );
+    }
+  }
+  // `workspace/mod.rs` 以外のファイルから `#[path = "..."]` でマウントされたファイルは子モジュール扱いしない。
+  const externallyMounted = new Set();
+  for (const rel of files) {
+    if (rel === workspaceModPath) continue;
+    const rawNoComments = maskRust(
+      readFileSync(path.join(rootDir, rel), "utf8"),
+      { maskStrings: false },
+    );
+    for (const pm of rawNoComments.matchAll(
+      /#\s*\[\s*path\s*=\s*(?:r#*"([^"]+)"#*|"([^"]+)")\s*\]/g,
+    )) {
+      const lit = (pm[1] || pm[2]).replace(/\\/g, "/");
+      const resolved = path
+        .relative(
+          rootDir,
+          path.resolve(path.dirname(path.join(rootDir, rel)), lit),
+        )
+        .replace(/\\/g, "/");
+      externallyMounted.add(resolved);
+    }
+  }
+
   let total = 0;
   const details = [];
   for (const rel of files) {
@@ -206,9 +250,22 @@ function measureWorkspacePubMethods(rootDir) {
         maskStrings: true,
       },
     );
-    // `impl Workspace {`, `impl crate::workspace::Workspace {`, `impl<> Workspace {` を捕捉（トレイト実装 `impl Foo for Workspace` は除外）。
-    const implRe =
-      /\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*\s*::\s*)*Workspace(?:\s*<[^>]*>)?\s*\{/g;
+    // ローカル型別名（`use ...::Workspace as Ws;` / `type Ws = ...Workspace;`）を収集して回避を防ぐ。
+    const wsNames = new Set(["Workspace"]);
+    for (const am of src.matchAll(/\bWorkspace\s+as\s+([A-Za-z_]\w*)\b/g)) {
+      wsNames.add(am[1]);
+    }
+    for (const tm of src.matchAll(
+      /\btype\s+([A-Za-z_]\w*)\s*=\s*(?:[A-Za-z_]\w*\s*::\s*)*Workspace\b/g,
+    )) {
+      wsNames.add(tm[1]);
+    }
+    const nameGroup = [...wsNames].join("|");
+    // `impl Workspace {`, `impl crate::workspace::Workspace {`, `impl<> Ws where ... {` を捕捉（トレイト実装 `impl Foo for Workspace` は除外）。
+    const implRe = new RegExp(
+      `\\bimpl(?:\\s*<[^>]*>)?\\s+(?:[A-Za-z_]\\w*\\s*::\\s*)*(?:${nameGroup})(?:\\s*<[^>]*>)?(?:\\s+where\\b[^{]*)?\\s*\\{`,
+      "g",
+    );
     let fileCount = 0;
     for (const m of src.matchAll(implRe)) {
       const openBrace = m.index + m[0].length - 1;
@@ -241,10 +298,8 @@ function measureWorkspacePubMethods(rootDir) {
           );
           if (fnMatch) {
             const vis = (fnMatch[1] ?? "").trim();
-            // `workspace/` 配下の子モジュール（`mod.rs` 除く）の `pub(super)` は `mod workspace` 内部限定であり、
-            // 単一ファイル時の非公開 `fn` と同一可視性のため除外する（`mod.rs` での `pub(super)` は crate 公開扱いで計上）。
             const isWorkspaceChild =
-              rel.includes("/workspace/") && !rel.endsWith("/workspace/mod.rs");
+              validWorkspaceChildren.has(rel) && !externallyMounted.has(rel);
             const isInternalOnly =
               vis === "self" || (vis === "super" && isWorkspaceChild);
             if (!isInternalOnly) {
@@ -443,6 +498,7 @@ function measureCheckMapUncoveredCrossRefs(rootDir) {
     }
 
     // (b) CARGO_MANIFEST_DIR 基準の連鎖 `.join("...")` 参照（`.join("../..").join("samples/...")` 等も解決）
+    let usesRepoRoot = false;
     const manifestRe = /CARGO_MANIFEST_DIR"\s*\)/g;
     for (const m of src.matchAll(manifestRe)) {
       let cursor = m.index + m[0].length;
@@ -457,9 +513,56 @@ function measureCheckMapUncoveredCrossRefs(rootDir) {
         segs.push((jm[1] || jm[2]).replace(/\\/g, "/"));
         cursor += jm[0].length;
       }
-      if (segs.length === 0 || !segs.some((s) => s.includes(".."))) continue;
+      if (segs.length === 0 || !segs.some((s) => s.includes(".."))) {
+        // ローカル変数へ `CARGO_MANIFEST_DIR` を束縛して後から `.join("../..")` する形式にも対応する。
+        usesRepoRoot = true;
+        continue;
+      }
       const targetAbs = path.resolve(path.join(rootDir, crateDir), ...segs);
       let targetRel = path.relative(rootDir, targetAbs).replace(/\\/g, "/");
+      if (!targetRel) {
+        // `PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")` がリポジトリルート自体を返すヘルパ。
+        usesRepoRoot = true;
+        continue;
+      }
+      if (targetRel.startsWith("..") || targetRel.startsWith(`${crateDir}/`)) {
+        continue;
+      }
+      if (!path.extname(targetRel)) targetRel = `${targetRel}/_sample.scn`;
+      const routed = routeTarget(targetRel);
+      if (!routed.full && !routed.rust.has(crateName)) {
+        uncovered.push(
+          `${rel} -> ${targetRel}（check-map で ${crateName} が対象外）`,
+        );
+      }
+    }
+
+    // (b2) `CARGO_MANIFEST_DIR` でルートを解決するファイル内の `.join("crates/...")` / `.join("docs/...")` / `.join("samples/...")`
+    if (usesRepoRoot) {
+      const rootJoinRe =
+        /\.join\s*\(\s*(?:r#*"((?:crates|docs|samples|packages|app)\/[^"]+)"#*|"((?:crates|docs|samples|packages|app)\/[^"]+)")\s*\)/g;
+      for (const m of src.matchAll(rootJoinRe)) {
+        let targetRel = (m[1] || m[2]).replace(/\\/g, "/").replace(/\/+$/, "");
+        if (!targetRel || targetRel.startsWith(`${crateDir}/`)) continue;
+        if (!path.extname(targetRel)) targetRel = `${targetRel}/_sample.scn`;
+        const routed = routeTarget(targetRel);
+        if (!routed.full && !routed.rust.has(crateName)) {
+          uncovered.push(
+            `${rel} -> ${targetRel}（check-map で ${crateName} が対象外）`,
+          );
+        }
+      }
+    }
+
+    // (c) `#[path = "..."]` による他クレート・他ディレクトリのモジュール直接取り込み
+    const pathAttrRe = /#\s*\[\s*path\s*=\s*(?:r#*"([^"]+)"#*|"([^"]+)")\s*\]/g;
+    for (const m of src.matchAll(pathAttrRe)) {
+      const lit = (m[1] || m[2]).replace(/\\/g, "/");
+      const targetAbs = path.resolve(
+        path.dirname(path.join(rootDir, rel)),
+        lit,
+      );
+      const targetRel = path.relative(rootDir, targetAbs).replace(/\\/g, "/");
       if (
         !targetRel ||
         targetRel.startsWith("..") ||
@@ -467,7 +570,6 @@ function measureCheckMapUncoveredCrossRefs(rootDir) {
       ) {
         continue;
       }
-      if (!path.extname(targetRel)) targetRel = `${targetRel}/_sample.scn`;
       const routed = routeTarget(targetRel);
       if (!routed.full && !routed.rust.has(crateName)) {
         uncovered.push(
@@ -492,9 +594,9 @@ function measureCheckMapUncoveredCrossRefs(rootDir) {
     const pkgName = rel.startsWith("app/") ? "app" : rel.split("/")[1];
     const pkgRoot = rel.startsWith("app/") ? "app" : `packages/${pkgName}`;
 
-    // スナップショット読込関数内のテンプレート接頭辞（例：`"preview__..."` や `"route__..."`）を実コードから抽出する。
+    // スナップショット読込関数内の文字列およびテンプレート接頭辞（例：`"preview__..."` や `` `route__${name}` ``）を実コードから抽出する。
     const snapPrefixes = [
-      ...src.matchAll(/["']([a-z0-9_]+__)[a-z0-9_]*["']/g),
+      ...src.matchAll(/["'`]([a-z0-9_]+__)(?:[a-z0-9_]*["'`]|\$\{)/g),
     ].map((x) => x[1]);
 
     const refRe =
@@ -559,6 +661,45 @@ function measureArchMapStale(rootDir) {
     };
   }
   return { value: 0, details: [] };
+}
+
+/**
+ * 10. 許可外クレートからの `scn_lang::internal` / `scn_lang::line` / `scn_lang::sema` 直接参照数（T8-12 / D107）。
+ * 姉妹コアクレート（`scn-workspace`・`scn-ai`・`scn-ext`）以外からの利用を常時ゼロで禁止する。
+ */
+const ALLOWED_LANG_INTERNAL_CRATES = new Set([
+  "scn-lang",
+  "scn-workspace",
+  "scn-ai",
+  "scn-ext",
+]);
+
+function measureUnauthorizedLangInternalRefs(rootDir) {
+  const rustFiles = [
+    ...walkFiles(rootDir, "crates", [".rs"]).filter((f) => f.includes("/src/")),
+    ...walkFiles(rootDir, "app/src-tauri/src", [".rs"]),
+  ];
+  let total = 0;
+  const details = [];
+  for (const rel of rustFiles) {
+    const crateName = rel.startsWith("crates/") ? rel.split("/")[1] : "scn-app";
+    if (ALLOWED_LANG_INTERNAL_CRATES.has(crateName)) continue;
+    const src = stripCfgTestItems(
+      readFileSync(path.join(rootDir, rel), "utf8"),
+      { maskStrings: true },
+    );
+    const hits = [
+      ...src.matchAll(/\bscn_lang\s*::\s*(?:internal|line|sema)\b/g),
+      ...src.matchAll(
+        /\buse\s+scn_lang\s*::\s*\{[^}]*\b(?:internal|line|sema)\b[^}]*\}/g,
+      ),
+    ];
+    if (hits.length > 0) {
+      total += hits.length;
+      details.push(`${rel} (${hits.length})`);
+    }
+  }
+  return { value: total, details };
 }
 
 /** 観察警告（ハード失敗させない）：巨大ファイル行数と関数単位 useState 過多。 */
@@ -653,6 +794,8 @@ export function runArchCheck(rootDir = DEFAULT_ROOT, opts = {}) {
     arch_map_stale: opts.skipArchMap
       ? { value: 0, details: [] }
       : measureArchMapStale(rootDir),
+    unauthorized_lang_internal_refs:
+      measureUnauthorizedLangInternalRefs(rootDir),
   };
 
   const errors = [];
@@ -692,9 +835,19 @@ export function runArchCheck(rootDir = DEFAULT_ROOT, opts = {}) {
         encoding: "utf8",
       },
     );
-    if (show.status === 0 && show.stdout) {
+    if (show.status !== 0 || !show.stdout) {
+      errors.push(
+        `--base-ratchet "${opts.baseRatchetRef}" からベース arch-ratchet.toml を読み込めませんでした（${(show.stderr || "").trim() || `exit ${show.status}`}）`,
+      );
+    } else {
       const baseLimits = parseRatchetToml(show.stdout);
-      errors.push(...checkRatchetNoIncrease(limits, baseLimits));
+      if (Object.keys(baseLimits).length === 0) {
+        errors.push(
+          `--base-ratchet "${opts.baseRatchetRef}" の arch-ratchet.toml に有効な [limits] がありません`,
+        );
+      } else {
+        errors.push(...checkRatchetNoIncrease(limits, baseLimits));
+      }
     }
   }
 

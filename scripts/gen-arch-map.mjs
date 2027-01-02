@@ -105,11 +105,13 @@ export function parseCargoDependencies(tomlText) {
   flush();
 
   const recordDep = (depName, bodyText) => {
+    const pkgOverride = bodyText.match(/\bpackage\s*=\s*"([^"]+)"/);
+    const effectiveName = pkgOverride ? pkgOverride[1] : depName;
     if (/\bpath\s*=/.test(bodyText)) {
-      workspaceDeps.add(depName);
-    } else if (HEAVY_DEPS.has(depName)) {
+      workspaceDeps.add(effectiveName);
+    } else if (HEAVY_DEPS.has(effectiveName)) {
       const optional = /\boptional\s*=\s*true\b/.test(bodyText);
-      heavyDeps.add(optional ? `${depName} (optional)` : depName);
+      heavyDeps.add(optional ? `${effectiveName} (optional)` : effectiveName);
     }
   };
 

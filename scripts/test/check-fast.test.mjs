@@ -168,7 +168,7 @@ test("crates/scn-app-core 変更時は scn-app-core・scn-app・ts-export clippy
   );
 });
 
-test("--scope rust は全 8 クレート・check-deps・ts-export clippy・gen-ipc-types --check を含む（回帰）", () => {
+test("--scope rust は全 8 クレート・check-deps・全 4 ts-export クレート clippy・gen-ipc-types --check を含む（回帰）", () => {
   const plan = planChecks([], CHECK_MAP, { scope: "rust" });
   assert.equal(plan.fullFallback, false);
   assert.deepEqual(plan.rustCrates, [
@@ -182,17 +182,22 @@ test("--scope rust は全 8 クレート・check-deps・ts-export clippy・gen-i
     "scn-workspace",
   ]);
   assert.ok(plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")));
-  assert.ok(
-    plan.steps.some((s) => s.cmd === "cargo" && s.args.includes("ts-export")),
+  const tsStep = plan.steps.find(
+    (s) => s.cmd === "cargo" && s.args.includes("ts-export"),
   );
+  assert.ok(tsStep);
+  for (const c of ["scn-lang", "scn-workspace", "scn-ai", "scn-app-core"]) {
+    assert.ok(tsStep.args.includes(c), `ts-export clippy に ${c} が欠落`);
+  }
   assert.ok(
     plan.steps.some((s) => s.args.includes("scripts/gen-ipc-types.mjs")),
   );
 });
 
-test("app/test-dst や本番 IME/同期関連ファイル変更時は scn_dst_harness ビルドと test:dst を連動させる（Wave 3 回帰）", () => {
+test("app/test-dst・app/package.json や本番 IME/同期関連ファイル変更時は scn_dst_harness ビルドと test:dst を連動させる（Wave 3/4 回帰）", () => {
   for (const file of [
     "app/test-dst/cross-runtime.test.ts",
+    "app/package.json",
     "app/src/app/workspaceSyncReducer.ts",
     "app/src/app/helpers.ts",
     "app/src/editor/lineBreaks.ts",
@@ -267,6 +272,16 @@ test("全量フォールバックは check-deps と pnpm install --frozen-lockfi
       plan.steps.some((s) => s.args.includes("scripts/check-deps.mjs")),
       `${file} の全量フォールバックに check-deps.mjs が欠落`,
     );
+    const tsStep = plan.steps.find(
+      (s) => s.cmd === "cargo" && s.args.includes("ts-export"),
+    );
+    assert.ok(tsStep, `${file} の全量フォールバックに ts-export clippy が欠落`);
+    for (const c of ["scn-lang", "scn-workspace", "scn-ai", "scn-app-core"]) {
+      assert.ok(
+        tsStep.args.includes(c),
+        `${file} の全量 ts-export clippy に ${c} が欠落`,
+      );
+    }
     assert.ok(
       plan.steps.some(
         (s) => s.cmd === "pnpm" && s.args.includes("--frozen-lockfile"),
