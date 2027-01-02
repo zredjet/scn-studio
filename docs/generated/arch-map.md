@@ -30,7 +30,7 @@
 | `production.rs` | 17 | 6 | 5 | 5 | 0 | 12 |
 | `review.rs` | 8 | 8 | 2 | 1 | 0 | 7 |
 | `settings.rs` | 45 | 11 | 30 | 41 | 0 | 4 |
-| `story.rs` | 38 | 13 | 16 | 37 | 0 | 1 |
+| `story.rs` | 38 | 13 | 15 | 37 | 0 | 1 |
 
 <details>
 <summary>全 188 コマンド詳細（ファイル順）</summary>
@@ -218,7 +218,7 @@
 | `story.rs` | `rename_preview` | - | - | - | `Response` |
 | `story.rs` | `restore_files` | - | yes | auto | `Response` |
 | `story.rs` | `route_stats` | - | - | - | `Response` |
-| `story.rs` | `save_file` | - | yes | auto | `Response` |
+| `story.rs` | `save_file` | - | yes | - | `Response` |
 | `story.rs` | `scene_graph` | - | - | - | `Response` |
 | `story.rs` | `scene_info` | - | - | - | `Response` |
 | `story.rs` | `story_search_ranges` | - | - | - | `Response` |

@@ -44,6 +44,8 @@ Invoke-Step 'IPC 生成型＆契約フィクスチャ整合（gen-ipc-types --ch
 Invoke-Step 'フロント：書式と静的検査（Biome）' 'pnpm' @('run', 'lint')
 Invoke-Step 'フロント：型検査（typecheck のあるパッケージ）' 'pnpm' @('run', 'typecheck')
 Invoke-Step 'フロント：テスト（test のあるパッケージ）' 'pnpm' @('run', 'test')
+Invoke-Step '越境検証：scn_dst_harness ビルド（Rust↔TS 実コード結合）' 'cargo' @('build', '-p', 'scn-app-core', '--bin', 'scn_dst_harness')
+Invoke-Step '越境検証：Rust↔TS インターリーブテスト（test:dst）' 'pnpm' @('-C', 'app', 'run', 'test:dst')
 
 $totalSw.Stop()
 Write-Host ''

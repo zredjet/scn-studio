@@ -11,6 +11,7 @@
     "build": "pnpm run grammar && tsc --noEmit && vite build",
     "typecheck": "pnpm run grammar && tsc --noEmit",
     "test": "node --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "test:dst": "node --test --test-reporter=spec \"test-dst/**/*.test.ts\"",
     "tauri": "tauri"
   },
   "dependencies": {

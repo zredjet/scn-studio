@@ -15,6 +15,10 @@ import { composeFindingFixAi, useAiAdapters } from "../app/useAiAdapters.ts";
 import { useAiConnections } from "../app/useAiConnections.ts";
 import { useAiWorkflow } from "../app/useAiWorkflow.ts";
 import { useCharacterDevStore } from "../app/useCharacterDevStore.ts";
+import {
+  classifyAiWindowWorkspaceEvent,
+  evaluateAiWindowSnapshot,
+} from "../app/workspaceSyncReducer.ts";
 import { fieldOrigins } from "../bible/origin.ts";
 import {
   aiBranchDelete,
@@ -69,6 +73,7 @@ const NOOP = () => {};
 function toProjectView(snap: OpenedProject): ProjectView {
   return {
     sessionId: snap.session_id,
+    diskRevision: snap.disk_revision,
     root: snap.root,
     title: snap.title,
     brackets: snap.brackets,
@@ -116,6 +121,10 @@ export function AiWindow() {
   const syncedRef = useRef<AiWindowContext | null>(null);
   const projectRootRef = useRef<string | null>(null);
   const sessionIdRef = useRef<number | null>(null);
+  /** `workspace-changed` 通知専用の単調リビジョン水線（スナップショットでは更新しない）。 */
+  const wsEventDiskRevisionRef = useRef<number | null>(null);
+  /** `currentProjectSnapshot` 専用の単調リビジョン水線（古いスナップショットによる逆行を防ぐ）。 */
+  const snapshotDiskRevisionRef = useRef<number | null>(null);
   const mainOpenSeqRef = useRef<number | null>(null);
   const snapshotSeq = useRef(0);
   const bumpProposalsRef = useRef<() => void>(() => {});
@@ -148,14 +157,30 @@ export function AiWindow() {
   const applySnapshot = useCallback(
     (snap: OpenedProject | null) => {
       if (snap === null) {
+        const hadProject =
+          projectRootRef.current !== null || sessionIdRef.current !== null;
         buffers.current = new Map();
         saved.current = new Map();
         mergeBases.current.clear();
         projectRootRef.current = null;
         sessionIdRef.current = null;
+        wsEventDiskRevisionRef.current = null;
+        snapshotDiskRevisionRef.current = null;
         setDirty(new Set());
         setProject(null);
         setAssist(null);
+        if (hadProject) {
+          resetForProjectSwitch();
+        }
+        return;
+      }
+      const snapDecision = evaluateAiWindowSnapshot({
+        currentSessionId: sessionIdRef.current,
+        lastSnapshotDiskRevision: snapshotDiskRevisionRef.current,
+        lastEventDiskRevision: wsEventDiskRevisionRef.current,
+        snapshot: snap,
+      });
+      if (snapDecision.kind === "ignore_stale_snapshot") {
         return;
       }
       const switched =
@@ -167,6 +192,10 @@ export function AiWindow() {
       if (snap.session_id !== undefined) {
         sessionIdRef.current = snap.session_id;
       }
+      if (switched) {
+        wsEventDiskRevisionRef.current = null;
+      }
+      snapshotDiskRevisionRef.current = snapDecision.nextSnapshotDiskRevision;
       buffers.current = new Map(snap.files.map((f) => [f.path, f.text]));
       // saved は必ずディスク上の基準本文（disk）から組み立て、未保存バッファを保存済み扱いしない。
       saved.current = new Map(
@@ -185,6 +214,7 @@ export function AiWindow() {
       setProject(toProjectView(snap));
       setAssist(snap.assist);
       setError(null);
+      return snapDecision.needsFollowupReload;
     },
     [resetForProjectSwitch],
   );
@@ -193,7 +223,10 @@ export function AiWindow() {
     const seq = ++snapshotSeq.current;
     currentProjectSnapshot()
       .then((snap) => {
-        if (seq === snapshotSeq.current) applySnapshot(snap);
+        if (seq === snapshotSeq.current) {
+          const needsFollowup = applySnapshot(snap);
+          if (needsFollowup === true) reloadSnapshot();
+        }
       })
       .catch((e: unknown) => {
         if (seq === snapshotSeq.current) setError(String(e));
@@ -255,57 +288,29 @@ export function AiWindow() {
     const unlistenProject = onAiProjectChanged((ev) => {
       if (!live) return;
       sessionIdRef.current = ev.session_id;
+      wsEventDiskRevisionRef.current = null;
+      snapshotDiskRevisionRef.current = null;
       projectRootRef.current = ev.root;
       resetForProjectSwitch();
       reloadSnapshot();
     });
     const unlistenWs = onWorkspaceChanged((wsEvent) => {
       if (!live) return;
-      let needSnapshot = false;
-      let bumpSettings = false;
-      let bumpPlot = false;
-      let bumpSaved = false;
-      let bumpProposals = false;
-      let bumpNotes = false;
-      for (const ch of wsEvent.changes) {
-        switch (ch.kind) {
-          case "reloaded":
-          case "added":
-          case "removed":
-          case "conflict":
-          case "unreadable":
-            needSnapshot = true;
-            bumpSaved = true;
-            break;
-          case "settings":
-            needSnapshot = true;
-            bumpSettings = true;
-            break;
-          case "plot":
-            bumpPlot = true;
-            break;
-          case "ideas":
-            bumpSettings = true;
-            break;
-          case "provenance":
-            bumpSaved = true;
-            break;
-          case "proposals":
-            bumpProposals = true;
-            break;
-          case "notes":
-            bumpNotes = true;
-            break;
-          case "layout":
-            break;
-        }
+      const decision = classifyAiWindowWorkspaceEvent(
+        sessionIdRef.current,
+        wsEventDiskRevisionRef.current,
+        wsEvent,
+      );
+      if (decision.kind !== "apply") return;
+      if (decision.nextEventDiskRevision !== null) {
+        wsEventDiskRevisionRef.current = decision.nextEventDiskRevision;
       }
-      if (needSnapshot) reloadSnapshot();
-      if (bumpSettings) setSettingsVersion((n) => n + 1);
-      if (bumpPlot) setPlotVersion((n) => n + 1);
-      if (bumpSaved) setSavedVersion((n) => n + 1);
-      if (bumpNotes) setNotesVersion((n) => n + 1);
-      if (bumpProposals) bumpProposalsRef.current();
+      if (decision.needsSnapshotReload) reloadSnapshot();
+      if (decision.bumpSettings) setSettingsVersion((n) => n + 1);
+      if (decision.bumpPlot) setPlotVersion((n) => n + 1);
+      if (decision.bumpSaved) setSavedVersion((n) => n + 1);
+      if (decision.bumpNotes) setNotesVersion((n) => n + 1);
+      if (decision.bumpProposals) bumpProposalsRef.current();
     });
 
     const initialSeq = ++snapshotSeq.current;

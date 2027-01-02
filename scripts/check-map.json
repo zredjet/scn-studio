@@ -180,6 +180,27 @@
       "check_ipc_types": true
     },
     {
+      "id": "app-dst",
+      "reason": "越境テストまたは本番 IME/同期リデューサ・呼び出し元変更時は scn_dst_harness＋test:dst を実行する",
+      "match": [
+        "app/test-dst/**",
+        "app/src/app/workspaceSyncReducer.ts",
+        "app/src/app/helpers.ts",
+        "app/src/editor/lineBreaks.ts",
+        "app/src/editor/merge.ts",
+        "app/src/editor/Editor.tsx",
+        "app/src/app/useWorkspaceSession.ts",
+        "app/src/ai/AiWindow.tsx",
+        "app/src/ai/useAiCompare.ts",
+        "app/src/App.tsx"
+      ],
+      "rust_crates": ["scn-app-core"],
+      "frontend_pkgs": ["app"],
+      "need_grammar": false,
+      "run_biome": true,
+      "run_dst": true
+    },
+    {
       "id": "app-frontend",
       "reason": "フロントエンド（React/TS/CSS/test）のみの変更",
       "match": [

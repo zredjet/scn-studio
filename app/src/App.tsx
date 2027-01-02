@@ -44,6 +44,10 @@ import {
   useWorkspaceSession,
   type WorkspaceLatest,
 } from "./app/useWorkspaceSession.ts";
+import {
+  coalescePendingReplace,
+  enqueueOrRunWhenIdle,
+} from "./app/workspaceSyncReducer.ts";
 import { AssetsScreen } from "./assets/AssetsScreen.tsx";
 import { type BibleRequest, BibleScreen } from "./bible/BibleScreen.tsx";
 import { fieldOrigins } from "./bible/origin.ts";
@@ -361,6 +365,20 @@ export function App() {
   const hasProjectRef = useRef(project !== null);
   hasProjectRef.current = project !== null;
 
+  const committedReplaceSeq = useRef(0);
+  const latestQueuedReplace = useRef<Replace | null>(null);
+  useEffect(() => {
+    if (replace === null) {
+      committedReplaceSeq.current = replaceSeq.current;
+      latestQueuedReplace.current = null;
+      return;
+    }
+    committedReplaceSeq.current = replace.seq;
+    if (latestQueuedReplace.current?.seq === replace.seq) {
+      latestQueuedReplace.current = null;
+    }
+  }, [replace]);
+
   const replaceText = useCallback(
     (
       file: string,
@@ -368,17 +386,35 @@ export function App() {
       expected: string | null,
       base: string | null = expected,
     ) => {
+      const queued = latestQueuedReplace.current;
+      const unrendered =
+        queued !== null && queued.seq > committedReplaceSeq.current
+          ? queued
+          : null;
+      const merged = coalescePendingReplace(unrendered, {
+        file,
+        text,
+        expected,
+      });
+      const coalesced =
+        unrendered !== null &&
+        merged.file === unrendered.file &&
+        merged.expected === unrendered.expected &&
+        merged.expected !== expected;
+      if (!coalesced) {
+        if (base === null) skipBases.current.delete(file);
+        else skipBases.current.set(file, base);
+      }
       replaceSeq.current += 1;
-      if (base === null) skipBases.current.delete(file);
-      else skipBases.current.set(file, base);
-      setReplace({ file, text, expected, seq: replaceSeq.current });
+      const next: Replace = { ...merged, seq: replaceSeq.current };
+      latestQueuedReplace.current = next;
+      setReplace(next);
     },
     [],
   );
 
   const whenIdle = useCallback((update: () => void) => {
-    if (composing.current) afterComposition.current.push(update);
-    else update();
+    enqueueOrRunWhenIdle(composing.current, afterComposition.current, update);
   }, []);
 
   const refreshScene = useCallback(

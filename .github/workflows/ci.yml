@@ -135,3 +135,9 @@ jobs:
 
       - name: IPC 生成型＆契約フィクスチャ整合（gen-ipc-types --check）
         run: node scripts/gen-ipc-types.mjs --check
+
+      - name: 越境検証：scn_dst_harness ビルド（Rust↔TS 実コード結合）
+        run: cargo build -p scn-app-core --bin scn_dst_harness
+
+      - name: 越境検証：Rust↔TS インターリーブテスト（test:dst）
+        run: pnpm -C app run test:dst

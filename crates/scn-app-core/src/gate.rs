@@ -132,6 +132,12 @@ impl ExecutionGate {
     }
 
     pub(crate) fn check_edit_scope(&self, root: &Path, scope: &EditScope) -> Result<(), String> {
+        #[cfg(test)]
+        if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::AllowWriteDuringAuto,
+        ) {
+            return Ok(());
+        }
         if matches!(scope, EditScope::BufferOnly | EditScope::System) {
             return Ok(());
         }
@@ -234,7 +240,13 @@ impl ExecutionGate {
     ) -> Result<BatchLease, String> {
         running.root = normalize_root(&running.root);
         let mut guard = self.lock()?;
-        if guard.auto.as_ref().is_some_and(|t| t.root == running.root) {
+        #[cfg(test)]
+        let skip_auto_excl = crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::AllowConcurrentAutoAndBatch,
+        );
+        #[cfg(not(test))]
+        let skip_auto_excl = false;
+        if !skip_auto_excl && guard.auto.as_ref().is_some_and(|t| t.root == running.root) {
             return Err("自律の実行が進行中です。終わってから一括点検を実行します".to_owned());
         }
         if let Some(active) = guard.batch.as_ref() {

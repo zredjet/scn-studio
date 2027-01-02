@@ -33,6 +33,7 @@ import { PositionMap } from "../core/position.ts";
 import type { Bracket, IrDiagnostic, ViewMode } from "../core/types.ts";
 import { createFindPanel, findPanelWatch, findRanges } from "./findPanel.ts";
 import { programmatic } from "./flags.ts";
+import { matchLineBreaks } from "./lineBreaks.ts";
 import { lineIdGuard } from "./lineid.ts";
 import { halfwidthOf } from "./quickfix.ts";
 import { sceneTitles, writingView } from "./writing.ts";
@@ -202,10 +203,7 @@ export const editorThemeSpec = {
 
 const theme = EditorView.theme(editorThemeSpec);
 
-/** 貼り付けやドロップで入る文字列の改行を、本文の改行（`\r\n` など）にそろえる。 */
-export function matchLineBreaks(text: string, lineBreak: string): string {
-  return text.replace(/\r\n?|\n/g, lineBreak);
-}
+export { matchLineBreaks } from "./lineBreaks.ts";
 
 /**
  * キーの割り当て。Enter は改行を入れるだけにする。既定の insertNewlineAndIndent は、

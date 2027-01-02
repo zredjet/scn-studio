@@ -37,6 +37,10 @@ import {
 import { closeHoverTooltips, EditorView, keymap } from "@codemirror/view";
 import { scn } from "@scn-studio/lezer-scn";
 import { type MutableRefObject, useEffect, useRef } from "react";
+import {
+  coalescePendingReplace,
+  decideReplaceTransition,
+} from "../app/workspaceSyncReducer.ts";
 import { PositionMap } from "../core/position.ts";
 import type {
   AssistData,
@@ -818,19 +822,25 @@ export function Editor({
   const applyReplace = (r: Replace) => {
     const v = view.current;
     const current = loaded.current;
-    if (v === null || current === null || r.file !== current.file) return;
-    if (isComposing(v)) {
-      deferredReplace.current = r;
+    if (v === null || current === null) return;
+    const before = v.state.sliceDoc();
+    const lineBreak = v.state.lineBreak;
+    const decision = decideReplaceTransition({
+      composing: isComposing(v),
+      loadedFile: current.file,
+      currentDoc: before,
+      lineBreak,
+      replace: r,
+    });
+    if (decision.kind === "ignore_file_mismatch") return;
+    if (decision.kind === "defer") {
+      const coalesced = coalescePendingReplace(deferredReplace.current, r);
+      deferredReplace.current = { ...r, ...coalesced };
       return;
     }
     deferredReplace.current = null;
-    const before = v.state.sliceDoc();
-    const lineBreak = v.state.lineBreak;
-    if (
-      r.expected !== null &&
-      before !== matchLineBreaks(r.expected, lineBreak)
-    ) {
-      props.current.onReplaceSkipped(current.file, before);
+    if (decision.kind === "skip") {
+      props.current.onReplaceSkipped(current.file, decision.currentDoc);
       return;
     }
     const s = saving.current;

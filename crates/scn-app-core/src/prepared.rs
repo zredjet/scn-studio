@@ -316,6 +316,12 @@ impl PreparedStore {
             );
         };
         validate(entry)?;
+        #[cfg(test)]
+        if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::AllowDoubleConsumeUndoToken,
+        ) {
+            return Ok(entry.clone());
+        }
         guard
             .production_undo_tokens
             .remove(token)
@@ -336,7 +342,15 @@ impl PreparedStore {
     /// 作品切替時に 4 種の保管マップすべてを単一ロック下で原子的にクリアする。
     pub(crate) fn clear_all_for_workspace_switch(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.batch_plans.clear();
+            #[cfg(test)]
+            let keep_plans = crate::dst_fault_gate::is_active(
+                crate::dst_fault_gate::InjectedFault::KeepPreparedPlansAcrossSwitch,
+            );
+            #[cfg(not(test))]
+            let keep_plans = false;
+            if !keep_plans {
+                guard.batch_plans.clear();
+            }
             guard.translate_batch_plans.clear();
             guard.compare_snapshots.clear();
             guard.production_undo_tokens.clear();

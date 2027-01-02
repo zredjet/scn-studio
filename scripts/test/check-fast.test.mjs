@@ -125,6 +125,34 @@ test("--scope rust は scn-app-core・ts-export clippy・gen-ipc-types --check �
   );
 });
 
+test("app/test-dst や本番 IME/同期関連ファイル変更時は scn_dst_harness ビルドと test:dst を連動させる（Wave 3 回帰）", () => {
+  for (const file of [
+    "app/test-dst/cross-runtime.test.ts",
+    "app/src/app/workspaceSyncReducer.ts",
+    "app/src/app/helpers.ts",
+    "app/src/editor/lineBreaks.ts",
+    "app/src/editor/merge.ts",
+    "app/src/editor/Editor.tsx",
+    "app/src/app/useWorkspaceSession.ts",
+    "app/src/ai/AiWindow.tsx",
+    "app/src/ai/useAiCompare.ts",
+    "app/src/App.tsx",
+  ]) {
+    const plan = planChecks([file], CHECK_MAP);
+    assert.equal(plan.fullFallback, false);
+    assert.ok(
+      plan.steps.some(
+        (s) => s.cmd === "cargo" && s.args.includes("scn_dst_harness"),
+      ),
+      `${file} で scn_dst_harness ビルドが選択されなかった`,
+    );
+    assert.ok(
+      plan.steps.some((s) => s.cmd === "pnpm" && s.args.includes("test:dst")),
+      `${file} で test:dst が選択されなかった`,
+    );
+  }
+});
+
 test("app/src/core/generated や ipc-contract フィクスチャ編集時は gen-ipc-types --check を走らせる（回帰）", () => {
   for (const file of [
     "app/src/core/generated/Span.ts",

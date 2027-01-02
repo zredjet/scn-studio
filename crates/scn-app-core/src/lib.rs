@@ -24,10 +24,13 @@ pub mod gate;
 pub mod prepared;
 pub mod runtime;
 
+#[cfg(test)]
+mod dst_fault_gate;
+
 pub use crate::core::{
     AppCore, CommitReceipt, EditOutcome, EditRequest, EditScope, ExternalChangeBatch,
     LongReadRequest, LongTicket, RevisionBump, RevisionGuard, SessionCheck, SessionMeta,
-    SwitchedWorkspace, refuse_stale_ai_window_story_write,
+    StorySavePayload, SwitchedWorkspace, refuse_stale_ai_window_story_write,
 };
 pub use crate::fingerprint::{
     compute_file_fingerprint, compute_non_summary_sources_fingerprint, compute_project_fingerprint,

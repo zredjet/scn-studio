@@ -17,6 +17,7 @@ import type { Screen } from "../shell/LeftBar.tsx";
 
 export interface ProjectView {
   readonly sessionId?: number;
+  readonly diskRevision?: number;
   readonly root: string;
   readonly title: string;
   readonly brackets: readonly Bracket[];

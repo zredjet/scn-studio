@@ -173,50 +173,10 @@ pub(crate) fn save_file(
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
     // 永続化が成功した瞬間に `disk_revision` を確定し、後続の `analyze_summary` 失敗と分離する（T8-05 / D107）。
-    let receipt = state.core.edit_session(
-        EditRequest::optional(
-            expected_session_id,
-            EditScope::Story {
-                file: Some(file.clone()),
-            },
-        ),
-        |workspace, generator| {
-            let prior_buffer = workspace.text(&file).map(str::to_owned);
-            let changed = prior_buffer.as_deref() != Some(text.as_str());
-            if !workspace.set_buffer(&file, &text) {
-                return Err(format!("作品フォルダに無いファイルです：{file}"));
-            }
-            let outcome = match workspace.save(&file, disk.as_deref(), generator) {
-                Ok(out) => out,
-                Err(e) => {
-                    if let Some(prev) = prior_buffer {
-                        let _ = workspace.set_buffer(&file, &prev);
-                    }
-                    return Err(e.to_string());
-                }
-            };
-            match outcome {
-                SaveOutcome::Saved(saved) => {
-                    let buffer_changed = changed || saved.text != text;
-                    let payload = (SaveOutcome::Saved(saved), Some(workspace.project().clone()));
-                    if buffer_changed {
-                        Ok(EditOutcome::both(payload, vec![file.clone()]))
-                    } else {
-                        Ok(EditOutcome::disk(payload, vec![file.clone()]))
-                    }
-                }
-                SaveOutcome::Conflict { deleted } => {
-                    let payload = (SaveOutcome::Conflict { deleted }, None);
-                    if changed {
-                        Ok(EditOutcome::buffer(payload, vec![file.clone()]))
-                    } else {
-                        Ok(EditOutcome::unchanged(payload))
-                    }
-                }
-            }
-        },
-    )?;
-    match receipt.payload {
+    let receipt = state
+        .core
+        .save_story_file(expected_session_id, &file, &text, disk.as_deref())?;
+    match (receipt.payload.outcome, receipt.payload.project) {
         (SaveOutcome::Saved(saved), Some(project)) => {
             let Analyzed {
                 summary, checks, ..

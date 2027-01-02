@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { shouldAcceptCompareSlotOutcome } from "../app/workspaceSyncReducer.ts";
 import {
   aiComparePrepare,
   aiCompareRunSlot,
@@ -265,11 +266,16 @@ export function useAiCompare(opts: UseAiCompareOptions) {
           .then((outcome: AiRunOutcome) => {
             activeRunsRef.current.delete(run);
             streamsRef.current.delete(run);
+            const wasCancelled = cancelledRunsRef.current.delete(run);
             if (
-              gen !== runGenRef.current ||
-              cancelledRunsRef.current.has(run)
+              !shouldAcceptCompareSlotOutcome({
+                gen,
+                currentGen: runGenRef.current,
+                originSessionId: sessionAtStart,
+                currentSessionId: sessionIdRef.current,
+                cancelled: wasCancelled,
+              })
             ) {
-              cancelledRunsRef.current.delete(run);
               return;
             }
             if (
@@ -297,7 +303,18 @@ export function useAiCompare(opts: UseAiCompareOptions) {
           .catch((err: unknown) => {
             activeRunsRef.current.delete(run);
             streamsRef.current.delete(run);
-            if (gen !== runGenRef.current) return;
+            if (
+              !shouldAcceptCompareSlotOutcome({
+                gen,
+                currentGen: runGenRef.current,
+                originSessionId: sessionAtStart,
+                currentSessionId: sessionIdRef.current,
+                cancelled: false,
+              })
+            ) {
+              cancelledRunsRef.current.delete(run);
+              return;
+            }
             const wasCancelled = cancelledRunsRef.current.delete(run);
             const msg = String(err);
             const cancelled = wasCancelled || msg.includes("取り消しました");

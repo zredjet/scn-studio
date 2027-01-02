@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use scn_core::Project;
 use scn_core::line_id::LineIdGenerator;
-use scn_core::workspace::{Change, FileChange, PriorFieldProvenance, Workspace};
+use scn_core::workspace::{Change, FileChange, PriorFieldProvenance, SaveOutcome, Workspace};
 use serde_json::Value;
 
 use crate::AI_WINDOW;
@@ -269,6 +269,20 @@ impl WorkspaceSlot {
     }
 
     fn apply_bump(&mut self, bump: RevisionBump) -> Result<(), String> {
+        #[cfg(test)]
+        if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::RollbackDiskRevisionOnUndo,
+        ) && crate::dst_fault_gate::in_undo_scope()
+            && matches!(bump, RevisionBump::Disk | RevisionBump::Both)
+            && self.disk_revision >= 2
+        {
+            // 過去バグ③注入：Undo 復元時に disk_revision まで巻き戻してしまう ABA 欠陥を再現する。
+            self.disk_revision -= 1;
+            if matches!(bump, RevisionBump::Both) {
+                self.buffer_revision = Self::next_counter(self.buffer_revision, "buffer_revision")?;
+            }
+            return Ok(());
+        }
         match bump {
             RevisionBump::None => Ok(()),
             RevisionBump::Buffer => {
@@ -307,6 +321,13 @@ impl Default for AppCore {
     }
 }
 
+/// `AppCore::save_story_file` の戻り値ペイロード。
+pub struct StorySavePayload {
+    pub outcome: SaveOutcome,
+    pub project: Option<Project>,
+    pub before_disk: Option<String>,
+}
+
 impl AppCore {
     pub fn new() -> Self {
         Self {
@@ -323,6 +344,11 @@ impl AppCore {
     }
 
     fn check_session_in_slot(current: u64, check: SessionCheck) -> Result<(), String> {
+        #[cfg(test)]
+        if crate::dst_fault_gate::is_active(crate::dst_fault_gate::InjectedFault::SkipSessionCheck)
+        {
+            return Ok(());
+        }
         match check {
             SessionCheck::Optional(None) => Ok(()),
             SessionCheck::Optional(Some(expected)) => {
@@ -448,13 +474,108 @@ impl AppCore {
             }
         };
         guard.apply_bump(outcome.bump)?;
+        #[cfg(test)]
+        let changed_files = if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::DropCommitReceiptChangedFiles,
+        ) {
+            Vec::new()
+        } else {
+            outcome.changed_files
+        };
+        #[cfg(not(test))]
+        let changed_files = outcome.changed_files;
         Ok(CommitReceipt {
             session_id: guard.session_id,
             disk_revision: guard.disk_revision,
             buffer_revision: guard.buffer_revision,
-            changed_files: outcome.changed_files,
+            changed_files,
             payload: outcome.payload,
         })
+    }
+
+    /// 2b. 本文ファイルの保存（CAS・行 ID 付与・失敗時バッファロールバック・正確な版更新を一元実行）。
+    ///
+    /// Tauri `save_file` コマンドとヘッドレス検証ハーネス・DST ゲートが同一の本番保存経路を共有する。
+    pub fn save_story_file(
+        &self,
+        expected_session_id: Option<u64>,
+        file: &str,
+        text: &str,
+        disk: Option<&str>,
+    ) -> Result<CommitReceipt<StorySavePayload>, String> {
+        self.edit_session(
+            EditRequest::optional(
+                expected_session_id,
+                EditScope::Story {
+                    file: Some(file.to_owned()),
+                },
+            ),
+            |workspace, generator| {
+                let prior_buffer = workspace.text(file).map(str::to_owned);
+                let before_disk = workspace.disk_text(file).map(str::to_owned);
+                let changed = prior_buffer.as_deref() != Some(text);
+                if !workspace.set_buffer(file, text) {
+                    return Err(format!("作品フォルダに無いファイルです：{file}"));
+                }
+
+                #[cfg(test)]
+                let effective_seen: Option<String> = if crate::dst_fault_gate::is_active(
+                    crate::dst_fault_gate::InjectedFault::OverwriteExternalChangeWithoutCas,
+                ) {
+                    // 過去バグ⑩注入：本番の保存 CAS をバイパスし、未解決の外部変更を無断上書きする欠陥を再現する。
+                    if workspace.has_pending_conflict(file) {
+                        let _ = workspace.keep_mine(file, text);
+                    }
+                    std::fs::read_to_string(workspace.root().join(file)).ok()
+                } else {
+                    disk.map(str::to_owned)
+                };
+                #[cfg(not(test))]
+                let effective_seen: Option<&str> = disk;
+
+                #[cfg(test)]
+                let outcome = workspace.save(file, effective_seen.as_deref(), generator);
+                #[cfg(not(test))]
+                let outcome = workspace.save(file, effective_seen, generator);
+
+                let outcome = match outcome {
+                    Ok(out) => out,
+                    Err(e) => {
+                        if let Some(prev) = prior_buffer {
+                            let _ = workspace.set_buffer(file, &prev);
+                        }
+                        return Err(e.to_string());
+                    }
+                };
+                match outcome {
+                    SaveOutcome::Saved(saved) => {
+                        let buffer_changed = changed || saved.text != text;
+                        let payload = StorySavePayload {
+                            outcome: SaveOutcome::Saved(saved),
+                            project: Some(workspace.project().clone()),
+                            before_disk,
+                        };
+                        if buffer_changed {
+                            Ok(EditOutcome::both(payload, vec![file.to_owned()]))
+                        } else {
+                            Ok(EditOutcome::disk(payload, vec![file.to_owned()]))
+                        }
+                    }
+                    SaveOutcome::Conflict { deleted } => {
+                        let payload = StorySavePayload {
+                            outcome: SaveOutcome::Conflict { deleted },
+                            project: None,
+                            before_disk,
+                        };
+                        if changed {
+                            Ok(EditOutcome::buffer(payload, vec![file.to_owned()]))
+                        } else {
+                            Ok(EditOutcome::unchanged(payload))
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /// 3a. 2 段階長時間操作の前半：ロック保持下で `Send + 'static` な所有スナップショットのみ取り出す。
@@ -499,32 +620,40 @@ impl AppCore {
         if root != ticket.root {
             return Err("実行の途中で別の作品フォルダが開かれました".to_owned());
         }
-        match rev_guard {
-            RevisionGuard::None => {}
-            RevisionGuard::Disk => {
-                if guard.disk_revision != ticket.disk_revision {
-                    return Err(
-                        "実行の途中で作品が保存または変更されたため中止しました（最新の状態でやり直してください）"
-                            .to_owned(),
-                    );
+        #[cfg(test)]
+        let skip_rev_guard = crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::SkipTicketRevisionGuard,
+        );
+        #[cfg(not(test))]
+        let skip_rev_guard = false;
+        if !skip_rev_guard {
+            match rev_guard {
+                RevisionGuard::None => {}
+                RevisionGuard::Disk => {
+                    if guard.disk_revision != ticket.disk_revision {
+                        return Err(
+                            "実行の途中で作品が保存または変更されたため中止しました（最新の状態でやり直してください）"
+                                .to_owned(),
+                        );
+                    }
                 }
-            }
-            RevisionGuard::Buffer => {
-                if guard.buffer_revision != ticket.buffer_revision {
-                    return Err(
-                        "実行の途中で編集中の本文が変更されたため中止しました（最新の状態でやり直してください）"
-                            .to_owned(),
-                    );
+                RevisionGuard::Buffer => {
+                    if guard.buffer_revision != ticket.buffer_revision {
+                        return Err(
+                            "実行の途中で編集中の本文が変更されたため中止しました（最新の状態でやり直してください）"
+                                .to_owned(),
+                        );
+                    }
                 }
-            }
-            RevisionGuard::Both => {
-                if guard.disk_revision != ticket.disk_revision
-                    || guard.buffer_revision != ticket.buffer_revision
-                {
-                    return Err(
-                        "実行の途中で作品が変更されたため中止しました（最新の状態でやり直してください）"
-                            .to_owned(),
-                    );
+                RevisionGuard::Both => {
+                    if guard.disk_revision != ticket.disk_revision
+                        || guard.buffer_revision != ticket.buffer_revision
+                    {
+                        return Err(
+                            "実行の途中で作品が変更されたため中止しました（最新の状態でやり直してください）"
+                                .to_owned(),
+                        );
+                    }
                 }
             }
         }
@@ -541,11 +670,21 @@ impl AppCore {
             }
         };
         guard.apply_bump(outcome.bump)?;
+        #[cfg(test)]
+        let changed_files = if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::DropCommitReceiptChangedFiles,
+        ) {
+            Vec::new()
+        } else {
+            outcome.changed_files
+        };
+        #[cfg(not(test))]
+        let changed_files = outcome.changed_files;
         Ok(CommitReceipt {
             session_id: guard.session_id,
             disk_revision: guard.disk_revision,
             buffer_revision: guard.buffer_revision,
-            changed_files: outcome.changed_files,
+            changed_files,
             payload: outcome.payload,
         })
     }
@@ -595,11 +734,21 @@ impl AppCore {
             }
         };
         guard.apply_bump(outcome.bump)?;
+        #[cfg(test)]
+        let changed_files = if crate::dst_fault_gate::is_active(
+            crate::dst_fault_gate::InjectedFault::DropCommitReceiptChangedFiles,
+        ) {
+            Vec::new()
+        } else {
+            outcome.changed_files
+        };
+        #[cfg(not(test))]
+        let changed_files = outcome.changed_files;
         Ok(CommitReceipt {
             session_id: guard.session_id,
             disk_revision: guard.disk_revision,
             buffer_revision: guard.buffer_revision,
-            changed_files: outcome.changed_files,
+            changed_files,
             payload: outcome.payload,
         })
     }
@@ -1004,7 +1153,13 @@ pub fn refuse_stale_ai_window_story_write(
     if owner != AI_WINDOW {
         return Ok(());
     }
-    if workspace.is_dirty(file) || workspace.has_pending_conflict(file) {
+    #[cfg(test)]
+    let skip_dirty_guard = crate::dst_fault_gate::is_active(
+        crate::dst_fault_gate::InjectedFault::AiWindowOverwriteDirty,
+    );
+    #[cfg(not(test))]
+    let skip_dirty_guard = false;
+    if !skip_dirty_guard && (workspace.is_dirty(file) || workspace.has_pending_conflict(file)) {
         return Err(format!(
             "{file} にメイン画面で未保存の変更または未解決の外部変更があるため、AI 別ウィンドウからは反映できません（先にメイン画面で保存・解決してください）"
         ));

@@ -80,6 +80,7 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
   let needGrammar = false;
   let runBiome = false;
   let checkIpcTypes = false;
+  let runDst = false;
   let fullFallback = false;
   const reasons = [];
 
@@ -122,6 +123,7 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       if (matched.need_grammar) needGrammar = true;
       if (matched.run_biome) runBiome = true;
       if (matched.check_ipc_types) checkIpcTypes = true;
+      if (matched.run_dst) runDst = true;
     }
   }
 
@@ -198,6 +200,16 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       { label: "フロント Biome 検査", cmd: "pnpm", args: ["run", "lint"] },
       { label: "フロント型検査", cmd: "pnpm", args: ["run", "typecheck"] },
       { label: "フロントテスト", cmd: "pnpm", args: ["run", "test"] },
+      {
+        label: "越境検証：scn_dst_harness ビルド",
+        cmd: "cargo",
+        args: ["build", "-p", "scn-app-core", "--bin", "scn_dst_harness"],
+      },
+      {
+        label: "越境検証：Rust↔TS インターリーブ（test:dst）",
+        cmd: "pnpm",
+        args: ["-C", "app", "run", "test:dst"],
+      },
     );
     return {
       fullFallback: true,
@@ -250,6 +262,7 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
         ],
       });
       checkIpcTypes = true;
+      runDst = true;
     }
   }
 
@@ -303,6 +316,21 @@ export function planChecks(changedFiles, checkMap, opts = {}) {
       cmd: "pnpm",
       args: ["-C", dir, "run", "test"],
     });
+  }
+
+  if (runDst) {
+    steps.push(
+      {
+        label: "越境検証：scn_dst_harness ビルド",
+        cmd: "cargo",
+        args: ["build", "-p", "scn-app-core", "--bin", "scn_dst_harness"],
+      },
+      {
+        label: "越境検証：Rust↔TS インターリーブ（test:dst）",
+        cmd: "pnpm",
+        args: ["-C", "app", "run", "test:dst"],
+      },
+    );
   }
 
   return {
